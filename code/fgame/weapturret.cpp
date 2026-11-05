@@ -544,6 +544,18 @@ void TurretGun::PlaceTurret(Event *ev)
     }
 
     flags |= FL_THINK;
+
+    // Load the view model with the map and keep it. P_CreateViewModel would
+    // otherwise add it during play for every client, and the server clears it
+    // again whenever nobody is using it, so this repeated on each mount.
+    char viewmodel[MAX_STRING_TOKENS];
+
+    COM_StripExtension(model.c_str(), viewmodel, sizeof(viewmodel));
+    strcat(viewmodel, "_viewmodel.tik");
+
+    if (gi.modeltiki(viewmodel)) {
+        CacheResource(viewmodel);
+    }
 }
 
 void TurretGun::ThinkIdle(void)
