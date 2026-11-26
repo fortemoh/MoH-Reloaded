@@ -125,6 +125,7 @@ extern cvar_t *g_spiffyvelocity_z;
 extern cvar_t *g_playermodel;
 extern cvar_t *g_statefile;
 extern cvar_t *g_showbullettrace;
+extern cvar_t *sv_anyskin;
 extern cvar_t *s_debugmusic;
 extern cvar_t *g_showautoaim;
 extern cvar_t *g_debugtargets;
