@@ -120,6 +120,7 @@ cvar_t *g_spiffyvelocity_z;
 cvar_t *g_playermodel;
 cvar_t *g_statefile;
 cvar_t *g_showbullettrace;
+cvar_t *sv_anyskin;
 cvar_t *s_debugmusic;
 cvar_t *g_showautoaim;
 cvar_t *g_debugtargets;
@@ -440,6 +441,10 @@ void CVAR_Init(void)
     g_showplayerstate = gi.Cvar_Get("g_showplayerstate", "0", 0);
     g_showplayeranim  = gi.Cvar_Get("g_showplayeranim", "0", 0);
     g_showbullettrace = gi.Cvar_Get("g_showbullettrace", "0", 0);
+    // Sent in the serverinfo: 1 lets Reloaded's Force Models use any skin the
+    // player has, not only those the server loaded (its cg_modelanim.c); read
+    // by clients at connect, nothing here uses it
+    sv_anyskin        = gi.Cvar_Get("sv_anyskin", "0", CVAR_SERVERINFO);
     g_showawareness   = gi.Cvar_Get("g_showawareness", "0", CVAR_CHEAT);
     g_entinfo         = gi.Cvar_Get("g_entinfo", "0", CVAR_CHEAT);
     g_showlookat      = gi.Cvar_Get("g_showlookat", "0", CVAR_CHEAT);
