@@ -198,7 +198,7 @@ New settings, and upstream's with a new default (upstream's in brackets). Both p
 | `g_splean` | `0` | `1`: leaning in the Allied Assault campaign. `vulkan` only (`metal` always allows it). |
 | `cl_latencyStats` | `0` | `1` prints input-to-screen times while you play. `metal` only. |
 
-Every setting in full, with how it was measured, is in each branch's README: [`metal`](https://github.com/fortemoh/MoHAA-Reloaded/blob/metal/README.md#settings-that-matter-here), [`vulkan`](https://github.com/fortemoh/MoHAA-Reloaded/blob/vulkan/README.md#settings-that-matter-here).
+Every setting in full, with how it was measured: [`metal`](https://github.com/fortemoh/MoHAA-Reloaded/blob/metal/docs/settings.md), [`vulkan`](https://github.com/fortemoh/MoHAA-Reloaded/blob/vulkan/docs/settings.md).
 
 ## Code and contributing
 
