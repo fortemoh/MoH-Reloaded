@@ -243,7 +243,7 @@ jobs:
 
         # the tag: annotated as before, with its message, on this commit
         ref=$(gh api "repos/$GH_REPO/git/refs/tags/$tag")
-        message="MoHAA Reloaded $version"
+        message="MoH Reloaded $version"
         if [ "$(jq -r .object.type <<< "$ref")" = tag ]; then
           message=$(gh api "repos/$GH_REPO/git/tags/$(jq -r .object.sha <<< "$ref")" --jq .message)
         fi
