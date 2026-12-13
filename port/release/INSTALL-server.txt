@@ -18,8 +18,8 @@ main/ (Pak0.pk3 to Pak6.pk3), and mainta/ or maintt/ for Spearhead or Breakthrou
 4. Let UDP port 12203 through the firewall (+set net_port changes it).
 
 The settings, with an example config:
-https://github.com/fortemoh/MoHAA-Reloaded/blob/metal/docs/markdown/02-running/02-running-server.md
+https://github.com/fortemoh/MoH-Reloaded/blob/metal/docs/markdown/02-running/02-running-server.md
 
 MoHAA Reloaded is free software under the GNU General Public License, version 2 (COPYING.txt).
-Built from commit @COMMIT@ of https://github.com/fortemoh/MoHAA-Reloaded (the full source code of
+Built from commit @COMMIT@ of https://github.com/fortemoh/MoH-Reloaded (the full source code of
 this build) by its CI.

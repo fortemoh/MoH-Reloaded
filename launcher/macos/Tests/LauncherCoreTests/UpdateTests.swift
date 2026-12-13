@@ -8,7 +8,7 @@ private let hashA = String(repeating: "ab", count: 32)
 
 private func releaseJSON(digest: String? = "sha256:\(hashA)", row: String? = hashA, state: String = "uploaded",
                          name: String = assetName, size: Int = 4_000_000,
-                         url: String = "https://github.com/fortemoh/MoHAA-Reloaded/releases/download/v1.0.0/\(assetName)",
+                         url: String = "https://github.com/fortemoh/MoH-Reloaded/releases/download/v1.0.0/\(assetName)",
                          tag: String? = "v1.0.0") -> Data {
     var asset: [String: Any] = ["name": name, "size": size, "state": state, "browser_download_url": url]
     if let digest { asset["digest"] = digest }
@@ -118,7 +118,7 @@ final class UpdateCheckTests: XCTestCase {
     /// A new version's release is found by a launcher of the one before
     func testFollowsTheLatestRelease() async {
         let name = "mohreloaded-1.0.1-mac.zip"
-        let url = "https://github.com/fortemoh/MoHAA-Reloaded/releases/download/v1.0.1/\(name)"
+        let url = "https://github.com/fortemoh/MoH-Reloaded/releases/download/v1.0.1/\(name)"
         let next = releaseJSON(name: name, url: url, tag: "v1.0.1")
         let offer = await checkForUpdate(installed: "cdce4088", fetch: fakeGitHub(release: next, tag: "v1.0.1"))
         XCTAssertEqual(offer?.asset, name)
