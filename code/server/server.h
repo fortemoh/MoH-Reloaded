@@ -557,7 +557,30 @@ void SV_WriteFrameToClient (client_t *client, msg_t *msg);
 void SV_SendMessageToClient( msg_t *msg, client_t *client );
 void SV_SendClientMessages( void );
 void SV_SendClientSnapshot( client_t *client );
-qboolean SV_IsValidSnapshotClient(client_t* client);
+
+// Leave room in the history for in-flight snapshots.
+#define SNAPSHOT_DELTA_LIMIT (PACKET_BACKUP - 3)
+#define SNAPSHOT_SILENCE_MSEC 1000
+
+static inline qboolean SV_IsValidSnapshotClient( const client_t *client, const serverStatic_t *server ) {
+	int ack = client->deltaMessage;
+
+	if ( client->state != CS_ACTIVE || client->lastPacketTime >= server->lastTime ) {
+		return qtrue;
+	}
+
+	if ( ack <= 0 ) {
+		// A full update request clears the delta base, but still acknowledges
+		// a server packet. Use that ack only to bound sends to a silent peer.
+		// Allow time for a fresh request even if its ack was already old.
+		ack = client->messageAcknowledge;
+		if ( ack <= 0 || server->time - client->lastPacketTime < SNAPSHOT_SILENCE_MSEC ) {
+			return qtrue;
+		}
+	}
+
+	return client->netchan.outgoingSequence - ack < SNAPSHOT_DELTA_LIMIT ? qtrue : qfalse;
+}
 
 //
 // sv_game.c
@@ -578,6 +601,7 @@ void		SV_ShutdownGameProgs ( void );
 qboolean	SV_inPVS (const vec3_t p1, const vec3_t p2);
 // su44: MoHAA game -> cgame messages
 void SV_WriteCGMToClient (client_t *client, msg_t *msg);
+void SV_DiscardCGMessages( int clientNum );
 void SV_InitAllCGMessages ();
 void SV_SnapshotListReset( void );
 
