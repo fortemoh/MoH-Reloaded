@@ -10,23 +10,23 @@
 
 | Branch | For | Renderer |
 |---|---|---|
-| [**`metal`**](https://github.com/fortemoh/MoHAA-Reloaded/tree/metal) | macOS on Apple Silicon | Metal |
-| [**`vulkan`**](https://github.com/fortemoh/MoHAA-Reloaded/tree/vulkan) | 64-bit Linux and Windows | Vulkan |
+| [**`metal`**](https://github.com/fortemoh/MoH-Reloaded/tree/metal) | macOS on Apple Silicon | Metal |
+| [**`vulkan`**](https://github.com/fortemoh/MoH-Reloaded/tree/vulkan) | 64-bit Linux and Windows | Vulkan |
 
 This branch, `main`, holds only this page: [Install](#install) · [What's new](#whats-new) · [Settings guide](#settings-guide).
 
 > [!IMPORTANT]
-> **This is a fork, not the upstream project.** Report problems on [this repository's tracker](https://github.com/fortemoh/MoHAA-Reloaded/issues), with the branch you play, not on upstream's tracker or Discord.
+> **This is a fork, not the upstream project.** Report problems on [this repository's tracker](https://github.com/fortemoh/MoH-Reloaded/issues), with the branch you play, not on upstream's tracker or Discord.
 
 ## Install
 
-You need your own copy of the original game: the download doesn't include the game's files. Then it takes a few minutes. The download for your computer is on [Releases](https://github.com/fortemoh/MoHAA-Reloaded/releases/latest):
+You need your own copy of the original game: the download doesn't include the game's files. Then it takes a few minutes. The download for your computer is on [Releases](https://github.com/fortemoh/MoH-Reloaded/releases/latest):
 
 | Your computer | Download | Steps |
 |---|---|---|
-| Windows 10 or 11, 64-bit | [`mohreloaded-1.0.0-windows.zip`](https://github.com/fortemoh/MoHAA-Reloaded/releases/latest/download/mohreloaded-1.0.0-windows.zip) | [Windows](#windows) |
-| Linux, 64-bit PC | [`mohreloaded-1.0.0-linux.tar.gz`](https://github.com/fortemoh/MoHAA-Reloaded/releases/latest/download/mohreloaded-1.0.0-linux.tar.gz) | [Linux](#linux) |
-| Mac with Apple Silicon (M1 or later) | [`mohreloaded-1.0.0-mac.zip`](https://github.com/fortemoh/MoHAA-Reloaded/releases/latest/download/mohreloaded-1.0.0-mac.zip) | [Mac](#mac) |
+| Windows 10 or 11, 64-bit | [`mohreloaded-1.0.0-windows.zip`](https://github.com/fortemoh/MoH-Reloaded/releases/latest/download/mohreloaded-1.0.0-windows.zip) | [Windows](#windows) |
+| Linux, 64-bit PC | [`mohreloaded-1.0.0-linux.tar.gz`](https://github.com/fortemoh/MoH-Reloaded/releases/latest/download/mohreloaded-1.0.0-linux.tar.gz) | [Linux](#linux) |
+| Mac with Apple Silicon (M1 or later) | [`mohreloaded-1.0.0-mac.zip`](https://github.com/fortemoh/MoH-Reloaded/releases/latest/download/mohreloaded-1.0.0-mac.zip) | [Mac](#mac) |
 
 `1.0.0` is the version: a newer download has a higher number. The `mohreloaded-server-…` downloads are only for running a server.
 
@@ -36,7 +36,7 @@ Your **game folder** is the folder that has a folder named `main` in it. Inside 
 
 - **With the game installed on Windows:** right-click the game's shortcut on the desktop, choose **Properties**, and look at **Start in**. That is your game folder. It is often `C:\GOG Games\Medal of Honor - Allied Assault War Chest` or `C:\Program Files (x86)\EA Games\MOHAA`.
 - **With only the GOG installer** (on Linux or a Mac): unpack it with [innoextract](https://github.com/dscharrer/innoextract). Install it (`sudo apt install innoextract` on Ubuntu or Debian, `brew install innoextract` on a Mac with [Homebrew](https://brew.sh)), then run it on the installer in a terminal, with your installer's name: `innoextract setup_medal_of_honor_2.0.0.21.exe`. It makes a folder named `app`: that is your game folder.
-- **From the CDs:** install the game and its [official patches](https://github.com/fortemoh/MoHAA-Reloaded/blob/vulkan/docs/markdown/01-intro/01-installation.md#installing-official-patches-cd-only) first.
+- **From the CDs:** install the game and its [official patches](https://github.com/fortemoh/MoH-Reloaded/blob/vulkan/docs/markdown/01-intro/01-installation.md#installing-official-patches-cd-only) first.
 - **From another computer:** copy its whole game folder.
 
 > [!IMPORTANT]
@@ -46,7 +46,7 @@ Your **game folder** is the folder that has a folder named `main` in it. Inside 
 
 You need a graphics driver with Vulkan (any current AMD, NVIDIA or Intel driver has it).
 
-1. Download `mohreloaded-1.0.0-windows.zip` from [Releases](https://github.com/fortemoh/MoHAA-Reloaded/releases/latest).
+1. Download `mohreloaded-1.0.0-windows.zip` from [Releases](https://github.com/fortemoh/MoH-Reloaded/releases/latest).
 2. Right-click the zip, choose **Extract All**, then click **Extract**.
 3. Open the extracted folders until you see `mohlauncher.exe` and `mohreloaded.exe`. They are in a folder named `mohreloaded-1.0.0-windows`.
 4. Select everything there (**Ctrl+A**) and copy it (**Ctrl+C**).
@@ -62,7 +62,7 @@ Next time, start `mohlauncher.exe` again. For a desktop shortcut, right-click it
 
 You need Ubuntu 22.04, Debian 12, Fedora 36 or newer, and a Vulkan driver (Mesa's, or NVIDIA's).
 
-1. Download `mohreloaded-1.0.0-linux.tar.gz` from [Releases](https://github.com/fortemoh/MoHAA-Reloaded/releases/latest).
+1. Download `mohreloaded-1.0.0-linux.tar.gz` from [Releases](https://github.com/fortemoh/MoH-Reloaded/releases/latest).
 2. Extract it: right-click it in your file manager and extract it there, or type `tar xf mohreloaded-1.0.0-linux.tar.gz` in a terminal. You get a folder named `mohreloaded-1.0.0-linux`.
 3. Copy everything inside `mohreloaded-1.0.0-linux` into your game folder, next to `main`. The download's own small `main` folder (sounds for headphones and hit markers) merges with yours: if asked, merge the folders and replace the files. In a terminal: `cp -r mohreloaded-1.0.0-linux/. /path/to/your/game/folder/`
 4. Start `mohlauncher` in your game folder: double-click it, or open a terminal in the game folder and type `./mohlauncher`. This is MoHAA Launcher.
@@ -73,7 +73,7 @@ You need Ubuntu 22.04, Debian 12, Fedora 36 or newer, and a Vulkan driver (Mesa'
 
 You need macOS 26 or later.
 
-1. Download `mohreloaded-1.0.0-mac.zip` from [Releases](https://github.com/fortemoh/MoHAA-Reloaded/releases/latest).
+1. Download `mohreloaded-1.0.0-mac.zip` from [Releases](https://github.com/fortemoh/MoH-Reloaded/releases/latest).
 2. Double-click the zip. You get a folder named `mohreloaded-1.0.0-mac`.
 3. **Unblock it, once.** The apps aren't notarized by Apple, so macOS blocks them until you do this. Open **Terminal** (in Applications → Utilities). Type `xattr -dr com.apple.quarantine ` with a space at the end, drag the `mohreloaded-1.0.0-mac` folder onto the Terminal window (that types its path), and press Return. Nothing is shown when it works. The line looks like this:
    ```bash
@@ -104,7 +104,7 @@ You need macOS 26 or later.
 
 - **Updates:** each time MoHAA Launcher starts, it checks for a newer build and offers it: click **Update**. Your settings stay. On a Mac, macOS may ask for access to the game folder again after an update: click **Allow**.
 - **Without the launcher:** `mohreloaded` (`mohreloaded.exe`, `mohreloaded.app`) starts Allied Assault; `+set com_target_game 1` starts Spearhead and `+set com_target_game 2` Breakthrough (the [Settings guide](#settings-guide) shows how to add them).
-- Each download has an `INSTALL.txt` with its steps, and each branch's README says more about MoHAA Launcher and where the game saves things: [`metal`](https://github.com/fortemoh/MoHAA-Reloaded/blob/metal/README.md#install), [`vulkan`](https://github.com/fortemoh/MoHAA-Reloaded/blob/vulkan/README.md#install).
+- Each download has an `INSTALL.txt` with its steps, and each branch's README says more about MoHAA Launcher and where the game saves things: [`metal`](https://github.com/fortemoh/MoH-Reloaded/blob/metal/README.md#install), [`vulkan`](https://github.com/fortemoh/MoH-Reloaded/blob/vulkan/README.md#install).
 
 ## What's new
 
@@ -200,13 +200,13 @@ New settings, and upstream's with a new default (upstream's in brackets). Both p
 | `g_splean` | `0` | `1`: leaning in the Allied Assault campaign. `vulkan` only (`metal` always allows it). |
 | `cl_latencyStats` | `0` | `1` prints input-to-screen times while you play. `metal` only. |
 
-Every setting in full, with how it was measured: [`metal`](https://github.com/fortemoh/MoHAA-Reloaded/blob/metal/docs/settings.md), [`vulkan`](https://github.com/fortemoh/MoHAA-Reloaded/blob/vulkan/docs/settings.md).
+Every setting in full, with how it was measured: [`metal`](https://github.com/fortemoh/MoH-Reloaded/blob/metal/docs/settings.md), [`vulkan`](https://github.com/fortemoh/MoH-Reloaded/blob/vulkan/docs/settings.md).
 
 ## Code and contributing
 
 ```bash
-git clone -b metal https://github.com/fortemoh/MoHAA-Reloaded.git mohaa-reloaded-metal
-git clone -b vulkan https://github.com/fortemoh/MoHAA-Reloaded.git mohaa-reloaded-vulkan
+git clone -b metal https://github.com/fortemoh/MoH-Reloaded.git moh-reloaded-metal
+git clone -b vulkan https://github.com/fortemoh/MoH-Reloaded.git moh-reloaded-vulkan
 ```
 
 A plain clone gives only `main`. Pull requests go to `metal` or `vulkan`; say which branch an issue is about.
