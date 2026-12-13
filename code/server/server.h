@@ -200,7 +200,7 @@ typedef struct client_s {
 	// in case large fragmented messages are stacking up
 	// buffer them into this queue, and hand them out to netchan as needed
 	netchan_buffer_t *netchan_start_queue;
-	netchan_buffer_t **netchan_end_queue;
+	netchan_buffer_t *netchan_end_queue;
 
 #ifdef USE_VOIP
 	qboolean hasVoip;
@@ -313,6 +313,11 @@ typedef struct {
 
 	client_t	*clients;					// [sv_maxclients->integer];
 	int			iNumClients;
+
+	// Producers mark work. Only a complete drain pass can clear a flag.
+	qboolean		pendingFragments;
+	qboolean		pendingDownloads;
+
 	int			numSnapshotEntities;		// sv_maxclients->integer*PACKET_BACKUP*SNAPSHOT_RING_ENTITIES
 	int			nextSnapshotEntities;		// next snapshotEntities to use
 	snapshotStore_t	snapshotEntities;
@@ -673,6 +678,33 @@ void SV_ClipToEntity( trace_t *trace, const vec3_t start, const vec3_t mins, con
 //
 // sv_net_chan.c
 //
+static inline qboolean SV_Netchan_HasPending( const client_t *client ) {
+	return client->netchan.unsentFragments || client->netchan_start_queue ? qtrue : qfalse;
+}
+
+// SV_ChangeMaxClients moves client_t records. Keep both ends pointing
+// to queue nodes (or NULL), never to a field in the old client array.
+static inline void SV_Netchan_Append( client_t *client, netchan_buffer_t *node ) {
+	node->next = NULL;
+	if ( client->netchan_end_queue ) {
+		client->netchan_end_queue->next = node;
+	} else {
+		client->netchan_start_queue = node;
+	}
+	client->netchan_end_queue = node;
+}
+
+static inline netchan_buffer_t *SV_Netchan_Pop( client_t *client ) {
+	netchan_buffer_t *node = client->netchan_start_queue;
+	if ( node ) {
+		client->netchan_start_queue = node->next;
+		if ( !node->next ) {
+			client->netchan_end_queue = NULL;
+		}
+	}
+	return node;
+}
+
 void SV_Netchan_Transmit( client_t *client, msg_t *msg);
 int SV_Netchan_TransmitNextFragment( client_t *client );
 qboolean SV_Netchan_Process( client_t *client, msg_t *msg );

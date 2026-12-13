@@ -627,8 +627,6 @@ gotnewcl:
 #else
 	Netchan_Setup(NS_SERVER, &newcl->netchan, from, qport, challenge, qfalse);
 #endif
-	// init the netchan queue
-	newcl->netchan_end_queue = &newcl->netchan_start_queue;
 
 	// save the userinfo
 	Q_strncpyz( newcl->userinfo, userinfo, sizeof( newcl->userinfo ) );
@@ -1050,6 +1048,7 @@ static void SV_BeginDownload_f( client_t *cl ) {
 	// cl->downloadName is non-zero now, SV_WriteDownloadToClient will see this and open
 	// the file itself
 	Q_strncpyz( cl->downloadName, Cmd_Argv(1), sizeof(cl->downloadName) );
+	svs.pendingDownloads = qtrue;
 }
 
 /*
@@ -1278,6 +1277,10 @@ int SV_SendQueuedMessages(void)
 		
 		if(cl->state)
 		{
+			// Idle clients have nothing to drain — skip RateMsec wakeups
+			if (!SV_Netchan_HasPending(cl))
+				continue;
+
 			nextFragT = SV_RateMsec(cl);
 
 			if(!nextFragT)
@@ -1306,7 +1309,8 @@ int SV_SendDownloadMessages(void)
 	client_t *cl;
 	msg_t msg;
 	byte msgBuffer[MAX_MSGLEN];
-	
+	qboolean pending = qfalse;
+
 	for(i=0; i < sv_maxclients->integer; i++)
 	{
 		cl = &svs.clients[i];
@@ -1317,6 +1321,9 @@ int SV_SendDownloadMessages(void)
 			MSG_WriteLong(&msg, cl->lastClientCommand);
 			
 			retval = SV_WriteDownloadToClient(cl, &msg);
+			// The window can be full while the download is waiting for an ack.
+			if (*cl->downloadName)
+				pending = qtrue;
 				
 			if(retval)
 			{
@@ -1327,6 +1334,7 @@ int SV_SendDownloadMessages(void)
 		}
 	}
 
+	svs.pendingDownloads = pending;
 	return numDLs;
 }
 
