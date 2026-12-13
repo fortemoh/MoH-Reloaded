@@ -674,8 +674,12 @@ void SV_SpawnServer( const char *server, qboolean loadgame, qboolean restart, qb
 		// init game imports
 		SV_InitGameProgs();
 
-		// allocate the snapshot entities on the hunk
-		svs.snapshotEntities = Hunk_Alloc( sizeof( entityState_t )*svs.numSnapshotEntities, h_dontcare);
+		// Reserve one value per slot for the worst case. Like Hunk_Alloc,
+		// TAG_STATIC lives until Hunk_Clear. Values are written before use,
+		// so leave unused pages untouched and zero only the slot pointers.
+		Com_Memset( &svs.snapshotEntities, 0, sizeof( svs.snapshotEntities ) );
+		svs.snapshotEntities.slots = Hunk_Alloc( sizeof( snapshotValue_t * ) * svs.numSnapshotEntities, h_dontcare );
+		svs.snapshotEntities.unused = Z_TagMalloc( sizeof( snapshotValue_t ) * svs.numSnapshotEntities, TAG_STATIC );
 		svs.nextSnapshotEntities = 0;
 
 		// wipe the entire per-level structure

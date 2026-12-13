@@ -27,6 +27,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../qcommon/qcommon.h"
 #include "../fgame/bg_public.h"
 #include "../fgame/g_public.h"
+#include "sv_snapshot_store.h"
 #ifndef DEDICATED
 #  include "../client/snd_local.h"
 #endif
@@ -314,7 +315,7 @@ typedef struct {
 	int			iNumClients;
 	int			numSnapshotEntities;		// sv_maxclients->integer*PACKET_BACKUP*SNAPSHOT_RING_ENTITIES
 	int			nextSnapshotEntities;		// next snapshotEntities to use
-	entityState_t	*snapshotEntities;		// [numSnapshotEntities]
+	snapshotStore_t	snapshotEntities;
 	int			nextHeartbeatTime;
 	challenge_t	challenges[MAX_CHALLENGES];	// to prevent invalid IPs from connecting
 	netadr_t	redirectAddress;			// for rcon return messages

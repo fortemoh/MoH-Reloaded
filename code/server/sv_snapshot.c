@@ -121,7 +121,7 @@ static void SV_WriteDeltaEntityShared( msg_t *msg, entityState_t *from, entitySt
 		MSG_WriteDeltaEntity( msg, from, to, force, sv.frameTime );
 		return;
 	}
-	if ( !force && !memcmp( from, to, sizeof( *to ) ) ) {
+	if ( !force && (from == to || !memcmp( from, to, sizeof( *to ) )) ) {
 		return;		// MSG_WriteDeltaEntity writes nothing for this case
 	}
 
@@ -177,6 +177,14 @@ static void SV_WriteDeltaEntityShared( msg_t *msg, entityState_t *from, entitySt
 	}
 }
 
+static entityState_t *SV_SnapshotEntity( int index ) {
+	static entityState_t empty;
+	snapshotValue_t *value = svs.snapshotEntities.slots[index % svs.numSnapshotEntities];
+
+	// Match the zero-filled old ring for a slot not yet written on this map.
+	return value ? &value->state : &empty;
+}
+
 /*
 =============
 SV_EmitPacketEntities
@@ -205,14 +213,14 @@ static void SV_EmitPacketEntities( clientSnapshot_t *from, clientSnapshot_t *to,
 		if ( newindex >= to->num_entities ) {
 			newnum = 9999;
 		} else {
-			newent = &svs.snapshotEntities[(to->first_entity+newindex) % svs.numSnapshotEntities];
+			newent = SV_SnapshotEntity( to->first_entity + newindex );
 			newnum = newent->number;
 		}
 
 		if ( oldindex >= from_num_entities ) {
 			oldnum = 9999;
 		} else {
-			oldent = &svs.snapshotEntities[(from->first_entity+oldindex) % svs.numSnapshotEntities];
+			oldent = SV_SnapshotEntity( from->first_entity + oldindex );
 			oldnum = oldent->number;
 		}
 
@@ -1376,7 +1384,6 @@ static void SV_BuildClientSnapshot( client_t *client ) {
 	snapshotEntityNumbers_t		entityNumbers;
 	int							i;
 	gentity_t					*ent;
-	entityState_t				*state;
 	svEntity_t					*svEnt;
 	gentity_t					*clent;
 	int							clientNum;
@@ -1495,18 +1502,26 @@ static void SV_BuildClientSnapshot( client_t *client ) {
 	frame->first_entity = svs.nextSnapshotEntities;
 	for ( i = 0 ; i < entityNumbers.numSnapshotEntities ; i++ ) {
 		ent = SV_GentityNum(entityNumbers.snapshotEntities[i]);
+		if ( (unsigned)ent->s.number >= MAX_GENTITIES ) {
+			Com_Error( ERR_FATAL, "Invalid snapshot entity number %i", ent->s.number );
+		}
 		if (ent->client && ent->s.number < svs.iNumClients) {
 			assert(ent->s.number < MAX_CLIENTS);
 			client->lastRadarTime[ent->s.number] = svs.time;
 		}
 
-		state = &svs.snapshotEntities[svs.nextSnapshotEntities % svs.numSnapshotEntities];
-		*state = ent->s;
 		// Added in Reloaded
 		//  a usageIndex of this client's own after a first-person view change (see above),
-		//  in [1, 65535] like the server's (0 is what the cgame resets entities to)
-		if (ent->s.number < MAX_CLIENTS && client->viewUsageSalt[ent->s.number] && state->usageIndex > 0) {
-			state->usageIndex = (state->usageIndex - 1 + client->viewUsageSalt[ent->s.number]) % 65535 + 1;
+		//  in [1, 65535] like the server's (0 is what the cgame resets entities to).
+		//  The store shares identical states only, so a salted copy gets a value of its own.
+		if (ent->s.number < MAX_CLIENTS && client->viewUsageSalt[ent->s.number] && ent->s.usageIndex > 0) {
+			entityState_t salted;
+
+			memcpy( &salted, &ent->s, sizeof( salted ) );
+			salted.usageIndex = (salted.usageIndex - 1 + client->viewUsageSalt[ent->s.number]) % 65535 + 1;
+			SV_StoreSnapshotEntity( &svs.snapshotEntities, svs.nextSnapshotEntities % svs.numSnapshotEntities, &salted );
+		} else {
+			SV_StoreSnapshotEntity( &svs.snapshotEntities, svs.nextSnapshotEntities % svs.numSnapshotEntities, &ent->s );
 		}
 		svs.nextSnapshotEntities++;
 		// this should never hit, map should always be restarted first in SV_Frame
