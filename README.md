@@ -20,7 +20,15 @@ How to install is [below](#install). Each branch's README has its settings and l
 
 ## Install
 
-You need your own copy of the original game: the download doesn't include the game's files. Then it takes a few minutes, on Windows, Linux or a Mac.
+You need your own copy of the original game: the download doesn't include the game's files. Then it takes a few minutes. The download for your computer is on [Releases](https://github.com/fortemoh/MoHAA-Reloaded/releases/latest):
+
+| Your computer | Download | Steps |
+|---|---|---|
+| Windows 10 or 11, 64-bit | `mohreloaded-1.0.0-windows.zip` | [Windows](#windows) |
+| Linux, 64-bit PC | `mohreloaded-1.0.0-linux.tar.gz` | [Linux](#linux) |
+| Mac with Apple Silicon (M1 or later) | `mohreloaded-1.0.0-mac.zip` | [Mac](#mac) |
+
+`1.0.0` is the version: a newer download has a higher number. The `mohreloaded-server-…` downloads are only for running a server.
 
 ### First, find your game folder
 
@@ -34,49 +42,67 @@ Your **game folder** is the folder that has a folder named `main` in it. Inside 
 > [!IMPORTANT]
 > If your game folder is inside `C:\Program Files` or `C:\Program Files (x86)` on Windows, copy the whole folder somewhere else first, for example to `C:\Games\MOHAA`, and use that copy. Windows doesn't let the game save anything inside Program Files.
 
-### Steps
+### Windows
 
-1. **Download** the file for your computer from [Releases](https://github.com/fortemoh/MoHAA-Reloaded/releases/latest). `1.0.0` is the version: a newer download has a higher number. (The `mohreloaded-server-…` downloads are only for running a server.)
+You need a graphics driver with Vulkan (any current AMD, NVIDIA or Intel driver has it).
 
-   | Your computer | Download | It also needs |
-   |---|---|---|
-   | Windows 10 or 11, 64-bit | `mohreloaded-1.0.0-windows.zip` | A graphics driver with Vulkan: any current AMD, NVIDIA or Intel driver |
-   | Linux, 64-bit PC | `mohreloaded-1.0.0-linux.tar.gz` | Ubuntu 22.04, Debian 12, Fedora 36 or newer, and a Vulkan driver (Mesa's, or NVIDIA's) |
-   | Mac with Apple Silicon (M1 or later) | `mohreloaded-1.0.0-mac.zip` | macOS 26 or later |
+1. Download `mohreloaded-1.0.0-windows.zip` from [Releases](https://github.com/fortemoh/MoHAA-Reloaded/releases/latest).
+2. Right-click the zip, choose **Extract All**, then click **Extract**.
+3. Open the extracted folders until you see `mohlauncher.exe` and `mohreloaded.exe`. They are in a folder named `mohreloaded-1.0.0-windows`.
+4. Select everything there (**Ctrl+A**) and copy it (**Ctrl+C**).
+5. Open your game folder and paste (**Ctrl+V**). The files go next to `main`, not inside it. The download's own small `main` folder (sounds for headphones and hit markers) merges with yours. If Windows asks about files that are already there, replace them.
+6. Install the [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe). Most PCs with games already have it; installing it again does no harm.
+7. Double-click `mohlauncher.exe` in your game folder. This is MoHAA Launcher. If Windows says **Windows protected your PC**, click **More info**, then **Run anyway**.
+8. Pick the game: **AA** (Allied Assault), **SH** (Spearhead) or **BT** (Breakthrough).
+9. Click **Single player** to start at the game's main menu, or type a server's address and click **Connect**.
 
-2. **Unpack it.** On Windows, right-click it, choose **Extract All**, then click **Extract**. On a Mac, double-click it. On Linux, right-click it in your file manager and extract it there, or type `tar xf mohreloaded-1.0.0-linux.tar.gz` in a terminal. You get a folder named `mohreloaded-1.0.0-windows`, `mohreloaded-1.0.0-linux` or `mohreloaded-1.0.0-mac` (Windows may put it inside another folder of the same name: open folders until you see `mohlauncher.exe`).
-3. **Mac only: unblock it, once.** The apps aren't notarized by Apple, so macOS blocks them until you do this. Open **Terminal** (in Applications → Utilities). Type `xattr -dr com.apple.quarantine ` with a space at the end, drag the `mohreloaded-1.0.0-mac` folder onto the Terminal window (that types its path), and press Return. Nothing is shown when it works. The line looks like this:
+Next time, start `mohlauncher.exe` again. For a desktop shortcut, right-click it, then **Send to** → **Desktop (create shortcut)** (on Windows 11, click **Show more options** first).
+
+### Linux
+
+You need Ubuntu 22.04, Debian 12, Fedora 36 or newer, and a Vulkan driver (Mesa's, or NVIDIA's).
+
+1. Download `mohreloaded-1.0.0-linux.tar.gz` from [Releases](https://github.com/fortemoh/MoHAA-Reloaded/releases/latest).
+2. Extract it: right-click it in your file manager and extract it there, or type `tar xf mohreloaded-1.0.0-linux.tar.gz` in a terminal. You get a folder named `mohreloaded-1.0.0-linux`.
+3. Copy everything inside `mohreloaded-1.0.0-linux` into your game folder, next to `main`. The download's own small `main` folder (sounds for headphones and hit markers) merges with yours: if asked, merge the folders and replace the files. In a terminal: `cp -r mohreloaded-1.0.0-linux/. /path/to/your/game/folder/`
+4. Start `mohlauncher` in your game folder: double-click it, or open a terminal in the game folder and type `./mohlauncher`. This is MoHAA Launcher.
+5. Pick the game: **AA** (Allied Assault), **SH** (Spearhead) or **BT** (Breakthrough).
+6. Click **Single player** to start at the game's main menu, or type a server's address and click **Connect**.
+
+### Mac
+
+You need macOS 26 or later.
+
+1. Download `mohreloaded-1.0.0-mac.zip` from [Releases](https://github.com/fortemoh/MoHAA-Reloaded/releases/latest).
+2. Double-click the zip. You get a folder named `mohreloaded-1.0.0-mac`.
+3. **Unblock it, once.** The apps aren't notarized by Apple, so macOS blocks them until you do this. Open **Terminal** (in Applications → Utilities). Type `xattr -dr com.apple.quarantine ` with a space at the end, drag the `mohreloaded-1.0.0-mac` folder onto the Terminal window (that types its path), and press Return. Nothing is shown when it works. The line looks like this:
    ```bash
    xattr -dr com.apple.quarantine ~/Downloads/mohreloaded-1.0.0-mac
    ```
-4. **Copy it into your game folder.** Copy everything inside the unpacked folder into your game folder, next to `main`, not inside it (on a Mac, the two apps are enough: `mohreloaded.app` and `mohlauncher.app`). On Windows and Linux the download has a small `main` folder of its own (sounds for headphones and hit markers): it merges with yours. If you're asked about files that are already there, replace them.
-5. **Windows only: install the [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe).** Most PCs with games already have it; installing it again does no harm.
-6. **Start MoHAA Launcher** from your game folder: double-click `mohlauncher.exe` on Windows, `mohlauncher.app` on a Mac, `mohlauncher` on Linux (or type `./mohlauncher` in a terminal in the game folder).
-   - Windows says **Windows protected your PC**? Click **More info**, then **Run anyway**.
-   - macOS asks whether it may access files? Click **Allow**.
-7. **Pick the game:** **AA** (Allied Assault), **SH** (Spearhead) or **BT** (Breakthrough).
-8. **Play:** click **Single player** (**Single Player** on a Mac) to start at the game's main menu, or type a server's address and click **Connect**.
+4. Copy `mohreloaded.app` and `mohlauncher.app` from that folder into your game folder, next to `main`.
+5. Double-click `mohlauncher.app` in your game folder. This is MoHAA Launcher. If macOS asks whether it may access files, click **Allow**.
+6. Pick the game: **AA** (Allied Assault), **SH** (Spearhead) or **BT** (Breakthrough).
+7. Click **Single Player** to start at the game's main menu, or type a server's address and click **Connect**.
 
-**On a Mac, rather not use Terminal?** Skip step 3. After step 4, double-click `mohlauncher.app`: macOS refuses to open it. Open **System Settings** → **Privacy & Security**, scroll down, and click **Open Anyway**. MoHAA Launcher then unblocks both apps itself and restarts. This works for `mohlauncher.app` only: after **Open Anyway** on `mohreloaded.app`, the game can't find your game files.
+**Rather not use Terminal?** Skip step 3. After step 4, double-click `mohlauncher.app`: macOS refuses to open it. Open **System Settings** → **Privacy & Security**, scroll down, and click **Open Anyway**. MoHAA Launcher then unblocks both apps itself and restarts. This works for `mohlauncher.app` only: after **Open Anyway** on `mohreloaded.app`, the game can't find your game files.
 
 ### It doesn't work
 
 | What you see | What to do |
 |---|---|
-| MoHAA Launcher says **No game found: choose your MOHAA folder.** | The launcher isn't in your game folder, or you started it from inside the zip. Copy the download's files into the folder that has `main` in it, next to `main` (step 4), and start the launcher from there. |
-| **No mohreloaded.exe beside the launcher or in …** (`mohreloaded` on Linux, `mohreloaded.app` on a Mac) | Only the launcher was copied. Copy the game too (step 4). |
+| MoHAA Launcher says **No game found: choose your MOHAA folder.** | The launcher isn't in your game folder, or you started it from inside the zip. Copy the download's files into the folder that has `main` in it, next to `main`, and start the launcher from there. |
+| **No mohreloaded.exe beside the launcher or in …** (`mohreloaded` on Linux, `mohreloaded.app` on a Mac) | Only the launcher was copied. Copy the game too: all the download's files on Windows and Linux, both apps on a Mac. |
 | **Can't write to the game folder** | The game folder is protected: on Windows it is inside Program Files, on Linux it belongs to the system (such as `/usr/games`). Copy the whole game folder somewhere of your own (`C:\Games\MOHAA`, your home folder) and install into that copy. |
 | **SH** or **BT** can't be picked | Your game folder has no `mainta` (Spearhead) or `maintt` (Breakthrough). |
-| Windows says `VCRUNTIME140.dll` or `MSVCP140.dll` was not found | Install the Microsoft Visual C++ Redistributable (step 5). |
+| Windows says `VCRUNTIME140.dll` or `MSVCP140.dll` was not found | Install the Microsoft Visual C++ Redistributable ([Windows](#windows) step 6). |
 | The game stops with a message that starts with **Vulkan:** | Your graphics driver has no Vulkan. On Windows, install the newest driver from AMD, NVIDIA or Intel. On Linux, install Mesa's Vulkan driver (`mesa-vulkan-drivers` on Ubuntu, Debian and Fedora) or NVIDIA's driver. |
-| macOS won't open `mohlauncher.app` or `mohreloaded.app` | Step 3 was skipped. Do it now, but drag your game folder onto Terminal instead of the download's folder. |
+| macOS won't open `mohlauncher.app` or `mohreloaded.app` | [Mac](#mac) step 3 was skipped. Do it now, but drag your game folder onto Terminal instead of the download's folder. |
 | The game says **The download is still quarantined** | Click **Copy Line and Quit**, open Terminal, paste the line (**Cmd+V**), press Return, and start again. |
 | MoHAA Launcher never offers updates | Your download is from before the rename (files named `openmohaa-…`, or `…-linux-amd64`, `…-windows-x64` and `…-macos-arm64`). Download the new one by hand once and copy it over the old one (on a Mac, do step 3 on it first). You can delete the old `openmohaa` program (`openmohaa.app` on a Mac). Your settings stay. |
 
 ### Good to know
 
-- **Next time,** start MoHAA Launcher again. Each time it checks for a newer build and offers it: click **Update**. Your settings stay. On a Mac, macOS may ask for access to the game folder again after an update: click **Allow**.
-- **A desktop shortcut on Windows:** right-click `mohlauncher.exe`, then **Send to** → **Desktop (create shortcut)** (on Windows 11, click **Show more options** first).
+- **Updates:** each time MoHAA Launcher starts, it checks for a newer build and offers it: click **Update**. Your settings stay. On a Mac, macOS may ask for access to the game folder again after an update: click **Allow**.
 - **Without the launcher:** `mohreloaded` (`mohreloaded.exe`, `mohreloaded.app`) starts Allied Assault; `+set com_target_game 1` starts Spearhead and `+set com_target_game 2` Breakthrough (the [Settings guide](#settings-guide) shows how to add them).
 - Each download has an `INSTALL.txt` with its steps, and each branch's README says more about MoHAA Launcher and where the game saves things: [`metal`](https://github.com/fortemoh/MoHAA-Reloaded/blob/metal/README.md#install), [`vulkan`](https://github.com/fortemoh/MoHAA-Reloaded/blob/vulkan/README.md#install).
 
