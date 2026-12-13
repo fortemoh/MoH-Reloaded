@@ -1,4 +1,4 @@
-# MoHAA Reloaded
+# MoH Reloaded
 
 <p align="center">
   <img src="https://github.com/fortemoh/moh-icons/raw/main/logo/lockup/mohaa-lockup-garamond-reloaded.svg" alt="Medal of Honor Reloaded, with the Allied Assault, Spearhead and Breakthrough icons" width="800">
@@ -6,7 +6,7 @@
 
 <p align="center"><a href="https://mohreloaded.com"><b>mohreloaded.com</b></a></p>
 
-**MoHAA Reloaded** brings [OpenMoHAA](https://github.com/openmoh/openmohaa) natively to modern hardware, with renderers of its own instead of OpenGL. It plays Medal of Honor: Allied Assault, Spearhead and Breakthrough with your retail game data, on existing MOHAA and OpenMoHAA servers.
+**MoH Reloaded** (Medal of Honor Reloaded, formerly MoHAA Reloaded) brings [OpenMoHAA](https://github.com/openmoh/openmohaa) natively to modern hardware, with renderers of its own instead of OpenGL. It plays Medal of Honor: Allied Assault (MoHAA), Spearhead and Breakthrough with your retail game data, on existing MOHAA and OpenMoHAA servers.
 
 | Branch | For | Renderer |
 |---|---|---|
