@@ -1,6 +1,6 @@
 # Settings and online, in full
 
-The `vulkan` branch's settings and how it plays online, in full, with how they were measured. The [README](../README.md#settings-that-matter-here) has the short version; [the settings guide](https://github.com/fortemoh/MoHAA-Reloaded#settings-guide) has both ports' side by side.
+The `vulkan` branch's settings and how it plays online, in full, with how they were measured. The [README](../README.md#settings-that-matter-here) has the short version; [the settings guide](https://github.com/fortemoh/MoH-Reloaded#settings-guide) has both ports' side by side.
 
 ## Settings
 
@@ -11,7 +11,7 @@ seta com_maxfps 250
 seta r_fullscreen 1
 ```
 
-Change settings in the console (`seta name value`) or at launch (`+set name value`). Latched settings take effect after `vid_restart` (sound settings after `snd_restart`). Both ports' settings side by side: [the settings guide](https://github.com/fortemoh/MoHAA-Reloaded#settings-guide).
+Change settings in the console (`seta name value`) or at launch (`+set name value`). Latched settings take effect after `vid_restart` (sound settings after `snd_restart`). Both ports' settings side by side: [the settings guide](https://github.com/fortemoh/MoH-Reloaded#settings-guide).
 
 **Added by this port:**
 

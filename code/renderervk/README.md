@@ -517,7 +517,7 @@ below are done.
   soundtrack (it only silenced them before), and `cg_tauntsounds 0` plays
   no taunt of another player (see Implementation notes, Sound system)
 - `r_fastSync` (2026-10-24, Plan 34, the renderer): JayRewd's pull request
-  #1 on MoHAA-Reloaded merged and reworked. `r_fastSync 1` (latched,
+  #1 on MoH-Reloaded merged and reworked. `r_fastSync 1` (latched,
   archived, default 0) presents with mailbox instead of immediate when
   `r_swapInterval` is 0 (the default): no tearing, every refresh shows the
   newest finished frame; immediate where there is no mailbox. The pull
@@ -577,7 +577,7 @@ below are done.
   same frames, no validation message, no SDL patch (see Performance,
   Present timing, and Implementation notes, SDL 3)
 - the internet server browser (2026-10-24, Plan 37, the engine's GameSpy
-  code): JayRewd's pull request #3 on MoHAA-Reloaded merged and reworked.
+  code): JayRewd's pull request #3 on MoH-Reloaded merged and reworked.
   Servers are queried while the masters still send their lists, 32 at a
   time (two lists share them) instead of 4 to 15 from `rate`, a server
   that doesn't answer in 0.4 s is asked once more (1 s), and the status
@@ -10995,7 +10995,7 @@ Done:
     the build before, no validation message.
 
 34. `r_fastSync` (2026-10-24, see Status and Performance, Present timing;
-    the renderer): JayRewd's pull request #1 on MoHAA-Reloaded
+    the renderer): JayRewd's pull request #1 on MoH-Reloaded
     ("r_fastSync: prefer mailbox on Wayland when uncapped", against an
     acquire stall of immediate, 0.2 ms a frame in fullscreen, that its
     author saw on Wayland with NVIDIA) merged without conflicts, then
@@ -11053,7 +11053,7 @@ Done:
     Not taken: a patch of SDL that checks D-Bus every 100 ms (1.2 µs more;
     CI builds SDL from its tag and would have to patch it).
 37. The internet server browser (2026-10-24, JayRewd's pull request #3 on
-    MoHAA-Reloaded, "pipelined server discovery so the browser fills
+    MoH-Reloaded, "pipelined server discovery so the browser fills
     faster", merged as a654b3bc; see Status and Testing): kept the
     queries that start while the masters still send, 32 queries in flight
     shared by the lists, a first query of 0.4 s and a second for a server

@@ -8,11 +8,11 @@
 
 | Branch | Renderer |
 |---|---|
-| [`metal`](https://github.com/fortemoh/MoHAA-Reloaded/tree/metal) | Metal, macOS on Apple Silicon |
+| [`metal`](https://github.com/fortemoh/MoH-Reloaded/tree/metal) | Metal, macOS on Apple Silicon |
 | **`vulkan`** (this one) | Vulkan, Linux and Windows |
 
 > [!IMPORTANT]
-> **This is a fork, not the upstream project.** Report problems on [this repository's tracker](https://github.com/fortemoh/MoHAA-Reloaded/issues) (say which branch: `metal` or `vulkan`), not on upstream's tracker or Discord.
+> **This is a fork, not the upstream project.** Report problems on [this repository's tracker](https://github.com/fortemoh/MoH-Reloaded/issues) (say which branch: `metal` or `vulkan`), not on upstream's tracker or Discord.
 
 - **Vulkan, drawn its own way.** Upstream's GL1 renderer with every OpenGL call replaced, then redesigned: the world is uploaded once per map, and a map's pipelines are built while it loads, so nothing stalls. No OpenGL is left.
 - **Low input latency, and fast.** Less time from input to screen than upstream's GL1 renderer, and about half its CPU time per frame, in real matches.
@@ -41,7 +41,7 @@ Your **game folder** is the folder that has a folder named `main` in it. Inside 
 
 You need 64-bit Windows 10 or 11 and a graphics driver with Vulkan (any current AMD, NVIDIA or Intel driver has it).
 
-1. Download `mohreloaded-1.0.0-windows.zip` from [Releases](https://github.com/fortemoh/MoHAA-Reloaded/releases/latest). (`1.0.0` is the version: a newer download has a higher number.)
+1. Download `mohreloaded-1.0.0-windows.zip` from [Releases](https://github.com/fortemoh/MoH-Reloaded/releases/latest). (`1.0.0` is the version: a newer download has a higher number.)
 2. Right-click the zip, choose **Extract All**, then click **Extract**.
 3. Open the extracted folders until you see `mohlauncher.exe` and `mohreloaded.exe`. They are in a folder named `mohreloaded-1.0.0-windows`.
 4. Select everything there (**Ctrl+A**) and copy it (**Ctrl+C**).
@@ -55,7 +55,7 @@ You need 64-bit Windows 10 or 11 and a graphics driver with Vulkan (any current 
 
 You need a 64-bit PC with Ubuntu 22.04, Debian 12, Fedora 36 or newer, and a Vulkan driver (Mesa's, or NVIDIA's).
 
-1. Download `mohreloaded-1.0.0-linux.tar.gz` from [Releases](https://github.com/fortemoh/MoHAA-Reloaded/releases/latest). (`1.0.0` is the version: a newer download has a higher number.)
+1. Download `mohreloaded-1.0.0-linux.tar.gz` from [Releases](https://github.com/fortemoh/MoH-Reloaded/releases/latest). (`1.0.0` is the version: a newer download has a higher number.)
 2. Extract it: right-click it in your file manager and extract it there, or type `tar xf mohreloaded-1.0.0-linux.tar.gz` in a terminal. You get a folder named `mohreloaded-1.0.0-linux`.
 3. Copy everything inside `mohreloaded-1.0.0-linux` into your game folder, next to `main`. The download's own small `main` folder (sounds for headphones and hit markers) merges with yours: if asked, merge the folders and replace the files. In a terminal: `cp -r mohreloaded-1.0.0-linux/. /path/to/your/game/folder/`
 4. Start `mohlauncher` in your game folder: double-click it, or open a terminal in the game folder and type `./mohlauncher`. This is [MoHAA Launcher](#mohaa-launcher).
@@ -89,10 +89,10 @@ You need a 64-bit PC with Ubuntu 22.04, Debian 12, Fedora 36 or newer, and a Vul
 
 - **Servers:** the address, the server's password and the RCON password. **Bookmark** keeps a server in the list with its passwords, four at most (Allied Assault's has Forte FFA built in).
 - **Settings:** your name, **Discord presence** (off unless you turn it on), the resolution and the display mode. Only what you change in the launcher goes to the game.
-- **Updates:** at each start it checks [the release](https://github.com/fortemoh/MoHAA-Reloaded/releases/latest) for a newer build and offers it. **Update** checks the download's SHA-256 and replaces only the files that changed, putting the old ones back if one can't be replaced. A build of your own is never offered one.
+- **Updates:** at each start it checks [the release](https://github.com/fortemoh/MoH-Reloaded/releases/latest) for a newer build and offers it. **Update** checks the download's SHA-256 and replaces only the files that changed, putting the old ones back if one can't be replaced. A build of your own is never offered one.
 - **Portable:** it writes only into the game folder: `mohlauncher.json` (your servers and their passwords), and the game's configs, saves, screenshots, demos and logs.
 
-Its source is [`launcher/desktop`](launcher/desktop) (Rust and Slint). Builds of newer commits: [CI on this branch](https://github.com/fortemoh/MoHAA-Reloaded/actions/workflows/branches-build.yml?query=branch%3Avulkan) (`out-linux-amd64`, `out-windows-x64`; needs a GitHub login, kept for a few days).
+Its source is [`launcher/desktop`](launcher/desktop) (Rust and Slint). Builds of newer commits: [CI on this branch](https://github.com/fortemoh/MoH-Reloaded/actions/workflows/branches-build.yml?query=branch%3Avulkan) (`out-linux-amd64`, `out-windows-x64`; needs a GitHub login, kept for a few days).
 
 ## Settings that matter here
 
