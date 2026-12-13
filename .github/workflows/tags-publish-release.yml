@@ -69,7 +69,7 @@ jobs:
         files="dist/mohreloaded-$VERSION-linux.tar.gz dist/mohreloaded-$VERSION-windows.zip"
         files="$files dist/mohreloaded-server-$VERSION-linux.tar.gz dist/mohreloaded-server-$VERSION-windows.zip"
         {
-          echo "MoHAA Reloaded $VERSION for Linux and Windows."
+          echo "MoH Reloaded $VERSION for Linux and Windows."
           echo
           echo "Built by this repository's CI from commit [\`${GITHUB_SHA:0:8}\`](https://github.com/$GITHUB_REPOSITORY/commit/$GITHUB_SHA) of the \`vulkan\` branch, tagged $GITHUB_REF_NAME."
           echo
@@ -80,4 +80,4 @@ jobs:
           done
         } > notes.md
         cat notes.md >> "$GITHUB_STEP_SUMMARY"
-        gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "MoHAA Reloaded $VERSION" --notes-file notes.md $files
+        gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "MoH Reloaded $VERSION" --notes-file notes.md $files
