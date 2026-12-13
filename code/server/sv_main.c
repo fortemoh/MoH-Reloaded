@@ -1328,10 +1328,18 @@ int SV_SendQueuedPackets(void)
 	static int dlNextRound = 0;
 	int timeVal = INT_MAX;
 
-	// Send out fragmented packets now that we're idle
-	delayT = SV_SendQueuedMessages();
-	if(delayT >= 0)
-		timeVal = delayT;
+	// The wait loop may poll many times between two incoming packets.
+	// Walk the client array only for queues that might still have work.
+	if (svs.pendingFragments) {
+		delayT = SV_SendQueuedMessages();
+		if (delayT >= 0)
+			timeVal = delayT;
+		else
+			svs.pendingFragments = qfalse;
+	}
+
+	if (!svs.pendingDownloads)
+		return timeVal;
 
 	if(sv_dlRate->integer)
 	{

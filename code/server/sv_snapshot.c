@@ -1703,7 +1703,7 @@ void SV_SendClientMessages(void)
 		if(*c->downloadName)
 			continue;		// Client is downloading, don't send snapshots
 
-		if(c->netchan.unsentFragments || c->netchan_start_queue)
+		if (SV_Netchan_HasPending(c))
 		{
 			c->rateDelayed = qtrue;
 			continue;		// Drop this snapshot if the packet queue is still full or delta compression will break
