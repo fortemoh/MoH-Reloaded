@@ -57,6 +57,28 @@ static void BuildTree(int skew)
     Huff_BuildCodeTable(&tree, &table);
 }
 
+// Compare every prefix, alignment and short tail, including prefixes for
+// which a full symbol does not fit. Rebuilding the table must clear old slots.
+static int CheckReads()
+{
+    for (int start = 0; start < 8; ++start) {
+        for (unsigned i = 0; i < (1u << HUFF_PREFIX_BITS); ++i) {
+            unsigned value = (Rand() << (start + HUFF_PREFIX_BITS)) | (i << start);
+            byte buf[4] = {(byte)value, (byte)(value >> 8), (byte)(value >> 16), (byte)(value >> 24)};
+            for (int left = -1; left <= 24; ++left) {
+                int a = start, b = start, first, second;
+                Huff_offsetReceive(tree.tree, &first, buf, &a, start + left);
+                Huff_offsetReceiveCode(&table, tree.tree, &second, buf, &b, start + left);
+                if (a != b || first != second) {
+                    printf("FAIL read at %d prefix %u with %d bits left\n", start, i, left);
+                    return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 static int RunTrials(int trials)
 {
     byte bufA[2048];
@@ -155,7 +177,7 @@ int main()
             tabled += table.length[ch] >= 0;
         }
 
-        if (RunTrials(20000)) {
+        if (CheckReads() || RunTrials(20000)) {
             return 1;
         }
     }
