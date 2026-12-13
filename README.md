@@ -24,9 +24,9 @@ You need your own copy of the original game: the download doesn't include the ga
 
 | Your computer | Download | Steps |
 |---|---|---|
-| Windows 10 or 11, 64-bit | `mohreloaded-1.0.0-windows.zip` | [Windows](#windows) |
-| Linux, 64-bit PC | `mohreloaded-1.0.0-linux.tar.gz` | [Linux](#linux) |
-| Mac with Apple Silicon (M1 or later) | `mohreloaded-1.0.0-mac.zip` | [Mac](#mac) |
+| Windows 10 or 11, 64-bit | [`mohreloaded-1.0.0-windows.zip`](https://github.com/fortemoh/MoHAA-Reloaded/releases/latest/download/mohreloaded-1.0.0-windows.zip) | [Windows](#windows) |
+| Linux, 64-bit PC | [`mohreloaded-1.0.0-linux.tar.gz`](https://github.com/fortemoh/MoHAA-Reloaded/releases/latest/download/mohreloaded-1.0.0-linux.tar.gz) | [Linux](#linux) |
+| Mac with Apple Silicon (M1 or later) | [`mohreloaded-1.0.0-mac.zip`](https://github.com/fortemoh/MoHAA-Reloaded/releases/latest/download/mohreloaded-1.0.0-mac.zip) | [Mac](#mac) |
 
 `1.0.0` is the version: a newer download has a higher number. The `mohreloaded-server-…` downloads are only for running a server.
 
