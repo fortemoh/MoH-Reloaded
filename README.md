@@ -9,10 +9,10 @@
 | Branch | Renderer |
 |---|---|
 | **`metal`** (this one) | Metal, macOS on Apple Silicon |
-| [`vulkan`](https://github.com/fortemoh/MoHAA-Reloaded/tree/vulkan) | Vulkan, Linux and Windows |
+| [`vulkan`](https://github.com/fortemoh/MoH-Reloaded/tree/vulkan) | Vulkan, Linux and Windows |
 
 > [!IMPORTANT]
-> **This is a fork, not the upstream project.** Report problems on [this repository's tracker](https://github.com/fortemoh/MoHAA-Reloaded/issues) (say which branch: `metal` or `vulkan`), not on upstream's tracker or Discord.
+> **This is a fork, not the upstream project.** Report problems on [this repository's tracker](https://github.com/fortemoh/MoH-Reloaded/issues) (say which branch: `metal` or `vulkan`), not on upstream's tracker or Discord.
 
 - **Metal only.** Hand-written Metal shaders: no OpenGL, no translation layers (no MoltenVK, ANGLE or similar).
 - **Native macOS.** AppKit and GCMouse (raw mouse input) for the window, keyboard and mouse, and the port's own sound mixer on Core Audio. No SDL, no OpenAL.
@@ -37,7 +37,7 @@ Your **game folder** is the folder that has a folder named `main` in it. Inside 
 
 ### Steps
 
-1. Download `mohreloaded-1.0.0-mac.zip` from [Releases](https://github.com/fortemoh/MoHAA-Reloaded/releases/latest). (`1.0.0` is the version: a newer download has a higher number.)
+1. Download `mohreloaded-1.0.0-mac.zip` from [Releases](https://github.com/fortemoh/MoH-Reloaded/releases/latest). (`1.0.0` is the version: a newer download has a higher number.)
 2. Double-click the zip. You get a folder named `mohreloaded-1.0.0-mac`.
 3. **Unblock it, once.** The apps aren't notarized by Apple, so macOS blocks them until you do this. Open **Terminal** (in Applications → Utilities). Type `xattr -dr com.apple.quarantine ` with a space at the end, drag the `mohreloaded-1.0.0-mac` folder onto the Terminal window (that types its path), and press Return. Nothing is shown when it works. The line looks like this:
    ```bash

@@ -1,6 +1,6 @@
 # Settings and online, in full
 
-The `metal` branch's settings and how it plays online, in full, with how they were measured. The [README](../README.md#settings-that-matter-here) has the short version; [the settings guide](https://github.com/fortemoh/MoHAA-Reloaded#settings-guide) has both ports' side by side.
+The `metal` branch's settings and how it plays online, in full, with how they were measured. The [README](../README.md#settings-that-matter-here) has the short version; [the settings guide](https://github.com/fortemoh/MoH-Reloaded#settings-guide) has both ports' side by side.
 
 ## Settings
 
