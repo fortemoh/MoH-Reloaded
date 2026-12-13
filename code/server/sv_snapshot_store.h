@@ -50,3 +50,24 @@ static inline void SV_StoreSnapshotEntity( snapshotStore_t *store, int slot, con
 	value->refs++;
 	store->slots[slot] = value;
 }
+
+// The delta cache can borrow states as long as both owning slots survive.
+// A full update starts from a fixed baseline and needs only the new slot.
+typedef struct {
+	int oldestSlot;
+	const entityState_t *from;
+	const entityState_t *to;
+} snapshotDeltaKey_t;
+
+static inline qboolean SV_SameSnapshotState( const entityState_t *a, const entityState_t *b ) {
+	return a == b || !memcmp( a, b, sizeof( *a ) ) ? qtrue : qfalse;
+}
+
+static inline qboolean SV_DeltaStatesMatch( const snapshotDeltaKey_t *key, int firstValidSlot,
+                                          const entityState_t *from, const entityState_t *to ) {
+	// A freed value may already have been reused at the very same address.
+	if ( key->oldestSlot < firstValidSlot ) {
+		return qfalse;
+	}
+	return SV_SameSnapshotState( key->to, to ) && SV_SameSnapshotState( key->from, from ) ? qtrue : qfalse;
+}
