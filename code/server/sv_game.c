@@ -526,6 +526,11 @@ void MSG_SetBroadcastHearable ( const vec_t *vPos, const vec_t *vPosB)
 	// PHS instead of PVS data
 	MSG_SetBroadcastAll();
 }
+void SV_DiscardCGMessages( int clientNum ) {
+	g_CGMessages[clientNum].cursize = 0;
+	g_CGMessages[clientNum].dtindex = 0;
+}
+
 void SV_WriteCGMToClient (client_t *client, msg_t *msg)
 {
 //	byte *pBuffer;
@@ -560,8 +565,7 @@ void SV_WriteCGMToClient (client_t *client, msg_t *msg)
 			// end of messages - single false bit, written here so a full
 			// buffer can never lose it
 			MSG_WriteBits(msg, 0, 1);
-			pCGMMsg->cursize = 0;
-			pCGMMsg->dtindex = 0;
+			SV_DiscardCGMessages( clientNum );
 		}
 	}
 }

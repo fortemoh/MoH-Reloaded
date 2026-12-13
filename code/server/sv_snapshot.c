@@ -274,7 +274,7 @@ static void SV_WriteSnapshotToClient( client_t *client, msg_t *msg ) {
 		oldframe = NULL;
 		lastframe = 0;
 	} else if ( client->netchan.outgoingSequence - client->deltaMessage 
-		>= (PACKET_BACKUP - 3) ) {
+		>= SNAPSHOT_DELTA_LIMIT ) {
 		// client hasn't gotten a good message through in a long time
 		Com_DPrintf ("%s: Delta request from out of date packet.\n", client->name);
 		oldframe = NULL;
@@ -1691,8 +1691,14 @@ void SV_SendClientMessages(void)
 		if(svs.time - c->lastSnapshotTime < c->snapshotMsec * com_timescale->value)
 			continue;		// It's not time yet
 
-		if (!SV_IsValidSnapshotClient(c))
-			continue; // not valid snapshot
+		if (!SV_IsValidSnapshotClient(c, &svs)) {
+			// Don't fill the effects buffer with old events during an outage.
+			// Keep reliable commands and queued packets for normal delivery.
+			if ( svs.time - c->lastPacketTime >= SNAPSHOT_SILENCE_MSEC ) {
+				SV_DiscardCGMessages( i );
+			}
+			continue;
+		}
 
 		if(*c->downloadName)
 			continue;		// Client is downloading, don't send snapshots
@@ -1724,24 +1730,4 @@ void SV_SendClientMessages(void)
     }
 
 	snapshotListActive = qfalse;
-}
-
-qboolean SV_IsValidSnapshotClient(client_t* client) {
-	if (client->deltaMessage <= 0) {
-		return qtrue;
-	}
-
-	if (client->state != CS_ACTIVE) {
-		return qtrue;
-	}
-
-	if (client->lastPacketTime >= svs.lastTime) {
-		return qtrue;
-	}
-
-	if (client->netchan.outgoingSequence - client->deltaMessage < 29) {
-		return qtrue;
-	}
-
-	return qfalse;
 }
