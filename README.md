@@ -6,17 +6,15 @@
 
 **MoHAA Reloaded** brings [OpenMoHAA](https://github.com/openmoh/openmohaa) natively to modern hardware, with renderers of its own instead of OpenGL. It plays Medal of Honor: Allied Assault, Spearhead and Breakthrough with your retail game data, on existing MOHAA and OpenMoHAA servers.
 
-There are two ports, each on its own branch. This branch, `main`, holds only this page and its icons.
+| Branch | For | Renderer |
+|---|---|---|
+| [**`metal`**](https://github.com/fortemoh/MoHAA-Reloaded/tree/metal) | macOS on Apple Silicon | Metal |
+| [**`vulkan`**](https://github.com/fortemoh/MoHAA-Reloaded/tree/vulkan) | 64-bit Linux and Windows | Vulkan |
 
-| Branch | For | Renderer | Status |
-|---|---|---|---|
-| [**`metal`**](https://github.com/fortemoh/MoHAA-Reloaded/tree/metal) | macOS on Apple Silicon | Metal | [Released](https://github.com/fortemoh/MoHAA-Reloaded/releases) |
-| [**`vulkan`**](https://github.com/fortemoh/MoHAA-Reloaded/tree/vulkan) | 64-bit Linux and Windows | Vulkan | [Released](https://github.com/fortemoh/MoHAA-Reloaded/releases) |
-
-How to install is [below](#install). Each branch's README has its settings and limits: [`metal`](https://github.com/fortemoh/MoHAA-Reloaded/blob/metal/README.md), [`vulkan`](https://github.com/fortemoh/MoHAA-Reloaded/blob/vulkan/README.md).
+This branch, `main`, holds only this page: [Install](#install) · [What's new](#whats-new) · [Settings guide](#settings-guide).
 
 > [!IMPORTANT]
-> **This is a fork, not the upstream project.** Problems with these ports belong on [this repository's tracker](https://github.com/fortemoh/MoHAA-Reloaded/issues), with the branch you play (`metal` or `vulkan`), not upstream's tracker or Discord.
+> **This is a fork, not the upstream project.** Report problems on [this repository's tracker](https://github.com/fortemoh/MoHAA-Reloaded/issues), with the branch you play, not on upstream's tracker or Discord.
 
 ## Install
 
@@ -106,122 +104,111 @@ You need macOS 26 or later.
 - **Without the launcher:** `mohreloaded` (`mohreloaded.exe`, `mohreloaded.app`) starts Allied Assault; `+set com_target_game 1` starts Spearhead and `+set com_target_game 2` Breakthrough (the [Settings guide](#settings-guide) shows how to add them).
 - Each download has an `INSTALL.txt` with its steps, and each branch's README says more about MoHAA Launcher and where the game saves things: [`metal`](https://github.com/fortemoh/MoHAA-Reloaded/blob/metal/README.md#install), [`vulkan`](https://github.com/fortemoh/MoHAA-Reloaded/blob/vulkan/README.md#install).
 
-## What the two share
+## What's new
 
-Both ports are built for low input latency and even frame times, measured at every step:
-
-- **The same game online.** The network protocol, the server-side game code and the data formats are upstream's: both play on stock MOHAA and OpenMoHAA servers.
-- **Movement apart from the frame rate.** The commands the server runs come from their own clock, 85 to 125 a second, and every one is the same length at any frame rate (`cl_movefps`); a shot or a jump gets a command of its own at the half step (`cl_movesubgrid`).
-- **Exact frame caps.** `com_maxfps 240` runs at 240 frames a second, not 250.
-- **Their own sound mixers, no OpenAL.** `metal` mixes on Core Audio, with Apple's HRTF for headphones; `vulkan` has the Omaha mixer (miniaudio, with HRTF for headphones).
-
-Both also show what you're playing on your Discord profile while Discord is running (`cl_discordPresence 0` turns it off).
-
-They differ in much else (the window and input layers, the defaults, the sound mixers): see each README.
+- **Native graphics, no OpenGL:** Metal on the Mac, Vulkan on Linux and Windows, with low input latency and exact frame caps (`com_maxfps 240` is 240, not 250).
+- **Movement apart from the frame rate** (`cl_movefps`), and shots and jumps reach the server sooner (`cl_movesubgrid`).
+- **Their own sound mixers, no OpenAL,** with 3D sound for headphones.
+- **New menus and HUD**, a CS2-style crosshair, MoHAA Launcher, remote prediction and first-person spectating.
+- **The same game online:** it plays on stock MOHAA and OpenMoHAA servers, with backpedal and strafe at the original game's speeds.
 
 ## Settings guide
 
-Both ports keep upstream's settings and add a few of their own. Type them in the console (the `~` key, under Esc): `seta name value` changes a setting and saves it in your config, `set name value` only until you quit. At launch, `+set name value` does the same: on macOS `open openmohaa.app --args +set name value`, on Linux `./openmohaa +set name value` (or after a launcher's name), on Windows at the end of a shortcut's target. Display settings take effect after `vid_restart`, sound settings after `snd_restart`.
+Type a setting in the console (the `~` key, under Esc): `seta name value` changes it and saves it, `set name value` only until you quit. At launch, add `+set name value` (on a Mac: `open mohreloaded.app --args +set name value`). Display settings apply after `vid_restart`, sound settings after `snd_restart`. Many are in Options too. A config saved by an older build keeps its old values (`com_maxfps 85`, `cl_maxpackets 30`, the crosshair's `4 3 1`): set the new ones yourself.
 
-Your config keeps what it holds: one saved by an earlier build (of these ports or upstream's) may still say `com_maxfps 85`, `cl_maxpackets 30` or `ui_console 0`. Set the new values yourself (on `vulkan`, `cl_cmdfps` of earlier builds is `cl_movefps` now). Configs live in the game folder's `main/configs/` on `metal` (or `~/Library/Application Support/openmohaa/` if the folder isn't writable), in `~/.config/openmohaa/` on Linux and `%APPDATA%\openmohaa\` on Windows.
+**Lowest input latency** (on a 240 Hz display): `com_maxfps 480` and `r_noborder 1` on `metal`, `com_maxfps 250` on `vulkan`. Everything else for it is the default.
 
-### For the lowest input latency
+New settings, and upstream's with a new default (upstream's in brackets). Both ports have them unless the row says otherwise.
 
-`metal`, measured on an M4 Mac mini with a 240 Hz display:
-
-```
-seta cl_movefps 100
-seta com_maxfps 480
-seta r_fullscreen 1
-seta r_noborder 1
-seta in_mouseRaw 1
-```
-
-`vulkan`, as played on a 240 Hz display:
-
-```
-seta cl_movefps 100
-seta com_maxfps 250
-seta r_fullscreen 1
-```
-
-### Settings both ports have
-
-| Setting | Default (upstream's) | What it does |
-|---|---|---|
-| `cl_movefps` | `100` (new) | **Movement apart from the frame rate.** The commands the server runs come from their own clock, 85 to 125 a second, each exactly 1000 / this many ms of movement (10 at 100, 8 at 125) at any frame rate; the view turns with every frame. `0` is stock: one command per rendered frame, and at most 1000 frames a second. |
-| `cl_movesubgrid` | `1` (new) | With `cl_movefps` on, a fire click or a jump in the first half of a step gets a command of its own at the half step: shots and jumps reach the server sooner. `0` keeps every command on the grid. |
-| `com_maxfps` | `125` (`85`) | The frame cap, exact (240 is 240, not 250); `0` is uncapped. With the movement clock on, movement doesn't depend on it. |
-| `cl_maxpackets` | `125` (`30`) | Every command goes out in its own packet. |
-| `r_fullscreen`, `r_noborder` | `1`, `0` | Fullscreen at `r_mode`'s size. On `metal`, `1` and `1` is the fullscreen Space (the cleanest mode); on `vulkan`, `r_fullscreen 0` with `r_noborder 1` is a borderless window. `0`, `0` is a window (more latency on both). |
-| `r_uselod` | `0` (`1`) | `0`: soldiers and weapons at full detail at any distance. Not saved in configs: set it at launch or in `autoexec.cfg`. |
-| `s_speaker_type` | `0` | `1` is **headphone 3D**: sounds behind, above or below you sound there (`metal`: Apple's HRTF, your personalized one when macOS has it; `vulkan`: the SADIE KU100 set, mixed at 48 kHz; set it at launch). `0` is stereo. |
-| `s_ambientvolume` | `1` | `0` turns the soundtrack off entirely: no song is opened or played. |
-| `cg_tauntsounds` | `1` (new) | `0` turns other players' taunts off: they aren't played at all (the chat text stays); your own still play. |
-| `cg_crosshair_length`, `cg_crosshair_gap`, `cg_crosshair_thickness`, `cg_crosshair_color` | `4`, `3`, `1`, `FFFFFF` (new) | The crosshair, drawn as boxes in HUD pixels: by default the stock image's shape, in one draw. |
-| `r_depthClamp` | `2` (new) | **No seeing through walls you lean into.** The game cut away whatever was nearer the eye than 4 units, so leaning into a wall or a window opened it up; now its surface stays whole. `1` only the map's own surfaces, `0` stock. A cheat setting: it stays `2` online. |
-| `cl_nullbinds` | `0` (new) | `1`: opposing keys (forward and back, left and right, lean left and lean right) never cancel out: the newest press wins, and releasing it hands control back to the other. Some communities count this as an unfair advantage (like Snap Tap keyboards). |
-| `cl_discordPresence` | `1` (new) | With the Discord app running, your profile shows "Playing Medal of Honor: Reloaded", what you're doing ("Team-Match on mohdm6", "In the menus") and for how long. `0` turns it off. |
-| `ui_console` | `1` (`0`) | The console key works; the game still starts at the main menu. |
-| `cl_playintro` | `0` (`1`) | `1` plays the intro videos at startup. |
-
-### Only on `metal`
+**Movement and mouse**
 
 | Setting | Default | What it does |
 |---|---|---|
-| `in_mouseRaw` | `1` | Raw mouse deltas through GCMouse, no macOS acceleration; `0` uses AppKit's mouse events. |
-| `r_borderlessWindow` | `0` | With `r_fullscreen 1` and `r_noborder 1`: a borderless window over the screen instead of a fullscreen Space. |
-| `com_busyWait` | `0` | `1` spins the CPU through the frame wait: about 0.05 to 0.1 ms sooner, for a full core. |
+| `cl_movefps` | `100` | Movement apart from the frame rate: commands at this rate (85 to 125 a second), each as long at any frame rate. `0`: stock, one per frame. |
+| `cl_movesubgrid` | `1` | A shot or jump in the first half of a step gets a command of its own at the half step, so it reaches the server sooner. |
+| `com_maxfps` | `125` (`85`) | The frame cap, exact. `0`: uncapped. |
+| `cl_maxpackets` | `125` (`30`) | Every command in its own packet. |
+| `m_dpi`, `m_turn` | `800`, `0` | Turn distance (cm/360) from your mouse's DPI. With `m_turn` set, it stays the same when the field of view or the DPI changes. |
+| `m_csmode`, `m_cssens` | `0`, `1.25` | CS Mode: your Counter-Strike sensitivity, at CS's field of view (90). |
+| `cl_nullbinds` | `0` | `1`: of two opposite keys, the newest press wins (like Snap Tap; some communities count it as unfair). |
+| `cl_ctrlbindings` | `0` | `1` turns on the Ctrl and Del bindings (`ctrlbind`); `cl_altbindings` is now only the Alt and Ins ones. |
+| `useprimary` | (a command) | Bound to a key, it takes out your rifle, SMG, MG or heavy weapon. |
+| `in_mouseRaw` | `1` | Raw mouse input, no macOS acceleration. `metal` only. |
+| `m_filter` | `0` (`1` on macOS) | `1` averages each frame's mouse movement with the last frame's. `metal` only. |
 
-### Only on `vulkan`
+**Display**
 
 | Setting | Default | What it does |
 |---|---|---|
-| `r_vkSubmitThread` | `0` | `1`: a thread of its own submits and presents the frames, for drivers that stall there (5 swapchain images, 3 with vsync). |
-| `r_maxDlights` | `4` | Dynamic lights a scene keeps, the nearest the view, 0 to 64. |
-| `r_ext_multisample` | `0` | `2` to `16`: multisampling. |
-| `r_temporal` | `0` | `1` is required for anti-aliasing (`r_taa`), ambient occlusion (`r_ao`), motion blur (`r_motionBlur`), depth of field (`r_dof`) and the HDR look (`r_hdrOutput`). It draws the 3D view with motion vectors, normals and the last frame's color, which those build on. Takes effect after `vid_restart`. With it and them off, the frames are the same as before. |
-| `r_taa` | `0` | With `r_temporal 1`: temporal anti-aliasing. |
-| `r_ao` | `0` | With `r_temporal 1`: ground truth ambient occlusion (GTAO), darkening corners and contact on solid surfaces only; smoke, flashes and glows keep their brightness. |
-| `r_aoQuality` | `2` | With `r_ao 1`: how many directions and samples the occlusion takes at each pixel: `0` low, `1` medium, `2` high, `3` ultra. Lower is faster with a little more noise; at 2560x1440, `1` saves about 0.1 ms a frame over `2`, and `3` is much slower. Takes effect at once. |
-| `r_motionBlur` | `0` | With `r_temporal 1`: motion blur along each pixel's motion, the same at any frame rate. `r_motionBlurQuality` `0` to `2`. The weapon in your hands and the HUD stay sharp. |
-| `r_dof` | `0` | With `r_temporal 1`: depth of field, focused on what the crosshair is on: what is nearer or farther blurs like a camera lens, more through a scope. `r_dofAperture` (`0.5`) sets how much, `r_dofFocus` a fixed distance instead, `r_dofQuality` `0` to `2`. The weapon in your hands and the HUD stay sharp. |
-| `r_hdrOutput` | `0` | `1`: **HDR output** (HDR10 or scRGB) when the display is in HDR mode; with `r_temporal 1` the 3D view's bright parts reach toward `r_hdrPeak` (`1000` nits). `2`: the same look on an SDR display. `r_hdrPaperWhite` and `r_hdrBlack` set white and black; takes effect after `vid_restart`. |
-| `r_hdrOutputTest` | `0` | `1` opens the HDR calibration screens: a slider for the black level, then one for the peak. |
-| `r_saturation` | `1.1` | The 3D view's saturation with `r_temporal 1`; `1` is unchanged. |
-| `g_splean` | `0` | `1` allows leaning in the Allied Assault single-player campaign, 40 degrees as in multiplayer. Nothing else changes. (On `metal` the campaign always allows it, with no setting.) |
+| `r_fullscreen`, `r_noborder` | `1`, `0` | On `metal`, `1` `1` is the fullscreen Space (the cleanest) and `1` `0` exclusive fullscreen; on `vulkan`, `0` `1` is a borderless window. `0` `0`: a window (more latency). |
+| `r_borderlessWindow` | `0` | With `r_fullscreen 1` and `r_noborder 1`: a borderless window instead of a fullscreen Space. `metal` only. |
+| `r_fullscreenStretch` | `0` | Exclusive fullscreen at another size than the screen's: `0` fits it, `1` stretches it, `2` shows it 1:1. `metal` only. |
+| `r_blackOutDisplays` | `1` | Other displays go black while the game is fullscreen, so they can't hold back its frames. `metal` only. |
+| `r_fastSync` | `0` | `1`: no tearing, without tying the frame rate to the display's (it costs some latency). `vulkan` only. |
+| `r_vkSubmitThread` | `0` | `1`: a thread of its own presents the frames, for drivers that stall there. `vulkan` only. |
+| `r_maxDlights` | `4` | Dynamic lights kept at once, 0 to 64. `vulkan` only. |
+| `r_uselod` | `0` (`1`) | Soldiers and weapons at full detail at any distance. Not saved in configs: set it at launch or in `autoexec.cfg`. |
+| `r_depthClamp` | `2` | Walls you lean into stay whole instead of opening up. `1`: the map's own surfaces only; `0`: stock. It stays `2` online. |
+| `r_fatpvs`, `sv_fatpvs` | `32`, `32` | No walls (and, on a server this build hosts, no players) missing at the few spots where the map's visibility data falls short. |
 
-### Commands
+**Picture** (Options: Video, Enhanced Rendering)
 
-| Command | What it does |
-|---|---|
-| `vid_restart`, `snd_restart` | Restart the renderer or the sound with the settings you changed. |
-| `connect <address>`, `reconnect`, `disconnect` | Join a server, join the last one again, leave. |
-| `record <name>`, `stoprecord`, `demo <name>` | Record a demo, stop, play one back (`main/demos/`). |
-| `screenshot`, `screenshotJPEG` (`vulkan` also `screenshotPNG`) | Save a screenshot to `main/screenshots/`. |
-| `bind <key> <command>`, `unbind <key>`, `bindlist` | Key bindings. |
-| `altbind`, `ctrlbind`, `altbindlist`, `ctrlbindlist` | Bindings for Alt and Ctrl combinations. |
-| `exec <file>`, `writeconfig <file>` | Run a config file, save your settings to one. |
-| `cvarlist [text]`, `cmdlist` | List the settings (those that start with `text`) and commands. |
+| Setting | Default | What it does |
+|---|---|---|
+| `r_temporal` | `0` | Enhanced Rendering: the four effects below need it. On `vulkan` it applies after `vid_restart`. |
+| `r_taa`, `r_ao`, `r_motionBlur`, `r_dof` | `0` | Anti-aliasing, ambient occlusion (soft shadows where surfaces meet), motion blur and depth of field (focused on what you aim at). |
+| `r_aoQuality`, `r_motionBlurQuality`, `r_dofQuality` | `2`, `1`, `1` | Their quality: `0` to `3` for ambient occlusion, `0` to `2` for the other two. |
+| `r_hdrOutput` | `0` | `1`: HDR output on a display in HDR mode; `2`: the HDR look on any display. `vulkan` only. |
+| `r_saturation` | `1.1` | The 3D view's saturation with Enhanced Rendering. `vulkan` only. |
+| `r_vibrance` | `1` | The whole picture's colour, `0` (grey) to `2`. |
+| `r_contrast` | `1` | The whole picture's contrast, `0.5` to `2`. |
 
-## Getting the code
+**HUD and crosshair**
+
+| Setting | Default | What it does |
+|---|---|---|
+| `cg_hudstyle` | `1` | The HUD's layout: `1` CS:GO's, `2` CS2's, `3` Classic. |
+| `cg_hud_csgo_alivecount`, `cg_hud_alivecount` | `1`, `0` | In round-based modes, players alive beside the score instead of a card for each player, in the CS:GO and CS2 styles. |
+| `cg_hud_radar_zoom`, `cg_hud_radar_centered` | `0.5`, `1` | The radar's zoom. `cg_hud_radar_centered 0`: the radar doesn't show past the map's edges (your dot leaves its middle). |
+| `cg_crosshair_length`, `cg_crosshair_gap`, `cg_crosshair_thickness`, `cg_crosshair_color` | `8`, `4`, `2`, `FFFFFF` | The crosshair, by default CS2's, in pixels at 1080 lines. |
+| `cg_crosshair_alpha`, `cg_crosshair_outline`, `cg_crosshair_dot`, `cg_crosshair_t` | `255`, `0`, `0`, `0` | CS2's other crosshair settings. `crosshair_import` sets them all from a CS2 crosshair code, `crosshair_export` gives yours. |
+| `cg_scope_t` | `1` | The Kar98's scope as a T (no top arm). `0`: the Springfield's cross. |
+| `cg_hitmarker`, `cg_hitmarker_sound` | `0`, `none` | A hitmarker, and a hit sound (`thump`, `classic` or `beep`), when the server reports a hit. |
+| `cg_viewmodel_movedrop` | `1` | How far the gun dips while you run, `0` to `1`. |
+| `cg_righthand` | `1` | `0`: the gun in your left hand. |
+| `cl_scoreboardcursor` | `0` | `1`: a right click with the scoreboard open gives a cursor that sorts its columns. |
+| `cg_spectatefirstperson` | `0` | Spectate through the followed player's eyes (**F** switches it). |
+
+**Sound**
+
+| Setting | Default | What it does |
+|---|---|---|
+| `s_speaker_type` | `0` | `1`: 3D sound for headphones (HRTF). |
+| `s_ambientvolume` | `1` | `0` turns the soundtrack off entirely. |
+| `s_cinematic` | `0` | `1` mutes the maps' background ambience and loudest set pieces, so steps and shots are clearer. |
+| `cg_tauntsounds` | `1` | `0` mutes other players' taunts. |
+
+**Online and the rest**
+
+| Setting | Default | What it does |
+|---|---|---|
+| `cg_remotePrediction` | `1` | Other players drawn where your shot will find them (stock servers have no lag compensation). `cg_remotePredictionMaxLead`, `cg_remotePredictionPush` and `cg_remotePredictionSmooth` tune it. |
+| `cl_discordPresence` | `0` | `1`: your Discord profile shows what you're playing. |
+| `ui_console` | `1` (`0`) | The console key works. |
+| `g_splean` | `0` | `1`: leaning in the Allied Assault campaign. `vulkan` only (`metal` always allows it). |
+| `cl_latencyStats` | `0` | `1` prints input-to-screen times while you play. `metal` only. |
+
+Every setting in full, with how it was measured, is in each branch's README: [`metal`](https://github.com/fortemoh/MoHAA-Reloaded/blob/metal/README.md#settings-that-matter-here), [`vulkan`](https://github.com/fortemoh/MoHAA-Reloaded/blob/vulkan/README.md#settings-that-matter-here).
+
+## Code and contributing
 
 ```bash
 git clone -b metal https://github.com/fortemoh/MoHAA-Reloaded.git mohaa-reloaded-metal
-```
-
-```bash
 git clone -b vulkan https://github.com/fortemoh/MoHAA-Reloaded.git mohaa-reloaded-vulkan
 ```
 
-A plain clone gives only `main`: this page.
-
-## Contributing
-
-Pull requests go to `metal` or `vulkan`, not to `main`. Say which branch an issue is about.
+A plain clone gives only `main`. Pull requests go to `metal` or `vulkan`; say which branch an issue is about.
 
 ## Credits and license
 
-- The [OpenMoHAA](https://github.com/openmoh/openmohaa) team, for the engine (built on [ioquake3](https://github.com/ioquake/ioq3) and the F.A.K.K SDK).
-- JayRewd, for the Omaha sound mixer and renderer work merged into `vulkan`, and the ideas measured and re-implemented in both ports; notuern, for testing on NVIDIA and the sub-grid of `metal`'s movement.
-- OpenMoHAA is GPL-2.0 ([`COPYING.txt`](COPYING.txt)), and so are these ports. They are independent projects, not affiliated with or endorsed by Electronic Arts.
+Thanks to the [OpenMoHAA](https://github.com/openmoh/openmohaa) team for the engine (built on [ioquake3](https://github.com/ioquake/ioq3) and the F.A.K.K SDK), to JayRewd for the Omaha sound mixer, renderer work and ideas, and to notuern for testing on NVIDIA and the movement's sub-grid. OpenMoHAA is GPL-2.0 ([`COPYING.txt`](COPYING.txt)), and so are these ports: independent projects, not affiliated with or endorsed by Electronic Arts.
