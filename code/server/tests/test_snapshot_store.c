@@ -42,6 +42,42 @@ static int checkRing( int size ) {
 	return 0;
 }
 
+static int checkDeltaKey( void ) {
+	snapshotStore_t store = {0};
+	snapshotValue_t values[2], *slots[2] = {0};
+	entityState_t from = {0}, to = {0}, other;
+	snapshotDeltaKey_t key;
+
+	store.slots = slots;
+	store.unused = values;
+	to.renderfx = 1;
+	SV_StoreSnapshotEntity( &store, 0, &from );
+	SV_StoreSnapshotEntity( &store, 1, &to );
+	key.oldestSlot = 0;
+	key.from = &slots[0]->state;
+	key.to = &slots[1]->state;
+
+	// Equal bytes at different addresses still match. Both ends matter.
+	CHECK( SV_DeltaStatesMatch( &key, 0, &from, &to ) );
+	CHECK( !SV_DeltaStatesMatch( &key, 0, &to, &to ) );
+	CHECK( !SV_DeltaStatesMatch( &key, 0, &from, &from ) );
+
+	other = from;
+	other.renderfx = 2;
+	SV_StoreSnapshotEntity( &store, 0, &other );
+	CHECK( key.from == &slots[0]->state );
+	CHECK( !SV_DeltaStatesMatch( &key, 1, &slots[0]->state, &slots[1]->state ) );
+
+	// A baseline is stable. Only its destination can expire.
+	key.oldestSlot = 1;
+	key.from = &from;
+	CHECK( SV_DeltaStatesMatch( &key, 1, &from, &to ) );
+	SV_StoreSnapshotEntity( &store, 1, &from );
+	CHECK( key.to == &slots[1]->state );
+	CHECK( !SV_DeltaStatesMatch( &key, 2, &from, &slots[1]->state ) );
+	return 0;
+}
+
 int main( void ) {
-	return checkRing( 1 ) || checkRing( 2 ) || checkRing( 7 ) || checkRing( 97 );
+	return checkDeltaKey() || checkRing( 1 ) || checkRing( 2 ) || checkRing( 7 ) || checkRing( 97 );
 }

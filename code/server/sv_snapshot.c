@@ -57,7 +57,10 @@ Shared delta encodings
 MSG_WriteDeltaEntity's bits depend only on (from, to, force, frame time,
 protocol), and each Huffman code is the same at any bit position. Clients
 that delta the same entity between byte-identical states therefore get the
-same bits: encode them once per frame and append the copy. A message close
+same bits. Borrow the states from the snapshot ring instead of copying
+both into every entry. A slot pins its state until overwritten. The older
+slot suffices to check the lifetime of both states. Forced deltas use the
+per-map baseline, so only their destination needs a slot. A message close
 to full falls back to the normal call, so overflow behaves as before.
 =============
 */
@@ -73,20 +76,22 @@ typedef struct {
 	int				protocol;
 	int				ofs;
 	int				nbits;
-	entityState_t	from;
-	entityState_t	to;
+	snapshotDeltaKey_t	states;
 } deltaCacheEntry_t;
 
 static deltaCacheEntry_t	deltaCache[DELTA_CACHE_ENTRIES];
 static int					deltaCacheCount;
-static int					deltaCacheStamp = 1;	// never 0, so zeroed heads never match
+static unsigned				deltaCacheStamp = 1;	// never 0, so zeroed heads never match
 static int					deltaCacheHead[MAX_GENTITIES];
-static int					deltaCacheHeadStamp[MAX_GENTITIES];
+static unsigned				deltaCacheHeadStamp[MAX_GENTITIES];
 static byte					deltaCacheArena[DELTA_CACHE_ARENA];
 static int					deltaCacheArenaUsed;
 
 static void SV_DeltaCacheNewFrame( void ) {
-	deltaCacheStamp++;
+	if ( ++deltaCacheStamp == 0 ) {
+		Com_Memset( deltaCacheHeadStamp, 0, sizeof( deltaCacheHeadStamp ) );
+		deltaCacheStamp = 1;
+	}
 	deltaCacheCount = 0;
 	deltaCacheArenaUsed = 0;
 }
@@ -111,7 +116,7 @@ static void SV_AppendDeltaBits( msg_t *msg, const byte *src, int nbits ) {
 	msg->cursize = ( msg->bit >> 3 ) + 1;
 }
 
-static void SV_WriteDeltaEntityShared( msg_t *msg, entityState_t *from, entityState_t *to, qboolean force ) {
+static void SV_WriteDeltaEntityShared( msg_t *msg, entityState_t *from, entityState_t *to, qboolean force, int oldestSlot ) {
 	static byte			scratchBuf[DELTA_SCRATCH_SIZE];
 	msg_t				scratch;
 	deltaCacheEntry_t	*entry;
@@ -121,7 +126,7 @@ static void SV_WriteDeltaEntityShared( msg_t *msg, entityState_t *from, entitySt
 		MSG_WriteDeltaEntity( msg, from, to, force, sv.frameTime );
 		return;
 	}
-	if ( !force && (from == to || !memcmp( from, to, sizeof( *to ) )) ) {
+	if ( !force && SV_SameSnapshotState( from, to ) ) {
 		return;		// MSG_WriteDeltaEntity writes nothing for this case
 	}
 
@@ -135,7 +140,7 @@ static void SV_WriteDeltaEntityShared( msg_t *msg, entityState_t *from, entitySt
 		for ( i = deltaCacheHead[num]; i >= 0; i = entry->next ) {
 			entry = &deltaCache[i];
 			if ( entry->force == force && entry->frameTime == sv.frameTime && entry->protocol == com_protocol->integer
-				&& !memcmp( &entry->to, to, sizeof( *to ) ) && !memcmp( &entry->from, from, sizeof( *from ) ) ) {
+				&& SV_DeltaStatesMatch( &entry->states, svs.nextSnapshotEntities - svs.numSnapshotEntities, from, to ) ) {
 				if ( !SV_DeltaHasRoom( msg, entry->nbits ) ) {
 					break;
 				}
@@ -162,8 +167,9 @@ static void SV_WriteDeltaEntityShared( msg_t *msg, entityState_t *from, entitySt
 		entry->protocol = com_protocol->integer;
 		entry->ofs = deltaCacheArenaUsed;
 		entry->nbits = scratch.bit;
-		entry->from = *from;
-		entry->to = *to;
+		entry->states.oldestSlot = oldestSlot;
+		entry->states.from = from;
+		entry->states.to = to;
 		Com_Memcpy( deltaCacheArena + deltaCacheArenaUsed, scratchBuf, bytes );
 		deltaCacheArenaUsed += bytes;
 
@@ -228,7 +234,7 @@ static void SV_EmitPacketEntities( clientSnapshot_t *from, clientSnapshot_t *to,
 			// delta update from old position
 			// because the force parm is qfalse, this will not result
 			// in any bytes being emitted if the entity has not changed at all
-			SV_WriteDeltaEntityShared (msg, oldent, newent, qfalse);
+			SV_WriteDeltaEntityShared( msg, oldent, newent, qfalse, from->first_entity + oldindex );
 			oldindex++;
 			newindex++;
 			continue;
@@ -236,7 +242,7 @@ static void SV_EmitPacketEntities( clientSnapshot_t *from, clientSnapshot_t *to,
 
 		if ( newnum < oldnum ) {
 			// this is a new entity, send it from the baseline
-			SV_WriteDeltaEntityShared (msg, &sv.svEntities[newnum].baseline, newent, qtrue);
+			SV_WriteDeltaEntityShared( msg, &sv.svEntities[newnum].baseline, newent, qtrue, to->first_entity + newindex );
 			newindex++;
 			continue;
 		}
@@ -1612,6 +1618,11 @@ Also called by SV_FinalMessage
 void SV_SendClientSnapshot( client_t *client ) {
 	byte		msg_buf[MAX_MSGLEN];
 	msg_t		msg;
+
+	// Standalone sends must not borrow states from a previous pass or map.
+	if ( !snapshotListActive ) {
+		SV_DeltaCacheNewFrame();
+	}
 
 	// build the snapshot
 	SV_BuildClientSnapshot( client );
