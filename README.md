@@ -26,18 +26,49 @@ Needs an Apple Silicon Mac (M1 or later) with macOS 26 or later. Developed and m
 
 ## Install
 
-1. Download `mohreloaded-<version>-mac.zip` from [Releases](https://github.com/fortemoh/MoHAA-Reloaded/releases) and unzip it.
-2. **Clear the quarantine, once.** The app is signed ad hoc, not notarized by Apple, so macOS refuses to run the download until you do. In Terminal, type `xattr -dr com.apple.quarantine ` (with the trailing space), drag the unzipped folder onto the window and press Return:
+You need your own copy of the original game: the download doesn't include the game's files. Then it takes a few minutes.
+
+### First, find your game folder
+
+Your **game folder** is the folder that has a folder named `main` in it. Inside `main` are the game's files `Pak0.pk3` to `Pak6.pk3`. If you have the expansions, `mainta` (Spearhead) and `maintt` (Breakthrough) are next to `main`. You don't need them to play Allied Assault.
+
+- **From another computer:** copy its whole game folder to your Mac.
+- **With the GOG installer:** unpack it with [innoextract](https://github.com/dscharrer/innoextract). Install it with [Homebrew](https://brew.sh) (`brew install innoextract`), then run it on the installer in Terminal, with your installer's name: `innoextract setup_medal_of_honor_2.0.0.21.exe`. It makes a folder named `app`: that is your game folder.
+- **From the CDs:** the game must have its [official patches](docs/markdown/01-intro/01-installation.md#installing-official-patches-cd-only).
+
+### Steps
+
+1. Download `mohreloaded-1.0.0-mac.zip` from [Releases](https://github.com/fortemoh/MoHAA-Reloaded/releases/latest). (`1.0.0` is the version: a newer download has a higher number.)
+2. Double-click the zip. You get a folder named `mohreloaded-1.0.0-mac`.
+3. **Unblock it, once.** The apps aren't notarized by Apple, so macOS blocks them until you do this. Open **Terminal** (in Applications → Utilities). Type `xattr -dr com.apple.quarantine ` with a space at the end, drag the `mohreloaded-1.0.0-mac` folder onto the Terminal window (that types its path), and press Return. Nothing is shown when it works. The line looks like this:
    ```bash
    xattr -dr com.apple.quarantine ~/Downloads/mohreloaded-1.0.0-mac
    ```
-   Open Anyway on `mohlauncher.app` works too: it then clears the quarantine itself and restarts. On the game itself "Open Anyway" in System Settings isn't enough: macOS then runs a read-only copy that can't find your game data, and the game stops and shows this line for your folder.
-3. Copy `mohreloaded.app` and `mohlauncher.app` into your MOHAA folder, next to `main/` (`Pak0.pk3` to `Pak6.pk3`; `mainta/` and `maintt/` for the expansions). Upstream's [installation guide](docs/markdown/01-intro/01-installation.md#linux-and-macos-users) shows how to get the data from the GOG installer.
-4. Start `mohlauncher.app`: [MoHAA Launcher](#mohaa-launcher). If the game folder is on an external drive or in Documents or Desktop, allow the access prompts (they come back after each update). `mohreloaded.app` starts directly too: Spearhead and Breakthrough with `open mohreloaded.app --args +set com_target_game 1` (or `2`) in Terminal, in the game folder.
+4. Copy `mohreloaded.app` and `mohlauncher.app` from that folder into your game folder, next to `main`.
+5. Double-click `mohlauncher.app` in your game folder. This is [MoHAA Launcher](#mohaa-launcher). If macOS asks whether it may access files, click **Allow**.
+6. Pick the game: **AA** (Allied Assault), **SH** (Spearhead) or **BT** (Breakthrough).
+7. Click **Single Player** to start at the game's main menu, or type a server's address and click **Connect**.
 
-Configs, saves, screenshots, demos and logs go into the game folder (`main/configs/omconfig.cfg`, `main/screenshots/`, …), as in the original game, or into `~/Library/Application Support/openmohaa/` if the game folder isn't writable. An older `main/configs/omconfig.cfg` in the game folder wins over the settings in Application Support: delete it to keep those. Started from MoHAA Launcher, everything goes into the game folder (below).
+**Rather not use Terminal?** Skip step 3. After step 4, double-click `mohlauncher.app`: macOS refuses to open it. Open **System Settings** → **Privacy & Security**, scroll down, and click **Open Anyway**. MoHAA Launcher then unblocks both apps itself and restarts. This works for `mohlauncher.app` only: after **Open Anyway** on `mohreloaded.app`, the game can't find your game files.
 
-Downloads before the rename were called `openmohaa-metal-1.0.0-…`, with the game as `openmohaa.app`, and for a few hours on 2026-11-22 `mohreloaded-1.0.0-macos-arm64.zip`: their launcher doesn't see the new download, so download this one by hand once, copy its two apps into the game folder and delete the old `openmohaa.app`. Your settings stay where they were.
+### It doesn't work
+
+| What you see | What to do |
+|---|---|
+| macOS won't open `mohlauncher.app` or `mohreloaded.app` | Step 3 was skipped. Do it now, but drag your game folder onto Terminal instead of the download's folder. |
+| The game says **The download is still quarantined** | Click **Copy Line and Quit**, open Terminal, paste the line (**Cmd+V**), press Return, and start again. |
+| MoHAA Launcher says **No game found: choose your MOHAA folder.** | The launcher isn't in your game folder. Copy both apps into the folder that has `main` in it, next to `main`, and start the launcher from there. |
+| **No mohreloaded.app beside the launcher or in …** | Only the launcher was copied. Copy `mohreloaded.app` too. |
+| **Can't write to the game folder** | The game folder is on a drive or in a folder you can't write to. Copy the whole game folder somewhere of your own, such as your home folder, and copy the two apps into that copy. |
+| **SH** or **BT** can't be picked | Your game folder has no `mainta` (Spearhead) or `maintt` (Breakthrough). |
+| MoHAA Launcher never offers updates | Your download is from before the rename (`openmohaa-metal-1.0.0-…`, or `mohreloaded-1.0.0-macos-arm64.zip`). Download the new one by hand once, do step 3 on it, copy its two apps into the game folder, and delete the old `openmohaa.app`. Your settings stay. |
+
+### Good to know
+
+- **Next time,** start `mohlauncher.app` again. Each time it checks for a newer build and offers it: click **Update**. Your settings stay. macOS may ask for access to the game folder again after an update (the permission belongs to that exact build): click **Allow**. A new download you get by hand needs step 3 again.
+- **Where things are saved:** settings, saves, screenshots, demos and logs go into the game folder (`main/configs/omconfig.cfg`, `main/screenshots/`, …), as in the original game, or into `~/Library/Application Support/openmohaa/` if the game folder isn't writable. An older `main/configs/omconfig.cfg` in the game folder wins over the settings in Application Support: delete it to keep those. Started from MoHAA Launcher, everything goes into the game folder, with your servers and their passwords (`mohlauncher.json`).
+- **Without the launcher:** `mohreloaded.app` starts Allied Assault. For Spearhead or Breakthrough, open Terminal in the game folder and type `open mohreloaded.app --args +set com_target_game 1` (or `2`).
+- `INSTALL.txt` in the download has these steps too.
 
 ### MoHAA Launcher
 
