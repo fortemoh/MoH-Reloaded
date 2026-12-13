@@ -26,15 +26,65 @@ Needs a GPU with a Vulkan 1.1 driver (on Linux Mesa's RADV, ANV or NVK, or NVIDI
 
 ## Install
 
-1. Download `mohreloaded-1.0.0-linux.tar.gz` (64-bit Linux) or `mohreloaded-1.0.0-windows.zip` (64-bit Windows) from [Releases](https://github.com/fortemoh/MoHAA-Reloaded/releases/tag/v1.0.0) and extract it (`tar xf mohreloaded-1.0.0-linux.tar.gz`; on Windows, right-click and Extract All).
-2. Find your MOHAA game folder: the folder with `main/` (`Pak0.pk3` to `Pak6.pk3`; `mainta/` and `maintt/` for the expansions). Upstream's [installation guide](docs/markdown/01-intro/01-installation.md#linux-and-macos-users) shows how to get it from the GOG installer.
-3. Copy everything in the extracted folder into the game folder, next to `main/` (its own `main/` only holds the headphone sound set: let it merge), and start `mohlauncher` (`mohlauncher.exe` on Windows): [MoHAA Launcher](#mohaa-launcher). `mohreloaded` (`mohreloaded.exe` on Windows) starts the game directly too: Allied Assault, or Spearhead with `+set com_target_game 1` and Breakthrough with `+set com_target_game 2`.
+You need your own copy of the original game: the download doesn't include the game's files. Then it takes a few minutes.
 
-On Linux you can also leave the game folder as it is and start the game from the extracted folder: `./mohreloaded +set fs_basepath /path/to/mohaa`. `INSTALL.txt` in the download has the same steps. Started from MoHAA Launcher, the game keeps everything in the game folder (below). Started otherwise, configs go to `~/.config/openmohaa/` and saves and screenshots to `~/.local/share/openmohaa/` on Linux, all of them to `%APPDATA%\openmohaa\` on Windows, as with upstream's OpenMoHAA. Without a Vulkan driver the game stops and says so.
+### First, find your game folder
 
-Downloads before the rename were called `openmohaa-vulkan-1.0.0-…`, with the game as `openmohaa`, and for a few hours on 2026-11-22 `mohreloaded-1.0.0-linux-amd64…` and `-windows-x64…`: their launcher doesn't see the new downloads, so download this one by hand once and copy it over the old one (you can delete an old `openmohaa` program). Your settings stay where they were.
+Your **game folder** is the folder that has a folder named `main` in it. Inside `main` are the game's files `Pak0.pk3` to `Pak6.pk3`. If you have the expansions, `mainta` (Spearhead) and `maintt` (Breakthrough) are next to `main`. You don't need them to play Allied Assault.
 
-**A dedicated server** comes as its own download, `mohreloaded-server-1.0.0-linux.tar.gz` or `mohreloaded-server-1.0.0-windows.zip`: `mohreloaded-server` and `game.so` (`game.dll`), to copy into the game folder next to `main/`. Its `INSTALL.txt` has the commands; the settings are in upstream's [server guide](docs/markdown/02-running/02-running-server.md).
+- **On Windows, with the game installed:** right-click the game's shortcut on the desktop, choose **Properties**, and look at **Start in**. That is your game folder. It is often `C:\GOG Games\Medal of Honor - Allied Assault War Chest` or `C:\Program Files (x86)\EA Games\MOHAA`.
+- **On Linux, with the GOG installer:** unpack it with [innoextract](https://github.com/dscharrer/innoextract). Install it (`sudo apt install innoextract` on Ubuntu or Debian), then run it on the installer in a terminal, with your installer's name: `innoextract setup_medal_of_honor_2.0.0.21.exe`. It makes a folder named `app`: that is your game folder.
+- **From the CDs:** install the game and its [official patches](docs/markdown/01-intro/01-installation.md#installing-official-patches-cd-only) first.
+- **From another computer:** copy its whole game folder.
+
+> [!IMPORTANT]
+> **Windows:** if your game folder is inside `C:\Program Files` or `C:\Program Files (x86)`, copy the whole folder somewhere else first, for example to `C:\Games\MOHAA`, and use that copy. Windows doesn't let the game save anything inside Program Files.
+
+### Windows
+
+You need 64-bit Windows 10 or 11 and a graphics driver with Vulkan (any current AMD, NVIDIA or Intel driver has it).
+
+1. Download `mohreloaded-1.0.0-windows.zip` from [Releases](https://github.com/fortemoh/MoHAA-Reloaded/releases/latest). (`1.0.0` is the version: a newer download has a higher number.)
+2. Right-click the zip, choose **Extract All**, then click **Extract**.
+3. Open the extracted folders until you see `mohlauncher.exe` and `mohreloaded.exe`. They are in a folder named `mohreloaded-1.0.0-windows`.
+4. Select everything there (**Ctrl+A**) and copy it (**Ctrl+C**).
+5. Open your game folder and paste (**Ctrl+V**). The files go next to `main`, not inside it. The download's own small `main` folder (sounds for headphones and hit markers) merges with yours. If Windows asks about files that are already there, replace them.
+6. Install the [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe). Most PCs with games already have it; installing it again does no harm.
+7. Double-click `mohlauncher.exe` in your game folder. This is [MoHAA Launcher](#mohaa-launcher). If Windows says **Windows protected your PC**, click **More info**, then **Run anyway**.
+8. Pick the game: **AA** (Allied Assault), **SH** (Spearhead) or **BT** (Breakthrough).
+9. Click **Single player** to start at the game's main menu, or type a server's address and click **Connect**.
+
+### Linux
+
+You need a 64-bit PC with Ubuntu 22.04, Debian 12, Fedora 36 or newer, and a Vulkan driver (Mesa's, or NVIDIA's).
+
+1. Download `mohreloaded-1.0.0-linux.tar.gz` from [Releases](https://github.com/fortemoh/MoHAA-Reloaded/releases/latest). (`1.0.0` is the version: a newer download has a higher number.)
+2. Extract it: right-click it in your file manager and extract it there, or type `tar xf mohreloaded-1.0.0-linux.tar.gz` in a terminal. You get a folder named `mohreloaded-1.0.0-linux`.
+3. Copy everything inside `mohreloaded-1.0.0-linux` into your game folder, next to `main`. The download's own small `main` folder (sounds for headphones and hit markers) merges with yours: if asked, merge the folders and replace the files. In a terminal: `cp -r mohreloaded-1.0.0-linux/. /path/to/your/game/folder/`
+4. Start `mohlauncher` in your game folder: double-click it, or open a terminal in the game folder and type `./mohlauncher`. This is [MoHAA Launcher](#mohaa-launcher).
+5. Pick the game: **AA** (Allied Assault), **SH** (Spearhead) or **BT** (Breakthrough).
+6. Click **Single player** to start at the game's main menu, or type a server's address and click **Connect**.
+
+### It doesn't work
+
+| What you see | What to do |
+|---|---|
+| MoHAA Launcher says **No game found: choose your MOHAA folder.** | The launcher isn't in your game folder, or you started it from inside the zip. Copy all the download's files into the folder that has `main` in it, next to `main`, and start the launcher from there. |
+| **No mohreloaded.exe beside the launcher or in …** (`mohreloaded` on Linux) | Only the launcher was copied. Copy all the download's files. |
+| **Can't write to the game folder** | The game folder is protected: on Windows it is inside Program Files, on Linux it belongs to the system (such as `/usr/games`). Copy the whole game folder somewhere of your own (`C:\Games\MOHAA`, your home folder) and install into that copy. |
+| **SH** or **BT** can't be picked | Your game folder has no `mainta` (Spearhead) or `maintt` (Breakthrough). |
+| Windows says `VCRUNTIME140.dll` or `MSVCP140.dll` was not found | Install the Microsoft Visual C++ Redistributable (Windows step 6). |
+| The game stops with a message that starts with **Vulkan:** | Your graphics driver has no Vulkan. On Windows, install the newest driver from AMD, NVIDIA or Intel. On Linux, install Mesa's Vulkan driver (`mesa-vulkan-drivers` on Ubuntu, Debian and Fedora) or NVIDIA's driver. |
+| MoHAA Launcher never offers updates | Your download is from before the rename (files named `openmohaa-…`, or `…-linux-amd64` and `…-windows-x64`). Download the new one by hand once and copy it over the old one. You can delete the old `openmohaa` program. Your settings stay. |
+
+### Good to know
+
+- **Next time,** start `mohlauncher` again. Each time it checks for a newer build and offers it: click **Update**. Your settings stay.
+- **A desktop shortcut on Windows:** right-click `mohlauncher.exe`, then **Send to** → **Desktop (create shortcut)** (on Windows 11, click **Show more options** first).
+- **Where things are saved:** started from MoHAA Launcher, the game keeps its settings, saves, screenshots, demos and logs in the game folder, and the launcher keeps your servers and their passwords there too (`mohlauncher.json`). Started otherwise, settings go to `~/.config/openmohaa/` and saves and screenshots to `~/.local/share/openmohaa/` on Linux, all of them to `%APPDATA%\openmohaa\` on Windows, as with upstream's OpenMoHAA.
+- **Without the launcher:** `mohreloaded` (`mohreloaded.exe`) starts Allied Assault; add `+set com_target_game 1` for Spearhead or `+set com_target_game 2` for Breakthrough. On Linux you can also leave the game folder as it is and start the game from the extracted folder: `./mohreloaded +set fs_basepath /path/to/your/game/folder`.
+- **A dedicated server** is its own download, `mohreloaded-server-1.0.0-linux.tar.gz` or `mohreloaded-server-1.0.0-windows.zip`: `mohreloaded-server` and `game.so` (`game.dll`), to copy into the game folder next to `main`. Its `INSTALL.txt` has the commands; the settings are in upstream's [server guide](docs/markdown/02-running/02-running-server.md).
+- `INSTALL.txt` in the download has these steps too.
 
 ### MoHAA Launcher
 
