@@ -107,20 +107,12 @@ void R_IssueRenderCommands( qboolean runPerformanceCounters ) {
 	if ( !r_skipBackEnd->integer ) {
 		// let it start on the new batch
 		if ( glConfig.smpActive ) {
-			// A screenshot queues an asynchronous copy. It does not
-			// require the front end to wait for this list.
-			qboolean wait = backEndData->syncAfterIssue;
-
-			backEndData->syncAfterIssue = qfalse;
 			if ( runPerformanceCounters ) {
 				// the frame's list (RE_EndFrame), and the waits before the
 				// next frame's input
 				R_IssueFrameThreaded( cmdList->cmds );
 			} else {
 				R_IssueRenderCommandsThreaded( cmdList->cmds );
-			}
-			if ( wait ) {
-				R_SyncRenderThread();
 			}
 		} else {
 			RB_ExecuteRenderCommands( cmdList->cmds );

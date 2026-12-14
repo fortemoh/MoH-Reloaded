@@ -3095,9 +3095,6 @@ typedef struct {
 	int		numTerrainChanges;
 	int		firstTerrainChange;	// of the scene being built
 	qboolean	terrainChangesAll;	// every slot: the shadow was refreshed in full
-	// r_smp: the front end waits for this list (a screenshot, a video frame,
-	// the overdraw readback: the engine's temporary memory and files)
-	qboolean	syncAfterIssue;
 	qboolean	screenshotQueued;	// front end only, until this frame is handed off
 	// the static models' surfaces of the frame (R_AddStaticModelSurfaces),
 	// pointed to by its draw surfaces, and the level of detail each was
