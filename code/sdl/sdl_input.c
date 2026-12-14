@@ -1214,7 +1214,10 @@ static void IN_ProcessEvents( void )
 			case SDL_EVENT_WINDOW_MINIMIZED:    Cvar_SetValue( "com_minimized", 1 ); break;
 			case SDL_EVENT_WINDOW_RESTORED:
 			case SDL_EVENT_WINDOW_MAXIMIZED:    Cvar_SetValue( "com_minimized", 0 ); break;
-			case SDL_EVENT_WINDOW_FOCUS_LOST:   Cvar_SetValue( "com_unfocused", 1 ); break;
+			case SDL_EVENT_WINDOW_FOCUS_LOST:
+				Cvar_SetValue( "com_unfocused", 1 );
+				Com_QueueEvent( in_eventTime, SE_CLEAR_KEYS, 0, 0, 0, NULL );
+				break;
 			case SDL_EVENT_WINDOW_FOCUS_GAINED: Cvar_SetValue( "com_unfocused", 0 ); break;
 
 			default:

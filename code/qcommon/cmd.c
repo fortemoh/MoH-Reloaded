@@ -23,6 +23,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "q_shared.h"
 #include "qcommon.h"
+#include "cmd_split.h"
 
 #define	MAX_CMD_BUFFER  128*1024
 #define	MAX_CMD_LINE	8192 // was increased for testing purposes
@@ -182,15 +183,9 @@ void Cbuf_Execute (int msec)
 	int		i;
 	char	*text;
 	char	line[MAX_CMD_LINE];
-	int		quotes;
+	cmdScan_t scan = { qfalse, qfalse, 0 };
 
 	alias_count = 0;
-	
-	// This will keep // style comments all on one line by not breaking on
-	// a semicolon.  It will keep /* ... */ style comments all on one line by not
-	// breaking it for semicolon or newline.
-	qboolean in_star_comment = qfalse;
-	qboolean in_slash_comment = qfalse;
 	while (cmd_text.cursize)
 	{
 		if ( cmd_wait )	{
@@ -204,40 +199,8 @@ void Cbuf_Execute (int msec)
 			cmd_wait = 0;
 		}
 
-		// find a \n or ; line break
-		// (the cgame's stufftext filter, CG_IsStatementAllowed, splits a server's text by these same rules: change
-		// both together; the unit test test_stufftext_filter checks the two against each other)
 		text = (char *)cmd_text.data;
-
-		quotes = 0;
-		for (i=0 ; i< cmd_text.cursize ; i++)
-		{
-			if (text[i] == '"')
-				quotes++;
-
-			if ( !(quotes&1)) {
-				if (i < cmd_text.cursize - 1) {
-					if (! in_star_comment && text[i] == '/' && text[i+1] == '/')
-						in_slash_comment = qtrue;
-					else if (! in_slash_comment && text[i] == '/' && text[i+1] == '*')
-						in_star_comment = qtrue;
-					else if (in_star_comment && text[i] == '*' && text[i+1] == '/') {
-						in_star_comment = qfalse;
-						// If we are in a star comment, then the part after it is valid
-						// Note: This will cause it to NUL out the terminating '/'
-						// but ExecuteString doesn't require it anyway.
-						i++;
-						break;
-					}
-				}
-				if (! in_slash_comment && ! in_star_comment && text[i] == ';')
-					break;
-			}
-			if (! in_star_comment && (text[i] == '\n' || text[i] == '\r')) {
-				in_slash_comment = qfalse;
-				break;
-			}
-		}
+		i = Cmd_StatementLength(text, (int)cmd_text.cursize, &scan);
 
 		if( i >= (MAX_CMD_LINE - 1)) {
 			i = MAX_CMD_LINE - 1;

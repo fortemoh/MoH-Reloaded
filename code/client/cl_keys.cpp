@@ -19,7 +19,9 @@ along with Quake III Arena source code; if not, write to the Free Software
 Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 ===========================================================================
 */
+#include <string>
 #include "client.h"
+#include "../qcommon/cmd_split.h"
 #include "cl_ui.h"
 #include "../uilib/ui_public.h"
 
@@ -46,8 +48,8 @@ qkey_t ctrlkeys[MAX_KEYS];
 
 qboolean menubound[MAX_KEYS];
 
-qboolean alt_down;
-qboolean ctrl_down;
+// Owned by the physical key until its release, even across a rebind.
+static std::string heldBinding[MAX_KEYS];
 
 typedef struct {
     const char *name;
@@ -952,48 +954,77 @@ void CL_InitKeyCommands(void)
     }
 }
 
-/*
-===================
-CL_AddKeyUpCommands
-===================
-*/
-void CL_AddKeyUpCommands(int key, char *kb, unsigned time)
+static const char *Key_ButtonBinding(int key)
 {
-    int      i;
-    char     button[1024], *buttonPtr;
-    char     cmd[1024];
-    qboolean keyevent;
+    if (cl_altbindings->integer && (keys[K_ALT].down || keys[K_INS].down)
+        && key != K_ALT && key != K_INS && altkeys[key].binding && *altkeys[key].binding) {
+        return altkeys[key].binding;
+    }
+    if (cl_ctrlbindings->integer && (keys[K_CTRL].down || keys[K_DEL].down)
+        && key != K_CTRL && key != K_DEL && ctrlkeys[key].binding && *ctrlkeys[key].binding) {
+        return ctrlkeys[key].binding;
+    }
+    return keys[key].binding;
+}
 
-    if (!kb) {
+// Keep comments out of the key/time arguments, but retain the closing
+// slash when requeuing an ordinary statement containing a block comment.
+static const char *Key_NextStatement(const char *&cursor, const char *end, int& length)
+{
+    cursor += strspn(cursor, "; \t\r\n");
+    if (cursor == end) {
+        return nullptr;
+    }
+    const char *text = cursor;
+    cmdScan_t scan = {};
+    cursor += Cmd_StatementLength(text, (int)(end - text), &scan);
+    length = *text == '+' ? scan.comment : (int)(cursor - text) + (*cursor == '/');
+    if (cursor < end) {
+        ++cursor;
+    }
+    return text;
+}
+
+// Leave ordinary bindings on the raw command path, including repeats.
+static bool Key_HasButtons(const char *text)
+{
+    if (*text == '+' || !strchr(text, '+')) {
+        return *text == '+';
+    }
+    const char *end = text + strlen(text);
+    int length;
+    while (const char *part = Key_NextStatement(text, end, length)) {
+        if (*part == '+') {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Pair each button with its physical key and time. Ordinary statements
+// run on the press only, even if the key is rebound before release.
+static void Key_Buttons(int key, qboolean down, unsigned time)
+{
+    std::string& binding = heldBinding[key];
+    if (binding.empty()) {
         return;
     }
-    keyevent  = qfalse;
-    buttonPtr = button;
-    for (i = 0;; i++) {
-        if (kb[i] == ';' || !kb[i]) {
-            *buttonPtr = '\0';
-            if (button[0] == '+') {
-                // button commands add keynum and time as parms so that multiple
-                // sources can be discriminated and subframe corrected
-                Com_sprintf(cmd, sizeof(cmd), "-%s %i %i\n", button + 1, key, time);
-                Cbuf_AddText(cmd);
-                keyevent = qtrue;
-            } else {
-                if (keyevent) {
-                    // down-only command
-                    Cbuf_AddText(button);
-                    Cbuf_AddText("\n");
-                }
-            }
-            buttonPtr = button;
-            while ((kb[i] <= ' ' || kb[i] == ';') && kb[i] != 0) {
-                i++;
-            }
+    char suffix[48];
+    Com_sprintf(suffix, sizeof(suffix), " %d %u\n", key, time);
+    const char *cursor = binding.c_str();
+    const char *end = cursor + binding.size();
+    int length;
+    while (const char *text = Key_NextStatement(cursor, end, length)) {
+        if (*text == '+') {
+            std::string button(text, length);
+            button[0] = down ? '+' : '-';
+            Cbuf_AddText(button.append(suffix).c_str());
+        } else if (down) {
+            Cbuf_AddText(std::string(text, length).append("\n").c_str());
         }
-        *buttonPtr++ = kb[i];
-        if (!kb[i]) {
-            break;
-        }
+    }
+    if (!down) {
+        binding.clear();
     }
 }
 
@@ -1008,31 +1039,24 @@ Called by the system for both key up and key down events
 */
 void CL_KeyEvent(int key, qboolean down, unsigned time)
 {
-    char *kb;
-    char  cmd[1024];
-
-    // update auto-repeat status and BUTTON_ANY status
-    keys[key].down = down;
-
+    if (key < 0 || key >= MAX_KEYS) {
+        return;
+    }
     if (down) {
-        keys[key].repeats++;
-        if (keys[key].repeats == 1) {
+        if (!keys[key].down) {
             anykeydown++;
         }
+        keys[key].down = qtrue;
+        keys[key].repeats++;
     } else {
-        keys[key].repeats = 0;
-        anykeydown--;
-        if (anykeydown < 0) {
-            anykeydown = 0;
+        if (keys[key].down && anykeydown > 0) {
+            anykeydown--;
         }
-    }
-
-    if ((key == K_ALT || key == K_INS) && cl_altbindings->integer) {
-        alt_down = down;
-    }
-
-    if ((key == K_CTRL || key == K_DEL) && cl_ctrlbindings->integer) {
-        ctrl_down = down;
+        keys[key].down = qfalse;
+        keys[key].repeats = 0;
+        // Capture can change while the button is held. Pair its release
+        // before a menu, scoreboard or cgame can consume the event.
+        Key_Buttons(key, qfalse, time);
     }
 
     if (clc.state > CA_DISCONNECTED && cge && !Key_GetCatcher() && cge->CG_CheckCaptureKey(key, down, time)
@@ -1055,19 +1079,6 @@ void CL_KeyEvent(int key, qboolean down, unsigned time)
             }
         }
         return;
-    }
-
-    if (down) {
-        if (alt_down && key != K_ALT && key != K_INS) {
-            altkeys[key].down = down;
-        }
-        if (down && ctrl_down && key != K_CTRL) {
-            ctrlkeys[key].down = down;
-        }
-    }
-
-    if (key != K_DEL) {
-        ctrlkeys[key].down = down;
     }
 
     if (key == K_ENTER) {
@@ -1135,44 +1146,18 @@ void CL_KeyEvent(int key, qboolean down, unsigned time)
         } else if (cls.loading & KEYCATCH_MESSAGE) {
             Message_Key(key);
         } else if (clc.state != CA_DISCONNECTED || menubound[key]) {
-            // send the bound action
-            kb = altkeys[key].binding;
-            if (!kb || !altkeys[key].down) {
-                kb = ctrlkeys[key].binding;
-                if (!kb || !ctrlkeys[key].down) {
-                    kb = keys[key].binding;
-                }
+            const char *kb = Key_ButtonBinding(key);
+            if (!heldBinding[key].empty()) {
+                return; // repeats must not replace the release
             }
-            if (!kb) {
-                if (key >= 200) {
+            if (!kb || !*kb) {
+                if (key >= 200 && !kb) {
                     Com_Printf("%s is unbound, use controls menu to set.\n", Key_KeynumToString(key));
                 }
-            } else if (kb[0] == '+') {
-                int  i;
-                char button[1024], *buttonPtr;
-                buttonPtr = button;
-                for (i = 0;; i++) {
-                    if (kb[i] == ';' || !kb[i]) {
-                        *buttonPtr = '\0';
-                        if (button[0] == '+') {
-                            // button commands add keynum and time as parms so that multiple
-                            // sources can be discriminated and subframe corrected
-                            Com_sprintf(cmd, sizeof(cmd), "%s %i %i\n", button, key, time);
-                            Cbuf_AddText(cmd);
-                        } else {
-                            // down-only command
-                            Cbuf_AddText(button);
-                            Cbuf_AddText("\n");
-                        }
-                        buttonPtr = button;
-                        while ((kb[i] <= ' ' || kb[i] == ';') && kb[i] != 0) {
-                            i++;
-                        }
-                    }
-                    *buttonPtr++ = kb[i];
-                    if (!kb[i]) {
-                        break;
-                    }
+            } else if (Key_HasButtons(kb)) {
+                if (keys[key].repeats == 1) {
+                    heldBinding[key] = kb;
+                    Key_Buttons(key, qtrue, time);
                 }
             } else {
                 // down-only command
@@ -1180,21 +1165,7 @@ void CL_KeyEvent(int key, qboolean down, unsigned time)
                 Cbuf_AddText("\n");
             }
         }
-        return;
     }
-
-    if (altkeys[key].down) {
-        kb                = altkeys[key].binding;
-        altkeys[key].down = false;
-        CL_AddKeyUpCommands(key, kb, time);
-    }
-    if (ctrlkeys[key].down) {
-        kb                 = ctrlkeys[key].binding;
-        ctrlkeys[key].down = false;
-        CL_AddKeyUpCommands(key, kb, time);
-    }
-
-    CL_AddKeyUpCommands(key, keys[key].binding, time);
 }
 
 /*
