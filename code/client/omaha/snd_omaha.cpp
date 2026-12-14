@@ -1083,6 +1083,12 @@ static bool S_OMAHA_LoadMP3(const char *_path, omaha_channel_two_d_stream *chan)
     return true;
 }
 
+// Triggered music and playmp3 use separate voices, both under the music slider.
+static void S_OMAHA_ApplyMusicGain(omaha_channel& channel)
+{
+    channel.set_gain(S_OMAHA_GetBaseVolume() * channel.fVolume * s_musicVolume->value * s_fVolumeGain * s_musicDuck);
+}
+
 /*
 ==============
 S_OMAHA_PlayMP3
@@ -1103,6 +1109,7 @@ static void S_OMAHA_PlayMP3()
         return;
     }
 
+    S_OMAHA_ApplyMusicGain(omaha.chan_mp3);
     omaha.chan_mp3.play();
     Com_Printf("Playing mp3 - %s\n", path);
 }
@@ -4609,7 +4616,7 @@ qboolean S_OMAHA_MUSIC_Loaded()
 }
 
 static float S_OMAHA_UpdateMusicDuck(void);
-static void  S_OMAHA_TriggeredMusic_UpdateGain(void);
+static void  S_OMAHA_UpdateMusicGain(void);
 static void  S_OMAHA_MUSIC_UpdateSongs(void);
 
 /*
@@ -4680,7 +4687,7 @@ void S_OMAHA_Music_Update()
     s_musicDuckSent  = duck;
 
     S_OMAHA_MUSIC_UpdateSongs();
-    S_OMAHA_TriggeredMusic_UpdateGain();
+    S_OMAHA_UpdateMusicGain();
     music_volume_changed = false;
 }
 
@@ -5047,19 +5054,6 @@ static float S_OMAHA_SongGain(int songnum, float fade)
 
 /*
 ==============
-S_OMAHA_TriggeredMusicGain
-
-Added in Omaha: the one gain expression for triggered music.
-==============
-*/
-static float S_OMAHA_TriggeredMusicGain(void)
-{
-    return S_OMAHA_GetBaseVolume() * omaha.chan_trig_music.fVolume * s_musicVolume->value * s_fVolumeGain
-         * s_musicDuck;
-}
-
-/*
-==============
 S_OMAHA_MUSIC_PlaySong
 ==============
 */
@@ -5341,17 +5335,20 @@ void S_OMAHA_MUSIC_UpdateMusicVolumes()
 
 /*
 ==============
-S_OMAHA_TriggeredMusic_UpdateGain
+S_OMAHA_UpdateMusicGain
 
 Added in Omaha: runs every frame, also while no soundtrack is active (menu theme).
 ==============
 */
-static void S_OMAHA_TriggeredMusic_UpdateGain(void)
+static void S_OMAHA_UpdateMusicGain(void)
 {
     if (s_musicVolume->modified || music_volume_changed || s_musicDuckMoved) {
         s_musicVolume->modified = false;
+        if (omaha.chan_mp3.is_playing() || omaha.chan_mp3.is_paused()) {
+            S_OMAHA_ApplyMusicGain(omaha.chan_mp3);
+        }
         if (omaha.chan_trig_music.is_playing() || omaha.chan_trig_music.is_paused()) {
-            omaha.chan_trig_music.set_gain(S_OMAHA_TriggeredMusicGain());
+            S_OMAHA_ApplyMusicGain(omaha.chan_trig_music);
         }
     }
 }
@@ -5430,7 +5427,7 @@ void S_OMAHA_TriggeredMusic_SetupHandle(const char *pszName, int iLoopCount, int
     }
 
     omaha.chan_trig_music.fVolume = fVolume;
-    omaha.chan_trig_music.set_gain(S_OMAHA_TriggeredMusicGain());
+    S_OMAHA_ApplyMusicGain(omaha.chan_trig_music);
     omaha.chan_trig_music.set_sample_loop_count(iLoopCount);
     omaha.chan_trig_music.set_sample_offset(iOffset);
 
@@ -5543,7 +5540,7 @@ void S_OMAHA_TriggeredMusic_Unpause()
         omaha.chan_trig_music.play();
     }
 
-    omaha.chan_trig_music.set_gain(S_OMAHA_TriggeredMusicGain());
+    S_OMAHA_ApplyMusicGain(omaha.chan_trig_music);
 }
 
 /*

@@ -1912,6 +1912,7 @@ void RE_Shutdown( qboolean destroyWindow ) {
 	// what tess holds doesn't outlive the renderer
 	R_Forget2DBatch();
 	R_2DListsShutdown();
+	R_ShutdownShaders();
 
 	tr.registered = qfalse;
 
