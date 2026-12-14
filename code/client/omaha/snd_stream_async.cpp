@@ -46,6 +46,7 @@ struct sndAsyncStream_s {
     bool          used;  // the slot holds a stream (attached, or released while the worker still reads it)
     bool          eof;
     bool          busy;  // worker is inside S_CodecReadStream for this job
+    bool          released; // only the owner can give up the slot
     bool          dead;  // never decode again (released, or handles closed by FS_Shutdown)
 };
 
@@ -186,6 +187,7 @@ sndAsyncStream_t *S_AsyncStream_Attach(snd_stream_t *stream, unsigned int chunkB
         job->used       = true;
         job->eof        = false;
         job->busy       = false;
+        job->released   = false;
         job->dead       = false;
 
         if (!s_asyncThread.joinable()) {
@@ -239,7 +241,8 @@ void S_AsyncStream_Release(sndAsyncStream_t *job)
     {
         std::lock_guard<std::mutex> lock(s_asyncMutex);
 
-        job->dead = true;
+        job->released = true;
+        job->dead     = true;
         if (job->busy) {
             // the worker still reads it: closed by a later S_AsyncStream_Update
             return;
@@ -263,7 +266,7 @@ void S_AsyncStream_Update(void)
         for (i = 0; i < ASYNC_STREAM_MAX_JOBS; i++) {
             sndAsyncStream_t *job = s_asyncJobs[i];
 
-            if (job && job->used && job->dead && !job->busy && job->stream) {
+            if (job && job->used && job->released && !job->busy && job->stream) {
                 closing[n++] = job->stream;
                 job->stream  = NULL;
                 job->used    = false;
@@ -286,7 +289,7 @@ void S_AsyncStream_Shutdown(void)
 
             // Every stream channel releases its job in clear_stream before the host shuts down.
             for (i = 0; i < ASYNC_STREAM_MAX_JOBS; i++) {
-                assert(!s_asyncJobs[i] || !s_asyncJobs[i]->used || s_asyncJobs[i]->dead);
+                assert(!s_asyncJobs[i] || !s_asyncJobs[i]->used || s_asyncJobs[i]->released);
             }
             s_asyncQuit = true;
         }
