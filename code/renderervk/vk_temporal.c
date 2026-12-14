@@ -2047,19 +2047,24 @@ whose writes never ran, defined values of older frames (GENERAL always),
 and nothing reads their result
 ===============
 */
-void VK_TemporalAbortAoCompute( void ) {
+VkResult VK_TemporalAbortAoCompute( void ) {
 	VkSemaphoreSignalInfoKHR info;
+	VkResult result;
 
 	if ( !vkt.aoGfxSignalPending || !qvkSignalSemaphoreKHR ) {
-		return;
+		return VK_SUCCESS;
 	}
 	Com_Memset( &info, 0, sizeof( info ) );
 	info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO_KHR;
 	info.semaphore = vkt.gfxTimeline;
 	info.value = vkt.aoGfxSignalPending;
-	VK_CHECK( qvkSignalSemaphoreKHR( vk.device, &info ) );
+	result = qvkSignalSemaphoreKHR( vk.device, &info );
+	if ( result != VK_SUCCESS ) {
+		return result;
+	}
 	vkt.aoGfxSignalPending = 0;
 	vkt.aoWaitPending = 0;
+	return VK_SUCCESS;
 }
 
 /*

@@ -1077,7 +1077,7 @@ With VK_KHR/EXT_swapchain_maintenance1 every present also signals a fence
 semaphore; the fences of the presents to one swapchain signal in present
 order, so a retired swapchain and its semaphores are destroyed once the
 fence of its last present has signaled (checked after every frame's present,
-waited for at shutdown). Without the extension they are destroyed when they
+waited for together at shutdown). Without the extension they are destroyed when they
 are retired: that always follows a vkQueueWaitIdle of vk.queue after their
 last present (VK_WaitForSwapchainUse), which waits for the queue operations
 of presents too (the semaphore waits; Vulkan specification, vkQueueWaitIdle
@@ -1091,7 +1091,7 @@ to its VkPresentInfoKHR.
 ====================================================================
 */
 
-#define VK_RETIRED_WAIT_NS		1000000000ull	// at shutdown, at most this long for a swapchain's presents
+#define VK_RETIRED_WAIT_NS		1000000000ull	// one shutdown wait, across all presents
 
 // the present has completed: the slot can be reused
 static qboolean VK_PresentFenceDone( vkPresentFence_t *slot ) {
@@ -1197,9 +1197,8 @@ VK_RetiredSwapchainDone
 The presentation engine is done with the swapchain and its semaphores
 ===============
 */
-static qboolean VK_RetiredSwapchainDone( const vkRetiredSwapchain_t *retired, qboolean wait ) {
+static qboolean VK_RetiredSwapchainDone( const vkRetiredSwapchain_t *retired ) {
 	vkPresentFence_t *slot;
-	VkResult result;
 
 	// without present fences vk.queue was waited for after its last present
 	if ( !vk.presentFences || retired->lastFence < 0 ) {
@@ -1207,69 +1206,49 @@ static qboolean VK_RetiredSwapchainDone( const vkRetiredSwapchain_t *retired, qb
 	}
 	// a slot is only taken again once its fence has signaled
 	slot = &vk.presentFenceSlots[retired->lastFence];
-	if ( slot->uses != retired->lastFenceUse || VK_PresentFenceDone( slot ) ) {
-		return qtrue;
-	}
-	if ( !wait ) {
-		return qfalse;
-	}
-
-	result = qvkWaitForFences( vk.device, 1, &slot->fence, VK_TRUE, VK_RETIRED_WAIT_NS );
-	if ( result == VK_SUCCESS ) {
-		slot->pending = qfalse;
-	} else {
-		// destroyed anyway (shutdown, or more retired swapchains than
-		// VK_MAX_RETIRED_SWAPCHAINS), but say so
-		ri.Printf( PRINT_ALL, S_COLOR_YELLOW "WARNING: Vulkan: the last present of a swapchain didn't complete (%s)\n",
-			VK_ResultString( result ) );
-	}
-	return qtrue;
+	return slot->uses != retired->lastFenceUse || VK_PresentFenceDone( slot );
 }
 
-/*
-===============
-VK_DestroyRetiredSwapchains
+static void VK_FreeSwapchain( VkSwapchainKHR swapchain, uint32_t count, const VkSemaphore *semaphores ) {
+	uint32_t i;
 
-Destroys the retired swapchains whose presents are done, all of them with
-wait (at shutdown)
-===============
-*/
-void VK_DestroyRetiredSwapchains( qboolean wait ) {
+	qvkDestroySwapchainKHR( vk.device, swapchain, NULL );
+	for ( i = 0; i < count; i++ ) {
+		qvkDestroySemaphore( vk.device, semaphores[i], NULL );
+	}
+}
+
+// Nonblocking, including when called from the submit thread.
+void VK_DestroyRetiredSwapchains( void ) {
 	int i, n;
-	uint32_t j;
 
 	for ( i = n = 0; i < vk.numRetiredSwapchains; i++ ) {
 		vkRetiredSwapchain_t *retired = &vk.retiredSwapchains[i];
 
-		if ( !VK_RetiredSwapchainDone( retired, wait ) ) {
+		if ( !VK_RetiredSwapchainDone( retired ) ) {
 			vk.retiredSwapchains[n++] = *retired;
 			continue;
 		}
-		qvkDestroySwapchainKHR( vk.device, retired->swapchain, NULL );
-		for ( j = 0; j < retired->numSemaphores; j++ ) {
-			qvkDestroySemaphore( vk.device, retired->semaphores[j], NULL );
-		}
+		VK_FreeSwapchain( retired->swapchain, retired->numSemaphores, retired->semaphores );
 	}
 	vk.numRetiredSwapchains = n;
 }
 
-/*
-===============
-VK_RetireSwapchain
+// Check before replacing the active handle or detaching its semaphores.
+// All entries still busy: keep the old chain intact and try next frame.
+static qboolean VK_CanRetireSwapchain( void ) {
+	if ( vk.numRetiredSwapchains == VK_MAX_RETIRED_SWAPCHAINS ) {
+		VK_DestroyRetiredSwapchains();
+	}
+	return vk.numRetiredSwapchains < VK_MAX_RETIRED_SWAPCHAINS;
+}
 
-The swapchain is replaced or destroyed, and nothing will be presented to
-it; the caller waited for vk.queue after its last present
-(VK_WaitForSwapchainUse) and released its held image
-===============
-*/
+// The caller reserved room while the submit thread was idle and drained
+// graphics after the last present (VK_WaitForSwapchainUse).
 static void VK_RetireSwapchain( VkSwapchainKHR swapchain ) {
 	vkRetiredSwapchain_t *retired;
 
-	if ( vk.numRetiredSwapchains == VK_MAX_RETIRED_SWAPCHAINS ) {
-		// not seen: the oldest ones are done after a frame or two
-		VK_DestroyRetiredSwapchains( qtrue );
-	}
-
+	assert( vk.numRetiredSwapchains < VK_MAX_RETIRED_SWAPCHAINS );
 	retired = &vk.retiredSwapchains[vk.numRetiredSwapchains++];
 	retired->swapchain = swapchain;
 	retired->numSemaphores = vk.numPresentSemaphores;
@@ -1282,7 +1261,7 @@ static void VK_RetireSwapchain( VkSwapchainKHR swapchain ) {
 	vk.lastPresentFence = -1;
 
 	// usually done already: the queue was waited for
-	VK_DestroyRetiredSwapchains( qfalse );
+	VK_DestroyRetiredSwapchains();
 }
 
 // the present semaphores of a new swapchain, one per image
@@ -1306,7 +1285,7 @@ VK_DestroyPresentFences
 At shutdown, once every swapchain is gone
 ===============
 */
-void VK_DestroyPresentFences( void ) {
+static void VK_DestroyPresentFences( void ) {
 	int i;
 
 	for ( i = 0; i < vk.numPresentFences; i++ ) {
@@ -1335,8 +1314,9 @@ static VkResult VK_WaitForSwapchainUse( void ) {
 
 	// Releasing a held image waits for its acquire semaphore and idles
 	// this same queue. No further work is queued before replacement.
-	if ( VK_ReleaseHeldImage() ) {
-		return VK_SUCCESS;
+	VK_ReclaimSubmitThreadImage();
+	if ( vk.heldImage ) {
+		return VK_ReleaseHeldImage();
 	}
 
 	VK_LockSubmitQueue();
@@ -1357,7 +1337,7 @@ void VK_CreateSwapchain( void ) {
 	VkSurfaceCapabilitiesKHR caps;
 	VkSurfaceFormatKHR format;
 	VkSwapchainCreateInfoKHR createInfo;
-	VkSwapchainKHR oldSwapchain;
+	VkSwapchainKHR oldSwapchain, replacement;
 	VkExtent2D extent;
 	uint32_t imageCount;
 	int width, height;
@@ -1384,6 +1364,10 @@ void VK_CreateSwapchain( void ) {
 		return;
 	}
 
+	if ( vk.swapchain && !VK_CanRetireSwapchain() ) {
+		vk.swapchainOutOfDate = qtrue;
+		return;
+	}
 	vk.swapchainOutOfDate = qfalse;
 	if ( caps.currentExtent.width != 0xFFFFFFFF ) {
 		extent = caps.currentExtent;
@@ -1479,7 +1463,8 @@ void VK_CreateSwapchain( void ) {
 		VK_DestroySwapchainTargets();
 	}
 
-	VK_CHECK( qvkCreateSwapchainKHR( vk.device, &createInfo, NULL, &vk.swapchain ) );
+	VK_CHECK( qvkCreateSwapchainKHR( vk.device, &createInfo, NULL, &replacement ) );
+	vk.swapchain = replacement;
 	vk.stats.swapchains++;
 
 	// vsync's pacing starts again with two frames queued (vk.c,
@@ -1517,26 +1502,62 @@ void VK_CreateSwapchain( void ) {
 		vk.swapchainImageCount, VK_PresentModeName( vk.presentMode ) );
 }
 
-/*
-===============
-VK_DestroySwapchain
-
-The window has no area (minimized), or shutdown: the swapchain is retired
-like a replaced one; vk_shutdown then waits for it (VK_DestroyRetiredSwapchains)
-===============
-*/
+// Minimized. Keep the active chain intact if its retirement has to wait.
 void VK_DestroySwapchain( void ) {
 	if ( vk.swapchain ) {
 		VK_DrainSubmitThread();
-		// no VK_CHECK: also called by vk_shutdown, which can follow a lost
-		// device, and a second fatal error would skip the window shutdown
-		VK_WaitForSwapchainUse();
+		if ( !VK_CanRetireSwapchain() ) {
+			vk.swapchainOutOfDate = qtrue;
+			return;
+		}
+		VK_CHECK( VK_WaitForSwapchainUse() );
 		VK_DestroySwapchainTargets();
 		VK_RetireSwapchain( vk.swapchain );
 		vk.swapchain = VK_NULL_HANDLE;
 	}
 	vk.swapchainImageCount = 0;
 	vk.swapchainExtent.width = vk.swapchainExtent.height = 0;
+}
+
+// At shutdown the worker has stopped. Wait only for fences attached to
+// presents, never the reset slot prepared for the next frame. A timeout
+// leaves the active chain, retired list and their dependencies untouched.
+VkResult VK_ShutdownSwapchains( VkResult result ) {
+	VkFence fences[VK_PRESENT_FENCES];
+	int i, count = 0;
+
+	if ( result == VK_SUCCESS && vk.swapchain ) {
+		result = VK_WaitForSwapchainUse();
+	}
+	if ( result == VK_SUCCESS ) {
+		for ( i = 0; i < vk.numPresentFences; i++ ) {
+			if ( vk.presentFenceSlots[i].pending ) {
+				fences[count++] = vk.presentFenceSlots[i].fence;
+			}
+		}
+		if ( count ) {
+			result = qvkWaitForFences( vk.device, count, fences, VK_TRUE, VK_RETIRED_WAIT_NS );
+		}
+	}
+	if ( result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST ) {
+		return result;
+	}
+
+	// A lost device is terminal. Destroy its children without another
+	// submit, reset or wait. Never feed them back to a running renderer.
+	if ( vk.swapchain ) {
+		VK_DestroySwapchainTargets();
+		VK_FreeSwapchain( vk.swapchain, vk.numPresentSemaphores, vk.presentSemaphores );
+		vk.swapchain = VK_NULL_HANDLE;
+		vk.numPresentSemaphores = 0;
+	}
+	while ( vk.numRetiredSwapchains ) {
+		vkRetiredSwapchain_t *retired = &vk.retiredSwapchains[--vk.numRetiredSwapchains];
+
+		VK_FreeSwapchain( retired->swapchain, retired->numSemaphores, retired->semaphores );
+	}
+	VK_DestroyPresentFences();
+	return result;
 }
 
 /*

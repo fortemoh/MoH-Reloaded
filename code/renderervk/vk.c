@@ -393,7 +393,7 @@ void VK_DeferDestroyRange( int block, VkDeviceSize offset, VkDeviceSize size ) {
 	VK_DeferDestroyEntry( VK_DESTROY_MEMORY_RANGE, block, offset, size );
 }
 
-static void VK_ProcessDestroyList( vkFrame_t *frame ) {
+static void VK_ProcessDestroyList( vkFrame_t *frame, qboolean shutdown ) {
 	int i;
 
 	for ( i = 0; i < frame->numDestroy; i++ ) {
@@ -419,7 +419,10 @@ static void VK_ProcessDestroyList( vkFrame_t *frame ) {
 			{
 				VkDescriptorSet set = (VkDescriptorSet)d->handle;
 
-				VK_CHECK( qvkFreeDescriptorSets( vk.device, (VkDescriptorPool)d->pool, 1, &set ) );
+				// At shutdown the whole pool goes next, including its sets.
+				if ( !shutdown ) {
+					VK_CHECK( qvkFreeDescriptorSets( vk.device, (VkDescriptorPool)d->pool, 1, &set ) );
+				}
 			}
 			break;
 		case VK_DESTROY_FRAMEBUFFER:
@@ -579,7 +582,7 @@ void VK_BeginFrameIfNeeded( void ) {
 	start = VK_Microseconds();
 	VK_CHECK( qvkWaitForFences( vk.device, 1, &frame->fence, VK_TRUE, UINT64_MAX ) );
 	vk.stats.waitUs += VK_Microseconds() - start;
-	VK_ProcessDestroyList( frame );
+	VK_ProcessDestroyList( frame, qfalse );
 	// bindless textures: this frame's set gets the slots that changed since
 	// it was last written (the frame is done, so the set is free)
 	if ( vk.bindless ) {
@@ -688,18 +691,15 @@ Before the swapchain goes away with an image acquired but not presented:
 wait once for its acquire semaphore unless a mid-frame flush already
 consumed it. With swapchain_maintenance1 the image goes back to the
 swapchain (which may then free it before it is destroyed).
-Returns true if this already waited for vk.queue to become idle.
+Only called with an image, after draining and reclaiming the worker's.
+Leave ownership with the caller on failure: a failed submit can be
+retried, an accepted semaphore wait must never be submitted twice.
 ===============
 */
-qboolean VK_ReleaseHeldImage( void ) {
+VkResult VK_ReleaseHeldImage( void ) {
 	VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
 	VkSubmitInfo submit;
-
-	// the one the submit thread acquired for the next frame (drained)
-	VK_ReclaimSubmitThreadImage();
-	if ( !vk.heldImage ) {
-		return qfalse;
-	}
+	VkResult result;
 
 	if ( vk.acquireWaitPending ) {
 		Com_Memset( &submit, 0, sizeof( submit ) );
@@ -707,10 +707,16 @@ qboolean VK_ReleaseHeldImage( void ) {
 		submit.waitSemaphoreCount = 1;
 		submit.pWaitSemaphores = &vk.acquireSemaphores[vk.heldSemaphore];
 		submit.pWaitDstStageMask = &waitStage;
-		VK_CHECK( qvkQueueSubmit( vk.queue, 1, &submit, VK_NULL_HANDLE ) );
+		result = qvkQueueSubmit( vk.queue, 1, &submit, VK_NULL_HANDLE );
+		if ( result != VK_SUCCESS ) {
+			return result;
+		}
 		vk.acquireWaitPending = qfalse;
 	}
-	VK_CHECK( qvkQueueWaitIdle( vk.queue ) );
+	result = qvkQueueWaitIdle( vk.queue );
+	if ( result != VK_SUCCESS ) {
+		return result;
+	}
 
 	if ( qvkReleaseSwapchainImagesEXT ) {
 		VkReleaseSwapchainImagesInfoEXT info;
@@ -720,12 +726,13 @@ qboolean VK_ReleaseHeldImage( void ) {
 		info.swapchain = vk.swapchain;
 		info.imageIndexCount = 1;
 		info.pImageIndices = &vk.heldIndex;
-		// an error (surface lost) changes nothing: the swapchain goes
-		qvkReleaseSwapchainImagesEXT( vk.device, &info );
+		// The chain is going away even if the optional early release
+		// fails. Only device loss changes what can be done next.
+		result = qvkReleaseSwapchainImagesEXT( vk.device, &info );
 	}
 
 	vk.heldImage = qfalse;
-	return qtrue;
+	return result == VK_ERROR_DEVICE_LOST ? result : VK_SUCCESS;
 }
 
 /*
@@ -1015,7 +1022,7 @@ void VK_FlushAndWait( void ) {
 	// the GPU is idle: everything waiting for destruction can go, and the
 	// buffers of the frame can be reused
 	for ( i = 0; i < VK_MAX_FRAMES; i++ ) {
-		VK_ProcessDestroyList( &vk.frames[i] );
+		VK_ProcessDestroyList( &vk.frames[i], qfalse );
 	}
 	vk.frame->vertexOffset = 0;
 	vk.frame->stagingOffset = 0;
@@ -1318,7 +1325,7 @@ static int VK_SubmitPresentCopy( vkFrame_t *frame, const VkCommandBuffer *cmds, 
 	if ( !vk.swapchain || vk.swapchainOutOfDate || width != vk.swapchainDrawableWidth || height != vk.swapchainDrawableHeight ) {
 		VK_CreateSwapchain();
 	}
-	if ( !vk.swapchain ) {
+	if ( !vk.swapchain || vk.swapchainOutOfDate ) {
 		return -1;
 	}
 
@@ -1326,7 +1333,7 @@ static int VK_SubmitPresentCopy( vkFrame_t *frame, const VkCommandBuffer *cmds, 
 	if ( result == VK_ERROR_OUT_OF_DATE_KHR ) {
 		vk.swapchainOutOfDate = qtrue;
 		VK_CreateSwapchain();
-		if ( !vk.swapchain ) {
+		if ( !vk.swapchain || vk.swapchainOutOfDate ) {
 			return -1;
 		}
 		result = VK_AcquireNextImage( &vk.stats.acquireUs );
@@ -1493,7 +1500,7 @@ static void VK_DestroyFrames( void ) {
 	for ( i = 0; i < VK_MAX_FRAMES; i++ ) {
 		vkFrame_t *frame = &vk.frames[i];
 
-		VK_ProcessDestroyList( frame );
+		VK_ProcessDestroyList( frame, qtrue );
 		if ( frame->destroyList ) {
 			VK_Free( frame->destroyList );
 		}
@@ -2446,31 +2453,54 @@ void vk_initialize( void ) {
 	ri.Cmd_AddCommand( "vkinfo", VK_Info_f );
 }
 
+// No engine errors here: shutdown may itself be handling a fatal error.
+// Retry once for a slow present or a transient allocation failure. Neither
+// proves completion. A lost device needs destruction, never another wait.
+static VkResult VK_DrainForShutdown( void ) {
+	VkResult result;
+	int attempt;
+
+	for ( attempt = 0; attempt < 2; attempt++ ) {
+		// A compute submission can be waiting on the abandoned frame.
+		result = VK_TemporalAbortAoCompute();
+		if ( result == VK_SUCCESS ) {
+			result = qvkDeviceWaitIdle( vk.device );
+		}
+		result = VK_ShutdownSwapchains( result );
+		if ( result == VK_SUCCESS || result == VK_ERROR_DEVICE_LOST ) {
+			break;
+		}
+		ri.Printf( PRINT_WARNING, "Vulkan: shutdown drain failed (%s)\n", VK_ResultString( result ) );
+	}
+	return result;
+}
+
 void vk_shutdown( void ) {
 	int i;
 
 	ri.Cmd_RemoveCommand( "vkinfo" );
 
 	if ( vk.device ) {
+		VkResult result;
+
 		// every frame queued submitted, then the queue and the swapchain are
 		// this thread's
 		VK_StopSubmitThread();
 		vk.submitThread = qfalse;
-		// a frame being recorded won't be: its compute submission would
-		// wait forever (r_aoAsync)
-		VK_TemporalAbortAoCompute();
-		qvkDeviceWaitIdle( vk.device );
-		// first: the held image's acquire semaphore is waited for, and the
-		// swapchains and their present semaphores go once their presents
-		// are done
-		VK_DestroySwapchain();
-		VK_DestroyRetiredSwapchains( qtrue );
-		VK_DestroyPresentFences();
+		result = VK_DrainForShutdown();
+		if ( result == VK_ERROR_DEVICE_LOST ) {
+			ri.Printf( PRINT_WARNING, "Vulkan: device lost at shutdown\n" );
+		} else if ( result != VK_SUCCESS ) {
+			// No proof that the driver has finished. Its child objects,
+			// their device, the surface and the instance must stay together.
+			ri.Printf( PRINT_WARNING, "Vulkan: leaving busy device resources for process exit\n" );
+			return;
+		}
 
 		VK_ShutdownTextures();
 		VK_RadarShutdown();
 		for ( i = 0; i < VK_MAX_FRAMES; i++ ) {
-			VK_ProcessDestroyList( &vk.frames[i] );
+			VK_ProcessDestroyList( &vk.frames[i], qtrue );
 		}
 		VK_RadarShutdownObjects();
 		VK_FrameBlurShutdown();
@@ -2524,7 +2554,7 @@ static void VK_QueueThreadFrame( vkFrame_t *frame ) {
 	}
 	// a frame that drew nothing presents nothing: the window keeps the last
 	// frame; there is no swapchain while the window has no area (minimized)
-	VK_QueueSubmitJob( frame, cmds, numCmds, image >= 0 || ( vk.swapchain && vk.target == VK_TARGET_OFFSCREEN ), image, acquired );
+	VK_QueueSubmitJob( frame, cmds, numCmds, image >= 0 || ( vk.swapchain && !vk.swapchainOutOfDate && vk.target == VK_TARGET_OFFSCREEN ), image, acquired );
 
 	// draws recorded from now on are in a new segment (see vk_image.c)
 	vk.segment++;
@@ -2672,7 +2702,7 @@ void vk_end_frame( void ) {
 	if ( vk.presentFences && !vk.submitThread ) {
 		VK_PreparePresentFence();
 		if ( vk.numRetiredSwapchains ) {
-			VK_DestroyRetiredSwapchains( qfalse );
+			VK_DestroyRetiredSwapchains();
 		}
 	}
 

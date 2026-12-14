@@ -254,7 +254,7 @@ static VkResult VK_ThreadPresent( vkSubmitJob_t *job, uint32_t imageIndex ) {
 	if ( vk.presentFences ) {
 		result = VK_TryPreparePresentFence();
 		if ( vk.numRetiredSwapchains ) {
-			VK_DestroyRetiredSwapchains( qfalse );
+			VK_DestroyRetiredSwapchains();
 		}
 	}
 	// vsync: until it is shown, before the next image is acquired and the

@@ -682,11 +682,11 @@ void		VK_CreateDevice( void );
 void		VK_DestroyDevice( void );
 void		VK_CreateSwapchain( void );
 void		VK_DestroySwapchain( void );
-void		VK_DestroyRetiredSwapchains( qboolean wait );
+void		VK_DestroyRetiredSwapchains( void );
+VkResult	VK_ShutdownSwapchains( VkResult result );
 void		VK_PreparePresentFence( void );
 VkResult	VK_TryPreparePresentFence( void );
 void		VK_PresentFenceUsed( void );
-void		VK_DestroyPresentFences( void );
 const char	*VK_SwapchainPresentModeName( void );
 void		VK_GetDrawableSize( int *width, int *height );
 uint32_t	VK_GetWindowProperties( void );	// an SDL_PropertiesID
@@ -697,7 +697,7 @@ void		VK_Check( VkResult result, const char *what );
 
 // vk.c
 void		VK_CreateSwapchainTargets( void );
-qboolean	VK_ReleaseHeldImage( void );
+VkResult	VK_ReleaseHeldImage( void );
 void		VK_DestroySwapchainTargets( void );
 uint32_t	VK_FindMemoryType( uint32_t typeBits, VkMemoryPropertyFlags required, VkMemoryPropertyFlags preferred );
 VkDeviceMemory VK_AllocateMemory( VkDeviceSize size, uint32_t memoryType );
@@ -1341,7 +1341,7 @@ typedef struct {
 void		VK_TemporalTakeAoSubmitInfo( uint64_t *signalValue, uint64_t *waitValue );
 void		VK_TemporalAoChainSubmit( vkAoSubmitChain_t *c, VkSubmitInfo *submit, uint64_t signalValue, uint64_t waitValue );
 void		VK_TemporalFinishAoCompute( void );
-void		VK_TemporalAbortAoCompute( void );
+VkResult	VK_TemporalAbortAoCompute( void );
 
 // cvars
 extern cvar_t	*r_vkValidation;
