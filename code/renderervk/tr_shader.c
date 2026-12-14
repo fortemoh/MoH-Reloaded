@@ -4042,8 +4042,10 @@ void R_ShutdownShaders()
 	shadertext_t* shader, * next;
 	int hash;
 
+	currentShader = NULL;
 	if (s_shaderText) {
 		ri.Free(s_shaderText);
+		s_shaderText = NULL;
 	}
 
     for (hash = 0; hash < FILE_HASH_SIZE; hash++) {
