@@ -56,7 +56,7 @@ pub struct Update {
     pub asset: String,
     pub url: String,
     pub size: u64,
-    pub sha256: Option<String>,
+    pub sha256: String,
 }
 
 /// How far an update has got
@@ -167,9 +167,22 @@ pub fn notes_sha256(notes: &str, name: &str) -> Option<String> {
     let cell = format!("| `{name}` | `");
     notes.lines().find_map(|line| {
         let rest = &line[line.find(&cell)? + cell.len()..];
-        let hex: String = rest.chars().take_while(char::is_ascii_hexdigit).collect();
-        (hex.len() == 64).then(|| hex.to_ascii_lowercase())
+        valid_sha256(rest.split_once('`')?.0)
     })
+}
+
+fn valid_sha256(hex: &str) -> Option<String> {
+    (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then(|| hex.to_ascii_lowercase())
+}
+
+/// CI uploads the assets before replacing the notes. Wait if they disagree.
+fn release_sha256(asset: &Asset, notes: &str) -> Option<String> {
+    let listed = notes_sha256(notes, &asset.name);
+    let Some(digest) = asset.digest.as_deref().and_then(|d| d.strip_prefix("sha256:")) else {
+        return listed;
+    };
+    let digest = valid_sha256(digest)?;
+    listed.is_none_or(|other| other == digest).then_some(digest)
 }
 
 /// A path in the download below its top folder `top` ("mohreloaded-1.0.0-linux", the download's name
@@ -277,12 +290,7 @@ pub fn check(exe: &Path) -> Result<Option<Update>, String> {
     if comparison.status != "ahead" {
         return Ok(None);
     }
-    let sha256 = asset
-        .digest
-        .as_deref()
-        .and_then(|d| d.strip_prefix("sha256:"))
-        .map(str::to_ascii_lowercase)
-        .or_else(|| notes_sha256(&notes, &asset.name));
+    let Some(sha256) = release_sha256(&asset, &notes) else { return Ok(None) };
     Ok(Some(Update {
         commit,
         url: asset.browser_download_url,
@@ -439,11 +447,9 @@ fn download(update: &Update, to: &Path, flags: &Flags, report: &mut dyn FnMut(u6
     if done != update.size {
         return Err(failed(&format!("it ended after {done} of {} bytes", update.size)));
     }
-    if let Some(want) = &update.sha256 {
-        let got: String = sha256.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect();
-        if got != *want {
-            return Err(format!("{} isn't the file the release lists: its SHA-256 is {got}, not {want}.", update.asset));
-        }
+    let got: String = sha256.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    if got != update.sha256 {
+        return Err(format!("{} doesn't match the release's SHA-256. Try again later.", update.asset));
     }
     Ok(())
 }
@@ -722,6 +728,22 @@ mod tests {
         );
         assert_eq!(notes_sha256(&notes, "mohreloaded-1.0.0-windows.zip"), None);
         assert_eq!(notes_sha256(&notes, "other.zip"), None);
+    }
+
+    #[test]
+    fn requires_a_release_checksum_and_waits_for_matching_notes() {
+        let mut asset = Asset { name: "game.zip".into(), size: 1, digest: None, browser_download_url: String::new() };
+        let digest = "a".repeat(64);
+        let notes = format!("| `game.zip` | `{digest}` |");
+        assert_eq!(release_sha256(&asset, ""), None);
+        assert_eq!(release_sha256(&asset, &notes), Some(digest.clone()));
+        asset.digest = Some(format!("sha256:{}", digest.to_uppercase()));
+        assert_eq!(release_sha256(&asset, ""), Some(digest.clone()));
+        assert_eq!(release_sha256(&asset, &notes), Some(digest.clone()));
+        asset.digest = Some(format!("sha256:{}", "b".repeat(64)));
+        assert_eq!(release_sha256(&asset, &notes), None);
+        asset.digest = Some("sha256:bad".into());
+        assert_eq!(release_sha256(&asset, &notes), None);
     }
 
     #[test]
@@ -1022,7 +1044,7 @@ mod tests {
             asset: "mohreloaded-1.0.0-linux.tar.gz".into(),
             url: "http://127.0.0.1:9/".into(),
             size: 1,
-            sha256: None,
+            sha256: "0".repeat(64),
         };
         if !root {
             assert!(before_launch(&dir).unwrap().is_none());
@@ -1106,7 +1128,7 @@ mod tests {
         }
         let update = check(&exe).unwrap().expect("the release is newer than 6f4c673");
         assert_eq!(update.commit.len(), 40);
-        assert!(update.size > 1_000_000 && update.sha256.is_some(), "{update:?}");
+        assert!(update.size > 1_000_000 && update.sha256.len() == 64, "{update:?}");
 
         let mut last = (Stage::Download, 0);
         let changed = run(&update, &exe, &Flags::default(), &mut |stage, done| last = (stage, done)).unwrap();
