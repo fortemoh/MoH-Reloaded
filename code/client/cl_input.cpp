@@ -332,7 +332,12 @@ static void CL_NullbindKey( kbutton_t *b, kbutton_t *opposite, qboolean down ) {
 }
 
 void IN_UpDown(void) {IN_KeyDown(&in_up);}
-void IN_UpUp(void) {IN_KeyUp(&in_up);}
+void IN_UpUp(void) {
+	IN_KeyUp(&in_up);
+	if ( !Cmd_Argv(1)[0] ) {
+		in_up.wasPressed = qfalse; // manual release, discard any edge
+	}
+}
 void IN_DownDown(void) {IN_KeyDown(&in_down);}
 void IN_DownUp(void) {IN_KeyUp(&in_down);}
 void IN_LeftDown(void) {IN_KeyDown(&in_left);}
@@ -759,6 +764,7 @@ CL_ClearButtons
 */
 void CL_ClearButtons( void ) {
 	memset( in_buttons, 0, sizeof( in_buttons ) );
+	in_up.wasPressed = qfalse;
 }
 
 /*
@@ -916,6 +922,14 @@ usercmd_t CL_CreateCmd( void ) {
 }
 
 
+// A wheel notch is a complete press and release at a single timestamp.
+// Preview and the early-step decision may observe it but never consume it.
+static qboolean CL_JumpTap( void ) {
+	return in_up.wasPressed && !in_up.active && !in_up.msec
+		&& !in_down.active && !in_down.msec && !Key_GetCatcher()
+		&& !UI_MenuActive() && !UI_ConsoleIsOpen();
+}
+
 // the sub-grid (cl_movesubgrid, CL_SubGridStep)
 static struct {
 	int			step;		// to the next usercmd when not the interval: the half to an early one, the rest after it
@@ -959,7 +973,7 @@ static int CL_SubGridStep( int interval, int elapsed, int now ) {
 	if ( !cmd_sub.step && elapsed < interval && cl_movesubgrid->integer > 0 ) {
 		if ( in_buttons[0].wasPressed || in_buttons[1].wasPressed ) {
 			seen = before;
-		} else if ( !cmd_sub.upHeld && ( in_up.active || in_up.msec ) ) {
+		} else if ( !cmd_sub.upHeld && ( in_up.active || in_up.msec || CL_JumpTap() ) ) {
 			seen = elapsed >= half && in_up.active && in_up.downtime == (unsigned)com_frameTime ? half : before;
 		}
 		if ( seen < half ) {
@@ -1049,7 +1063,12 @@ void CL_CreateNewCommands( void ) {
 	}
 	old_com_frameTime = com_frameTime;
 
-	// generate the commands for this frame
+	// Sample before CL_KeyState clears the durations. An active press
+	// with no elapsed time yet can still become a tap in this millisecond.
+	const qboolean tap = CL_JumpTap();
+	if ( !upNow || in_up.msec ) {
+		in_up.wasPressed = qfalse;
+	}
 	cmd = CL_CreateCmd ();
 	for ( i = 0; i < count; i++ ) {
 		if ( i ) {
@@ -1063,6 +1082,11 @@ void CL_CreateNewCommands( void ) {
 		cmd.serverTime = cmdTime + i * interval;
 		cl.cmdNumber++;
 		cl.cmds[cl.cmdNumber & CMD_MASK] = cmd;
+		// Never replicate a synthetic edge into the catch-up copies or
+		// override an opposing joystick axis.
+		if ( i == 0 && tap && !cmd.upmove ) {
+			cl.cmds[cl.cmdNumber & CMD_MASK].upmove = 1;
+		}
 	}
 
 	// the sub-grid: after an early usercmd the rest of the step, back to the
@@ -1217,6 +1241,9 @@ void CL_GetLiveUserCmd( usercmd_t *ucmd ) {
 	}
 
 	CL_JoystickMove( ucmd );
+	if ( !ucmd->upmove && CL_JumpTap() ) {
+		ucmd->upmove = 1;
+	}
 
 	for ( i = 0; i < 3; i++ ) {
 		ucmd->angles[i] = ANGLE2SHORT( cl.viewangles[i] );
