@@ -289,6 +289,11 @@ void R_StopRenderThread( void ) {
 		SDL_UnlockMutex( smp.lock );
 		SDL_WaitThread( smp.thread, NULL );
 		smp.thread = NULL;
+		// After a main-thread failure shutdown skips the usual sync.
+		// Consume any final error before clearing the joined thread.
+		if ( smp.error && vk_failed() ) {
+			vk_fatal_error( smp.error, smp.operation );
+		}
 	}
 	if ( smp.lock ) {
 		SDL_DestroyMutex( smp.lock );

@@ -90,6 +90,10 @@ void vk_fatal_error( int result, const char *operation ) {
 	if ( !vk_failed() ) {
 		vk.failure = (VkResult)result;
 		ri.Error( ERR_FATAL, "Vulkan: %s failed: %s", operation, VK_ResultString( vk.failure ) );
+	} else if ( result == VK_ERROR_DEVICE_LOST ) {
+		// Shutdown already owns the first error. Do not drain a device
+		// the render thread has since reported lost.
+		vk.failure = VK_ERROR_DEVICE_LOST;
 	}
 }
 
