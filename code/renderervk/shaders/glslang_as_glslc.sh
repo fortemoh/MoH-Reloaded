@@ -32,6 +32,7 @@ tmp="$(mktemp)" || exit 1
 trap 'rm -f "$tmp"' EXIT
 # shellcheck disable=SC2086
 "$GLSLANG" -V $args -o "$tmp" "$src" >/dev/null || exit 1
+[ -s "$tmp" ] || { echo "glslang produced no SPIR-V for $src" >&2; exit 1; }
 emit() {
 	if [ "$fmtc" = 1 ]; then
 		python=python3

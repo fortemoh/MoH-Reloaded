@@ -16,14 +16,20 @@
 
 set -eu
 
-# Resolve a relative compiler path before changing to the shader sources.
-case "${GLSLC:-}" in
-    /*|?:/*) ;;
-    */*) GLSLC="$PWD/$GLSLC" ;;
-esac
+# Both the wrapper and the compiler it calls can be relative to the caller.
+compiler_path() {
+    case "$1" in
+        /*|?:/*) printf '%s\n' "$1" ;;
+        */*) printf '%s/%s\n' "$PWD" "$1" ;;
+        *) printf '%s\n' "$1" ;;
+    esac
+}
+GLSLC=$(compiler_path "${GLSLC:-glslc}")
+if [ -n "${GLSLANG:-}" ]; then
+    GLSLANG=$(compiler_path "$GLSLANG")
+fi
 cd "$(dirname "$0")"
 
-GLSLC=${GLSLC:-glslc}
 # name of the array, source file, extra glslc options (separated by commas)
 SHADERS="generic_vert:generic.vert:
 generic_clip_vert:generic.vert:-DCLIP_DISTANCE
