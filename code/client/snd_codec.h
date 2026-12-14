@@ -74,6 +74,8 @@ struct snd_codec_s
 
 // Codec management
 void S_CodecInit( void );
+// Quiesce file reads before invalidating codec file handles.
+void S_AsyncStream_FSShutdown( void );
 void S_CodecRegister(snd_codec_t *codec);
 void *S_CodecLoad(const char *filename, snd_info_t *info);
 void S_CodecCloseStream(snd_stream_t *stream);

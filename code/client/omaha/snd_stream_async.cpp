@@ -122,19 +122,20 @@ static void S_AsyncStream_Worker(void)
     }
 }
 
-// FS_Shutdown closes every open handle; keep the worker off them from now on.
-static void S_AsyncStream_FSShutdown(void)
+// The codec layer is about to close its files. Memory-backed readers hold
+// their own cache reference and can keep decoding through a restart.
+void S_AsyncStream_FSShutdown(void)
 {
     std::unique_lock<std::mutex> lock(s_asyncMutex);
     int                          i;
 
     for (i = 0; i < ASYNC_STREAM_MAX_JOBS; i++) {
-        if (s_asyncJobs[i] && s_asyncJobs[i]->used) {
+        if (s_asyncJobs[i] && s_asyncJobs[i]->used && s_asyncJobs[i]->stream->file > 0) {
             s_asyncJobs[i]->dead = true;
         }
     }
     for (i = 0; i < ASYNC_STREAM_MAX_JOBS; i++) {
-        while (s_asyncJobs[i] && s_asyncJobs[i]->busy) {
+        while (s_asyncJobs[i] && s_asyncJobs[i]->dead && s_asyncJobs[i]->busy) {
             s_asyncIdle.wait(lock);
         }
     }
@@ -194,7 +195,6 @@ sndAsyncStream_t *S_AsyncStream_Attach(snd_stream_t *stream, unsigned int chunkB
             s_asyncQuit   = false;
             s_asyncThread = std::thread(S_AsyncStream_Worker);
         }
-        fs_shutdownHook = S_AsyncStream_FSShutdown;
     }
     s_asyncWork.notify_one();
 
