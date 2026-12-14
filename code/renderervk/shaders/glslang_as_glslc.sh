@@ -29,11 +29,14 @@ while [ $# -gt 0 ]; do
 	shift
 done
 tmp="$(mktemp)" || exit 1
+trap 'rm -f "$tmp"' EXIT
 # shellcheck disable=SC2086
-"$GLSLANG" -V $args -o "$tmp" "$src" >/dev/null || { rm -f "$tmp"; exit 1; }
+"$GLSLANG" -V $args -o "$tmp" "$src" >/dev/null || exit 1
 emit() {
 	if [ "$fmtc" = 1 ]; then
-		python -c '
+		python=python3
+		command -v python3 >/dev/null 2>&1 || python=python
+		"$python" -c '
 import sys, struct
 data = open(sys.argv[1], "rb").read()
 words = struct.unpack("<%dI" % (len(data) // 4), data)
@@ -59,4 +62,3 @@ if [ "$out" = "-" ]; then
 else
 	emit > "$out"
 fi
-rm -f "$tmp"

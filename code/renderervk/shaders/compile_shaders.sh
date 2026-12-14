@@ -16,6 +16,11 @@
 
 set -eu
 
+# Resolve a relative compiler path before changing to the shader sources.
+case "${GLSLC:-}" in
+    /*|?:/*) ;;
+    */*) GLSLC="$PWD/$GLSLC" ;;
+esac
 cd "$(dirname "$0")"
 
 GLSLC=${GLSLC:-glslc}
