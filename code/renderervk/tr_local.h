@@ -3014,6 +3014,7 @@ typedef enum {
 	RC_SPRITE_SURFS,
 	RC_DRAW_BUFFER,
 	RC_SWAP_BUFFERS,
+	RC_FRAMELOG_SWAP,
 	RC_SCREENSHOT,
 	RC_VIDEOFRAME,
 	RC_COLORMASK,
@@ -3038,7 +3039,8 @@ typedef enum {
 	RC_2D_LIST,
 	RC_2D_POLYGON,
 	RC_SET_RENDER_TIME,
-	RC_2D_RADAR_HEIGHT
+	RC_2D_RADAR_HEIGHT,
+	RC_FRAMELOG_BEGIN
 } renderCommand_t;
 
 
@@ -3162,6 +3164,9 @@ void RE_StretchPic ( float x, float y, float w, float h,
 					  float s1, float t1, float s2, float t2, qhandle_t hShader );
 void RE_BeginFrame( stereoFrame_t stereoFrame );
 void RE_EndFrame( int *frontEndMsec, int *backEndMsec );
+void R_EndFrameLogged( int *frontEndMsec, int *backEndMsec );
+const void *RB_FrameLogBegin( const void *data );
+void RB_FrameLogEnd( void );
 void RE_SaveJPG(char* filename, int quality, int image_width, int image_height,
     unsigned char* image_buffer, int padding);
 size_t RE_SaveJPGToBuffer(byte* buffer, size_t bufSize, int quality,

@@ -565,7 +565,7 @@ RE_EndFrame
 Returns the number of msec spent in the back end
 =============
 */
-void RE_EndFrame( int *frontEndMsec, int *backEndMsec ) {
+static ID_INLINE void R_EndFrame( int *frontEndMsec, int *backEndMsec, renderCommand_t swap ) {
 	swapBuffersCommand_t	*cmd;
 
 	if ( !tr.registered ) {
@@ -575,7 +575,7 @@ void RE_EndFrame( int *frontEndMsec, int *backEndMsec ) {
 	if ( !cmd ) {
 		return;
 	}
-	cmd->commandId = RC_SWAP_BUFFERS;
+	cmd->commandId = swap;
 	cmd->inputUs = vk_probe_input_time();
 	cmd->frameToken = ri.FrameToken();
 
@@ -599,6 +599,14 @@ void RE_EndFrame( int *frontEndMsec, int *backEndMsec ) {
 	if ( backEndMsec ) {
 		*backEndMsec = reportedMsec;
 	}
+}
+
+void RE_EndFrame( int *frontEndMsec, int *backEndMsec ) {
+	R_EndFrame( frontEndMsec, backEndMsec, RC_SWAP_BUFFERS );
+}
+
+void R_EndFrameLogged( int *frontEndMsec, int *backEndMsec ) {
+	R_EndFrame( frontEndMsec, backEndMsec, RC_FRAMELOG_SWAP );
 }
 
 /*

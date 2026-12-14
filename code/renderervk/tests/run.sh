@@ -6,7 +6,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 sdl=$(realpath "${SDL3_DIR:?}/../../..")
 out=$(mktemp -d)
 trap 'rm -rf -- "$out"' EXIT
-for probe in terrain lifetime worker reject; do
+for probe in terrain lifetime worker reject framelog; do
   flags=(-std=gnu17 -O1 -g -fno-omit-frame-pointer -DNDEBUG -DREF_DLL=1 -DUSE_RENDERER_DLOPEN -D_LINUX=1
          -Icode/qcommon -Icode/renderervk -I"$1/generated" -I"$sdl/include" -ffunction-sections -fdata-sections
          -Wl,--gc-sections -no-pie -fsanitize="${SANITIZERS:-address,undefined}" -fno-sanitize-recover=all)

@@ -1628,6 +1628,14 @@ void RB_ExecuteRenderCommands( const void *data ) {
 		case RC_DRAW_BUFFER:
 			data = RB_DrawBuffer( data );
 			break;
+		case RC_FRAMELOG_BEGIN:
+			data = RB_FrameLogBegin( data );
+			break;
+		case RC_FRAMELOG_SWAP:
+			data = RB_SwapBuffers( data );
+			RB_FrameLogEnd();
+			swapped = qtrue;
+			break;
 		case RC_SWAP_BUFFERS:
 			data = RB_SwapBuffers( data );
 			swapped = qtrue;

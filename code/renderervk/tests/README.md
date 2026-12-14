@@ -15,3 +15,4 @@ The first run uses AddressSanitizer and UndefinedBehaviorSanitizer. Each executa
 * `reject.c` distinguishes a reset or submit failure from a presentation failure after successful submission.
 * `worker.c` checks that a real SDL render thread reports a failure on the main thread and remains joinable.
 * `terrain.c` recycles mutable slots before a pthread reads the snapshot and fills every overflow page twice.
+* `framelog.c` holds a swap past the next BeginFrame on a real SDL worker. It checks distinct per-frame statistics, late GPU and submit callbacks, ring and serial wrap and fresh synchronous and threaded runs.

@@ -9154,19 +9154,20 @@ selects the sample count (see Implementation notes).
 - **Frame log** (`vk_framelog.c`, `r_vkFrameLog`). When the cvar is set as
   the renderer starts, `GetRefAPI` returns wrappers of the exports that run
   every frame (the ones `tools/rtimer/rtimer.c` wraps, timed the same way)
-  instead of the exports; otherwise it returns them unchanged, and the only
-  trace of the log is one test of `vk_frameLog` per frame in
-  `VK_CollectTimestamps`. Each frame's record is filled at `EndFrame` from
-  the difference of `vkStats_t` since its `BeginFrame` (so the fence wait
-  at the start of the frame, in the first 2D call, and the acquire after
-  the present are in it; what the backend does between frames, a map load
-  with the pipelines created at its end, is no frame's, like the
-  registration time between frames, which `load` leaves out too; until
-  2026-10-18 it went to the first frame after it) and completed at the next `BeginFrame` (its
-  interval, the engine's time after it); the GPU timestamps come two frames
-  later, when the slot is reused (`VK_FrameLogGpu`, matched by frame
-  serial). Nothing of the frames, submissions, presents or acquires
-  changes; the wrappers cost about 15 µs per frame (two clock reads around
+  instead of the exports. With logging off, exports and swap commands stay
+  unchanged. Only the existing GPU and submit callbacks test
+  `vk_frameLog`. Without SMP the wrappers sample counters at
+  `BeginFrame` and `EndFrame`. With SMP the wrapped exports mark the
+  beginning of the frame in the command stream and request a logged swap.
+  The back end takes the difference there, even when the main thread has
+  started the next frame. It records the actual swap serial for delayed
+  GPU timestamps and submit jobs. The main thread completes the interval
+  at the next `BeginFrame`. An SMP dump joins outstanding render and submit
+  work. It does not wait for GPU queries (`gpu_end` zero means unavailable).
+  Before this fix, SMP log counters and present/GPU associations could be
+  missing or belong to another frame. Use synchronized `vkinfo` totals
+  for those older runs. In earlier measurements the wrappers cost about
+  15 µs per frame (two clock reads around
   each of the ~300 2D calls of the HUD) while the log is on.
 - **Shutdown and `vid_restart`.** `vk_shutdown` stops the submit thread
   (every frame handed over submitted first), waits for the device,
