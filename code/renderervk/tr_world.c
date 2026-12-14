@@ -1149,6 +1149,9 @@ static int R_FatPVSClusters( mnode_t *node, const vec3_t mins, const vec3_t maxs
 			node = node->children[1];
 		} else {
 			count = R_FatPVSClusters( node->children[0], mins, maxs, list, count );
+			if ( count == MAX_FATPVS_CLUSTERS ) {
+				return count;
+			}
 			node = node->children[1];
 		}
 	}
@@ -1247,12 +1250,17 @@ static void R_MarkLeaves (void) {
 		return;
 	}
 
-	// Added: the union of the fat PVS's clusters' PVS
-	if ( numFat > 1 ) {
-		memcpy( fatVis, R_ClusterPVS( fat[0] ), tr.world->clusterBytes );
-		for ( i = 1; i < numFat; i++ ) {
-			const byte *vis = R_ClusterPVS( fat[i] );
+	// The box traversal can fill its list before it reaches the eye.
+	// Always retain the base PVS, even when all slots went to neighbors.
+	if ( numFat > 1 || ( numFat == 1 && fat[0] != cluster ) ) {
+		memcpy( fatVis, R_ClusterPVS( cluster ), tr.world->clusterBytes );
+		for ( i = 0; i < numFat; i++ ) {
+			const byte *vis;
 
+			if ( fat[i] == cluster ) {
+				continue;
+			}
+			vis = R_ClusterPVS( fat[i] );
 			for ( j = 0; j < tr.world->clusterBytes; j++ ) {
 				fatVis[j] |= vis[j];
 			}
