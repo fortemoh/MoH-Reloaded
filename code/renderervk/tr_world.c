@@ -1229,9 +1229,10 @@ static void R_MarkLeaves (void) {
 
 	// if r_showcluster was just turned on, remark everything
 	if ( tr.viewCluster == cluster && !tr.refdef.areamaskModified
-		&& !r_showcluster->modified && !fatChanged ) {
+		&& !r_showcluster->modified && !r_novis->modified && !fatChanged ) {
 		return;
 	}
+	r_novis->modified = qfalse;
 	numLastFat = numFat;
 	memcpy( lastFat, fat, numFat * sizeof( fat[0] ) );
 
