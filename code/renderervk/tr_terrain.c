@@ -1594,12 +1594,9 @@ void R_TerrainSnapshotChanges(void)
             uint64_t bits = g_pVertChanged[w];
 
             while (bits) {
-                int b, slot;
+                const int slot = (w << 6) + VK_LowestBit(bits);
 
-                for (b = 0; !(bits & ((uint64_t)1 << b)); b++) {
-                }
-                bits &= ~((uint64_t)1 << b);
-                slot = (w << 6) + b;
+                bits &= bits - 1;
                 if (slot >= g_nVerts) {
                     continue;
                 }

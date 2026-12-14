@@ -30,6 +30,36 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../tiki/tiki_shared.h"	// skelBoneCache_t (the frame's bone pool)
 #include "../tiki/tiki_mesh.h"		// MAX_SKELBONES, MAX_SKELMORPH
 
+#if defined( _MSC_VER )
+#include <intrin.h>	// _BitScanForward64 (VK_LowestBit)
+#endif
+
+/*
+===============
+VK_LowestBit
+
+Index of the lowest set bit of a non-zero value
+===============
+*/
+static ID_INLINE int VK_LowestBit( uint64_t bits ) {
+#if defined( __GNUC__ ) || defined( __clang__ )
+	return __builtin_ctzll( bits );
+#elif defined( _MSC_VER ) && ( defined( _M_X64 ) || defined( _M_ARM64 ) )
+	unsigned long i;
+
+	_BitScanForward64( &i, bits );
+	return (int)i;
+#else
+	int i = 0;
+
+	while ( !( bits & 1 ) ) {
+		bits >>= 1;
+		i++;
+	}
+	return i;
+#endif
+}
+
 #ifdef __cplusplus
 extern "C" {
 #endif

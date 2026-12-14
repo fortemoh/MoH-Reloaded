@@ -57,10 +57,6 @@ static void VK_ProbeReport( void );
 #include <time.h>
 #endif
 
-#if defined( _MSC_VER )
-#include <intrin.h>	// _BitScanForward64 (VK_LowestBit)
-#endif
-
 #define VK_VERTEX_BUFFER_SIZE	( 4 * 1024 * 1024 )		// per frame, grows when needed
 #define VK_STAGING_BUFFER_SIZE	( 32 * 1024 * 1024 )	// per frame
 
@@ -4317,32 +4313,6 @@ void vk_set_terrain_pool( int numSlots ) {
 	vk_terrain.drawnSerial = 0;
 
 	ri.Printf( PRINT_DEVELOPER, "Vulkan: terrain pool %d slots, %d KB per frame\n", numSlots, (int)( size / 1024 ) );
-}
-
-/*
-===============
-VK_LowestBit
-
-Index of the lowest set bit of a non-zero value
-===============
-*/
-static ID_INLINE int VK_LowestBit( uint64_t bits ) {
-#if defined( __GNUC__ ) || defined( __clang__ )
-	return __builtin_ctzll( bits );
-#elif defined( _MSC_VER ) && ( defined( _M_X64 ) || defined( _M_ARM64 ) )
-	unsigned long i;
-
-	_BitScanForward64( &i, bits );
-	return (int)i;
-#else
-	int i = 0;
-
-	while ( !( bits & 1 ) ) {
-		bits >>= 1;
-		i++;
-	}
-	return i;
-#endif
 }
 
 /*
