@@ -485,31 +485,20 @@ typedef enum {
 typedef struct {
 	shotType_t	type;
 	qboolean	announce;
-	int			x, y, width, height;
+	int			width, height;
 	char		fileName[MAX_OSPATH];
 	char		message[MAX_OSPATH + 64];
 } pendingShot_t;
+
+typedef struct {
+	int commandId;
+	pendingShot_t shot;
+} screenshotCommand_t;
 
 #define MAX_PENDING_SHOTS	8
 
 static pendingShot_t	pendingShots[MAX_PENDING_SHOTS];
 static int				numPendingShots;
-
-static pendingShot_t *R_AddPendingShot( shotType_t type, const char *fileName ) {
-	pendingShot_t *shot;
-
-	if ( numPendingShots == MAX_PENDING_SHOTS ) {
-		ri.Printf( PRINT_ALL, "Too many screenshots in one frame, %s skipped\n", fileName ? fileName : "levelshot" );
-		return NULL;
-	}
-	shot = &pendingShots[numPendingShots++];
-	Com_Memset( shot, 0, sizeof( *shot ) );
-	shot->type = type;
-	if ( fileName ) {
-		Q_strncpyz( shot->fileName, fileName, sizeof( shot->fileName ) );
-	}
-	return shot;
-}
 
 // on the back end, at the end of the frame: the readbacks of its shots
 void RB_TakePendingScreenshots( void ) {
@@ -522,7 +511,7 @@ void RB_TakePendingScreenshots( void ) {
 			// sampled down from the whole frame
 			vk_read_pixels_async( 0, 0, glConfig.vidWidth, glConfig.vidHeight, READ_RGB8, READBACK_SHOT, shot, sizeof( *shot ) );
 		} else {
-			vk_read_pixels_async( shot->x, shot->y, shot->width, shot->height, READ_RGB8, READBACK_SHOT, shot, sizeof( *shot ) );
+			vk_read_pixels_async( 0, 0, shot->width, shot->height, READ_RGB8, READBACK_SHOT, shot, sizeof( *shot ) );
 		}
 	}
 	numPendingShots = 0;
@@ -534,24 +523,15 @@ RB_TakeScreenshotCmd
 ==================
 */
 const void *RB_TakeScreenshotCmd( const void *data ) {
-	const screenshotCommand_t	*cmd;
-	pendingShot_t *shot;
-	shotType_t type;
-
-	cmd = (const screenshotCommand_t *)data;
+	const screenshotCommand_t *cmd = data;
 
 	// HDR output: this frame is saved as SDR
 	vk_sdr_frame();
 
-	type = (shotType_t)cmd->type;
-	shot = R_AddPendingShot( type, cmd->fileName );
-	if ( shot ) {
-		shot->announce = cmd->announce;
-		shot->x = cmd->x;
-		shot->y = cmd->y;
-		shot->width = cmd->width;
-		shot->height = cmd->height;
-		Q_strncpyz( shot->message, cmd->message, sizeof( shot->message ) );
+	if ( numPendingShots == MAX_PENDING_SHOTS ) {
+		ri.Printf( PRINT_ALL, "Too many screenshots in one frame, %s skipped\n", cmd->shot.fileName );
+	} else {
+		pendingShots[numPendingShots++] = cmd->shot;
 	}
 
 	return (const void *)(cmd + 1);
@@ -564,7 +544,7 @@ R_QueueShot
 */
 // the command holds its file name and message (the render thread may run
 // it while the next frame's commands are queued)
-static void R_QueueShot( shotType_t type, int x, int y, int width, int height, const char *name, const char *message, qboolean announce ) {
+static void R_QueueShot( shotType_t type, int width, int height, const char *name, const char *message, qboolean announce ) {
 	screenshotCommand_t	*cmd;
 
 	cmd = R_GetCommandBuffer( sizeof( *cmd ) );
@@ -573,14 +553,12 @@ static void R_QueueShot( shotType_t type, int x, int y, int width, int height, c
 	}
 	backEndData->screenshotQueued = qtrue;
 	cmd->commandId = RC_SCREENSHOT;
-	cmd->announce = announce;
-	cmd->type = type;
-	cmd->x = x;
-	cmd->y = y;
-	cmd->width = width;
-	cmd->height = height;
-	Q_strncpyz( cmd->fileName, name, sizeof( cmd->fileName ) );
-	Q_strncpyz( cmd->message, message ? message : "", sizeof( cmd->message ) );
+	cmd->shot.type = type;
+	cmd->shot.announce = announce;
+	cmd->shot.width = width;
+	cmd->shot.height = height;
+	Q_strncpyz( cmd->shot.fileName, name, sizeof( cmd->shot.fileName ) );
+	Q_strncpyz( cmd->shot.message, message ? message : "", sizeof( cmd->shot.message ) );
 }
 
 /*
@@ -599,7 +577,7 @@ static void R_LevelShot( void ) {
 		return;
 	}
 	Com_sprintf( checkname, sizeof( checkname ), "levelshots/%s.tga", tr.world->baseName );
-	R_QueueShot( SHOT_LEVELSHOT, 0, 0, 0, 0, checkname, NULL, qtrue );
+	R_QueueShot( SHOT_LEVELSHOT, 0, 0, checkname, NULL, qtrue );
 }
 
 // Keep independent counters so queued captures can't reuse the same
@@ -620,7 +598,7 @@ static void R_ScreenShotFile( shotType_t type, const char *ext, int *next ) {
 			Com_sprintf( name, sizeof( name ), "screenshots/shot%04d.%s", (*next)++, ext );
 		} while ( ri.FS_FileExists( name ) );
 	}
-	R_QueueShot( type, 0, 0, glConfig.vidWidth, glConfig.vidHeight, name, NULL, !silent );
+	R_QueueShot( type, glConfig.vidWidth, glConfig.vidHeight, name, NULL, !silent );
 }
 
 static void R_ScreenShotJPEG_f( void ) {
@@ -689,9 +667,9 @@ static void R_ScreenShot_f(void) {
 		char message[MAX_OSPATH + 64];
 
 		Com_sprintf(message, sizeof(message), "centerprint \"%s %s\"\n", ri.LV_ConvertString("Wrote"), checkname);
-		R_QueueShot( SHOT_TGA, 0, 0, glConfig.vidWidth, glConfig.vidHeight, checkname, message, qfalse );
+		R_QueueShot( SHOT_TGA, glConfig.vidWidth, glConfig.vidHeight, checkname, message, qfalse );
 	} else {
-		R_QueueShot( SHOT_RESAMPLED, 0, 0, width, height, checkname, NULL, qfalse );
+		R_QueueShot( SHOT_RESAMPLED, width, height, checkname, NULL, qfalse );
 	}
 }
 

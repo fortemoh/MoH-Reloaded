@@ -2979,18 +2979,6 @@ typedef struct terrainSlotChange_s {
 } terrainSlotChange_t;
 #define MAX_TERRAIN_CHANGES	4096
 
-typedef struct {
-	int commandId;
-	int type;				// shotType_t (tr_init.c)
-	qboolean announce;
-	int x;
-	int y;
-	int width;				// a resampled shot: the size of the file
-	int height;
-	char fileName[MAX_OSPATH];
-	char message[MAX_OSPATH + 64];	// console command run once the file is written, or empty
-} screenshotCommand_t;
-
 // what a pixel readback of the back end is for (vk_read_pixels_async): the
 // main thread writes it once the GPU has done it (R_ProcessReadbacks)
 #define READBACK_SHOT		1		// a screenshot, levelshot or resampled shot
