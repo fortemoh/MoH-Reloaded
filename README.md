@@ -72,7 +72,8 @@ You need a 64-bit PC with Ubuntu 22.04, Debian 12, Fedora 36 or newer, and a Vul
 | **SH** or **BT** can't be picked | Your game folder has no `mainta` (Spearhead) or `maintt` (Breakthrough). |
 | Windows says `VCRUNTIME140.dll` or `MSVCP140.dll` was not found | Install the Microsoft Visual C++ Redistributable (Windows step 6). |
 | The game stops with a message that starts with **Vulkan:** | Your graphics driver has no Vulkan. On Windows, install the newest driver from AMD, NVIDIA or Intel. On Linux, install Mesa's Vulkan driver (`mesa-vulkan-drivers` on Ubuntu, Debian and Fedora) or NVIDIA's driver. |
-| MoHAA Launcher never offers updates | Your download is from before the rename (files named `openmohaa-…`, or `…-linux-amd64` and `…-windows-x64`). Download the new one by hand once and copy it over the old one. You can delete the old `openmohaa` program. Your settings stay. |
+| The launcher asks you to check an unfinished update | Close the game and all launchers. Copy `mohlauncher-recovery` to a safe place. Its `old` folder may contain the only remaining copies of replaced files. Restore those files to their original paths or reinstall a complete download by hand. Once you have checked the installation, move `mohlauncher-recovery` out of the game folder and restart the launcher. |
+| MoHAA Launcher never offers updates | If you have a download from before the rename (`openmohaa-…`, `…-linux-amd64` or `…-windows-x64`), copy the new download over it by hand once. For current builds, the launcher needs a network connection and a release checksum. If the release is still being uploaded, try again later. |
 
 ### Good to know
 
@@ -89,7 +90,7 @@ You need a 64-bit PC with Ubuntu 22.04, Debian 12, Fedora 36 or newer, and a Vul
 
 - **Servers:** the address, the server's password and the RCON password. **Bookmark** keeps a server in the list with its passwords, four at most (Allied Assault's has Forte FFA built in).
 - **Settings:** your name, **Discord presence** (off unless you turn it on), the resolution and the display mode. Only what you change in the launcher goes to the game.
-- **Updates:** at each start it checks [the release](https://github.com/fortemoh/MoH-Reloaded/releases/latest) for a newer build and offers it. **Update** checks the download's SHA-256 and replaces only the files that changed, putting the old ones back if one can't be replaced. A build of your own is never offered one.
+- **Updates** are offered when [the release](https://github.com/fortemoh/MoH-Reloaded/releases/latest) has a newer build and a SHA-256 checksum for your download. The launcher checks the size and checksum before installing changed files. If it can't finish, it tries to restore the originals. See [troubleshooting](#it-doesnt-work) if it asks you to check the installation.
 - **Portable:** it writes only into the game folder: `mohlauncher.json` (your servers and their passwords), and the game's configs, saves, screenshots, demos and logs.
 
 Its source is [`launcher/desktop`](launcher/desktop) (Rust and Slint). Builds of newer commits: [CI on this branch](https://github.com/fortemoh/MoH-Reloaded/actions/workflows/branches-build.yml?query=branch%3Avulkan) (`out-linux-amd64`, `out-windows-x64`; needs a GitHub login, kept for a few days).
