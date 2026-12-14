@@ -130,6 +130,9 @@ void R_IssueRenderCommands( qboolean runPerformanceCounters ) {
 			}
 		}
 	} else if ( runPerformanceCounters ) {
+		// No handoff waited for the previous list. Finish it before
+		// R_2DListsEndFrame can free any of its cached 2D lists.
+		R_FrontEndSync();
 		reportedMsec = 0;
 		Com_Memset( &tr.pc, 0, sizeof( tr.pc ) );
 	}
