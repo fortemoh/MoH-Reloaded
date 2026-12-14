@@ -180,13 +180,14 @@ void R_IssueFrameThreaded( const void *cmds ) {
 	uint64_t now = R_SmpMicroseconds();
 	int front = smp.frameStartUs && now > smp.frameStartUs ? (int)( now - smp.frameStartUs ) : 0;
 	int gpu;
-	qboolean wait;
+	qboolean wait, waitsForDisplay;
 
 	R_SyncRenderThread();
 	// the thread is idle: its times and the fence are read now
 	R_PerformanceCounters();
 	gpu = vk_last_gpu_frame_us();
 	vk_prepare_input_wait();
+	waitsForDisplay = vk_present_waits();
 	if ( front > 0 ) {
 		smp.frontUs += ( front - smp.frontUs ) * 0.1f;
 	}
@@ -200,7 +201,7 @@ void R_IssueFrameThreaded( const void *cmds ) {
 	SDL_SignalCondition( smp.wake );
 	SDL_UnlockMutex( smp.lock );
 
-	if ( vk_present_waits() ) {
+	if ( waitsForDisplay ) {
 		R_SyncRenderThread();
 	} else {
 		wait = smp.gpuUs > ( smp.frontUs + smp.backUs ) * 1.15f + 20.0f;
