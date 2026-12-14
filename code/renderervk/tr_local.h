@@ -3149,6 +3149,7 @@ void *R_GetCommandBufferReserved( int bytes, int reservedBytes );
 extern cvar_t	*r_smp;
 extern backEndData_t	*backEndDataArray[2];
 qboolean	R_OnRenderThread( void );
+void		R_AbortRenderThread( int error, const char *operation ) Q_NO_RETURN;
 void		R_FrontEndSync( void );
 void		R_IssueRenderCommandsThreaded( const void *cmds );
 void		R_PerformanceCounters( void );

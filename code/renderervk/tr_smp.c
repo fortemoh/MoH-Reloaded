@@ -45,6 +45,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "tr_local.h"
 
 #include <SDL3/SDL.h>
+#include <setjmp.h>
 
 cvar_t	*r_smp;
 
@@ -57,6 +58,9 @@ static struct {
 	const void		*pending;		// the list handed over, not taken yet
 	qboolean		busy;			// a list taken, not finished
 	qboolean		quit;
+	jmp_buf			abortList;
+	int				error;
+	const char		*operation;
 	int				backEndUs;		// the thread's work on the last list, its waits left out
 
 	// the front end's wait before the next frame's input (R_IssueFrameThreaded)
@@ -72,8 +76,25 @@ qboolean R_OnRenderThread( void ) {
 	return smp.thread && SDL_GetCurrentThreadID() == smp.threadId;
 }
 
+// Fatal Vulkan checks cannot enter client shutdown from the render
+// thread: shutdown would try to join this very thread. Leave the list,
+// publish the failure through the usual idle handshake and exit.
+void R_AbortRenderThread( int error, const char *operation ) {
+	smp.error = error;
+	smp.operation = operation;	// VK_CHECK string literal
+	longjmp( smp.abortList, 1 );
+}
+
 static int SDLCALL R_RenderThreadMain( void *data ) {
 	(void)data;
+
+	if ( setjmp( smp.abortList ) ) {
+		SDL_LockMutex( smp.lock );
+		smp.busy = qfalse;
+		SDL_BroadcastCondition( smp.done );
+		SDL_UnlockMutex( smp.lock );
+		return 0;
+	}
 
 	SDL_LockMutex( smp.lock );
 	for ( ;; ) {
@@ -124,6 +145,12 @@ void R_SyncRenderThread( void ) {
 		SDL_WaitCondition( smp.done, smp.lock );
 	}
 	SDL_UnlockMutex( smp.lock );
+	if ( smp.error ) {
+		int error = smp.error;
+
+		smp.error = 0;
+		vk_fatal_error( error, smp.operation );
+	}
 }
 
 /*

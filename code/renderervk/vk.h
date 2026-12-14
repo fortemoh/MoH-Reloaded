@@ -82,6 +82,9 @@ LIFECYCLE
 void		vk_initialize( void );
 // release every GPU resource; called before the window is destroyed
 void		vk_shutdown( void );
+void		vk_prepare_shutdown( void );
+void		vk_fatal_error( int result, const char *operation );
+qboolean	vk_failed( void );
 
 // a frame is everything recorded between two vk_end_frame() calls;
 // vk_begin_frame() is called at the start of each frame, but drawing,

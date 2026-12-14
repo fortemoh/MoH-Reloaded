@@ -80,9 +80,25 @@ const char *VK_ResultString( VkResult result ) {
 	}
 }
 
+qboolean vk_failed( void ) {
+	return vk.failure != VK_SUCCESS;
+}
+
+// On the main thread only. If the input wait also failed, shutdown
+// already owns the error and must still be able to join the worker.
+void vk_fatal_error( int result, const char *operation ) {
+	if ( !vk_failed() ) {
+		vk.failure = (VkResult)result;
+		ri.Error( ERR_FATAL, "Vulkan: %s failed: %s", operation, VK_ResultString( vk.failure ) );
+	}
+}
+
 void VK_Check( VkResult result, const char *what ) {
 	if ( result < 0 ) {
-		ri.Error( ERR_FATAL, "Vulkan: %s failed: %s", what, VK_ResultString( result ) );
+		if ( R_OnRenderThread() ) {
+			R_AbortRenderThread( result, what );
+		}
+		vk_fatal_error( result, what );
 	}
 }
 

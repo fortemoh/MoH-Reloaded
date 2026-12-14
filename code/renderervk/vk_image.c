@@ -1309,6 +1309,11 @@ void vk_upload_compressed_texture( image_t *image, int mipLevel, int width, int 
 
 void vk_destroy_texture( image_t *image ) {
 	R_FrontEndSync();
+	// Full shutdown owns every storage, including pending uploads. Do
+	// not record layout transitions for a frame that cannot be submitted.
+	if ( vk.shuttingDown ) {
+		return;
+	}
 	int slot;
 
 	vk_radar_forget( image );

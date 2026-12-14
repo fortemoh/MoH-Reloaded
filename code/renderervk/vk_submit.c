@@ -526,6 +526,9 @@ static void VK_TakeSubmitJob( int slot ) {
 	VK_PrintThreadMessages();
 	if ( !vk_submit.stopping ) {
 		VK_Check( job->result, "the submit thread" );
+	} else if ( job->result == VK_ERROR_DEVICE_LOST || !vk_failed() ) {
+		// Do not discard loss while joining the final jobs at shutdown.
+		vk.failure = job->result;
 	}
 }
 

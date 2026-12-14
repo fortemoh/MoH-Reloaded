@@ -2010,14 +2010,17 @@ void RE_Shutdown( qboolean destroyWindow ) {
 	ri.Cmd_RemoveCommand( "ter_crater" );
 
 
-	if ( tr.registered ) {
+	if ( tr.registered && !vk_failed() ) {
 		R_IssuePendingRenderCommands();
-		// the screenshots and video frames still in flight are written
+	}
+	R_StopRenderThread();
+	if ( destroyWindow ) {
+		vk_prepare_shutdown();
+	}
+	if ( tr.registered ) {
 		R_FlushReadbacks();
 		R_DeleteTextures();
 	}
-	// the render thread has run its last list (R_IssuePendingRenderCommands)
-	R_StopRenderThread();
 
 	R_FreeStaticGeometry();
 	R_ClearSkinData();

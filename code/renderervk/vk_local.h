@@ -515,6 +515,9 @@ typedef struct {
 	uint32_t			queueFamily;
 	uint32_t			timestampValidBits;	// 0: the queue has no timestamps
 	VkQueue				queue;
+	VkResult			failure;			// first fatal check, on the main thread
+	qboolean			shuttingDown;
+	VkResult			shutdownResult;
 
 	// a queue of a compute-only family beside the graphics one, with
 	// timeline semaphores: the ambient occlusion's passes run on it beside

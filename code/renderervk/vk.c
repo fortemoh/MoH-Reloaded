@@ -2475,22 +2475,33 @@ static VkResult VK_DrainForShutdown( void ) {
 	return result;
 }
 
+// Full shutdown, after the last list. Join before waiting on the GPU:
+// a failed last job can have reset its frame fence without submitting it.
+// Only completed frames may be passed to the readback writer.
+void vk_prepare_shutdown( void ) {
+	if ( !vk.device || vk.shuttingDown ) {
+		return;
+	}
+	vk.shuttingDown = qtrue;
+	VK_StopSubmitThread();
+	vk.submitThread = qfalse;
+	vk.shutdownResult = vk.failure == VK_ERROR_DEVICE_LOST
+		? VK_ShutdownSwapchains( vk.failure ) : VK_DrainForShutdown();
+	if ( vk.shutdownResult == VK_SUCCESS && !vk_failed() ) {
+		VK_ReadbacksDone( vk.frame ? vk.frame->serial - 1 : vk.frameSerial );
+	}
+}
+
 void vk_shutdown( void ) {
 	int i;
 
 	ri.Cmd_RemoveCommand( "vkinfo" );
 
 	if ( vk.device ) {
-		VkResult result;
-
-		// every frame queued submitted, then the queue and the swapchain are
-		// this thread's
-		VK_StopSubmitThread();
-		vk.submitThread = qfalse;
-		result = VK_DrainForShutdown();
-		if ( result == VK_ERROR_DEVICE_LOST ) {
+		vk_prepare_shutdown();
+		if ( vk.shutdownResult == VK_ERROR_DEVICE_LOST ) {
 			ri.Printf( PRINT_WARNING, "Vulkan: device lost at shutdown\n" );
-		} else if ( result != VK_SUCCESS ) {
+		} else if ( vk.shutdownResult != VK_SUCCESS ) {
 			// No proof that the driver has finished. Its child objects,
 			// their device, the surface and the instance must stay together.
 			ri.Printf( PRINT_WARNING, "Vulkan: leaving busy device resources for process exit\n" );
@@ -2802,6 +2813,9 @@ qboolean vk_present_waits( void ) {
 
 void vk_finish( void ) {
 	R_FrontEndSync();
+	if ( vk.shuttingDown ) {
+		return;
+	}
 	// like glFinish for what has been submitted; the commands of the frame
 	// being recorded are submitted at vk_end_frame
 	VK_DrainSubmitThread();
