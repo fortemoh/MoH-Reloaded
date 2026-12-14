@@ -541,14 +541,18 @@ static void VK_TakeSubmitJob( int slot ) {
 		if ( job->aoSignalValue > vkt.aoGfxSignalPending ) {
 			vkt.aoGfxSignalPending = job->aoSignalValue;
 		}
-		if ( job->acquired ) {
-			for ( int i = 0; i < VK_ACQUIRE_SEMAPHORES; i++ ) {
-				if ( job->acquired == vk.acquireSemaphores[i] ) {
-					vk.heldImage = qtrue;
-					vk.heldIndex = job->image;
-					vk.heldSemaphore = i;
-					vk.acquireWaitPending = qtrue;
-					break;
+		if ( job->image >= 0 ) {
+			// A flush can have consumed the semaphore already. The job
+			// still owned the image, and never got as far as presenting it.
+			vk.heldImage = qtrue;
+			vk.heldIndex = job->image;
+			vk.acquireWaitPending = job->acquired != VK_NULL_HANDLE;
+			if ( job->acquired ) {
+				for ( int i = 0; i < VK_ACQUIRE_SEMAPHORES; i++ ) {
+					if ( job->acquired == vk.acquireSemaphores[i] ) {
+						vk.heldSemaphore = i;
+						break;
+					}
 				}
 			}
 		}
