@@ -135,6 +135,18 @@ refexport_t	re;
 #ifdef USE_RENDERER_DLOPEN
 static void	*rendererLib = NULL;
 #endif
+static qboolean rendererRetained;
+
+static refStatus_t CL_RefStatus( void ) {
+#ifdef USE_RENDERER_DLOPEN
+	// Older renderers have only GetRefAPI.
+	GetRefStatus_t status = rendererLib ? (GetRefStatus_t)Sys_LoadFunction( rendererLib, "GetRefStatus" ) : NULL;
+
+	return status ? status() : REF_READY;
+#else
+	return GetRefStatus();
+#endif
+}
 
 qboolean camera_reset;
 qboolean camera_active;
@@ -2650,9 +2662,13 @@ CL_ShutdownRef
 void CL_ShutdownRef( void ) {
 	if ( re.Shutdown ) {
 		re.Shutdown( qtrue );
+		rendererRetained = CL_RefStatus() == REF_RETAINED ? qtrue : qfalse;
 	}
 
 	Com_Memset( &re, 0, sizeof( re ) );
+	if ( rendererRetained ) {
+		return;
+	}
 
 #ifdef USE_RENDERER_DLOPEN
 	if ( rendererLib ) {
@@ -2943,6 +2959,11 @@ void CL_InitRef( void ) {
 	char			dllName[MAX_OSPATH];
 #endif
 
+	if ( rendererRetained ) {
+		// No renderer to unwind again. A different library would still
+		// share this process and the previous device's callbacks.
+		Sys_Error( "Renderer shutdown incomplete. Restart the game." );
+	}
 	Com_Printf( "----- Initializing Renderer ----\n" );
 
 	// the renderer reads r_temporal once, as it starts: turn it on first if

@@ -2016,6 +2016,14 @@ void RE_Shutdown( qboolean destroyWindow ) {
 	R_StopRenderThread();
 	if ( destroyWindow ) {
 		vk_prepare_shutdown();
+		if ( vk_shutdown_pending() ) {
+			// Finish the CPU jobs already handed off. The window, loader
+			// and callbacks must outlive the unproven device graph.
+			R_StopReadbackWriter();
+			tr.registered = qfalse;
+			ri.Printf( PRINT_ALL, "Vulkan: shutdown incomplete, restart the game\n" );
+			return;
+		}
 	}
 	if ( tr.registered ) {
 		R_FlushReadbacks();
@@ -2157,6 +2165,13 @@ void RB_SetRenderTime( int t, int refdefTime ) {
 	R_UpdateGhostTextures( refdefTime );
 }
 
+#ifdef USE_RENDERER_DLOPEN
+Q_EXPORT
+#endif
+refStatus_t QDECL GetRefStatus( void ) {
+	return vk_shutdown_pending() ? REF_RETAINED : REF_READY;
+}
+
 /*
 @@@@@@@@@@@@@@@@@@@@@
 GetRefAPI
@@ -2171,6 +2186,9 @@ refexport_t *GetRefAPI ( int apiVersion, refimport_t *rimp ) {
 
 	static refexport_t	re;
 
+	if ( vk_shutdown_pending() ) {
+		return NULL;
+	}
 	ri = *rimp;
 
 	Com_Memset( &re, 0, sizeof( re ) );

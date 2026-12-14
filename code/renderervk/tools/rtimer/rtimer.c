@@ -170,9 +170,14 @@ static void RT_Report( void ) {
 
 // the engine unloads renderer_timed.so after Shutdown; the real renderer
 // goes with it, so that a vid_restart starts it from scratch as usual
+Q_EXPORT refStatus_t QDECL GetRefStatus( void ) {
+	GetRefStatus_t status = rt_lib ? (GetRefStatus_t)dlsym( rt_lib, "GetRefStatus" ) : NULL;
+	return status ? status() : REF_READY;
+}
+
 static void RT_Shutdown( qboolean destroyWindow ) {
 	rt_real.Shutdown( destroyWindow );
-	if ( destroyWindow && rt_lib ) {
+	if ( destroyWindow && rt_lib && GetRefStatus() != REF_RETAINED ) {
 		dlclose( rt_lib );
 		rt_lib = NULL;
 	}

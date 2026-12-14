@@ -413,7 +413,20 @@ typedef struct {
 } refimport_t;
 
 
-// this is the only function actually exported at the linker level
+// Optional status query, independent of the version 24 function tables.
+// A retained renderer must stay loaded until process exit.
+typedef enum {
+	REF_READY,
+	REF_RETAINED
+} refStatus_t;
+
+#ifdef USE_RENDERER_DLOPEN
+typedef refStatus_t (QDECL *GetRefStatus_t)(void);
+#else
+refStatus_t GetRefStatus(void);
+#endif
+
+// Required entry point.
 // If the module can't init to a valid rendering state, NULL will be
 // returned.
 #ifdef USE_RENDERER_DLOPEN

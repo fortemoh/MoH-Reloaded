@@ -83,6 +83,7 @@ void		vk_initialize( void );
 // release every GPU resource; called before the window is destroyed
 void		vk_shutdown( void );
 void		vk_prepare_shutdown( void );
+qboolean	vk_shutdown_pending( void );
 void		vk_fatal_error( int result, const char *operation );
 qboolean	vk_failed( void );
 

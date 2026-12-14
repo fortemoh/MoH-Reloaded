@@ -2508,6 +2508,10 @@ void vk_prepare_shutdown( void ) {
 	}
 }
 
+qboolean vk_shutdown_pending( void ) {
+	return vk.shuttingDown && vk.shutdownResult != VK_SUCCESS && vk.shutdownResult != VK_ERROR_DEVICE_LOST;
+}
+
 void vk_shutdown( void ) {
 	int i;
 
@@ -2517,10 +2521,8 @@ void vk_shutdown( void ) {
 		vk_prepare_shutdown();
 		if ( vk.shutdownResult == VK_ERROR_DEVICE_LOST ) {
 			ri.Printf( PRINT_WARNING, "Vulkan: device lost at shutdown\n" );
-		} else if ( vk.shutdownResult != VK_SUCCESS ) {
-			// No proof that the driver has finished. Its child objects,
-			// their device, the surface and the instance must stay together.
-			ri.Printf( PRINT_WARNING, "Vulkan: leaving busy device resources for process exit\n" );
+		} else if ( vk_shutdown_pending() ) {
+			ri.Printf( PRINT_ALL, "Vulkan: leaving busy device resources for process exit\n" );
 			return;
 		}
 
