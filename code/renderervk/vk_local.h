@@ -684,7 +684,6 @@ FUNCTIONS
 void		VK_CreateDevice( void );
 void		VK_DestroyDevice( void );
 void		VK_CreateSwapchain( void );
-void		VK_DestroySwapchain( void );
 void		VK_DestroyRetiredSwapchains( void );
 VkResult	VK_ShutdownSwapchains( VkResult result );
 void		VK_PreparePresentFence( void );

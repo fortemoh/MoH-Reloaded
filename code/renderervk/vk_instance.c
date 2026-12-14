@@ -1328,23 +1328,14 @@ copies to and presents its images, so only that queue is waited for, not
 the device: in the middle of a frame (VK_SubmitPresentCopy) the compute
 queue's ambient occlusion of that frame (r_aoAsync, vk_temporal.c) waits for
 the frame's graphics submission, which comes after this, and a wait for the
-device would never return. Both callers have drained the submit thread.
+device would never return. The submit thread has drained (replacement)
+or stopped (shutdown), so the caller owns the queue in either case.
 ===============
 */
 static VkResult VK_WaitForSwapchainUse( void ) {
-	VkResult result;
-
-	// Releasing a held image waits for its acquire semaphore and idles
-	// this same queue. No further work is queued before replacement.
+	// Releasing a held image already idles this queue.
 	VK_ReclaimSubmitThreadImage();
-	if ( vk.heldImage ) {
-		return VK_ReleaseHeldImage();
-	}
-
-	VK_LockSubmitQueue();
-	result = qvkQueueWaitIdle( vk.queue );
-	VK_UnlockSubmitQueue();
-	return result;
+	return vk.heldImage ? VK_ReleaseHeldImage() : qvkQueueWaitIdle( vk.queue );
 }
 
 /*
@@ -1352,7 +1343,7 @@ static VkResult VK_WaitForSwapchainUse( void ) {
 VK_CreateSwapchain
 
 Creates the swapchain for the current window size, replacing the previous
-one. Leaves vk.swapchain NULL when the window has no area (minimized).
+one. A minimized window needs only retirement, which may be deferred.
 ===============
 */
 void VK_CreateSwapchain( void ) {
@@ -1401,7 +1392,16 @@ void VK_CreateSwapchain( void ) {
 	oldSwapchain = vk.swapchain;
 
 	if ( !extent.width || !extent.height ) {
-		VK_DestroySwapchain();
+		// Minimized. The worker is drained and retirement space was
+		// checked above, just as for replacement.
+		if ( oldSwapchain ) {
+			VK_CHECK( VK_WaitForSwapchainUse() );
+			VK_DestroySwapchainTargets();
+			VK_RetireSwapchain( oldSwapchain );
+			vk.swapchain = VK_NULL_HANDLE;
+		}
+		vk.swapchainImageCount = 0;
+		vk.swapchainExtent.width = vk.swapchainExtent.height = 0;
 		return;
 	}
 
@@ -1522,23 +1522,6 @@ void VK_CreateSwapchain( void ) {
 
 	ri.Printf( PRINT_DEVELOPER, "Vulkan swapchain: %ux%u, %u images, %s\n", extent.width, extent.height,
 		vk.swapchainImageCount, VK_PresentModeName( vk.presentMode ) );
-}
-
-// Minimized. Keep the active chain intact if its retirement has to wait.
-void VK_DestroySwapchain( void ) {
-	if ( vk.swapchain ) {
-		VK_DrainSubmitThread();
-		if ( !VK_CanRetireSwapchain() ) {
-			vk.swapchainOutOfDate = qtrue;
-			return;
-		}
-		VK_CHECK( VK_WaitForSwapchainUse() );
-		VK_DestroySwapchainTargets();
-		VK_RetireSwapchain( vk.swapchain );
-		vk.swapchain = VK_NULL_HANDLE;
-	}
-	vk.swapchainImageCount = 0;
-	vk.swapchainExtent.width = vk.swapchainExtent.height = 0;
 }
 
 // At shutdown the worker has stopped. Wait only for fences attached to
