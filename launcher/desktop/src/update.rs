@@ -50,6 +50,8 @@ pub const CANCELLED: &str = "cancelled";
 /// A newer build than the game's
 #[derive(Clone, Debug)]
 pub struct Update {
+    /// The installed build against which this offer was checked
+    pub installed: String,
     /// The release's commit, in full
     pub commit: String,
     /// The download: its name, address, size and SHA-256 (lowercase hex)
@@ -262,14 +264,17 @@ fn get_json<T: serde::de::DeserializeOwned>(agent: &ureq::Agent, url: &str) -> R
     serde_json::from_str(&text).map_err(|e| format!("{url}: {e}"))
 }
 
+fn installed_commit(exe: &Path) -> Result<Option<String>, String> {
+    let binary = fs::read(exe).map_err(|e| format!("{}: {e}", exe.display()))?;
+    Ok(build_commit(&binary))
+}
+
 /// A newer build than the game `exe` is, if the release has one. None too for a game whose version has no commit
 /// (built without git), one GitHub doesn't know (built locally) and one that isn't older than the release's (a branch
 /// with changes of its own); an error when the question couldn't be asked (no network, no answer).
 pub fn check(exe: &Path) -> Result<Option<Update>, String> {
     let Some((prefix, suffix)) = ASSET else { return Ok(None) };
-    let binary = fs::read(exe).map_err(|e| format!("{}: {e}", exe.display()))?;
-    let Some(installed) = build_commit(&binary) else { return Ok(None) };
-    drop(binary);
+    let Some(installed) = installed_commit(exe)? else { return Ok(None) };
 
     let agent = agent(Some(Duration::from_secs(20)), None);
     let release: Release = get_json(&agent, &format!("https://api.github.com/repos/{REPO}/releases/latest"))?;
@@ -292,6 +297,7 @@ pub fn check(exe: &Path) -> Result<Option<Update>, String> {
     }
     let Some(sha256) = release_sha256(&asset, &notes) else { return Ok(None) };
     Ok(Some(Update {
+        installed,
         commit,
         url: asset.browser_download_url,
         size: asset.size,
@@ -381,6 +387,10 @@ pub fn run(
     let _lock = lock_and_clean(folder)?;
     if !missing(&folder.join(RECOVERY)) {
         return Err("Close other launchers and try again. Files from the last update are still in use.".into());
+    }
+    // A second launcher may have finished an update while this offer was open.
+    if installed_commit(exe)?.as_ref() != Some(&update.installed) {
+        return Err("The installed game has changed. Restart the launcher to check for updates again.".into());
     }
     let work = folder.join(WORK_DIR);
     fs::create_dir(&work).map_err(|e| format!("Can't write to {}: {e}", work.display()))?;
@@ -1028,6 +1038,25 @@ mod tests {
         assert!(!flags.begin_install());
     }
 
+    #[test]
+    fn refuses_an_offer_for_a_replaced_build_before_downloading() {
+        let game = temp_dir("replaced");
+        let exe = game.join(platform::GAME_EXE);
+        let update = Update {
+            installed: "abcdef0".into(),
+            commit: "c".repeat(40),
+            asset: "test.zip".into(),
+            url: String::new(),
+            size: 1,
+            sha256: "0".repeat(64),
+        };
+        write(&exe, "1.0.0+20.1234567");
+        let err = run(&update, &exe, &Flags::default(), &mut |_, _| panic!("started")).unwrap_err();
+        assert!(err.contains("installed game has changed"), "{err}");
+        assert!(!needs_cleanup(&game));
+        fs::remove_dir_all(game).unwrap();
+    }
+
     /// A game folder that can't be written (Linux; Windows' Program Files without admin rights is the same): the
     /// update says so before it downloads anything
     #[test]
@@ -1040,6 +1069,7 @@ mod tests {
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
         let root = File::create(dir.join("probe")).is_ok(); // writes anyway
         let update = Update {
+            installed: "abcdef0".into(),
             commit: "c".repeat(40),
             asset: "mohreloaded-1.0.0-linux.tar.gz".into(),
             url: "http://127.0.0.1:9/".into(),
