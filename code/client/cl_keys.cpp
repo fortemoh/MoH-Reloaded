@@ -818,13 +818,13 @@ static void Key_WriteBinding(fileHandle_t f, const char *name, int key, const ch
     line += Key_KeynumToString(key);
     line += " \"";
     if (escaped) {
-        for (; *text; ++text) {
-            switch (*text) {
+        for (const char *p = text; *p; ++p) {
+            switch (*p) {
             case '\\': line += "\\\\"; break;
             case '"':  line += "\\q"; break;
             case '\n': line += "\\n"; break;
             case '\r': line += "\\r"; break;
-            default:   line += *text; break;
+            default:   line += *p; break;
             }
         }
     } else {
@@ -835,6 +835,20 @@ static void Key_WriteBinding(fileHandle_t f, const char *name, int key, const ch
     if (line.size() >= MAXPRINTMSG) {
         Com_Printf("Skipping overlong %s for %s\n", name, Key_KeynumToString(key));
         return;
+    }
+    if (escaped) {
+        // A legacy reader ignores -escaped. It can still pair a single
+        // quoted button by its bare name. Never strip quotes from
+        // arguments or split a script to manufacture a partial binding.
+        const size_t n = text[0] == '"' && text[1] == '+'
+            ? strspn(text + 2, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") : 0;
+        if (n && n < MAX_QPATH && text[n + 2] == '"' && !text[n + 3]) {
+            FS_Printf(f, "%s %s \"%.*s\"\n", name, Key_KeynumToString(key), (int)n + 1, text + 1);
+        } else if (strcmp(name, "bind")) {
+            // Old unbindall clears only plain keys. Don't leave an
+            // unrelated Alt/Ctrl action in place of an unreadable bind.
+            FS_Printf(f, "un%s %s\n", name, Key_KeynumToString(key));
+        }
     }
     FS_Printf(f, "%s", line.c_str());
 }
