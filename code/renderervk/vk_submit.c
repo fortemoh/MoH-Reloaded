@@ -101,6 +101,7 @@ static struct {
 	SDL_Condition	*wake;			// the thread waits for a job or quit
 	SDL_Condition	*done;			// the main thread waits for a job to be done
 	qboolean		quit;
+	VkResult		failure;		// first failed job: do not submit dependent work
 	qboolean		stopping;		// vk_shutdown: errors of the last jobs are not raised again
 
 	vkSubmitJob_t	jobs[VK_MAX_FRAMES];	// by frame slot
@@ -145,7 +146,9 @@ static VkResult VK_ThreadSubmit( vkSubmitJob_t *job, uint32_t count, const VkSub
 	result = qvkQueueSubmit( vk.queue, count, submits, fence );
 	SDL_UnlockMutex( vk_submit.queueLock );
 	job->submitUs += VK_Microseconds() - start;
-	job->submits++;
+	if ( result == VK_SUCCESS ) {
+		job->submits++;
+	}
 	return result;
 }
 
@@ -284,7 +287,6 @@ static VkResult VK_ThreadCopyAndPresent( vkSubmitJob_t *job, vkFrame_t *frame ) 
 	VkPipelineStageFlags waitStage = VK_PresentCopyStage();
 	VkSubmitInfo submits[2];
 	vkAoSubmitChain_t aoChain;
-	VkSemaphore acquired;
 	uint32_t imageIndex;
 	int semaphore;
 	qboolean ahead;
@@ -312,14 +314,17 @@ static VkResult VK_ThreadCopyAndPresent( vkSubmitJob_t *job, vkFrame_t *frame ) 
 		}
 	}
 
+	// The job owns the acquire until its wait reaches the queue, including
+	// if recording the copy fails before the submit.
+	job->image = (int)imageIndex;
+	job->acquired = vk.acquireSemaphores[semaphore];
 	result = VK_RecordPresentCopy( frame, frame->presentCmd, vk.swapchainImages[imageIndex] );
 	if ( result != VK_SUCCESS ) {
 		return result;
 	}
-	acquired = vk.acquireSemaphores[semaphore];
 	submits[1].sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
 	submits[1].waitSemaphoreCount = 1;
-	submits[1].pWaitSemaphores = &acquired;
+	submits[1].pWaitSemaphores = &job->acquired;
 	submits[1].pWaitDstStageMask = &waitStage;
 	submits[1].commandBufferCount = 1;
 	submits[1].pCommandBuffers = &frame->presentCmd;
@@ -417,9 +422,15 @@ static int SDLCALL VK_SubmitThreadMain( void *data ) {
 		slot = vk_submit.order[vk_submit.taken % VK_MAX_FRAMES];
 		SDL_UnlockMutex( vk_submit.lock );
 
-		VK_RunSubmitJob( &vk_submit.jobs[slot], slot );
+		if ( vk_submit.failure == VK_SUCCESS ) {
+			VK_RunSubmitJob( &vk_submit.jobs[slot], slot );
+		} else {
+			vk_submit.jobs[slot].startUs = vk_submit.jobs[slot].handoffUs;
+			vk_submit.jobs[slot].result = vk_submit.failure;
+		}
 
 		SDL_LockMutex( vk_submit.lock );
+		vk_submit.failure = vk_submit.jobs[slot].result;
 		vk_submit.taken++;
 		vk_submit.finished[slot] = qtrue;
 		// every waiter: with r_smp the render thread and the main thread can
@@ -523,6 +534,25 @@ static void VK_TakeSubmitJob( int slot ) {
 		VK_FrameLogThread( job->serial, job->presentAt, job->startUs - job->handoffUs, job->submitUs, job->acquireUs, job->presentUs );
 	}
 
+	// A rejected job consumed neither its acquire nor its promise to
+	// signal the compute queue. Return both for teardown. A later present
+	// failure, in contrast, leaves a successful submit in flight.
+	if ( job->result < 0 && !job->submits && !job->presentOnly ) {
+		if ( job->aoSignalValue > vkt.aoGfxSignalPending ) {
+			vkt.aoGfxSignalPending = job->aoSignalValue;
+		}
+		if ( job->acquired ) {
+			for ( int i = 0; i < VK_ACQUIRE_SEMAPHORES; i++ ) {
+				if ( job->acquired == vk.acquireSemaphores[i] ) {
+					vk.heldImage = qtrue;
+					vk.heldIndex = job->image;
+					vk.heldSemaphore = i;
+					vk.acquireWaitPending = qtrue;
+					break;
+				}
+			}
+		}
+	}
 	VK_PrintThreadMessages();
 	if ( !vk_submit.stopping ) {
 		VK_Check( job->result, "the submit thread" );
@@ -630,7 +660,7 @@ qboolean VK_TakeSubmitThreadImage( uint32_t *index, int *semaphore ) {
 	// An older queued offscreen frame has first claim. Taking its image
 	// here would force a second acquire for that frame and advance the
 	// semaphore ring before the corresponding frame slot has retired.
-	ahead = vk_submit.ahead && vk_submit.taken == vk_submit.queued;
+	ahead = vk_submit.ahead && vk_submit.taken == vk_submit.queued && vk_submit.failure == VK_SUCCESS;
 	if ( ahead ) {
 		*index = vk_submit.aheadIndex;
 		*semaphore = vk_submit.aheadSemaphore;

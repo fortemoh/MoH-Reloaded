@@ -747,6 +747,10 @@ static void VK_WaitForHeldImage( VkSubmitInfo *submit, VkPipelineStageFlags *wai
 	submit->waitSemaphoreCount = 1;
 	submit->pWaitSemaphores = &vk.acquireSemaphores[vk.heldSemaphore];
 	submit->pWaitDstStageMask = waitStage;
+}
+
+// Only a successful submit consumes this binary semaphore.
+static void VK_HeldImageWaitSubmitted( void ) {
 	vk.acquireWaitPending = qfalse;
 	vk.acquireWaitSerial[vk.heldSemaphore] = vk.frame->serial;
 }
@@ -929,23 +933,31 @@ static uint32_t VK_EndFrameCommands( VkCommandBuffer *cmds, qboolean endOfFrame 
 // one vkQueueSubmit of count batches, timed and counted; the fence, if any,
 // reset first. With the submit thread the queue is locked: the thread may be
 // presenting (the render thread submits its frames itself, vk_submit.c)
-static void VK_QueueSubmit( uint32_t count, const VkSubmitInfo *submits, VkFence fence ) {
-	VkResult result;
+static void VK_QueueSubmit( uint32_t count, const VkSubmitInfo *submits, VkFence fence, uint64_t aoSignal ) {
+	VkResult result = VK_SUCCESS;
 	uint64_t start;
 
 	if ( fence ) {
-		VK_CHECK( qvkResetFences( vk.device, 1, &fence ) );
-		vk.lastSubmitFence = fence;
+		result = qvkResetFences( vk.device, 1, &fence );
 	}
 	start = VK_Microseconds();
-	if ( vk.submitThread ) {
-		VK_LockSubmitQueue();
+	if ( result == VK_SUCCESS ) {
+		if ( vk.submitThread ) {
+			VK_LockSubmitQueue();
+		}
+		result = qvkQueueSubmit( vk.queue, count, submits, fence );
+		if ( vk.submitThread ) {
+			VK_UnlockSubmitQueue();
+		}
 	}
-	result = qvkQueueSubmit( vk.queue, count, submits, fence );
-	if ( vk.submitThread ) {
-		VK_UnlockSubmitQueue();
+	if ( result != VK_SUCCESS ) {
+		// The compute queue can already be waiting for this frame.
+		vkt.aoGfxSignalPending = aoSignal;
+		VK_CHECK( result );
 	}
-	VK_CHECK( result );
+	if ( fence ) {
+		vk.lastSubmitFence = fence;
+	}
 	vk.stats.submitUs += VK_Microseconds() - start;
 	vk.stats.submits++;
 }
@@ -985,7 +997,10 @@ static void VK_SubmitFrameCommands( VkFence fence, VkSemaphore signal, qboolean 
 	// the compute queue's ambient occlusion (r_aoAsync, vk_temporal.c)
 	VK_TemporalTakeAoSubmitInfo( &aoSignal, &aoWait );
 	VK_TemporalAoChainSubmit( &aoChain, &submit, aoSignal, aoWait );
-	VK_QueueSubmit( 1, &submit, fence );
+	VK_QueueSubmit( 1, &submit, fence, aoSignal );
+	if ( vk.target == VK_TARGET_SWAPCHAIN && vk.acquireWaitPending ) {
+		VK_HeldImageWaitSubmitted();
+	}
 
 	// draws recorded from now on are in a new segment (see vk_image.c)
 	vk.segment++;
@@ -1367,7 +1382,8 @@ static int VK_SubmitPresentCopy( vkFrame_t *frame, const VkCommandBuffer *cmds, 
 	// the frame's batch, as in VK_SubmitFrameCommands
 	VK_TemporalTakeAoSubmitInfo( &aoSignal, &aoWait );
 	VK_TemporalAoChainSubmit( &aoChain, &submits[0], aoSignal, aoWait );
-	VK_QueueSubmit( 2, submits, frame->fence );
+	VK_QueueSubmit( 2, submits, frame->fence, aoSignal );
+	VK_HeldImageWaitSubmitted();
 	return (int)imageIndex;
 }
 
@@ -2591,7 +2607,7 @@ static void VK_SubmitUnpresented( vkFrame_t *frame, const VkCommandBuffer *cmds,
 	submit.pCommandBuffers = cmds;
 	VK_TemporalTakeAoSubmitInfo( &aoSignal, &aoWait );
 	VK_TemporalAoChainSubmit( &aoChain, &submit, aoSignal, aoWait );
-	VK_QueueSubmit( 1, &submit, frame->fence );
+	VK_QueueSubmit( 1, &submit, frame->fence, aoSignal );
 }
 
 /*
