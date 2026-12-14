@@ -906,23 +906,8 @@ void RB_DrawTerrainTris(terrainPatchFrame_t* f) {
 	if (RB_StaticBatch()) {
 		if (RB_StaticAddSurface((surfaceType_t *)f, f->dlightBits, qtrue)) {
 			glIndex_t *out = RB_StaticCopyIndexes();
-			int n = 0;
-
-			if (f->indexes) {
-				// the frame's copy of the slots (R_TerrainFrameSurface)
-				Com_Memcpy(out, f->indexes, f->numIndexes * sizeof(glIndex_t));
-				n = f->numIndexes;
-			} else {
-				for (i = p->iTriHead; i; i = g_pTris[i].iNext) {
-					if (g_pTris[i].byConstChecks & 4) {
-						out[n] = g_pTris[i].iPt[0];
-						out[n + 1] = g_pTris[i].iPt[1];
-						out[n + 2] = g_pTris[i].iPt[2];
-						n += 3;
-					}
-				}
-			}
-			RB_StaticIndexesAdded(n);
+			Com_Memcpy(out, f->indexes, f->numIndexes * sizeof(glIndex_t));
+			RB_StaticIndexesAdded(f->numIndexes);
 			tess.numVertexes += f->nVerts;
 			return;
 		}
@@ -937,7 +922,7 @@ void RB_DrawTerrainTris(terrainPatchFrame_t* f) {
 	// doesn't touch. Only the render thread keeps that copy: with r_smp 0 it
 	// stays zero (the patch would draw nothing), and the back end runs after
 	// the tessellation anyway, so the patch's own lists are right
-	if (glConfig.smpActive && f->indexes) {
+	if (glConfig.smpActive) {
 		const float *shadow = vk_terrain_shadow_slots();
 
 		if (shadow) {
@@ -970,11 +955,12 @@ void RB_DrawTerrainTris(terrainPatchFrame_t* f) {
 				}
 				tess.indexes[tess.numIndexes++] = slotTess[slot];
 			}
-			return;
 		}
+		// A missing shadow cannot be replaced by the front end's live pool.
+		return;
 	}
 
-	// the patch's own lists (one thread, no copy, or no pool)
+	// the patch's own lists (one thread)
 	for (i = p->iVertHead; i; i = g_pVert[i].iNext) {
 		assert(tess.numVertexes < SHADER_MAX_VERTEXES);
 		VectorCopy(g_pVert[i].xyz, tess.xyz[tess.numVertexes]);

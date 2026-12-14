@@ -1061,14 +1061,15 @@ typedef struct srfTerrain_s {
 // draws the frame while the next frame's tessellation changes the lists
 typedef struct {
 	surfaceType_t		surfaceType;	// SF_TERRAIN_PATCH
-	const srfTerrain_t	*live;			// the patch's own lists (the fallback without a copy)
+	const srfTerrain_t	*live;			// patch lists, single-threaded CPU draws only
 	int					nVerts, nTris;
 	dlightMask_t		dlightBits, dlightMap;
-	const glIndex_t		*indexes;		// NULL: no copy (the frame's pool was full)
+	const glIndex_t		*indexes;
 	int					numIndexes;
 } terrainPatchFrame_t;
 #define MAX_TERRAIN_FRAME_PATCHES	4096
 #define MAX_TERRAIN_FRAME_INDEXES	( 256 * 1024 )
+#define TERRAIN_PATCHES_PER_PAGE	64
 
 typedef struct cTerraPatchUnpacked_s {
     srfTerrain_t drawinfo;
@@ -3108,6 +3109,8 @@ typedef struct {
 	int			numTerrainSurfs;
 	glIndex_t	*terrainIndexes;	// MAX_TERRAIN_FRAME_INDEXES
 	int			numTerrainIndexes;
+	// Overflow pages belong to this frame slot, just like terrainSurfs.
+	glIndex_t	*terrainOverflow[MAX_TERRAIN_FRAME_PATCHES / TERRAIN_PATCHES_PER_PAGE];
 	// the bones and morph weights of the frame's skeletal models
 	// (R_AddSkelSurfaces), which RB_SkelMesh and the skin upload read: the
 	// frame's own instead of TIKI_Skel_Bones, which every scene reset

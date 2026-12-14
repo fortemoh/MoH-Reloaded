@@ -1942,6 +1942,7 @@ void R_Init( void ) {
 		data->terrainIndexes = (glIndex_t*)((char*)data->terrainChanges + sizeof(terrainSlotChange_t) * MAX_TERRAIN_CHANGES);
 		data->skelBones = (skelBoneCache_t*)((char*)data->terrainIndexes + sizeof(glIndex_t) * MAX_TERRAIN_FRAME_INDEXES);
 		data->skelMorphs = (int*)((char*)data->skelBones + sizeof(skelBoneCache_t) * MAX_SKELBONES);
+		Com_Memset( data->terrainOverflow, 0, sizeof( data->terrainOverflow ) );
 		data->staticModels = NULL;
 		data->staticModelData = NULL;
 		backEndDataArray[i] = data;
@@ -1970,6 +1971,18 @@ void R_Init( void ) {
 	R_StartRenderThread();
 
 	ri.Printf( PRINT_ALL, "----- finished R_Init -----\n" );
+}
+
+static void R_FreeBackEndData( backEndData_t *data ) {
+	if ( !data ) {
+		return;
+	}
+	for ( size_t i = 0; i < ARRAY_LEN( data->terrainOverflow ); i++ ) {
+		if ( data->terrainOverflow[i] ) {
+			ri.Free( data->terrainOverflow[i] );
+		}
+	}
+	ri.Free( data );
 }
 
 /*
@@ -2034,10 +2047,10 @@ void RE_Shutdown( qboolean destroyWindow ) {
 	tr.registered = qfalse;
 
 	// the frames' data (R_Init)
-	ri.Free( backEndDataArray[0] );
 	if ( backEndDataArray[1] != backEndDataArray[0] ) {
-		ri.Free( backEndDataArray[1] );
+		R_FreeBackEndData( backEndDataArray[1] );
 	}
+	R_FreeBackEndData( backEndDataArray[0] );
 	backEndDataArray[0] = backEndDataArray[1] = NULL;
 }
 

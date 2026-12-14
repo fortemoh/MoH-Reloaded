@@ -1616,6 +1616,19 @@ void R_TerrainSnapshotChanges(void)
     g_bVertChanged = qfalse;
 }
 
+// The worker cannot follow a live triangle list: the next frame may already
+// have recycled those slots. Allocate only the pages reached after the arena
+// fills. Pointers already stored in earlier scenes must stay put.
+static glIndex_t *R_TerrainOverflowIndexes(int surface)
+{
+    glIndex_t **page = &backEndData->terrainOverflow[surface / TERRAIN_PATCHES_PER_PAGE];
+
+    if (!*page) {
+        *page = ri.Malloc(TERRAIN_PATCHES_PER_PAGE * TER_PATCH_MAX_INDEXES * sizeof(glIndex_t));
+    }
+    return *page + (surface % TERRAIN_PATCHES_PER_PAGE) * TER_PATCH_MAX_INDEXES;
+}
+
 /*
 ================
 R_TerrainFrameSurface
@@ -1624,8 +1637,7 @@ The frame's copy of what the back end draws of a patch (terrainPatchFrame_t):
 the render thread draws the frame while the next frame's tessellation
 changes the patch's lists, so the slots of its drawn triangles are taken
 now, into the frame's data (the patch's cached list when there is one,
-RB_TerrainPatchIndexes). With the frame's indexes full the patch's own lists
-are drawn, as before; with its patches full the patch isn't drawn
+RB_TerrainPatchIndexes). With its patches full the patch isn't drawn
 ================
 */
 static surfaceType_t *R_TerrainFrameSurface(cTerraPatchUnpacked_t *patch)
@@ -1646,21 +1658,20 @@ static surfaceType_t *R_TerrainFrameSurface(cTerraPatchUnpacked_t *patch)
     f->nTris       = patch->drawinfo.nTris;
     f->dlightBits  = patch->drawinfo.dlightBits;
     f->dlightMap   = patch->drawinfo.dlightMap;
-    f->indexes     = NULL;
-    f->numIndexes  = 0;
-
-    out  = backEndData->terrainIndexes + backEndData->numTerrainIndexes;
     kept = RB_TerrainPatchIndexes(&patch->drawinfo, &n);
+    // A cached list has its exact count. Otherwise reserve enough for
+    // every triangle in the list, including the ones culled below.
+    int room = MAX_TERRAIN_FRAME_INDEXES - backEndData->numTerrainIndexes;
+    qboolean spill = (kept ? n : f->nTris * 3) > room;
+    out = spill ? R_TerrainOverflowIndexes(backEndData->numTerrainSurfs - 1)
+                : backEndData->terrainIndexes + backEndData->numTerrainIndexes;
     if (kept) {
-        if (backEndData->numTerrainIndexes + n > MAX_TERRAIN_FRAME_INDEXES) {
-            return (surfaceType_t *)f;
-        }
         Com_Memcpy(out, kept, n * sizeof(glIndex_t));
     } else {
         for (i = patch->drawinfo.iTriHead; i; i = g_pTris[i].iNext) {
             if (g_pTris[i].byConstChecks & 4) {
-                if (backEndData->numTerrainIndexes + n + 3 > MAX_TERRAIN_FRAME_INDEXES) {
-                    return (surfaceType_t *)f;
+                if (n + 3 > (spill ? TER_PATCH_MAX_INDEXES : room)) {
+                    return &skip;
                 }
                 out[n]     = g_pTris[i].iPt[0];
                 out[n + 1] = g_pTris[i].iPt[1];
@@ -1671,7 +1682,9 @@ static surfaceType_t *R_TerrainFrameSurface(cTerraPatchUnpacked_t *patch)
     }
     f->indexes    = out;
     f->numIndexes = n;
-    backEndData->numTerrainIndexes += n;
+    if (!spill) {
+        backEndData->numTerrainIndexes += n;
+    }
     return (surfaceType_t *)f;
 }
 
