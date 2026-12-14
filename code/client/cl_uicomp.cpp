@@ -3873,7 +3873,9 @@ void UIHudRadar::Draw(void)
             RM_Picture();
         }
     }
-    if (!rm.nodes.empty() && rm.shader) {
+    // After registration the old handle can name an unrelated world shader
+    // while the worker is still preparing the new radar picture.
+    if (!rm.nodes.empty() && rm.shader && rm.stamp == UI_BakeStamp()) {
         // the circle's points, their texels the world's under them
         {
             static float circle[48][2];
