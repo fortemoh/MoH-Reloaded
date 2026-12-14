@@ -144,7 +144,8 @@ static byte       s_isWeapon[MAX_MODELS]; // 0 unknown, 1 weapon, 2 not
 static rpClickLead_t s_clickLead;
 
 // legs animation classes, cached per (model, anim)
-#define RP_ANIM_CACHE 4096
+#define RP_ANIM_BITS  12
+#define RP_ANIM_CACHE (1u << RP_ANIM_BITS)
 static uint32_t s_animKey[RP_ANIM_CACHE];
 static rpAnim_t s_animVal[RP_ANIM_CACHE];
 
@@ -224,31 +225,50 @@ static int CG_RP_NextCmdTime(int commandTime)
     return next;
 }
 
+void CG_RP_ModelChanged(int index)
+{
+    // A model slot can be reused. Clear the probe table on removal, not on
+    // initial registration. Removing individual keys would leave holes.
+    if (cgs.model_draw[index]) {
+        memset(s_animKey, 0, sizeof(s_animKey));
+        // A numeric animation slot can mean something else on the new model.
+        for (rpEnt_t& ent : s_ents) {
+            if (ent.modelindex == index) {
+                memset(&ent, 0, sizeof(ent));
+            }
+        }
+    }
+    s_isWeapon[index]       = 0;
+    s_learn.runCount[index] = 0;
+}
+
 static void CG_RP_Anim(int modelindex, int anim, rpAnim_t *out)
 {
-    const uint32_t key  = ((uint32_t)modelindex << 16 | (uint32_t)(anim & 0xffff)) + 1;
-    uint32_t       slot = (key * 2654435761u) & (RP_ANIM_CACHE - 1);
-    const char    *name = NULL;
+    if (modelindex <= 0 || modelindex >= MAX_MODELS || (unsigned)anim > 0xffffu || !cgs.model_draw[modelindex]) {
+        RP_ClassifyAnim(NULL, out);
+        return;
+    }
+
+    // The high bits of the product mix in both the model and animation.
+    const uint32_t key  = ((uint32_t)modelindex << 16) | (uint32_t)anim;
+    uint32_t       slot = (key * 2654435761u) >> (32 - RP_ANIM_BITS);
 
     for (int i = 0; i < 8; i++, slot = (slot + 1) & (RP_ANIM_CACHE - 1)) {
         if (s_animKey[slot] == key) {
             *out = s_animVal[slot];
             return;
         }
-        if (!s_animKey[slot]) {
-            break;
+        if (!s_animKey[slot] || i == 7) {
+            break; // replace inside the range we search
         }
     }
-    if (modelindex > 0 && modelindex < MAX_MODELS) {
-        dtiki_t *tiki = cgi.R_Model_GetHandle(cgs.model_draw[modelindex]);
-
-        if (tiki && anim >= 0 && anim < cgi.TIKI_NumAnims(tiki)) {
-            name = cgi.Anim_NameForNum(tiki, anim);
-        }
-    }
+    dtiki_t *tiki = cgi.R_Model_GetHandle(cgs.model_draw[modelindex]);
+    const char *name = tiki && anim < cgi.TIKI_NumAnims(tiki) ? cgi.Anim_NameForNum(tiki, anim) : NULL;
     RP_ClassifyAnim(name, out);
-    s_animKey[slot] = key;
-    s_animVal[slot] = *out;
+    if (name && *name) {
+        s_animKey[slot] = key;
+        s_animVal[slot] = *out;
+    }
 }
 
 // the legs slot (frameInfo 0 or 1) holding the newest animation (RP_NewestLegs)

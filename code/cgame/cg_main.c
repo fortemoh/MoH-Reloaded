@@ -396,6 +396,7 @@ void CG_ProcessConfigString(int num, qboolean modelOnly)
 
         index     = num - CS_MODELS;
         hOldModel = cgs.model_draw[index];
+        CG_RP_ModelChanged((int)index);
 
         if (str && str[0] && !modelOnly) {
             qhandle_t hModel = cgi.R_RegisterServerModel(str);
