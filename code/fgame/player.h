@@ -362,6 +362,7 @@ public:
 
     float m_fLastSprintTime;
     bool  m_bHasJumped;
+    bool  m_bJumpPressed = false; // multiplayer input since the last Think, never saved
     float m_fLastInvulnerableTime;
     int   m_iInvulnerableTimeRemaining;
     float m_fInvulnerableTimeElapsed;

@@ -866,7 +866,7 @@ qboolean Player::CondJump(Conditional& condition)
         return false;
     }
 
-    return last_ucmd.upmove > 0;
+    return last_ucmd.upmove > 0 || m_bJumpPressed;
 }
 
 qboolean Player::CondCrouch(Conditional& condition)

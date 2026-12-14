@@ -2563,6 +2563,7 @@ void Player::InitPhysics(void)
     setContents(CONTENTS_BODY);
     mass = 500;
     memset(&last_ucmd, 0, sizeof(last_ucmd));
+    m_bJumpPressed = false;
 
     client->ps.groundTrace.fraction = 1.0f;
 
@@ -4509,6 +4510,15 @@ void Player::ClientThink(void)
         Spectator();
     }
 
+    // Several commands can arrive before Think evaluates the jump condition.
+    // Keep a new press through neutral commands, but let crouch cancel it.
+    if (g_gametype->integer != GT_SINGLE_PLAYER && !IsSpectator()) {
+        if (current_ucmd->upmove < 0) {
+            m_bJumpPressed = false;
+        } else if (current_ucmd->upmove > 0 && last_ucmd.upmove <= 0) {
+            m_bJumpPressed = true;
+        }
+    }
     last_ucmd = *current_ucmd;
 
     new_buttons = current_ucmd->buttons & ~buttons;
@@ -5028,6 +5038,7 @@ void Player::Think(void)
 #endif
 
     server_new_buttons = 0;
+    m_bJumpPressed     = false;
 
     edict->r.svFlags &= ~(SVF_SINGLECLIENT | SVF_NOTSINGLECLIENT);
 }
