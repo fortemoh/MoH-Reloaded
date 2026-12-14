@@ -695,7 +695,7 @@ void		VK_Check( VkResult result, const char *what );
 
 // vk.c
 void		VK_CreateSwapchainTargets( void );
-void		VK_ReleaseHeldImage( void );
+qboolean	VK_ReleaseHeldImage( void );
 void		VK_DestroySwapchainTargets( void );
 uint32_t	VK_FindMemoryType( uint32_t typeBits, VkMemoryPropertyFlags required, VkMemoryPropertyFlags preferred );
 VkDeviceMemory VK_AllocateMemory( VkDeviceSize size, uint32_t memoryType );

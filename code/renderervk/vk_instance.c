@@ -1327,12 +1327,17 @@ copies to and presents its images, so only that queue is waited for, not
 the device: in the middle of a frame (VK_SubmitPresentCopy) the compute
 queue's ambient occlusion of that frame (r_aoAsync, vk_temporal.c) waits for
 the frame's graphics submission, which comes after this, and a wait for the
-device would never return. The queue is locked: the submit thread may use
-it (no lock without the thread).
+device would never return. Both callers have drained the submit thread.
 ===============
 */
 static VkResult VK_WaitForSwapchainUse( void ) {
 	VkResult result;
+
+	// Releasing a held image waits for its acquire semaphore and idles
+	// this same queue. No further work is queued before replacement.
+	if ( VK_ReleaseHeldImage() ) {
+		return VK_SUCCESS;
+	}
 
 	VK_LockSubmitQueue();
 	result = qvkQueueWaitIdle( vk.queue );
@@ -1459,7 +1464,6 @@ void VK_CreateSwapchain( void ) {
 
 	// nothing may use the old swapchain while it's replaced
 	if ( oldSwapchain ) {
-		VK_ReleaseHeldImage();
 		VK_CHECK( VK_WaitForSwapchainUse() );
 		VK_DestroySwapchainTargets();
 	}
@@ -1510,7 +1514,6 @@ like a replaced one; vk_shutdown then waits for it (VK_DestroyRetiredSwapchains)
 void VK_DestroySwapchain( void ) {
 	if ( vk.swapchain ) {
 		VK_DrainSubmitThread();
-		VK_ReleaseHeldImage();
 		// no VK_CHECK: also called by vk_shutdown, which can follow a lost
 		// device, and a second fatal error would skip the window shutdown
 		VK_WaitForSwapchainUse();

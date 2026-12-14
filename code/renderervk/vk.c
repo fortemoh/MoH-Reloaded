@@ -686,17 +686,18 @@ VK_ReleaseHeldImage
 Before the swapchain goes away with an image acquired but not presented:
 a submission without commands waits for the image's semaphore, which
 would otherwise stay signaled, and with swapchain_maintenance1 the image
-goes back to the swapchain (which may then free it before it is destroyed)
+goes back to the swapchain (which may then free it before it is destroyed).
+Returns true if this already waited for vk.queue to become idle.
 ===============
 */
-void VK_ReleaseHeldImage( void ) {
+qboolean VK_ReleaseHeldImage( void ) {
 	VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
 	VkSubmitInfo submit;
 
 	// the one the submit thread acquired for the next frame (drained)
 	VK_ReclaimSubmitThreadImage();
 	if ( !vk.heldImage ) {
-		return;
+		return qfalse;
 	}
 
 	Com_Memset( &submit, 0, sizeof( submit ) );
@@ -721,6 +722,7 @@ void VK_ReleaseHeldImage( void ) {
 
 	vk.heldImage = qfalse;
 	vk.acquireWaitPending = qfalse;
+	return qtrue;
 }
 
 /*
