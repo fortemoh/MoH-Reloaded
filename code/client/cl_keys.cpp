@@ -955,18 +955,26 @@ static const char *Key_ButtonBinding(int key)
     return keys[key].binding;
 }
 
+// Cmd_TokenizeString also accepts a quoted command name as the first token.
+static bool Key_IsButton(const char *text)
+{
+    return *text == '+' || (*text == '"' && text[1] == '+');
+}
+
 // Keep comments out of the key/time arguments, but retain the closing
 // slash when requeuing an ordinary statement containing a block comment.
 static const char *Key_NextStatement(const char *&cursor, const char *end, int& length)
 {
-    cursor += strspn(cursor, "; \t\r\n");
+    while (cursor < end && (*cursor == ';' || (unsigned char)*cursor <= ' ')) {
+        ++cursor;
+    }
     if (cursor == end) {
         return nullptr;
     }
     const char *text = cursor;
     cmdScan_t scan = {};
     cursor += Cmd_StatementLength(text, (int)(end - text), &scan);
-    length = *text == '+' ? scan.comment : (int)(cursor - text) + (*cursor == '/');
+    length = Key_IsButton(text) ? scan.comment : (int)(cursor - text) + (*cursor == '/');
     if (cursor < end) {
         ++cursor;
     }
@@ -982,7 +990,7 @@ static bool Key_HasButtons(const char *text)
     const char *end = text + strlen(text);
     int length;
     while (const char *part = Key_NextStatement(text, end, length)) {
-        if (*part == '+') {
+        if (Key_IsButton(part)) {
             return true;
         }
     }
@@ -1003,9 +1011,9 @@ static void Key_Buttons(int key, qboolean down, unsigned time)
     const char *end = cursor + binding.size();
     int length;
     while (const char *text = Key_NextStatement(cursor, end, length)) {
-        if (*text == '+') {
+        if (Key_IsButton(text)) {
             std::string button(text, length);
-            button[0] = down ? '+' : '-';
+            button[*text == '"' ? 1 : 0] = down ? '+' : '-';
             Cbuf_AddText(button.append(suffix).c_str());
         } else if (down) {
             Cbuf_AddText(std::string(text, length).append("\n").c_str());
