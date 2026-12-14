@@ -812,11 +812,11 @@ mod tests {
     /// Set for the copy of this test program that stands in for a running game
     const WAIT_ENV: &str = "MOHLAUNCHER_TEST_WAIT";
 
-    /// The stand-in game: waits to be killed when it's that copy, else passes at once
+    /// The stand-in game: waits until its parent closes the pipe, else passes at once
     #[test]
     fn waits_when_asked() {
         if std::env::var_os(WAIT_ENV).is_some() {
-            std::thread::sleep(Duration::from_secs(60));
+            let _ = io::stdin().read(&mut [0]);
         }
     }
 
@@ -830,25 +830,17 @@ mod tests {
         let (new, game, old) = (dir.join("new"), dir.join("game"), dir.join("old"));
         let exe = game.join(platform::GAME_EXE);
         fs::create_dir_all(&game).unwrap();
-        // Linux: sleep (also from a multi-call coreutils); Windows: this test program, whose debug symbols are in a
-        // file of their own, waiting in waits_when_asked
-        #[cfg(target_os = "linux")]
-        let mut command = {
-            use std::os::unix::process::CommandExt;
-            fs::copy("/bin/sleep", &exe).unwrap();
-            let mut command = Command::new(&exe);
-            command.arg0("sleep").arg("60");
-            command
-        };
-        #[cfg(windows)]
-        let mut command = {
-            fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
-            let mut command = Command::new(&exe);
-            command.args(["--exact", "update::tests::waits_when_asked"]).env(WAIT_ENV, "1");
-            command
-        };
+        // A copy of this test program works even when /bin/sleep dispatches
+        // by executable name and cannot run under the game's filename.
+        fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
         assert!(!platform::is_running(&exe));
-        let mut child = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let mut child = Command::new(&exe)
+            .args(["--exact", "update::tests::waits_when_asked"])
+            .env(WAIT_ENV, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
         let started = std::time::Instant::now();
         while !platform::is_running(&exe) {
             assert!(started.elapsed() < Duration::from_secs(10), "is_running doesn't see {}", exe.display());
@@ -858,8 +850,7 @@ mod tests {
         write(&new.join(platform::GAME_EXE), "the new game");
         let done = install(&new, &[PathBuf::from(platform::GAME_EXE)], &game, &old);
         let still_running = child.try_wait().unwrap().is_none();
-        let _ = child.kill();
-        let _ = child.wait();
+        assert!(child.wait().unwrap().success()); // closes stdin
         assert_eq!(done.unwrap(), [PathBuf::from(platform::GAME_EXE)]);
         assert!(still_running, "the program stopped while its file moved");
         assert_eq!(fs::read_to_string(&exe).unwrap(), "the new game");
