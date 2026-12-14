@@ -241,6 +241,7 @@ extern "C" {
         snapshot_t *snap;               // cg.snap->serverTime <= cg.time
         snapshot_t *nextSnap;           // cg.nextSnap->serverTime > cg.time, or NULL
         snapshot_t  activeSnapshots[2];
+        const snapshot_t *readSnapshot; // this pass's last client read, if reusable by remote prediction
 
         float
             frameInterpolation; // (float)( cg.time - cg.frame->serverTime ) / (cg.nextFrame->serverTime - cg.frame->serverTime)

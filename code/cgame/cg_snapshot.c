@@ -347,7 +347,7 @@ static void CG_SetNextSnap(snapshot_t *snap)
 ========================
 CG_ReadNextSnapshot
 
-This is the only place new snapshots are requested
+This requests snapshots for interpolation. Remote prediction can read ahead.
 This may increment cgs.processedSnapshotNum multiple
 times if the client system fails to return a
 valid snapshot.
@@ -377,6 +377,9 @@ static snapshot_t *CG_ReadNextSnapshot(void)
         // try to read the snapshot from the client system
         cgs.processedSnapshotNum++;
         r = cgi.GetSnapshot(cgs.processedSnapshotNum, dest);
+        // FollowEyes can rewrite a spectator's player state. Ordinary snapshots
+        // keep the prediction inputs intact (usageIndex and walking are unused).
+        cg.readSnapshot = r && !(dest->ps.pm_flags & PMF_SPECTATING) ? dest : NULL;
 
         // if it succeeded, return
         if (r) {
@@ -423,6 +426,8 @@ void CG_ProcessSnapshots(void)
     snapshot_t *snap;
     int         n, serverTime;
     qboolean    differentServer;
+
+    cg.readSnapshot = NULL;
 
     // see what the latest snapshot the client system has is
     cgi.GetCurrentSnapshotNumber(&n, &serverTime);

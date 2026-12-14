@@ -1309,11 +1309,19 @@ void CG_RP_BeginFrame(void)
     }
 
     for (n = Q_max(s_lastSnapNum + 1, latest - RP_SNAPS + 1); n <= latest; n++) {
-        if (!cgi.GetSnapshot(n, &s_snap) || s_snap.serverTime <= s_lastServerTime
-            || (s_snap.snapFlags & SNAPFLAG_NOT_ACTIVE)) {
+        const snapshot_t *snap = &s_snap;
+
+        // Interpolation can stop before the newest snapshot. Borrow only its
+        // exact, successful read this frame and still fetch everything else.
+        if (cg.readSnapshot && n == cgs.processedSnapshotNum) {
+            snap = cg.readSnapshot;
+        } else if (!cgi.GetSnapshot(n, &s_snap)) {
             continue;
         }
-        s_lastServerTime = s_snap.serverTime;
+        if (snap->serverTime <= s_lastServerTime || (snap->snapFlags & SNAPFLAG_NOT_ACTIVE)) {
+            continue;
+        }
+        s_lastServerTime = snap->serverTime;
         if (s_readGap) {
             // the histories and our lead are from before the gap
             memset(s_ents, 0, sizeof(s_ents));
@@ -1321,7 +1329,7 @@ void CG_RP_BeginFrame(void)
             RP_ClickReset(&s_clickLead);
             s_readGap = qfalse;
         }
-        CG_RP_Ingest(&s_snap);
+        CG_RP_Ingest(snap);
     }
     s_lastSnapNum = latest;
 
