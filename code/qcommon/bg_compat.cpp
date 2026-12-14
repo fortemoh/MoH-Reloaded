@@ -65,51 +65,18 @@ static size_t CPT_DenormalizeConfigstring_ver_15(size_t num)
 // stock clients predicted a crouch with the 60-high box. Bits 0 and 1 now
 // pass through unchanged and AA's bits 2 and 3 carry nothing, as in stock.
 //
-#define CPT_PMF_DUCKED     (1 << 0) // PMF_DUCKED in bg_public.h
-#define CPT_PMF_VIEW_PRONE (1 << 1) // PMF_VIEW_PRONE in bg_public.h
+// Both layouts preserve bits 0-1 and 15-31. AA uses 4-14 for SH's 2-12.
+static constexpr uint32_t PMF_COMMON_BITS = 0xffff8003u;
+static constexpr uint32_t PMF_SH_SHIFTED_BITS = 0x1ffcu;
 
 static uint32_t CPT_NormalizePlayerStateFlags_ver_6(uint32_t flags)
 {
-    uint32_t normalizedFlags = 0;
-
-    // Convert AA PlayerMove flags to SH/BT flags
-    normalizedFlags |= flags & (CPT_PMF_DUCKED | CPT_PMF_VIEW_PRONE);
-    for (size_t i = 2; i < 13; i++) {
-        if (flags & (1 << (i + 2))) {
-            normalizedFlags |= (1 << i);
-        }
-    }
-
-    for (size_t i = 15; i < 32; i++) {
-        if (flags & (1 << i)) {
-            normalizedFlags |= (1 << i);
-        }
-    }
-
-    // So that flags are normalized across modules
-    return normalizedFlags;
+    return (flags & PMF_COMMON_BITS) | ((flags >> 2) & PMF_SH_SHIFTED_BITS);
 }
 
 static uint32_t CPT_DenormalizePlayerStateFlags_ver_6(uint32_t flags)
 {
-    uint32_t normalizedFlags = 0;
-
-    // Convert SH/BT PlayerMove flags to AA flags
-    normalizedFlags |= flags & (CPT_PMF_DUCKED | CPT_PMF_VIEW_PRONE);
-    for (size_t i = 2; i < 13; i++) {
-        if (flags & (1 << i)) {
-            normalizedFlags |= (1 << (i + 2));
-        }
-    }
-
-    for (size_t i = 15; i < 32; i++) {
-        if (flags & (1 << i)) {
-            normalizedFlags |= (1 << i);
-        }
-    }
-
-    // So that flags are normalized across modules
-    return normalizedFlags;
+    return (flags & PMF_COMMON_BITS) | ((flags & PMF_SH_SHIFTED_BITS) << 2);
 }
 
 static int CPT_NormalizeViewModelAnim_ver_6(int iViewModelAnim)
