@@ -62,6 +62,7 @@ void R_InitNextFrame( void ) {
 	backEndData->firstTerrainChange = 0;
 	backEndData->terrainChangesAll = qfalse;
 	backEndData->syncAfterIssue = qfalse;
+	backEndData->screenshotQueued = qfalse;
 	backEndData->numStaticSurfaces = 0;
 	backEndData->numTerrainSurfs = 0;
 	backEndData->numTerrainIndexes = 0;

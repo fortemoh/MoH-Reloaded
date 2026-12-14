@@ -107,9 +107,8 @@ void R_IssueRenderCommands( qboolean runPerformanceCounters ) {
 	if ( !r_skipBackEnd->integer ) {
 		// let it start on the new batch
 		if ( glConfig.smpActive ) {
-			// a list with a screenshot, a video frame or the overdraw
-			// readback uses the engine's temporary memory and files on the
-			// thread: the front end waits for it (R_QueueScreenshot)
+			// A screenshot queues an asynchronous copy. It does not
+			// require the front end to wait for this list.
 			qboolean wait = backEndData->syncAfterIssue;
 
 			backEndData->syncAfterIssue = qfalse;

@@ -1528,6 +1528,12 @@ void CL_Vid_Restart_f( void ) {
 		return;
 	}
 
+	// Even a scripted wait can end before the next screen update.
+	// Give queued captures a complete frame with the old assets and
+	// dimensions. Shutdown will drain the submitted readbacks.
+	if ( CL_RefStatus() == REF_SCREENSHOT_QUEUED ) {
+		SCR_UpdateScreen();
+	}
 	Com_Printf("-------- CL_Vid_Restart_f --------\n");
 	cls.vid_restart = qtrue;
 

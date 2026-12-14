@@ -484,6 +484,7 @@ typedef enum {
 
 typedef struct {
 	shotType_t	type;
+	qboolean	announce;
 	int			x, y, width, height;
 	char		fileName[MAX_OSPATH];
 	char		message[MAX_OSPATH + 64];
@@ -545,6 +546,7 @@ const void *RB_TakeScreenshotCmd( const void *data ) {
 	type = (shotType_t)cmd->type;
 	shot = R_AddPendingShot( type, cmd->fileName );
 	if ( shot ) {
+		shot->announce = cmd->announce;
 		shot->x = cmd->x;
 		shot->y = cmd->y;
 		shot->width = cmd->width;
@@ -557,19 +559,21 @@ const void *RB_TakeScreenshotCmd( const void *data ) {
 
 /*
 ==================
-R_TakeScreenshot
+R_QueueShot
 ==================
 */
 // the command holds its file name and message (the render thread may run
 // it while the next frame's commands are queued)
-static void R_QueueShot( shotType_t type, int x, int y, int width, int height, const char *name, const char *message ) {
+static void R_QueueShot( shotType_t type, int x, int y, int width, int height, const char *name, const char *message, qboolean announce ) {
 	screenshotCommand_t	*cmd;
 
 	cmd = R_GetCommandBuffer( sizeof( *cmd ) );
 	if ( !cmd ) {
 		return;
 	}
+	backEndData->screenshotQueued = qtrue;
 	cmd->commandId = RC_SCREENSHOT;
+	cmd->announce = announce;
 	cmd->type = type;
 	cmd->x = x;
 	cmd->y = y;
@@ -577,14 +581,6 @@ static void R_QueueShot( shotType_t type, int x, int y, int width, int height, c
 	cmd->height = height;
 	Q_strncpyz( cmd->fileName, name, sizeof( cmd->fileName ) );
 	Q_strncpyz( cmd->message, message ? message : "", sizeof( cmd->message ) );
-}
-
-static void R_QueueScreenshot( int x, int y, int width, int height, char *name, qboolean jpeg, qboolean png, const char *message ) {
-	R_QueueShot( png ? SHOT_PNG : jpeg ? SHOT_JPEG : SHOT_TGA, x, y, width, height, name, message );
-}
-
-void R_TakeScreenshot( int x, int y, int width, int height, char *name, qboolean jpeg, const char *message ) {
-	R_QueueScreenshot( x, y, width, height, name, jpeg, qfalse, message );
 }
 
 /* 
@@ -643,7 +639,7 @@ R_ResampledScreenShot
 ====================
 */
 void R_ResampledScreenShot(const char* filename, int destwidth, int destheight) {
-	R_QueueShot( SHOT_RESAMPLED, 0, 0, destwidth, destheight, filename, NULL );
+	R_QueueShot( SHOT_RESAMPLED, 0, 0, destwidth, destheight, filename, NULL, qfalse );
 }
 
 /*
@@ -662,7 +658,7 @@ void R_LevelShot( void ) {
 		return;
 	}
 	Com_sprintf( checkname, sizeof( checkname ), "levelshots/%s.tga", tr.world->baseName );
-	R_QueueShot( SHOT_LEVELSHOT, 0, 0, 0, 0, checkname, NULL );
+	R_QueueShot( SHOT_LEVELSHOT, 0, 0, 0, 0, checkname, NULL, qtrue );
 }
 
 /* 
@@ -715,7 +711,7 @@ void R_ScreenShot_f(void) {
 		char message[MAX_OSPATH + 64];
 
 		Com_sprintf(message, sizeof(message), "centerprint \"%s %s\"\n", ri.LV_ConvertString("Wrote"), checkname);
-		R_TakeScreenshot(0, 0, glConfig.vidWidth, glConfig.vidHeight, checkname, qfalse, message);
+		R_QueueShot( SHOT_TGA, 0, 0, glConfig.vidWidth, glConfig.vidHeight, checkname, message, qfalse );
 	} else {
 		R_ResampledScreenShot(checkname, width, height);
 	}
@@ -772,11 +768,7 @@ void R_ScreenShotJPEG_f (void) {
 		lastNumber++;
 	}
 
-	R_TakeScreenshot( 0, 0, glConfig.vidWidth, glConfig.vidHeight, checkname, qtrue, NULL );
-
-	if ( !silent ) {
-		ri.Printf (PRINT_ALL, "Wrote %s\n", checkname);
-	}
+	R_QueueShot( SHOT_JPEG, 0, 0, glConfig.vidWidth, glConfig.vidHeight, checkname, NULL, !silent );
 } 
 
 /*
@@ -818,11 +810,7 @@ void R_ScreenShotPNG_f (void) {
 		lastNumber++;
 	}
 
-	R_QueueScreenshot( 0, 0, glConfig.vidWidth, glConfig.vidHeight, checkname, qfalse, qtrue, NULL );
-
-	if ( !silent ) {
-		ri.Printf (PRINT_ALL, "Wrote %s\n", checkname);
-	}
+	R_QueueShot( SHOT_PNG, 0, 0, glConfig.vidWidth, glConfig.vidHeight, checkname, NULL, !silent );
 }
 
 //============================================================================
@@ -1068,7 +1056,9 @@ static void R_RunReadbackJob( readbackJob_t *job ) {
 		break;
 	}
 	if ( file && length ) {
-		ri.FS_Write( file, length, job->file );
+		if ( ri.FS_Write( file, length, job->file ) == length ) {
+			job->length = length;
+		}
 	}
 	free( file );
 	free( pixels );
@@ -1137,12 +1127,16 @@ static void R_CollectReadbackJobs( qboolean wait ) {
 		case READBACK_SHOT:
 			if ( job->file ) {
 				ri.FS_CloseFile( job->file );
-				if ( job->u.shot.type == SHOT_LEVELSHOT ) {
+			}
+			if ( job->length ) {
+				if ( job->u.shot.announce ) {
 					ri.Printf( PRINT_ALL, "Wrote %s\n", job->u.shot.fileName );
 				}
 				if ( job->u.shot.message[0] ) {
 					ri.Cmd_ExecuteText( EXEC_APPEND, job->u.shot.message );
 				}
+			} else {
+				ri.Printf( PRINT_ALL, "Could not write %s\n", job->u.shot.fileName );
 			}
 			break;
 		case READBACK_VIDEO:
@@ -2014,6 +2008,10 @@ void RE_Shutdown( qboolean destroyWindow ) {
 		R_IssuePendingRenderCommands();
 	}
 	R_StopRenderThread();
+	if ( numPendingShots ) {
+		ri.Printf( PRINT_ALL, "Skipped %d screenshots without a rendered frame\n", numPendingShots );
+		numPendingShots = 0;
+	}
 	if ( destroyWindow ) {
 		vk_prepare_shutdown();
 		if ( vk_shutdown_pending() ) {
@@ -2169,7 +2167,10 @@ void RB_SetRenderTime( int t, int refdefTime ) {
 Q_EXPORT
 #endif
 refStatus_t QDECL GetRefStatus( void ) {
-	return vk_shutdown_pending() ? REF_RETAINED : REF_READY;
+	if ( vk_shutdown_pending() ) {
+		return REF_RETAINED;
+	}
+	return tr.registered && backEndData->screenshotQueued ? REF_SCREENSHOT_QUEUED : REF_READY;
 }
 
 /*

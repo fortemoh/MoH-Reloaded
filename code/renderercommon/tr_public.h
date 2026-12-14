@@ -417,7 +417,8 @@ typedef struct {
 // A retained renderer must stay loaded until process exit.
 typedef enum {
 	REF_READY,
-	REF_RETAINED
+	REF_RETAINED,
+	REF_SCREENSHOT_QUEUED
 } refStatus_t;
 
 #ifdef USE_RENDERER_DLOPEN
