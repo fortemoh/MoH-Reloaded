@@ -402,7 +402,7 @@ static void CG_RP_IngestPose(rpEnt_t *e, const entityState_t *es, int serverTime
 static void CG_RP_Ingest(const snapshot_t *snap)
 {
     // our own lead: which of our commands this snapshot had run
-    if (!cg.demoPlayback && snap->ps.clientNum == cg.clientNum) {
+    if (snap->ps.clientNum == cg.clientNum) {
         RP_LeadPush(&s_lead, snap->serverTime, snap->ps.commandTime, CG_RP_NextCmdTime(snap->ps.commandTime));
         s_clickLead.frameMsec = s_server.frameMsec;
         RP_ClickAck(&s_clickLead, snap->serverTime, snap->ps.commandTime);
@@ -516,15 +516,6 @@ static int CG_RP_MaxPush(void)
         return -1;
     }
     return cg.snap->ping < max ? max - cg.snap->ping : 0;
-}
-
-static qboolean CG_RP_Active(void)
-{
-    // not in single player; demos can't measure a lead; spectators don't shoot
-    return cg_remotePrediction->integer && cgs.gametype != GT_SINGLE_PLAYER && !cg.demoPlayback
-            && !(cg.snap->ps.pm_flags & PMF_SPECTATING) && cg.snap->ps.clientNum == cg.clientNum
-             ? qtrue
-             : qfalse;
 }
 
 // a box move that slides along what it hits, as PM_SlideMove does (up to three
@@ -1277,6 +1268,7 @@ static void CG_RP_ClickFrame(void)
 
 void CG_RP_BeginFrame(void)
 {
+    const bool multiplayer = cgs.gametype != GT_SINGLE_PLAYER && !cg.demoPlayback;
     int latest, n;
 
     cgi.GetCurrentSnapshotNumber(&latest, &s_latestTime);
@@ -1285,11 +1277,11 @@ void CG_RP_BeginFrame(void)
         s_lastSnapNum = latest - 1;
     }
 
-    // snapshots aren't read while cg_remotePrediction is 0. Turned on again, it
-    // starts from the newest snapshot (older ones are past the commands kept for
-    // the lead) and falls back to the velocity until a second one comes
-    if (!cg_remotePrediction->integer) {
-        s_lastSnapNum = latest - 1;
+    // Skip single player and demos entirely. When toggled off in multiplayer,
+    // keep the last offered snapshot for re-enabling. Spectators still ingest
+    // normally so returning to play has a warm history.
+    if (!multiplayer || !cg_remotePrediction->integer) {
+        s_lastSnapNum = multiplayer ? latest - 1 : latest;
         s_readGap     = qtrue;
         s_frameActive = qfalse;
         s_frameLead   = -1;
@@ -1315,6 +1307,6 @@ void CG_RP_BeginFrame(void)
 
     CG_RP_ClickFrame();
     s_place       = cg_remotePredictionPlace->integer != 0;
-    s_frameActive = CG_RP_Active();
+    s_frameActive = !(cg.snap->ps.pm_flags & PMF_SPECTATING) && cg.snap->ps.clientNum == cg.clientNum;
     s_frameLead   = s_frameActive ? CG_RP_Lead() : -1;
 }
