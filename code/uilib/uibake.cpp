@@ -256,7 +256,7 @@ template <typename F> static std::future<decltype(std::declval<F>()())> Bake_Run
 
 std::future<void> UI_BakeRun(std::function<void()> job)
 {
-    return Bake_Run(job);
+    return Bake_Run(std::move(job));
 }
 
 /*

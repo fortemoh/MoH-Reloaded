@@ -52,7 +52,7 @@ static int            g_radarClientNum;
 #define COMP_LINES    8
 #define COMP_KILLS    6
 
-static cvar_t *cg_hudstyle;
+static cvar_t *cg_hudstyle, *cg_hud_font, *cg_hud_scale, *cg_hud_accent;
 
 const char *const ui_compHudMenus[UI_COMPHUD_MENUS] = {
     "hud_comp_topleft",     "hud_comp_topleft_compass", "hud_comp_score",      "hud_comp_killfeed", "hud_comp_chat",
@@ -683,15 +683,13 @@ static int Comp_Int(const char *name)
 // baker; true when they changed (its faces to be baked again)
 static bool Comp_HudFont(void)
 {
-    static int      read = -1;
-    cvar_t         *cv   = Comp_Cvar("cg_hud_font");
-    const rlFont_t *font;
+    static int read = -1;
 
-    if (cv->modificationCount == read) {
+    if (cg_hud_font->modificationCount == read) {
         return false;
     }
-    read = cv->modificationCount;
-    font = RL_FindFont(cv->string);
+    read = cg_hud_font->modificationCount;
+    const rlFont_t *font = RL_FindFont(cg_hud_font->string);
     return UI_SetHudFont(font->medium, font->semibold);
 }
 
@@ -763,7 +761,7 @@ static void Comp_Accent(void)
     const float  spread = Q_max(base[0], Q_max(base[1], base[2])) - Q_min(base[0], Q_min(base[1], base[2]));
     float        accent[3];
 
-    if (!Comp_ParseColor(Comp_Cvar("cg_hud_accent")->string, accent)) {
+    if (!Comp_ParseColor(cg_hud_accent->string, accent)) {
         VectorCopy(base, accent);
     }
     for (size_t i = 0; i < ARRAY_LEN(comp_shades); i++) {
@@ -1349,15 +1347,14 @@ void UI_CompHud_Frame(void)
     bool rebake = Comp_HudFont();
     // cg_hud_scale: the menus at the new size, their faces and shapes baked again
     {
-        static int  read = -1;
-        cvar_t     *cv = Comp_Cvar("cg_hud_scale");
+        static int read = -1;
 
-        if (cv->modificationCount != read) {
-            const char *v = cv->string;
+        if (cg_hud_scale->modificationCount != read) {
+            const char *v = cg_hud_scale->string;
             char       *end;
             float       scale = strtof(v, &end);
 
-            read  = cv->modificationCount;
+            read  = cg_hud_scale->modificationCount;
             scale = end == v || scale != scale ? 1.0f : Com_Clamp(0.25f, 2.0f, scale);
             if (UI_SetDesignScale(scale)) {
                 menuManager.RealignMenus();
@@ -1372,12 +1369,12 @@ void UI_CompHud_Frame(void)
     {
         static int read = -1;
 
-        if (Comp_Cvar("cg_hud_accent")->modificationCount != read) {
+        if (cg_hud_accent->modificationCount != read) {
             if (read != -1 && !rebake) {
                 UI_ResetBakedShapes();
                 rebake = true;
             }
-            read = Comp_Cvar("cg_hud_accent")->modificationCount;
+            read = cg_hud_accent->modificationCount;
             Comp_Accent();
             lastChange = -1;
         }
@@ -1909,9 +1906,9 @@ void UI_CompHud_Init(void)
     Cvar_Get("cg_hud_lowhealth", "0.4", CVAR_ARCHIVE);
     // the HUD's size: its 1080 lines fitted in the screen's (a screen narrower than 4:3: its 1440 across), times this
     // (0.25 to 2)
-    Cvar_Get("cg_hud_scale", "1", CVAR_ARCHIVE);
+    cg_hud_scale = Cvar_Get("cg_hud_scale", "1", CVAR_ARCHIVE);
     // the font of the HUD's small text (up to UI_HUD_SMALL): a value of rl_fonts (cl_uimenus.cpp), else Oswald's
-    Cvar_Get("cg_hud_font", "oswald", CVAR_ARCHIVE);
+    cg_hud_font = Cvar_Get("cg_hud_font", "oswald", CVAR_ARCHIVE);
     // the radar's size alone, times its own (0.5 to 1.5; Comp_RadarSize)
     Cvar_CheckRange(Cvar_Get("cg_hud_radar_size", "1", CVAR_ARCHIVE), 0.5f, 1.5f, qfalse);
     // how much of the map the radar shows: its reach RM_RANGE over this (RM_Range; CS2's Radar Map Zoom, 0.25 to 1)
@@ -1923,7 +1920,7 @@ void UI_CompHud_Init(void)
     // (RM_View)
     Cvar_Get("cg_hud_radar_centered", "1", CVAR_ARCHIVE);
     // the accent: "f6f67a", "#f6f67a" or "R G B" (0 to 1)
-    Cvar_Get("cg_hud_accent", "f6f67a", CVAR_ARCHIVE);
+    cg_hud_accent = Cvar_Get("cg_hud_accent", "f6f67a", CVAR_ARCHIVE);
     // the top's teams, beside the score: 0 a card per player, 1 how many are alive (CS:GO's and CS2's own count of
     // the alive in place of the players' pictures); CS:GO's on by default, CS2's off (Comp_AliveCount)
     Cvar_Get("cg_hud_csgo_alivecount", "1", CVAR_ARCHIVE);
