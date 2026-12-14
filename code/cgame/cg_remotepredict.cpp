@@ -142,6 +142,7 @@ static rpLead_t   s_lead;
 static byte       s_isWeapon[MAX_MODELS]; // 0 unknown, 1 weapon, 2 not
 
 static rpClickLead_t s_clickLead;
+static qboolean      s_leadDirty;
 
 // legs animation classes, cached per (model, anim)
 #define RP_ANIM_BITS  12
@@ -181,16 +182,22 @@ void CG_RP_RegisterCvars(void)
     cl_movesubgrid = cgi.Cvar_Get("cl_movesubgrid", "1", 0);
 }
 
+static void CG_RP_ResetHistory(void)
+{
+    memset(s_ents, 0, sizeof(s_ents));
+    RP_LeadReset(&s_lead);
+    RP_ClickReset(&s_clickLead);
+    s_leadDirty = qtrue;
+}
+
 void CG_RP_Init(void)
 {
     const int fps = atoi(Info_ValueForKey(CG_ConfigString(CS_SERVERINFO), "sv_fps"));
 
-    memset(s_ents, 0, sizeof(s_ents));
+    CG_RP_ResetHistory();
     memset(s_isWeapon, 0, sizeof(s_isWeapon));
     memset(s_animKey, 0, sizeof(s_animKey));
     RP_LearnReset(&s_learn);
-    RP_LeadReset(&s_lead);
-    RP_ClickReset(&s_clickLead);
     s_server.oldCmdScale = 0;
     s_server.frameMsec   = fps > 0 ? 1000 / fps : 50;
 
@@ -427,6 +434,7 @@ static void CG_RP_Ingest(const snapshot_t *snap)
         RP_LeadPush(&s_lead, snap->serverTime, snap->ps.commandTime, CG_RP_NextCmdTime(snap->ps.commandTime));
         s_clickLead.frameMsec = s_server.frameMsec;
         RP_ClickAck(&s_clickLead, snap->serverTime, snap->ps.commandTime);
+        s_leadDirty = qtrue;
     }
 
     CG_RP_Weapons(snap, weapons);
@@ -504,12 +512,19 @@ Drawing
 // how far ahead of cg.time to draw, in server time; -1 when unknown
 static float CG_RP_Lead(void)
 {
-    const int max  = cg_remotePredictionMaxLead->integer;
-    float     lead = RP_ClickMean(&s_clickLead);
+    static float estimate;
+    const int    max = cg_remotePredictionMaxLead->integer;
 
-    if (lead < 0) {
-        lead = RP_LeadMean(&s_lead, s_server.frameMsec);
+    // Only acknowledgements and resets change the samples. Ping and the cap
+    // can change every frame, so cache the estimate before applying either.
+    if (s_leadDirty) {
+        estimate = RP_ClickMean(&s_clickLead);
+        if (estimate < 0) {
+            estimate = RP_LeadMean(&s_lead, s_server.frameMsec);
+        }
+        s_leadDirty = qfalse;
     }
+    float lead = estimate;
 
     if (lead < 0) {
         // until our commands have been acked a few times: the snapshot round trip,
@@ -1282,7 +1297,11 @@ static void CG_RP_ClickFrame(void)
                 c.early = interval - interval / 2;
             }
         }
+        const int samples = s_clickLead.count;
         RP_ClickPush(&s_clickLead, &c);
+        if (s_clickLead.count < samples) {
+            s_leadDirty = qtrue; // ClickPush reset its history on a time jump
+        }
     }
     s_clickLead.lastCmd     = cur;
     s_clickLead.lastPicture = cg.time;
@@ -1326,9 +1345,7 @@ void CG_RP_BeginFrame(void)
         s_lastServerTime = snap->serverTime;
         if (s_readGap) {
             // the histories and our lead are from before the gap
-            memset(s_ents, 0, sizeof(s_ents));
-            RP_LeadReset(&s_lead);
-            RP_ClickReset(&s_clickLead);
+            CG_RP_ResetHistory();
             s_readGap = qfalse;
         }
         CG_RP_Ingest(snap);
