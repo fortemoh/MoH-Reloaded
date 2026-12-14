@@ -503,77 +503,25 @@ const char *Key_KeynumToBindString(int keynum)
     return "Unknown Key";
 }
 
-/*
-===================
-Key_SetBinding
-===================
-*/
+static void Key_SetTableBinding(qkey_t *table, int keynum, const char *binding)
+{
+    if (keynum < 0 || keynum >= MAX_KEYS) {
+        return;
+    }
+
+    if (table[keynum].binding) {
+        Z_Free(table[keynum].binding);
+    }
+    table[keynum].binding = CopyString(binding);
+    if (table == keys) {
+        key_serial++; // The KEYS menu reads the ordinary bindings.
+    }
+    cvar_modifiedFlags |= CVAR_ARCHIVE;
+}
+
 void Key_SetBinding(int keynum, const char *binding)
 {
-    if (keynum < 0 || keynum >= MAX_KEYS) {
-        return;
-    }
-
-    // free old bindings
-    if (keys[keynum].binding) {
-        Z_Free(keys[keynum].binding);
-    }
-
-    // allocate memory for new binding
-    keys[keynum].binding = CopyString(binding);
-    key_serial++;
-
-    // consider this like modifying an archived cvar, so the
-    // file write will be triggered at the next oportunity
-    cvar_modifiedFlags |= CVAR_ARCHIVE;
-}
-
-/*
-===================
-Key_SetAltBinding
-===================
-*/
-void Key_SetAltBinding(int keynum, const char *binding)
-{
-    if (keynum < 0 || keynum >= MAX_KEYS) {
-        return;
-    }
-
-    // free old bindings
-    if (altkeys[keynum].binding) {
-        Z_Free(altkeys[keynum].binding);
-    }
-
-    // allocate memory for new binding
-    altkeys[keynum].binding = CopyString(binding);
-
-    // consider this like modifying an archived cvar, so the
-    // file write will be triggered at the next oportunity
-    cvar_modifiedFlags |= CVAR_ARCHIVE;
-}
-
-/*
-===================
-Key_SetCtrlBinding
-===================
-*/
-void Key_SetCtrlBinding(int keynum, const char *binding)
-{
-    if (keynum < 0 || keynum >= MAX_KEYS) {
-        return;
-    }
-
-    // free old bindings
-    if (ctrlkeys[keynum].binding) {
-        Z_Free(ctrlkeys[keynum].binding);
-    }
-
-    // allocate memory for new binding
-    ctrlkeys[keynum].binding = CopyString(binding);
-
-    // consider this like modifying an archived cvar, so the
-    // file write will be triggered at the next oportunity
-    cvar_modifiedFlags |= CVAR_ARCHIVE;
+    Key_SetTableBinding(keys, keynum, binding);
 }
 
 /*
@@ -657,74 +605,23 @@ void Key_GetKeysForCommand(const char *command, int *key1, int *key2)
     }
 }
 
-/*
-===================
-Key_Unbind_f
-===================
-*/
-void Key_Unbind_f(void)
+static void Key_UnbindCommand(const char *name, qkey_t *table)
 {
-    int b;
-
     if (Cmd_Argc() != 2) {
-        Com_Printf("unbind <key> : remove commands from a key\n");
+        Com_Printf("%s <key> : remove commands from a key\n", name);
         return;
     }
-
-    b = Key_StringToKeynum(Cmd_Argv(1));
-    if (b == -1) {
+    const int key = Key_StringToKeynum(Cmd_Argv(1));
+    if (key == -1) {
         Com_Printf("\"%s\" isn't a valid key\n", Cmd_Argv(1));
         return;
     }
-
-    Key_SetBinding(b, "");
+    Key_SetTableBinding(table, key, "");
 }
 
-/*
-===================
-Key_Unaltbind_f
-===================
-*/
-void Key_Unaltbind_f(void)
-{
-    int b;
-
-    if (Cmd_Argc() != 2) {
-        Com_Printf("unaltbind <key> : remove commands from a key\n");
-        return;
-    }
-
-    b = Key_StringToKeynum(Cmd_Argv(1));
-    if (b == -1) {
-        Com_Printf("\"%s\" isn't a valid key\n", Cmd_Argv(1));
-        return;
-    }
-
-    Key_SetAltBinding(b, "");
-}
-
-/*
-===================
-Key_Unctrlbind_f
-===================
-*/
-void Key_Unctrlbind_f(void)
-{
-    int b;
-
-    if (Cmd_Argc() != 2) {
-        Com_Printf("unctrlbind <key> : remove commands from a key\n");
-        return;
-    }
-
-    b = Key_StringToKeynum(Cmd_Argv(1));
-    if (b == -1) {
-        Com_Printf("\"%s\" isn't a valid key\n", Cmd_Argv(1));
-        return;
-    }
-
-    Key_SetCtrlBinding(b, "");
-}
+static void Key_Unbind_f(void)     { Key_UnbindCommand("unbind", keys); }
+static void Key_Unaltbind_f(void)  { Key_UnbindCommand("unaltbind", altkeys); }
+static void Key_Unctrlbind_f(void) { Key_UnbindCommand("unctrlbind", ctrlkeys); }
 
 /*
 ===================
@@ -743,17 +640,17 @@ void Key_Unbindall_f(void)
             Key_SetBinding(i, "");
         }
         if (all && altkeys[i].binding) {
-            Key_SetAltBinding(i, "");
+            Key_SetTableBinding(altkeys, i, "");
         }
         if (all && ctrlkeys[i].binding) {
-            Key_SetCtrlBinding(i, "");
+            Key_SetTableBinding(ctrlkeys, i, "");
         }
     }
 }
 
 // Use an explicit option for scripts the normal config syntax cannot
 // represent. Legacy bind arguments (including backslashes) stay literal.
-static void Key_BindCommand(const char *name, const qkey_t *table, void (*set)(int, const char *))
+static void Key_BindCommand(const char *name, qkey_t *table)
 {
     const int argc = Cmd_Argc();
     const bool escaped = argc == 4 && !Q_stricmp(Cmd_Argv(1), "-escaped");
@@ -774,7 +671,7 @@ static void Key_BindCommand(const char *name, const qkey_t *table, void (*set)(i
             Com_Printf("\"%s\" is not bound\n", key);
         }
     } else if (!escaped) {
-        set(b, Cmd_ArgsFrom(2));
+        Key_SetTableBinding(table, b, Cmd_ArgsFrom(2));
     } else {
         std::string text;
         for (const char *p = Cmd_Argv(3); *p; ++p) {
@@ -788,24 +685,13 @@ static void Key_BindCommand(const char *name, const qkey_t *table, void (*set)(i
             }
             text += *p;
         }
-        set(b, text.c_str());
+        Key_SetTableBinding(table, b, text.c_str());
     }
 }
 
-void Key_Bind_f(void)
-{
-    Key_BindCommand("bind", keys, Key_SetBinding);
-}
-
-void Key_AltBind_f(void)
-{
-    Key_BindCommand("altbind", altkeys, Key_SetAltBinding);
-}
-
-void Key_CtrlBind_f(void)
-{
-    Key_BindCommand("ctrlbind", ctrlkeys, Key_SetCtrlBinding);
-}
+static void Key_Bind_f(void)     { Key_BindCommand("bind", keys); }
+static void Key_AltBind_f(void)  { Key_BindCommand("altbind", altkeys); }
+static void Key_CtrlBind_f(void) { Key_BindCommand("ctrlbind", ctrlkeys); }
 
 static void Key_WriteBinding(fileHandle_t f, const char *name, int key, const char *text)
 {
@@ -863,56 +749,18 @@ void Key_WriteBindings(fileHandle_t f)
     }
 }
 
-/*
-============
-Key_Bindlist_f
-
-============
-*/
-void Key_Bindlist_f(void)
+static void Key_ListBindings(const qkey_t *table)
 {
-    int i;
-
-    for (i = 0; i < MAX_KEYS; i++) {
-        if (keys[i].binding && keys[i].binding[0]) {
-            Com_Printf("%s \"%s\"\n", Key_KeynumToString(i), keys[i].binding);
+    for (int i = 0; i < MAX_KEYS; i++) {
+        if (table[i].binding && table[i].binding[0]) {
+            Com_Printf("%s \"%s\"\n", Key_KeynumToString(i), table[i].binding);
         }
     }
 }
 
-/*
-============
-Key_AltBindlist_f
-
-============
-*/
-void Key_AltBindlist_f(void)
-{
-    int i;
-
-    for (i = 0; i < MAX_KEYS; i++) {
-        if (altkeys[i].binding && altkeys[i].binding[0]) {
-            Com_Printf("%s \"%s\"\n", Key_KeynumToString(i), altkeys[i].binding);
-        }
-    }
-}
-
-/*
-============
-Key_CtrlBindlist_f
-
-============
-*/
-void Key_CtrlBindlist_f(void)
-{
-    int i;
-
-    for (i = 0; i < MAX_KEYS; i++) {
-        if (ctrlkeys[i].binding && ctrlkeys[i].binding[0]) {
-            Com_Printf("%s \"%s\"\n", Key_KeynumToString(i), ctrlkeys[i].binding);
-        }
-    }
-}
+static void Key_Bindlist_f(void)     { Key_ListBindings(keys); }
+static void Key_AltBindlist_f(void)  { Key_ListBindings(altkeys); }
+static void Key_CtrlBindlist_f(void) { Key_ListBindings(ctrlkeys); }
 
 /*
 ============
