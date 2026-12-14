@@ -29,6 +29,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "cg_local.h"
 #include "cg_radar.h"
+#include "cg_remotepredict.h"
 #include "../corepp/tiki.h"
 
 // Added: the server time of the snapshot before the one being moved to, for
@@ -200,6 +201,11 @@ static void CG_TransitionSnapshot(qboolean differentServer)
 
     // execute any server string commands before transitioning entities
     CG_ExecuteNewServerCommands(cg.nextSnap->serverCommandSequence, differentServer);
+
+    // A server-count change can rewind time without reloading cgame.
+    if ((cg.snap->snapFlags ^ cg.nextSnap->snapFlags) & SNAPFLAG_SERVERCOUNT) {
+        CG_RP_ServerRestart();
+    }
 
     // clear the currentValid flag for all entities in the existing snapshot
     for (i = 0; i < cg.snap->numEntities; i++) {

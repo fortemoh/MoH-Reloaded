@@ -36,6 +36,7 @@ extern "C" {
 void CG_RP_RegisterCvars(void);
 // a new connection or map: forget all players and snapshots
 void CG_RP_Init(void);
+void CG_RP_ServerRestart(void);
 // before updating the model in a configstring slot
 void CG_RP_ModelChanged(int index);
 // once a frame, after CG_ProcessSnapshots: reads the snapshots that came since

@@ -209,6 +209,14 @@ void CG_RP_Init(void)
     s_frameLead      = -1;
 }
 
+void CG_RP_ServerRestart(void)
+{
+    CG_RP_Init();
+    // Resume at the transition snapshot, never at earlier entries in the ring.
+    s_lastSnapNum = cgs.processedSnapshotNum - 1;
+    s_lastServerTime = -1;
+}
+
 /*
 ==================
 Feeding the model
