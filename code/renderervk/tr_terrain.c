@@ -1572,7 +1572,8 @@ void R_TerrainSnapshotChanges(void)
 {
     int w, count = 0;
 
-    if (!glConfig.smpActive || !g_pVert || !g_bVertChanged || !g_pVertChanged) {
+    // A skipped list never reaches the worker. Keep its changes for the next draw.
+    if (!glConfig.smpActive || !g_pVert || !g_bVertChanged || !g_pVertChanged || r_skipBackEnd->integer) {
         return;
     }
     for (w = 0; w < (g_nVerts + 63) >> 6; w++) {
