@@ -667,6 +667,7 @@ static VkResult VK_AcquireNextImage( uint64_t *us ) {
 	*us += VK_Microseconds() - start;
 	if ( result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR ) {
 		vk.heldImage = qtrue;
+		vk.acquireWaitPending = qtrue;
 		vk.heldSemaphore = s;
 		vk.acquireWaitSerial[s] = 0;
 		vk.nextAcquireSemaphore = ( s + 1 ) % VK_ACQUIRE_SEMAPHORES;
@@ -684,9 +685,9 @@ static VkResult VK_AcquireNextImage( uint64_t *us ) {
 VK_ReleaseHeldImage
 
 Before the swapchain goes away with an image acquired but not presented:
-a submission without commands waits for the image's semaphore, which
-would otherwise stay signaled, and with swapchain_maintenance1 the image
-goes back to the swapchain (which may then free it before it is destroyed).
+wait once for its acquire semaphore unless a mid-frame flush already
+consumed it. With swapchain_maintenance1 the image goes back to the
+swapchain (which may then free it before it is destroyed).
 Returns true if this already waited for vk.queue to become idle.
 ===============
 */
@@ -700,12 +701,15 @@ qboolean VK_ReleaseHeldImage( void ) {
 		return qfalse;
 	}
 
-	Com_Memset( &submit, 0, sizeof( submit ) );
-	submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-	submit.waitSemaphoreCount = 1;
-	submit.pWaitSemaphores = &vk.acquireSemaphores[vk.heldSemaphore];
-	submit.pWaitDstStageMask = &waitStage;
-	VK_CHECK( qvkQueueSubmit( vk.queue, 1, &submit, VK_NULL_HANDLE ) );
+	if ( vk.acquireWaitPending ) {
+		Com_Memset( &submit, 0, sizeof( submit ) );
+		submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+		submit.waitSemaphoreCount = 1;
+		submit.pWaitSemaphores = &vk.acquireSemaphores[vk.heldSemaphore];
+		submit.pWaitDstStageMask = &waitStage;
+		VK_CHECK( qvkQueueSubmit( vk.queue, 1, &submit, VK_NULL_HANDLE ) );
+		vk.acquireWaitPending = qfalse;
+	}
 	VK_CHECK( qvkQueueWaitIdle( vk.queue ) );
 
 	if ( qvkReleaseSwapchainImagesEXT ) {
@@ -721,7 +725,6 @@ qboolean VK_ReleaseHeldImage( void ) {
 	}
 
 	vk.heldImage = qfalse;
-	vk.acquireWaitPending = qfalse;
 	return qtrue;
 }
 
@@ -737,6 +740,7 @@ static void VK_WaitForHeldImage( VkSubmitInfo *submit, VkPipelineStageFlags *wai
 	submit->waitSemaphoreCount = 1;
 	submit->pWaitSemaphores = &vk.acquireSemaphores[vk.heldSemaphore];
 	submit->pWaitDstStageMask = waitStage;
+	vk.acquireWaitPending = qfalse;
 	vk.acquireWaitSerial[vk.heldSemaphore] = vk.frame->serial;
 }
 
@@ -803,6 +807,7 @@ static void VK_SelectTarget( void ) {
 			return;
 		}
 		vk.heldImage = qtrue;
+		vk.acquireWaitPending = qtrue;
 	} else {
 		// usually acquired right after the previous present
 		result = VK_AcquireNextImage( &vk.stats.acquireUs );
@@ -819,7 +824,6 @@ static void VK_SelectTarget( void ) {
 	vk.targetIndex = index;
 	vk.targetImage = vk.swapchainImages[index];
 	vk.targetFramebuffer = vk.swapchainFramebuffers[index];
-	vk.acquireWaitPending = qtrue;
 
 	// the previous contents don't matter, as with a GL back buffer
 	VK_ImageBarrier( frame->mainCmd, vk.targetImage, VK_IMAGE_ASPECT_COLOR_BIT,
@@ -963,10 +967,9 @@ static void VK_SubmitFrameCommands( VkFence fence, VkSemaphore signal, qboolean 
 	submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
 	submit.commandBufferCount = numCmds;
 	submit.pCommandBuffers = cmds;
-	if ( vk.acquireWaitPending ) {
+	if ( vk.target == VK_TARGET_SWAPCHAIN && vk.acquireWaitPending ) {
 		// the image layout transition of VK_SelectTarget waits at the same stage
 		VK_WaitForHeldImage( &submit, &waitStage, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT );
-		vk.acquireWaitPending = qfalse;
 	}
 	if ( signal ) {
 		submit.signalSemaphoreCount = 1;

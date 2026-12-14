@@ -654,6 +654,7 @@ void VK_ReclaimSubmitThreadImage( void ) {
 		VK_Check( VK_ERROR_UNKNOWN, "two images held" );
 	}
 	vk.heldImage = qtrue;
+	vk.acquireWaitPending = qtrue;
 	vk.heldIndex = vk_submit.aheadIndex;
 	vk.heldSemaphore = vk_submit.aheadSemaphore;
 	vk_submit.ahead = qfalse;

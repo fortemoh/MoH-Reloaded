@@ -633,7 +633,7 @@ typedef struct {
 	VkImage				targetImage;
 	VkFramebuffer		targetFramebuffer;
 	uint32_t			targetIndex;	// swapchain image for VK_TARGET_SWAPCHAIN
-	qboolean			acquireWaitPending;	// the next submission waits for the held image's semaphore
+	qboolean			acquireWaitPending;	// the held acquire semaphore has yet to be waited on
 
 	// the swapchain image acquired for the next present (VK_AcquireNextImage),
 	// usually right after the previous present
