@@ -698,10 +698,11 @@ static void Key_WriteBinding(fileHandle_t f, const char *name, int key, const ch
     if (!text || !*text) {
         return;
     }
+    const char *keyName = Key_KeynumToString(key);
     std::string line = name;
     const bool escaped = strpbrk(text, "\"\r\n") != nullptr;
     line += escaped ? " -escaped " : " ";
-    line += Key_KeynumToString(key);
+    line += keyName;
     line += " \"";
     if (escaped) {
         for (const char *p = text; *p; ++p) {
@@ -719,7 +720,7 @@ static void Key_WriteBinding(fileHandle_t f, const char *name, int key, const ch
     line += "\"\n";
     // A truncated FS_Printf line could swallow the next binding.
     if (line.size() >= MAXPRINTMSG) {
-        Com_Printf("Skipping overlong %s for %s\n", name, Key_KeynumToString(key));
+        Com_Printf("Skipping overlong %s for %s\n", name, keyName);
         return;
     }
     if (escaped) {
@@ -729,11 +730,11 @@ static void Key_WriteBinding(fileHandle_t f, const char *name, int key, const ch
         const size_t n = text[0] == '"' && text[1] == '+'
             ? strspn(text + 2, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") : 0;
         if (n && n < MAX_QPATH && text[n + 2] == '"' && !text[n + 3]) {
-            FS_Printf(f, "%s %s \"%.*s\"\n", name, Key_KeynumToString(key), (int)n + 1, text + 1);
+            FS_Printf(f, "%s %s \"%.*s\"\n", name, keyName, (int)n + 1, text + 1);
         } else if (strcmp(name, "bind")) {
             // Old unbindall clears only plain keys. Don't leave an
             // unrelated Alt/Ctrl action in place of an unreadable bind.
-            FS_Printf(f, "un%s %s\n", name, Key_KeynumToString(key));
+            FS_Printf(f, "un%s %s\n", name, keyName);
         }
     }
     FS_Printf(f, "%s", line.c_str());
@@ -846,8 +847,11 @@ static const char *Key_NextStatement(const char *&cursor, const char *end, int& 
 // Leave ordinary bindings on the raw command path, including repeats.
 static bool Key_HasButtons(const char *text)
 {
-    if (*text == '+' || !strchr(text, '+')) {
-        return *text == '+';
+    if (Key_IsButton(text)) {
+        return true;
+    }
+    if (!strchr(text, '+')) {
+        return false;
     }
     const char *end = text + strlen(text);
     int length;
@@ -871,15 +875,19 @@ static void Key_Buttons(int key, qboolean down, unsigned time)
     Com_sprintf(suffix, sizeof(suffix), " %d %u\n", key, time);
     const char *cursor = binding.c_str();
     const char *end = cursor + binding.size();
+    std::string line;
     int length;
     while (const char *text = Key_NextStatement(cursor, end, length)) {
-        if (Key_IsButton(text)) {
-            std::string button(text, length);
-            button[*text == '"' ? 1 : 0] = down ? '+' : '-';
-            Cbuf_AddText(button.append(suffix).c_str());
-        } else if (down) {
-            Cbuf_AddText(std::string(text, length).append("\n").c_str());
+        const bool button = Key_IsButton(text);
+        if (!down && !button) {
+            continue;
         }
+        line.assign(text, length);
+        if (!down) {
+            line[*text == '"' ? 1 : 0] = '-';
+        }
+        line += button ? suffix : "\n";
+        Cbuf_AddText(line.c_str());
     }
     if (!down) {
         binding.clear();
