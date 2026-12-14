@@ -1324,6 +1324,7 @@ static int VK_SubmitPresentCopy( vkFrame_t *frame, const VkCommandBuffer *cmds, 
 
 	result = VK_AcquireNextImage( &vk.stats.acquireUs );
 	if ( result == VK_ERROR_OUT_OF_DATE_KHR ) {
+		vk.swapchainOutOfDate = qtrue;
 		VK_CreateSwapchain();
 		if ( !vk.swapchain ) {
 			return -1;

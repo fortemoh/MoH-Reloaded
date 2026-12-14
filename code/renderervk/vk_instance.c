@@ -1366,14 +1366,25 @@ void VK_CreateSwapchain( void ) {
 	// queued before the swapchain changes
 	VK_DrainSubmitThread();
 
-	vk.swapchainOutOfDate = qfalse;
-
 	VK_CHECK( qvkGetPhysicalDeviceSurfaceCapabilitiesKHR( vk.physicalDevice, vk.surface, &caps ) );
 
 	// as the main thread read it (r_smp: this may be the render thread)
 	VK_GetDrawableSize( &width, &height );
 	vk.swapchainDrawableWidth = width;
 	vk.swapchainDrawableHeight = height;
+
+	// The surface can resize before SDL reports it. If SDL just caught
+	// up to the fixed extent we already created, keep the swapchain.
+	// The drain above can itself report an out-of-date present.
+	if ( vk.swapchain && vk.swapchainSizePending && !vk.swapchainOutOfDate && !vko.enabled
+		&& caps.currentTransform == vk.swapchainTransform
+		&& caps.currentExtent.width == vk.swapchainExtent.width && caps.currentExtent.height == vk.swapchainExtent.height
+		&& width == (int)vk.swapchainExtent.width && height == (int)vk.swapchainExtent.height ) {
+		vk.swapchainSizePending = qfalse;
+		return;
+	}
+
+	vk.swapchainOutOfDate = qfalse;
 	if ( caps.currentExtent.width != 0xFFFFFFFF ) {
 		extent = caps.currentExtent;
 	} else {
@@ -1485,6 +1496,9 @@ void VK_CreateSwapchain( void ) {
 
 	vk.swapchainFormat = format.format;
 	vk.swapchainExtent = extent;
+	vk.swapchainTransform = caps.currentTransform;
+	vk.swapchainSizePending = caps.currentExtent.width != 0xFFFFFFFF
+		&& ( width != (int)extent.width || height != (int)extent.height );
 
 	VK_CHECK( qvkGetSwapchainImagesKHR( vk.device, vk.swapchain, &vk.swapchainImageCount, NULL ) );
 	if ( vk.swapchainImageCount > VK_MAX_SWAPCHAIN_IMAGES ) {

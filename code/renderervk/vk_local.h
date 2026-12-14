@@ -554,6 +554,8 @@ typedef struct {
 	VkImageView			swapchainViews[VK_MAX_SWAPCHAIN_IMAGES];
 	VkFramebuffer		swapchainFramebuffers[VK_MAX_SWAPCHAIN_IMAGES];
 	qboolean			swapchainOutOfDate;
+	qboolean			swapchainSizePending;		// surface extent differed from SDL at creation
+	VkSurfaceTransformFlagBitsKHR swapchainTransform;
 	int					swapchainDrawableWidth;		// window size the swapchain was created for
 	int					swapchainDrawableHeight;
 	vkRetiredSwapchain_t retiredSwapchains[VK_MAX_RETIRED_SWAPCHAINS];
