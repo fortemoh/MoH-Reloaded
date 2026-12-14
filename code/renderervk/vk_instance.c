@@ -1291,10 +1291,12 @@ static void VK_CreatePresentSemaphores( void ) {
 
 	Com_Memset( &info, 0, sizeof( info ) );
 	info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+	// A later creation can fail. Shutdown owns exactly the successful prefix.
+	vk.numPresentSemaphores = 0;
 	for ( i = 0; i < vk.swapchainImageCount; i++ ) {
 		VK_CHECK( qvkCreateSemaphore( vk.device, &info, NULL, &vk.presentSemaphores[i] ) );
+		vk.numPresentSemaphores++;
 	}
-	vk.numPresentSemaphores = vk.swapchainImageCount;
 	vk.lastPresentFence = -1;
 }
 
@@ -1570,6 +1572,9 @@ VkResult VK_ShutdownSwapchains( VkResult result ) {
 		VK_FreeSwapchain( vk.swapchain, vk.numPresentSemaphores, vk.presentSemaphores );
 		vk.swapchain = VK_NULL_HANDLE;
 		vk.numPresentSemaphores = 0;
+		// Loss can bypass release or interrupt it before the wait.
+		vk.heldImage = qfalse;
+		vk.acquireWaitPending = qfalse;
 	}
 	while ( vk.numRetiredSwapchains ) {
 		vkRetiredSwapchain_t *retired = &vk.retiredSwapchains[--vk.numRetiredSwapchains];
