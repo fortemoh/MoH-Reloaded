@@ -751,128 +751,101 @@ void Key_Unbindall_f(void)
     }
 }
 
-/*
-===================
-Key_Bind_f
-===================
-*/
+// Use an explicit option for scripts the normal config syntax cannot
+// represent. Legacy bind arguments (including backslashes) stay literal.
+static void Key_BindCommand(const char *name, const qkey_t *table, void (*set)(int, const char *))
+{
+    const int argc = Cmd_Argc();
+    const bool escaped = argc == 4 && !Q_stricmp(Cmd_Argv(1), "-escaped");
+    if (argc < 2) {
+        Com_Printf("%s <key> [command] : attach a command to a key\n", name);
+        return;
+    }
+    const char *key = Cmd_Argv(escaped ? 2 : 1);
+    const int b = Key_StringToKeynum(key);
+    if (b < 0 || b >= MAX_KEYS) {
+        Com_Printf("\"%s\" isn't a valid key\n", key);
+        return;
+    }
+    if (argc == 2) {
+        if (table[b].binding) {
+            Com_Printf("\"%s\" = \"%s\"\n", key, table[b].binding);
+        } else {
+            Com_Printf("\"%s\" is not bound\n", key);
+        }
+    } else if (!escaped) {
+        set(b, Cmd_ArgsFrom(2));
+    } else {
+        std::string text;
+        for (const char *p = Cmd_Argv(3); *p; ++p) {
+            if (*p == '\\') {
+                switch (p[1]) {
+                case '\\': text += '\\'; ++p; continue;
+                case 'q':  text += '"';  ++p; continue;
+                case 'n':  text += '\n'; ++p; continue;
+                case 'r':  text += '\r'; ++p; continue;
+                }
+            }
+            text += *p;
+        }
+        set(b, text.c_str());
+    }
+}
+
 void Key_Bind_f(void)
 {
-    int c, b;
-
-    c = Cmd_Argc();
-
-    if (c < 2) {
-        Com_Printf("bind <key> [command] : attach a command to a key\n");
-        return;
-    }
-    b = Key_StringToKeynum(Cmd_Argv(1));
-    if (b == -1) {
-        Com_Printf("\"%s\" isn't a valid key\n", Cmd_Argv(1));
-        return;
-    }
-
-    if (c == 2) {
-        if (keys[b].binding) {
-            Com_Printf("\"%s\" = \"%s\"\n", Cmd_Argv(1), keys[b].binding);
-        } else {
-            Com_Printf("\"%s\" is not bound\n", Cmd_Argv(1));
-        }
-        return;
-    }
-
-    Key_SetBinding(b, Cmd_ArgsFrom(2));
+    Key_BindCommand("bind", keys, Key_SetBinding);
 }
 
-/*
-===================
-Key_AltBind_f
-===================
-*/
 void Key_AltBind_f(void)
 {
-    int c, b;
-
-    c = Cmd_Argc();
-
-    if (c < 2) {
-        Com_Printf("altbind <key> [command] : attach a command to a key\n");
-        return;
-    }
-    b = Key_StringToKeynum(Cmd_Argv(1));
-    if (b == -1) {
-        Com_Printf("\"%s\" isn't a valid key\n", Cmd_Argv(1));
-        return;
-    }
-
-    if (c == 2) {
-        if (altkeys[b].binding) {
-            Com_Printf("\"%s\" = \"%s\"\n", Cmd_Argv(1), altkeys[b].binding);
-        } else {
-            Com_Printf("\"%s\" is not bound\n", Cmd_Argv(1));
-        }
-        return;
-    }
-
-    Key_SetAltBinding(b, Cmd_ArgsFrom(2));
+    Key_BindCommand("altbind", altkeys, Key_SetAltBinding);
 }
 
-/*
-===================
-Key_AltBind_f
-===================
-*/
 void Key_CtrlBind_f(void)
 {
-    int c, b;
-
-    c = Cmd_Argc();
-
-    if (c < 2) {
-        Com_Printf("ctrlbind <key> [command] : attach a command to a key\n");
-        return;
-    }
-    b = Key_StringToKeynum(Cmd_Argv(1));
-    if (b == -1) {
-        Com_Printf("\"%s\" isn't a valid key\n", Cmd_Argv(1));
-        return;
-    }
-
-    if (c == 2) {
-        if (ctrlkeys[b].binding) {
-            Com_Printf("\"%s\" = \"%s\"\n", Cmd_Argv(1), ctrlkeys[b].binding);
-        } else {
-            Com_Printf("\"%s\" is not bound\n", Cmd_Argv(1));
-        }
-        return;
-    }
-
-    Key_SetCtrlBinding(b, Cmd_ArgsFrom(2));
+    Key_BindCommand("ctrlbind", ctrlkeys, Key_SetCtrlBinding);
 }
 
-/*
-============
-Key_WriteBindings
+static void Key_WriteBinding(fileHandle_t f, const char *name, int key, const char *text)
+{
+    if (!text || !*text) {
+        return;
+    }
+    std::string line = name;
+    const bool escaped = strpbrk(text, "\"\r\n") != nullptr;
+    line += escaped ? " -escaped " : " ";
+    line += Key_KeynumToString(key);
+    line += " \"";
+    if (escaped) {
+        for (; *text; ++text) {
+            switch (*text) {
+            case '\\': line += "\\\\"; break;
+            case '"':  line += "\\q"; break;
+            case '\n': line += "\\n"; break;
+            case '\r': line += "\\r"; break;
+            default:   line += *text; break;
+            }
+        }
+    } else {
+        line += text;
+    }
+    line += "\"\n";
+    // A truncated FS_Printf line could swallow the next binding.
+    if (line.size() >= MAXPRINTMSG) {
+        Com_Printf("Skipping overlong %s for %s\n", name, Key_KeynumToString(key));
+        return;
+    }
+    FS_Printf(f, "%s", line.c_str());
+}
 
-Writes lines containing "bind key value"
-============
-*/
 void Key_WriteBindings(fileHandle_t f)
 {
-    int i;
-
     FS_Printf(f, "unbindall all\n");
-
-    for (i = 0; i < MAX_KEYS; i++) {
-        if (keys[i].binding && keys[i].binding[0]) {
-            FS_Printf(f, "bind %s \"%s\"\n", Key_KeynumToString(i), keys[i].binding);
-        }
-        if (altkeys[i].binding && *altkeys[i].binding) {
-            FS_Printf(f, "altbind %s \"%s\"\n", Key_KeynumToString(i), altkeys[i].binding);
-        }
-        if (ctrlkeys[i].binding && *ctrlkeys[i].binding) {
-            FS_Printf(f, "ctrlbind %s \"%s\"\n", Key_KeynumToString(i), ctrlkeys[i].binding);
-        }
+    for (int i = 0; i < MAX_KEYS; i++) {
+        Key_WriteBinding(f, "bind", i, keys[i].binding);
+        Key_WriteBinding(f, "altbind", i, altkeys[i].binding);
+        Key_WriteBinding(f, "ctrlbind", i, ctrlkeys[i].binding);
     }
 }
 

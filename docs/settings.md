@@ -58,6 +58,12 @@ Change settings in the console (`seta name value`) or at launch (`+set name valu
 
 Configs saved by earlier builds keep the values they hold: a saved `com_maxfps 85`, `cl_maxpackets 30` or `ui_console 0` stays until you change it. `cl_cmdfps` of earlier builds is `cl_movefps` now, as on `metal`: set it again if you had changed it.
 
+### Saved bindings
+
+A plain `unbindall` still clears only ordinary keys. Saved configs use `unbindall all` to reset ordinary, Alt and Ctrl bindings before restoring them. In a mixed binding such as `bind x "echo ready; +mlook"`, the message runs once on press and mouse look ends when you release the key.
+
+For a command containing its own quotes or line breaks, the writer adds `-escaped` before the key. For example, `bind -escaped x "echo \qone; two\q; +mlook"` keeps the first semicolon inside the message. This form reads `\q` as a quote, `\\` as a backslash, `\n` as a newline and `\r` as a carriage return. Without the option, backslashes stay literal. Older builds cannot load the `-escaped` form.
+
 ## Online
 
 - The server side is upstream's: this client plays on stock MOHAA and OpenMoHAA servers.
