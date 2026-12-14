@@ -543,26 +543,26 @@ fn same_contents(a: &Path, b: &Path) -> bool {
 
 /// `inner` with each folder in the case the game's folder has it: retail copies have MAIN as well as main
 fn game_case(folder: &Path, inner: &Path) -> Result<PathBuf, String> {
-    let parts: Vec<_> = inner.components().map(|c| c.as_os_str().to_os_string()).collect();
+    let mut dirs = inner.iter();
+    let file = dirs.next_back(); // Only directory names are matched against the installation.
     let mut at = folder.to_path_buf();
-    let mut out = PathBuf::new();
-    for (i, part) in parts.iter().enumerate() {
-        let mut name = part.clone();
-        if i + 1 < parts.len() && !at.join(&name).is_dir() {
-            let wanted = name.to_string_lossy().into_owned();
+    let mut out = PathBuf::with_capacity(inner.as_os_str().len());
+    for part in dirs {
+        let mut name = None;
+        if !at.join(part).is_dir() {
+            let wanted = part.to_string_lossy();
             let same =
                 |e: &fs::DirEntry| e.file_name().to_string_lossy().eq_ignore_ascii_case(&wanted) && e.path().is_dir();
-            let found = fs::read_dir(&at).ok().and_then(|entries| entries.flatten().find(same));
-            if let Some(found) = found {
-                name = found.file_name();
-            }
+            name = fs::read_dir(&at).ok().and_then(|entries| entries.flatten().find(same)).map(|e| e.file_name());
         }
-        at.push(&name);
-        if i + 1 < parts.len() && at.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
+        let part = name.as_deref().unwrap_or(part);
+        at.push(part);
+        if at.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
             return Err(format!("Can't update through the link {}.", at.display()));
         }
-        out.push(&name);
+        out.push(part);
     }
+    out.extend(file);
     Ok(out)
 }
 
