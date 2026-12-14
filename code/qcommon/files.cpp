@@ -267,7 +267,6 @@ static	cvar_t		*fs_microsoftstorepath;
 static	cvar_t		*fs_basepath;
 static	cvar_t		*fs_basegame;
 static	searchpath_t	*fs_searchpaths;
-static	int			fs_readCount;			// total bytes read
 static	int			fs_loadCount;			// total files read
 static	int			fs_loadStack;			// total files in memory
 static	int			fs_packFiles = 0;		// total number of files in packs
@@ -1833,7 +1832,6 @@ size_t FS_Read( void *buffer, size_t len, fileHandle_t f ) {
 	}
 
 	buf = (byte *)buffer;
-	fs_readCount += len;
 
 	if (fsh[f].zipFile == qfalse) {
 		remaining = len;
