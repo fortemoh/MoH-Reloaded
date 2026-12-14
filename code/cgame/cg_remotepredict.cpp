@@ -457,6 +457,12 @@ static void CG_RP_Ingest(const snapshot_t *snap)
             continue;
         }
         e = &s_ents[es->number];
+        // A player can switch between two already registered models. Their
+        // animation indices and any fades belong to the old model.
+        const bool changedModel = es->modelindex != e->modelindex;
+        if (changedModel && e->haveLegs) {
+            memset(e, 0, sizeof(*e));
+        }
         memset(&o, 0, sizeof(o));
         CG_RP_Anim(es->modelindex, es->frameInfo[CG_RP_LegsSlot(e, es)].index, &o.legs);
         o.serverTime  = snap->serverTime;
@@ -482,7 +488,7 @@ static void CG_RP_Ingest(const snapshot_t *snap)
                 e->usable = 0;
             }
         }
-        o.reset = !e->usable || es->modelindex != e->modelindex;
+        o.reset = !e->usable || changedModel;
 
         // a steady speed teaches the server's run speeds and PM_CmdScale
         speed  = sqrtf(o.velocity[0] * o.velocity[0] + o.velocity[1] * o.velocity[1]);
@@ -949,7 +955,9 @@ void CG_RP_UpdateEntity(centity_t *cent)
     // runs from the server's start, not the map's: cg.time + s_frameLead was a
     // float, which past 2^24 ms (4.7 hours up) holds no millisecond, and the
     // players were drawn at times rounded to 2 ms, then 8 a day up, 16 at three
-    if (!s_frameActive || !e->usable || !r || e->lastServerTime < s_latestTime || s_frameLead < 0
+    // Prediction can read a new model before interpolation switches to it.
+    if (!s_frameActive || !e->usable || !r || e->modelindex != es->modelindex
+        || e->lastServerTime < s_latestTime || s_frameLead < 0
         || !RP_Predict(&e->rp, &s_server, (double)cg.time + s_frameLead, CG_RP_MaxPush(), d, &horizon)) {
         e->shownValid = 0;
         return;
