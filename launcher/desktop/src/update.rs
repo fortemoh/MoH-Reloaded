@@ -11,7 +11,7 @@ use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 /// The repository whose latest release has the downloads
 pub const REPO: &str = "fortemoh/MoH-Reloaded";
@@ -37,9 +37,12 @@ fn is_game_download(name: &str, prefix: &str, suffix: &str) -> bool {
     })
 }
 
-/// Where an update downloads and unpacks, in the game's folder (the same disk, so the files move into place by being
-/// renamed); the files it replaced wait there too. Removed when the update is done, and what's left at the next check.
-pub const WORK_DIR: &str = ".mohlauncher-update";
+// Keep the lock file in place. Closing the handle releases the lock, even on a crash.
+// Older launchers remove all of .mohlauncher-update, including any saved originals there.
+// Leave that tree alone and keep recovery separate from disposable downloads.
+const LOCK: &str = ".mohlauncher-update.lock";
+const WORK_DIR: &str = ".mohlauncher-stage";
+const RECOVERY: &str = "mohlauncher-recovery";
 
 /// The error of an update stopped by Cancel
 pub const CANCELLED: &str = "cancelled";
@@ -179,7 +182,21 @@ fn inner_path(path: &Path, top: &str) -> Option<PathBuf> {
     let mut inner = PathBuf::new();
     for part in parts {
         match part {
-            Component::Normal(name) => inner.push(name),
+            Component::Normal(name) => {
+                let part = name.to_string_lossy();
+                if part.ends_with(['.', ' ']) || part.contains(':') {
+                    return None; // Windows may resolve a different name
+                }
+                if inner.as_os_str().is_empty() {
+                    let root = part.to_ascii_lowercase();
+                    if [LOCK, WORK_DIR, RECOVERY, ".mohlauncher-update"].contains(&root.as_str())
+                        || root.starts_with("mohlauncher-old-files-")
+                    {
+                        return None;
+                    }
+                }
+                inner.push(name);
+            }
             _ => return None,
         }
     }
@@ -275,28 +292,71 @@ pub fn check(exe: &Path) -> Result<Option<Update>, String> {
     }))
 }
 
-/// What an earlier update left in the game's folder: a download it didn't finish, or files it replaced that a program
-/// still had open (on Windows, the launcher that started the new one)
-pub fn clean_up(folder: &Path) {
-    let work = folder.join(WORK_DIR);
-    if work.exists() {
-        remove_what_can_be(&work);
+fn recovery_message(path: &Path) -> String {
+    format!(
+        "The last update did not finish. Copy this folder to a safe place before repairing the game.\n\n{}",
+        path.display()
+    )
+}
+
+/// Keep the handle through staging, install and cleanup, or until the game has started.
+pub fn lock_and_clean(folder: &Path) -> Result<File, String> {
+    let path = folder.join(LOCK);
+    let file = File::options().write(true).create(true).truncate(false).open(&path)
+        .or_else(|_| File::open(&path))
+        .map_err(|e| format!("Can't write to {}: {e}", folder.display()))?;
+    file.try_lock().map_err(|e| format!("Another launcher may be updating {}. {e}", folder.display()))?;
+    clean_locked(folder)?;
+    Ok(file)
+}
+
+/// A read-only installation without a lock file can still be played.
+pub fn before_launch(folder: &Path) -> Result<Option<File>, String> {
+    match lock_and_clean(folder) {
+        Err(_) if missing(&folder.join(LOCK)) && !needs_cleanup(folder) => Ok(None),
+        result => result.map(Some),
     }
 }
 
-/// A folder and everything in it, except what can't be removed: on Windows a file a running program has open stays
-/// (and the folders it's in), the rest goes anyway (remove_dir_all stops at the first such file)
-fn remove_what_can_be(folder: &Path) {
-    if let Ok(entries) = fs::read_dir(folder) {
-        for entry in entries.flatten() {
-            if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                remove_what_can_be(&entry.path());
-            } else {
-                let _ = fs::remove_file(entry.path());
-            }
-        }
+fn missing(path: &Path) -> bool {
+    path.symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+}
+
+pub fn needs_cleanup(folder: &Path) -> bool {
+    !missing(&folder.join(RECOVERY)) || !missing(&folder.join(WORK_DIR))
+}
+
+/// Under the installation lock, remove only staging and committed backups. A
+/// running Windows launcher can keep its old executable open. Keep the receipt
+/// until the last old file goes, so a later startup can finish the cleanup.
+fn clean_locked(folder: &Path) -> Result<(), String> {
+    let work = folder.join(WORK_DIR);
+    if work.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        let _ = fs::remove_dir_all(work);
     }
-    let _ = fs::remove_dir(folder);
+    let recovery = folder.join(RECOVERY);
+    if missing(&recovery) {
+        return Ok(());
+    }
+    let complete = recovery.join("complete");
+    if !recovery.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return Err(recovery_message(&recovery));
+    }
+    if !complete.symlink_metadata().is_ok_and(|m| m.is_file()) {
+        // A crash or failed rmdir can leave the directory empty after removing
+        // the receipt. Even an empty old/ still counts as an unfinished update.
+        if fs::read_dir(&recovery).is_ok_and(|mut entries| entries.next().is_none()) {
+            let _ = fs::remove_dir(&recovery);
+            return Ok(());
+        }
+        return Err(recovery_message(&recovery));
+    }
+    let old = recovery.join("old");
+    if missing(&old) || fs::remove_dir_all(&old).is_ok() {
+        let _ = fs::remove_file(complete);
+        let _ = fs::remove_dir(recovery);
+    }
+    Ok(())
 }
 
 /// The update: `update`'s download into the folder of the game `exe`, unpacked and checked there, then its files in
@@ -310,9 +370,12 @@ pub fn run(
     report: &mut dyn FnMut(Stage, u64),
 ) -> Result<Vec<PathBuf>, String> {
     let folder = exe.parent().ok_or_else(|| format!("{} has no folder", exe.display()))?;
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
-    let work = folder.join(WORK_DIR).join(stamp.to_string());
-    fs::create_dir_all(&work).map_err(|e| format!("Can't write to {}: {e}", folder.display()))?;
+    let _lock = lock_and_clean(folder)?;
+    if !missing(&folder.join(RECOVERY)) {
+        return Err("Close other launchers and try again. Files from the last update are still in use.".into());
+    }
+    let work = folder.join(WORK_DIR);
+    fs::create_dir(&work).map_err(|e| format!("Can't write to {}: {e}", work.display()))?;
 
     let prepared = (|| -> Result<(PathBuf, Vec<PathBuf>), String> {
         let archive = work.join(&update.asset);
@@ -337,12 +400,10 @@ pub fn run(
         Ok(_) if !flags.begin_install() => Err(CANCELLED.to_string()),
         Ok((new, files)) => {
             report(Stage::Install, 0);
-            install(&new, &files, folder, &work.join("old"))
+            install(&new, &files, folder)
         }
     };
-    // The download and the replaced files go; a file a program still has open stays until the next check. If old
-    // files couldn't be put back, install moved them out of here first.
-    remove_what_can_be(&folder.join(WORK_DIR));
+    let _ = clean_locked(folder);
     result
 }
 
@@ -432,7 +493,7 @@ fn write_file(root: &Path, inner: &Path, data: &mut dyn Read, executable: bool) 
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    io::copy(data, &mut File::create(&path)?)?;
+    io::copy(data, &mut File::create_new(&path)?)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -465,7 +526,7 @@ fn same_contents(a: &Path, b: &Path) -> bool {
 }
 
 /// `inner` with each folder in the case the game's folder has it: retail copies have MAIN as well as main
-fn game_case(folder: &Path, inner: &Path) -> PathBuf {
+fn game_case(folder: &Path, inner: &Path) -> Result<PathBuf, String> {
     let parts: Vec<_> = inner.components().map(|c| c.as_os_str().to_os_string()).collect();
     let mut at = folder.to_path_buf();
     let mut out = PathBuf::new();
@@ -481,34 +542,59 @@ fn game_case(folder: &Path, inner: &Path) -> PathBuf {
             }
         }
         at.push(&name);
+        if i + 1 < parts.len() && at.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
+            return Err(format!("Can't update through the link {}.", at.display()));
+        }
         out.push(&name);
     }
-    out
+    Ok(out)
 }
 
 /// The unpacked files (`files`, below `new`) in place of the game's in `folder`. A file that is the same already
 /// stays; one that differs moves to `old` first (Windows lets a running program's file, or a loaded library's, be
 /// moved but not overwritten). If a file can't be put in place, the ones put so far go back. The files replaced or
 /// added, by their paths in `folder`.
-fn install(new: &Path, files: &[PathBuf], folder: &Path, old: &Path) -> Result<Vec<PathBuf>, String> {
+fn install(new: &Path, files: &[PathBuf], folder: &Path) -> Result<Vec<PathBuf>, String> {
+    // Create the recovery directory exclusively before the first move.
+    let recovery = folder.join(RECOVERY);
+    let old = recovery.join("old");
+    fs::create_dir(&recovery).and_then(|_| fs::create_dir(&old))
+        .map_err(|e| format!("Can't prepare {}: {e}", recovery.display()))?;
     // each file's path in the folder, whether the game had one (now in old), and whether the new one is in place
-    let mut moved: Vec<(PathBuf, bool, bool)> = Vec::new();
-    let mut failure = None;
+    let mut moved = Vec::new();
+    match replace_files(new, files, folder, &old, &mut moved) {
+        Ok(()) => Ok(moved.into_iter().map(|(inner, ..)| inner).collect()),
+        Err(failure) => Err(rollback(folder, &moved, &failure)),
+    }
+}
+
+fn replace_files(
+    new: &Path,
+    files: &[PathBuf],
+    folder: &Path,
+    old: &Path,
+    moved: &mut Vec<(PathBuf, bool, bool)>,
+) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
     for file in files {
         let source = new.join(file);
-        let inner = game_case(folder, file);
+        let inner = game_case(folder, file)?;
         let target = folder.join(&inner);
+        // Retail MAIN and the download's main can resolve to the same directory.
+        if !seen.insert(inner.as_os_str().to_ascii_lowercase()) {
+            return Err(format!("Duplicate file in update: {}", inner.display()));
+        }
         if same_contents(&source, &target) {
             continue;
         }
         let had = match target.symlink_metadata() {
             // a folder of the game's is never moved: the download has files only
             Ok(meta) if meta.is_dir() => {
-                failure = Some(format!("{} is a folder in the game's folder, not a file.", target.display()));
-                break;
+                return Err(format!("{} is a folder in the game's folder, not a file.", target.display()));
             }
             Ok(_) => true,
-            Err(_) => false,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(e) => return Err(format!("Could not inspect {}: {e}", target.display())),
         };
         let step = (|| -> io::Result<()> {
             if let Some(parent) = target.parent() {
@@ -519,46 +605,49 @@ fn install(new: &Path, files: &[PathBuf], folder: &Path, old: &Path) -> Result<V
                 if let Some(parent) = kept.parent() {
                     fs::create_dir_all(parent)?;
                 }
+                if !missing(&kept) {
+                    return Err(io::Error::other("backup destination is not free"));
+                }
                 fs::rename(&target, &kept)?;
             }
-            moved.push((inner.clone(), had, false));
-            fs::rename(&source, &target)?;
-            if let Some(last) = moved.last_mut() {
-                last.2 = true;
-            }
-            Ok(())
+            let placed = fs::rename(&source, &target);
+            moved.push((inner, had, placed.is_ok()));
+            placed
         })();
-        if let Err(e) = step {
-            failure = Some(format!("Couldn't put {} in place: {e}.", target.display()));
-            break;
-        }
+        step.map_err(|e| format!("Couldn't put {} in place: {e}.", target.display()))?;
     }
-    let Some(failure) = failure else {
-        return Ok(moved.into_iter().map(|(inner, ..)| inner).collect());
-    };
+    // Commit without renaming a directory containing a running program.
+    File::create_new(folder.join(RECOVERY).join("complete")).map_err(|e| format!("Could not finish the update: {e}"))?;
+    Ok(())
+}
 
-    let mut stuck = Vec::new();
+fn rollback(folder: &Path, moved: &[(PathBuf, bool, bool)], failure: &str) -> String {
+    let recovery = folder.join(RECOVERY);
+    let old = recovery.join("old");
+    let mut stuck = None;
     for (inner, had, placed) in moved.iter().rev() {
         let target = folder.join(inner);
         if *placed {
-            let _ = fs::remove_file(&target);
+            if let Err(e) = fs::remove_file(&target) {
+                if e.kind() != io::ErrorKind::NotFound {
+                    stuck.get_or_insert_with(|| format!("remove {} ({e})", inner.display()));
+                    continue;
+                }
+            }
         }
-        if *had && fs::rename(old.join(inner), &target).is_err() {
-            stuck.push(inner.display().to_string());
+        if *had {
+            if let Err(e) = fs::rename(old.join(inner), &target) {
+                stuck.get_or_insert_with(|| format!("restore {} ({e})", inner.display()));
+            }
         }
     }
-    if stuck.is_empty() {
-        return Err(format!("{failure}\n\nThe game's files are as they were."));
+    if let Some(problem) = stuck {
+        return format!("Could not {problem}.\n\n{}", recovery_message(&recovery));
     }
-    // out of the update's folder, which is removed next
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let keep = folder.join(format!("mohlauncher-old-files-{stamp}"));
-    let kept_in = if fs::rename(old, &keep).is_ok() { keep } else { old.to_path_buf() };
-    Err(format!(
-        "{failure}\n\n{} couldn't be put back: the game's old files are in {}.",
-        stuck.join(", "),
-        kept_in.display()
-    ))
+    if let Err(e) = fs::remove_dir_all(&recovery) {
+        return format!("Files restored. Couldn't remove {}: {e}", recovery.display());
+    }
+    format!("{failure}\n\nThe game's files are as they were.")
 }
 
 #[cfg(test)]
@@ -726,7 +815,8 @@ mod tests {
     #[test]
     fn installs_and_puts_back() {
         let dir = temp_dir("install");
-        let (new, game, old) = (dir.join("new"), dir.join("game"), dir.join("old"));
+        let (new, game) = (dir.join("new"), dir.join("game"));
+        let old = game.join(RECOVERY).join("old");
         for (name, text) in [("same", "same"), ("changed", "new"), ("added", "added"), ("main/sound/x", "new x")] {
             write(&new.join(name), text);
         }
@@ -738,7 +828,7 @@ mod tests {
         write(&game.join("mohlauncher.json"), "{}");
         let files: Vec<PathBuf> = ["same", "changed", "added", "main/sound/x"].iter().map(PathBuf::from).collect();
 
-        let done = install(&new, &files, &game, &old).unwrap();
+        let done = install(&new, &files, &game).unwrap();
         // the game's MAIN, in its case
         let main = if caseless { "main/sound/x" } else { "MAIN/sound/x" };
         assert_eq!(done, ["changed", "added", main].iter().map(PathBuf::from).collect::<Vec<_>>());
@@ -749,26 +839,161 @@ mod tests {
         assert_eq!(fs::read_to_string(old.join("changed")).unwrap(), "old");
         assert!(!game.join("main").exists() || caseless);
 
+        lock_and_clean(&game).unwrap();
+        assert!(!game.join(RECOVERY).exists());
+
         // a folder where the download has a file: it stays, and nothing changes
         write(&game.join("added2/inside"), "keep");
         write(&new.join("added2"), "file");
-        let error = install(&new, &[PathBuf::from("added2")], &game, &old).unwrap_err();
+        let error = install(&new, &[PathBuf::from("added2")], &game).unwrap_err();
         assert!(error.contains("is a folder") && error.contains("as they were"), "{error}");
         assert_eq!(read("added2/inside"), "keep");
 
-        // the second file can't be put aside (a file where its folder in old goes): the first goes back
-        let (new, game, old) = (dir.join("new2"), dir.join("game2"), dir.join("old2"));
+        // The second source disappeared after extraction. Both originals must go back.
+        let (new, game) = (dir.join("new2"), dir.join("game2"));
         write(&new.join("a"), "new a");
         write(&new.join("sub/b"), "new b");
         write(&game.join("a"), "old a");
         write(&game.join("sub/b"), "old b");
-        write(&old.join("sub"), "in the way");
+        fs::remove_file(new.join("sub/b")).unwrap();
         let files: Vec<PathBuf> = ["a", "sub/b"].iter().map(PathBuf::from).collect();
-        let error = install(&new, &files, &game, &old).unwrap_err();
+        let error = install(&new, &files, &game).unwrap_err();
         assert!(error.contains("as they were"), "{error}");
         assert_eq!(fs::read_to_string(game.join("a")).unwrap(), "old a");
         assert_eq!(fs::read_to_string(game.join("sub/b")).unwrap(), "old b");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rejects_duplicate_and_reserved_destinations() {
+        for reserved in [LOCK, WORK_DIR, RECOVERY, ".mohlauncher-update", "mohlauncher-old-files-1", "mohlauncher-recovery.", "c:x"] {
+            let name = format!("game/{}/file", reserved.to_uppercase());
+            assert!(inner_path(Path::new(&name), "game").is_none());
+        }
+        let game = temp_dir("duplicates");
+        let new = game.join(WORK_DIR);
+        write(&game.join("MAIN/a"), "original");
+        write_file(&new, Path::new("main/a"), &mut &b"first"[..], false).unwrap();
+        assert!(write_file(&new, Path::new("main/a"), &mut &b"second"[..], false).is_err());
+        assert_eq!(fs::read(new.join("main/a")).unwrap(), b"first");
+        let error = install(&new, &["main/a".into(), "MAIN/a".into()], &game).unwrap_err();
+        assert!(error.contains("Duplicate"), "{error}");
+        assert_eq!(fs::read(game.join("MAIN/a")).unwrap(), b"original");
+        assert!(!game.join(RECOVERY).exists());
+        fs::remove_dir_all(game).unwrap();
+    }
+
+    #[test]
+    fn failed_restore_or_removal_keeps_recovery_and_continues_rollback() {
+        for placed in [false, true] {
+            let game = temp_dir("rollback");
+            let old = game.join(RECOVERY).join("old");
+            write(&old.join("a"), "first");
+            write(&old.join("b"), "second");
+            write(&game.join("a"), "new");
+            write(&game.join("b/blocked"), "keep");
+            let moves = [("a".into(), true, true), ("b".into(), true, placed)];
+            let error = rollback(&game, &moves, "test failure");
+            assert!(error.contains(if placed { "remove b" } else { "restore b" }), "{error}");
+            assert!(error.contains(RECOVERY) && !error.contains("as they were"), "{error}");
+            assert_eq!(fs::read(game.join("a")).unwrap(), b"first");
+            assert!(lock_and_clean(&game).is_err());
+            assert!(before_launch(&game).is_err());
+            assert_eq!(fs::read(old.join("b")).unwrap(), b"second");
+            fs::remove_dir_all(game).unwrap();
+        }
+    }
+
+    #[test]
+    fn interruption_and_legacy_backups_survive_startup() {
+        let game = temp_dir("interrupted");
+        let legacy = game.join(".mohlauncher-update/1234/old/game");
+        let saved = game.join("mohlauncher-old-files-1234/game");
+        let staging = game.join(WORK_DIR).join("new/game");
+        let old = game.join(RECOVERY).join("old").join(platform::GAME_EXE);
+        write(&legacy, "legacy");
+        write(&saved, "saved");
+        let lock = lock_and_clean(&game).unwrap();
+        write(&staging, "new");
+        assert!(lock_and_clean(&game).is_err());
+        assert!(before_launch(&game).is_err());
+        assert!(staging.exists());
+        write(&old, "original");
+        drop(lock);
+        assert!(needs_cleanup(&game));
+        for _ in 0..2 {
+            let error = lock_and_clean(&game).unwrap_err();
+            assert!(error.contains(&game.join(RECOVERY).display().to_string()), "{error}");
+        }
+        assert!(!staging.exists());
+        assert_eq!(fs::read(old).unwrap(), b"original");
+        assert_eq!(fs::read(legacy).unwrap(), b"legacy");
+        assert_eq!(fs::read(saved).unwrap(), b"saved");
+        fs::remove_dir_all(game).unwrap();
+    }
+
+    #[test]
+    fn resumes_cleanup_after_deleting_committed_backups() {
+        let game = temp_dir("completed");
+        let recovery = game.join(RECOVERY);
+        write(&recovery.join("complete"), "");
+        lock_and_clean(&game).unwrap();
+        assert!(!needs_cleanup(&game));
+
+        // Interrupted after unlinking the receipt. An old/ entry, even
+        // empty, can still represent an update that needs manual repair.
+        fs::create_dir(&recovery).unwrap();
+        before_launch(&game).unwrap();
+        assert!(!needs_cleanup(&game));
+        fs::create_dir_all(recovery.join("old")).unwrap();
+        assert!(before_launch(&game).is_err());
+        fs::remove_dir_all(game).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn links_do_not_redirect_install_or_cleanup() {
+        use std::os::unix::fs::symlink;
+        let dir = temp_dir("links");
+        let (game, new) = (dir.join("game"), dir.join("new"));
+        fs::create_dir(&game).unwrap();
+        write(&dir.join("outside/a"), "keep");
+        write(&new.join("main/a"), "update");
+        for link in ["main", WORK_DIR] {
+            symlink(dir.join("outside"), game.join(link)).unwrap();
+        }
+        assert!(install(&new, &["main/a".into()], &game).is_err());
+        lock_and_clean(&game).unwrap();
+        assert_eq!(fs::read(dir.join("outside/a")).unwrap(), b"keep");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn locked_file_rolls_back_and_locked_backup_waits_for_cleanup() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let game = temp_dir("locked");
+        let new = game.join("new");
+        for name in ["a", "b"] {
+            write(&game.join(name), "original");
+            write(&new.join(name), "update");
+        }
+        let hold = |p| File::options().read(true).share_mode(0).open(p).unwrap();
+        let locked = hold(game.join("b"));
+        let files = ["a".into(), "b".into()];
+        assert!(install(&new, &files, &game).unwrap_err().contains("as they were"));
+        drop(locked);
+        assert_eq!(fs::read(game.join("a")).unwrap(), b"original");
+        assert_eq!(fs::read(game.join("b")).unwrap(), b"original");
+        write(&new.join("a"), "update");
+        install(&new, &files, &game).unwrap();
+        let locked = hold(game.join(RECOVERY).join("old/a"));
+        lock_and_clean(&game).unwrap();
+        assert!(game.join(RECOVERY).join("complete").is_file());
+        drop(locked);
+        lock_and_clean(&game).unwrap();
+        assert!(!needs_cleanup(&game));
+        fs::remove_dir_all(game).unwrap();
     }
 
     #[test]
@@ -799,6 +1024,9 @@ mod tests {
             size: 1,
             sha256: None,
         };
+        if !root {
+            assert!(before_launch(&dir).unwrap().is_none());
+        }
         let result = run(&update, &exe, &Flags::default(), &mut |_, _| panic!("it went on"));
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
         if !root {
@@ -827,7 +1055,8 @@ mod tests {
     fn replaces_a_running_program() {
         use std::process::{Command, Stdio};
         let dir = temp_dir("running");
-        let (new, game, old) = (dir.join("new"), dir.join("game"), dir.join("old"));
+        let (new, game) = (dir.join("new"), dir.join("game"));
+        let old = game.join(RECOVERY).join("old");
         let exe = game.join(platform::GAME_EXE);
         fs::create_dir_all(&game).unwrap();
         // A copy of this test program works even when /bin/sleep dispatches
@@ -848,7 +1077,7 @@ mod tests {
         }
 
         write(&new.join(platform::GAME_EXE), "the new game");
-        let done = install(&new, &[PathBuf::from(platform::GAME_EXE)], &game, &old);
+        let done = install(&new, &[PathBuf::from(platform::GAME_EXE)], &game);
         let still_running = child.try_wait().unwrap().is_none();
         assert!(child.wait().unwrap().success()); // closes stdin
         assert_eq!(done.unwrap(), [PathBuf::from(platform::GAME_EXE)]);
@@ -856,7 +1085,9 @@ mod tests {
         assert_eq!(fs::read_to_string(&exe).unwrap(), "the new game");
         assert!(old.join(platform::GAME_EXE).is_file());
         assert!(!platform::is_running(&exe));
-        let _ = fs::remove_dir_all(&dir);
+        lock_and_clean(&game).unwrap();
+        assert!(!needs_cleanup(&game));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The whole update against the real release, into a folder whose game is an older build (its version names a

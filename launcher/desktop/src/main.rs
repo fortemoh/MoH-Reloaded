@@ -433,6 +433,14 @@ fn start(ui: &LauncherWindow, state: &Shared, connect: bool) {
         show_dialog(ui, &mut st, Dialog::Message, "The game isn't here", &text, "OK", "");
         return;
     };
+    // Do not start halfway through another launcher's install. Hold the lock through spawn.
+    let _guard = match update::before_launch(exe.parent().unwrap_or(&folder)) {
+        Ok(guard) => guard,
+        Err(error) => {
+            show_dialog(ui, &mut st, Dialog::Message, "Check the update", &error, "OK", "");
+            return;
+        }
+    };
     let slot = st.slot().clone();
     let address = slot.address.trim().to_string();
     if connect && address.is_empty() {
@@ -535,14 +543,34 @@ fn send(sender: &Sender<UpdateEvent>, weak: &slint::Weak<LauncherWindow>, event:
 /// Asks the release, from another thread, whether it has a newer build than the game found: once per start and game,
 /// and not while an update runs. With no network or no answer, nothing is said.
 fn check_for_update(ui: &LauncherWindow, st: &mut State) {
-    let Some(exe) = st.exe.clone() else { return };
-    if st.updating.is_some() || st.update_checked.as_ref() == Some(&exe) {
+    // The timer can find a different executable while an offer is open.
+    if st.dialog == Dialog::Update && st.exe != st.update_checked {
+        st.update = None;
+        close_dialog(ui, st);
+    }
+    if st.updating.is_some() || st.dialog != Dialog::None {
+        return;
+    }
+    // An interruption can leave the game executable itself in the recovery folder.
+    let exe = st.exe.clone().or_else(|| {
+        [Some(&st.own_folder), st.folder.as_ref()].into_iter().flatten()
+            .find(|folder| update::needs_cleanup(folder))
+            .map(|folder| folder.join(platform::GAME_EXE))
+    });
+    let Some(exe) = exe else { return };
+    if st.update_checked.as_ref() == Some(&exe) {
         return;
     }
     st.update_checked = Some(exe.clone());
     st.update = None;
-    if let Some(folder) = exe.parent() {
-        update::clean_up(folder);
+    if let Some(folder) = exe.parent().filter(|p| update::needs_cleanup(p)) {
+        if let Err(error) = update::lock_and_clean(folder) {
+            show_dialog(ui, st, Dialog::Message, "Check the update", &error, "OK", "");
+            return;
+        }
+    }
+    if st.exe.is_none() {
+        return;
     }
     let (sender, weak) = (st.events_sender.clone(), ui.as_weak());
     std::thread::spawn(move || {
