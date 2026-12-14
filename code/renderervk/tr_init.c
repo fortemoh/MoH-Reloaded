@@ -583,65 +583,6 @@ static void R_QueueShot( shotType_t type, int x, int y, int width, int height, c
 	Q_strncpyz( cmd->message, message ? message : "", sizeof( cmd->message ) );
 }
 
-/* 
-================== 
-R_ScreenshotFilename
-================== 
-*/  
-void R_ScreenshotFilenameJPEG( int lastNumber, char *fileName ) {
-	int		a,b,c,d;
-
-	if ( lastNumber < 0 || lastNumber > 9999 ) {
-		Com_sprintf( fileName, MAX_OSPATH, "screenshots/shot9999.jpg" );
-		return;
-	}
-
-	a = lastNumber / 1000;
-	lastNumber -= a*1000;
-	b = lastNumber / 100;
-	lastNumber -= b*100;
-	c = lastNumber / 10;
-	lastNumber -= c*10;
-	d = lastNumber;
-
-	Com_sprintf( fileName, MAX_OSPATH, "screenshots/shot%i%i%i%i.jpg"
-		, a, b, c, d );
-}
-
-/*
-==================
-R_ScreenshotFilenamePNG
-==================
-*/
-void R_ScreenshotFilenamePNG( int lastNumber, char *fileName ) {
-	int		a,b,c,d;
-
-	if ( lastNumber < 0 || lastNumber > 9999 ) {
-		Com_sprintf( fileName, MAX_OSPATH, "screenshots/shot9999.png" );
-		return;
-	}
-
-	a = lastNumber / 1000;
-	lastNumber -= a*1000;
-	b = lastNumber / 100;
-	lastNumber -= b*100;
-	c = lastNumber / 10;
-	lastNumber -= c*10;
-	d = lastNumber;
-
-	Com_sprintf( fileName, MAX_OSPATH, "screenshots/shot%i%i%i%i.png"
-		, a, b, c, d );
-}
-
-/*
-====================
-R_ResampledScreenShot
-====================
-*/
-void R_ResampledScreenShot(const char* filename, int destwidth, int destheight) {
-	R_QueueShot( SHOT_RESAMPLED, 0, 0, destwidth, destheight, filename, NULL, qfalse );
-}
-
 /*
 ====================
 R_LevelShot
@@ -650,7 +591,7 @@ levelshots are specialized 128*128 thumbnails for
 the menu system, sampled down from full screen distorted images
 ====================
 */
-void R_LevelShot( void ) {
+static void R_LevelShot( void ) {
 	char checkname[MAX_OSPATH];
 
 	if ( !tr.world ) {
@@ -659,6 +600,43 @@ void R_LevelShot( void ) {
 	}
 	Com_sprintf( checkname, sizeof( checkname ), "levelshots/%s.tga", tr.world->baseName );
 	R_QueueShot( SHOT_LEVELSHOT, 0, 0, 0, 0, checkname, NULL, qtrue );
+}
+
+// Keep independent counters so queued captures can't reuse the same
+// name before the asynchronous writer creates the file.
+static void R_ScreenShotFile( shotType_t type, const char *ext, int *next ) {
+	char name[MAX_OSPATH];
+	const char *arg = ri.Cmd_Argv( 1 );
+	qboolean silent = !strcmp( arg, "silent" );
+
+	if ( ri.Cmd_Argc() == 2 && !silent ) {
+		Com_sprintf( name, sizeof( name ), "screenshots/%s.%s", arg, ext );
+	} else {
+		do {
+			if ( *next > 9999 ) {
+				ri.Printf( PRINT_ALL, "ScreenShot: Couldn't create a file\n" );
+				return;
+			}
+			Com_sprintf( name, sizeof( name ), "screenshots/shot%04d.%s", (*next)++, ext );
+		} while ( ri.FS_FileExists( name ) );
+	}
+	R_QueueShot( type, 0, 0, glConfig.vidWidth, glConfig.vidHeight, name, NULL, !silent );
+}
+
+static void R_ScreenShotJPEG_f( void ) {
+	static int next;
+
+	if ( !strcmp( ri.Cmd_Argv( 1 ), "levelshot" ) ) {
+		R_LevelShot();
+		return;
+	}
+	R_ScreenShotFile( SHOT_JPEG, "jpg", &next );
+}
+
+static void R_ScreenShotPNG_f( void ) {
+	static int next;
+
+	R_ScreenShotFile( SHOT_PNG, "png", &next );
 }
 
 /* 
@@ -678,7 +656,7 @@ and a shot given a path (with a '/') or a size, the savegame picture that
 saveshot takes (<save>.tga at 256x256, shown by the load menu)
 ================== 
 */  
-void R_ScreenShot_f(void) {
+static void R_ScreenShot_f(void) {
 	char	checkname[MAX_OSPATH];
 	const char	*name;
 	int		width, height;
@@ -713,104 +691,8 @@ void R_ScreenShot_f(void) {
 		Com_sprintf(message, sizeof(message), "centerprint \"%s %s\"\n", ri.LV_ConvertString("Wrote"), checkname);
 		R_QueueShot( SHOT_TGA, 0, 0, glConfig.vidWidth, glConfig.vidHeight, checkname, message, qfalse );
 	} else {
-		R_ResampledScreenShot(checkname, width, height);
+		R_QueueShot( SHOT_RESAMPLED, 0, 0, width, height, checkname, NULL, qfalse );
 	}
-}
-
-/*
-==================
-RB_TakeScreenshot
-==================
-*/
-void R_ScreenShotJPEG_f (void) {
-	char		checkname[MAX_OSPATH];
-	static	int	lastNumber = -1;
-	qboolean	silent;
-
-	if ( !strcmp( ri.Cmd_Argv(1), "levelshot" ) ) {
-		R_LevelShot();
-		return;
-	}
-
-	if ( !strcmp( ri.Cmd_Argv(1), "silent" ) ) {
-		silent = qtrue;
-	} else {
-		silent = qfalse;
-	}
-
-	if ( ri.Cmd_Argc() == 2 && !silent ) {
-		// explicit filename
-		Com_sprintf( checkname, MAX_OSPATH, "screenshots/%s.jpg", ri.Cmd_Argv( 1 ) );
-	} else {
-		// scan for a free filename
-
-		// if we have saved a previous screenshot, don't scan
-		// again, because recording demo avis can involve
-		// thousands of shots
-		if ( lastNumber == -1 ) {
-			lastNumber = 0;
-		}
-		// scan for a free number
-		for ( ; lastNumber <= 9999 ; lastNumber++ ) {
-			R_ScreenshotFilenameJPEG( lastNumber, checkname );
-
-	  if (!ri.FS_FileExists( checkname ))
-	  {
-		break; // file doesn't exist
-	  }
-		}
-
-		if ( lastNumber == 10000 ) {
-			ri.Printf (PRINT_ALL, "ScreenShot: Couldn't create a file\n"); 
-			return;
- 		}
-
-		lastNumber++;
-	}
-
-	R_QueueShot( SHOT_JPEG, 0, 0, glConfig.vidWidth, glConfig.vidHeight, checkname, NULL, !silent );
-} 
-
-/*
-==================
-R_ScreenShotPNG_f
-==================
-*/
-void R_ScreenShotPNG_f (void) {
-	char		checkname[MAX_OSPATH];
-	static	int	lastNumber = -1;
-	qboolean	silent;
-
-	if ( !strcmp( ri.Cmd_Argv(1), "silent" ) ) {
-		silent = qtrue;
-	} else {
-		silent = qfalse;
-	}
-
-	if ( ri.Cmd_Argc() == 2 && !silent ) {
-		Com_sprintf( checkname, MAX_OSPATH, "screenshots/%s.png", ri.Cmd_Argv( 1 ) );
-	} else {
-		if ( lastNumber == -1 ) {
-			lastNumber = 0;
-		}
-		for ( ; lastNumber <= 9999 ; lastNumber++ ) {
-			R_ScreenshotFilenamePNG( lastNumber, checkname );
-
-			if (!ri.FS_FileExists( checkname ))
-			{
-				break;
-			}
-		}
-
-		if ( lastNumber == 10000 ) {
-			ri.Printf (PRINT_ALL, "ScreenShot: Couldn't create a file\n");
-			return;
-		}
-
-		lastNumber++;
-	}
-
-	R_QueueShot( SHOT_PNG, 0, 0, glConfig.vidWidth, glConfig.vidHeight, checkname, NULL, !silent );
 }
 
 //============================================================================
