@@ -890,6 +890,13 @@ static void CL_ApplyLook( void ) {
 	}
 }
 
+// Add the mouse fraction before integer conversion, both in the preview
+// and in the sealed command. Only the latter drains cl.lookMove.
+static void CL_AddLookMove( usercmd_t *cmd ) {
+	cmd->rightmove = ClampChar( cmd->rightmove + cl.lookMove[0] );
+	cmd->forwardmove = ClampChar( cmd->forwardmove + cl.lookMove[1] );
+}
+
 /*
 =================
 CL_CreateCmd
@@ -907,8 +914,7 @@ usercmd_t CL_CreateCmd( void ) {
 
 	// what the mouse added since the last cmd (CL_ApplyLook)
 	cmd.buttons |= cl.lookButtons;
-	cmd.rightmove = ClampChar( cmd.rightmove + cl.lookMove[0] );
-	cmd.forwardmove = ClampChar( cmd.forwardmove + cl.lookMove[1] );
+	CL_AddLookMove( &cmd );
 	cl.lookButtons = 0;
 	cl.lookMove[0] = cl.lookMove[1] = 0;
 
@@ -1129,13 +1135,11 @@ command draws a later server time, CL_SendCmd comes before CL_SetCGameTime).
 Does not touch key->msec or downtime (CL_KeyState does, and the real command
 still needs them).
 
-projectHold counts the rest of the window while the key is down. Turn
-keys are sampled by CL_AdjustAngles earlier in this frame, so the sealed
-command gets about none of them; projecting those would move the picture
-and the replay would take it back.
+While strafing, CL_AdjustAngles skips the turn keys, so they project
+the rest of the hold just like direct movement keys.
 =================
 */
-static float CL_LiveKeyFraction( const kbutton_t *key, int window, int gone, qboolean projectHold ) {
+static float CL_LiveKeyFraction( const kbutton_t *key, int window, int gone ) {
 	int		msec;
 
 	msec = (int)key->msec;
@@ -1148,9 +1152,7 @@ static float CL_LiveKeyFraction( const kbutton_t *key, int window, int gone, qbo
 		if ( msec < 0 ) {
 			msec = 0;
 		}
-		if ( projectHold ) {
-			msec += window - gone;
-		}
+		msec += window - gone;
 	}
 
 	if ( msec < 0 ) {
@@ -1203,22 +1205,21 @@ void CL_GetLiveUserCmd( usercmd_t *ucmd ) {
 	side = 0;
 	up = 0;
 	if ( in_strafe.active ) {
-		side += movespeed * CL_LiveKeyFraction( &in_right, window, gone, qfalse );
-		side -= movespeed * CL_LiveKeyFraction( &in_left, window, gone, qfalse );
+		side += movespeed * CL_LiveKeyFraction( &in_right, window, gone );
+		side -= movespeed * CL_LiveKeyFraction( &in_left, window, gone );
 	}
-	side += movespeed * CL_LiveKeyFraction( &in_moveright, window, gone, qtrue );
-	side -= movespeed * CL_LiveKeyFraction( &in_moveleft, window, gone, qtrue );
-	up += movespeed * CL_LiveKeyFraction( &in_up, window, gone, qtrue );
-	up -= movespeed * CL_LiveKeyFraction( &in_down, window, gone, qtrue );
-	forward += movespeed * CL_LiveKeyFraction( &in_forward, window, gone, qtrue );
-	forward -= movespeed * CL_LiveKeyFraction( &in_back, window, gone, qtrue );
+	side += movespeed * CL_LiveKeyFraction( &in_moveright, window, gone );
+	side -= movespeed * CL_LiveKeyFraction( &in_moveleft, window, gone );
+	up += movespeed * CL_LiveKeyFraction( &in_up, window, gone );
+	up -= movespeed * CL_LiveKeyFraction( &in_down, window, gone );
+	forward += movespeed * CL_LiveKeyFraction( &in_forward, window, gone );
+	forward -= movespeed * CL_LiveKeyFraction( &in_back, window, gone );
 
 	ucmd->forwardmove = ClampChar( forward );
 	ucmd->rightmove = ClampChar( side );
 	ucmd->upmove = ClampChar( up );
 
-	ucmd->rightmove = ClampChar( ucmd->rightmove + (int)cl.lookMove[0] );
-	ucmd->forwardmove = ClampChar( ucmd->forwardmove + (int)cl.lookMove[1] );
+	CL_AddLookMove( ucmd );
 
 	ucmd->buttons &= GetWeaponCommandMask( WEAPON_COMMAND_MAX_VER17 );
 	for ( i = 0; i < 15; i++ ) {
