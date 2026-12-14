@@ -52,8 +52,9 @@ R_ToggleSmpFrame
 ====================
 */
 void R_InitNextFrame( void ) {
-	// r_smp: the render thread reads the other backEndData
-	if ( glConfig.smpActive ) {
+	// Only a real handoff releases the other buffer. A skipped back
+	// end may still have the previous frame running on that buffer.
+	if ( glConfig.smpActive && !r_skipBackEnd->integer ) {
 		tr.smpFrame ^= 1;
 		backEndData = backEndDataArray[tr.smpFrame];
 	}

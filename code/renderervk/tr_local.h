@@ -1391,6 +1391,7 @@ typedef struct {
 	int		c_dlightSurfacesCulled;
 	int		c_dlightMaps;
 	int		c_dlightTexels;
+	float	c_overDraw;	// asynchronous readbacks collected by the front end
 } frontEndCounters_t;
 
 #define	FOG_TABLE_SIZE		256
@@ -1436,7 +1437,7 @@ typedef struct {
 typedef struct {
 	int		c_surfaces, c_shaders, c_vertexes, c_indexes, c_totalIndexes, c_characterlights;
 	int		c_draws, c_draws2D, c_vertexes2D;	// GPU draws (vk_draw), those in 2D and their vertexes: r_speeds 7
-	float	c_overDraw;
+	uint64_t token, texels;
 	
 	int		c_dlightVertexes;
 	int		c_dlightIndexes;
@@ -1455,7 +1456,9 @@ typedef struct {
 	trRefdef_t	refdef;
 	viewParms_t	viewParms;
 	orientationr_t	ori;
-	backEndCounters_t	pc;
+	backEndCounters_t	pc, completed;
+	unsigned int imageFrame;
+	qboolean countTexels; // sampled while idle, never read a changing cvar in R_Bind
 	qboolean	isHyperspace;
 	trRefEntity_t	*currentEntity;
     qboolean skyRenderedThisView;	// flag for drawing sun
@@ -2118,7 +2121,6 @@ void	R_InitImages( void );
 void	R_FreeImage(image_t* image);
 void	R_DeleteTextures( void );
 void    R_FreeUnusedImages( void );
-int		R_SumOfUsedImages( void );
 skin_t	*R_GetSkinByHandle( qhandle_t hSkin );
 
 const void *RB_TakeVideoFrameCmd( const void *data );
@@ -3146,7 +3148,7 @@ extern backEndData_t	*backEndDataArray[2];
 qboolean	R_OnRenderThread( void );
 void		R_FrontEndSync( void );
 void		R_IssueRenderCommandsThreaded( const void *cmds );
-int			R_RenderThreadBackEndMsec( void );
+void		R_PerformanceCounters( void );
 qboolean	vk_present_waits( void );					// vk.c: the present waits for the display (vsync)
 void		vk_prepare_input_wait( void );				// vk.c: r_smp's wait before the input (R_IssueFrameThreaded)
 int			vk_input_wait( void );

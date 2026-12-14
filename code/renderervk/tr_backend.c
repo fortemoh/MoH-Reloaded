@@ -57,7 +57,6 @@ void R_Bind( image_t *image ) {
 	} else {
 		// an image in a 2D atlas page is drawn from the page
 		bound = image->atlas ? image->atlas : image;
-		image->UseCount++;
 	}
 
 	if ( r_nobind->integer && tr.dlightImage ) {		// performance evaluation option
@@ -65,8 +64,10 @@ void R_Bind( image_t *image ) {
 	}
 
 	if ( glState.currenttextures[glState.currenttmu] != bound->texnum ) {
-		if (image) {
-			image->frameUsed = tr.frameCount;
+		// Count a texture once per completed swap, including split lists.
+		if ( backEnd.countTexels && image && (unsigned int)image->frameUsed != backEnd.imageFrame + 1 ) {
+			image->frameUsed = (int)( backEnd.imageFrame + 1 );
+			backEnd.pc.texels += (uint64_t)image->uploadWidth * image->uploadHeight;
 		}
 		glState.currenttextures[glState.currenttmu] = bound->texnum;
 		vk_bind_texture( glState.currenttmu, bound );
@@ -1553,6 +1554,7 @@ const void	*RB_SwapBuffers( const void *data ) {
 	RB_TakePendingScreenshots();
 
 	cmd = (const swapBuffersCommand_t *)data;
+	backEnd.pc.token = cmd->frameToken;
 
 	// we measure overdraw by reading back the stencil buffer and
 	// counting up the number of increments that have happened: recorded
@@ -1593,6 +1595,7 @@ smp extensions, or asynchronously by another thread.
 */
 void RB_ExecuteRenderCommands( const void *data ) {
 	int		t1, t2;
+	qboolean swapped = qfalse;
 
 	t1 = ri.Milliseconds ();
 
@@ -1627,6 +1630,7 @@ void RB_ExecuteRenderCommands( const void *data ) {
 			break;
 		case RC_SWAP_BUFFERS:
 			data = RB_SwapBuffers( data );
+			swapped = qtrue;
 			break;
 		case RC_SCREENSHOT:
 			data = RB_TakeScreenshotCmd( data );
@@ -1665,7 +1669,13 @@ void RB_ExecuteRenderCommands( const void *data ) {
 		default:
 			// stop rendering
 			t2 = ri.Milliseconds ();
-			backEnd.pc.msec = t2 - t1;
+			backEnd.pc.msec += t2 - t1;
+			if ( swapped ) {
+				// A partial list for the next frame must not replace this result.
+				backEnd.completed = backEnd.pc;
+				Com_Memset( &backEnd.pc, 0, sizeof( backEnd.pc ) );
+				backEnd.imageFrame++;
+			}
 			return;
 		}
 	}

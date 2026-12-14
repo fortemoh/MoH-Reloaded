@@ -1153,7 +1153,7 @@ static void R_CollectReadbackJobs( qboolean wait ) {
 			job->data = NULL;
 			break;
 		case READBACK_OVERDRAW:
-			backEnd.pc.c_overDraw += job->sum;
+			tr.pc.c_overDraw += job->sum;
 			break;
 		}
 		vk_readback_free( job->handle );

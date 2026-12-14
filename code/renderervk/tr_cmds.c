@@ -26,53 +26,58 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 R_PerformanceCounters
 =====================
 */
-void R_PerformanceCounters( void ) {
-	if ( !r_speeds->integer ) {
-		// clear the counters even if we aren't printing
-		Com_Memset( &tr.pc, 0, sizeof( tr.pc ) );
-		Com_Memset( &backEnd.pc, 0, sizeof( backEnd.pc ) );
-		return;
-	}
+// Read only while the back end is idle. With SMP the latest finished
+// swap is the previous one. Keep the corresponding front-end totals.
+static int reportedMsec;
 
+void R_PerformanceCounters( void ) {
+	static frontEndCounters_t previous;
+	const frontEndCounters_t *front = glConfig.smpActive ? &previous : &tr.pc;
+	const backEndCounters_t *done = &backEnd.completed;
+
+	reportedMsec = done->msec;
+	backEnd.countTexels = r_speeds->integer == 1;
 	if (r_speeds->integer == 1) {
 		ri.Printf (PRINT_ALL, "%i/%i shaders/surfs %i leafs %i verts %i/%i tris %.2f mtex %.2f dc\n",
-			backEnd.pc.c_shaders, backEnd.pc.c_surfaces, tr.pc.c_leafs, backEnd.pc.c_vertexes, 
-			backEnd.pc.c_indexes/3, backEnd.pc.c_totalIndexes/3, 
-			R_SumOfUsedImages()/(1000000.0f), backEnd.pc.c_overDraw / (float)(glConfig.vidWidth * glConfig.vidHeight) ); 
+			done->c_shaders, done->c_surfaces, front->c_leafs, done->c_vertexes,
+			done->c_indexes/3, done->c_totalIndexes/3,
+			done->texels/(1000000.0f), tr.pc.c_overDraw / (float)(glConfig.vidWidth * glConfig.vidHeight) );
 	} else if (r_speeds->integer == 2) {
 		ri.Printf (PRINT_ALL, "(patch) %i sin %i sclip  %i sout %i bin %i bclip %i bout\n",
-			tr.pc.c_sphere_cull_patch_in, tr.pc.c_sphere_cull_patch_clip, tr.pc.c_sphere_cull_patch_out, 
-			tr.pc.c_box_cull_patch_in, tr.pc.c_box_cull_patch_clip, tr.pc.c_box_cull_patch_out );
+			front->c_sphere_cull_patch_in, front->c_sphere_cull_patch_clip, front->c_sphere_cull_patch_out,
+			front->c_box_cull_patch_in, front->c_box_cull_patch_clip, front->c_box_cull_patch_out );
 		ri.Printf (PRINT_ALL, "(md3) %i sin %i sclip  %i sout %i bin %i bclip %i bout\n",
-			tr.pc.c_sphere_cull_md3_in, tr.pc.c_sphere_cull_md3_clip, tr.pc.c_sphere_cull_md3_out, 
-			tr.pc.c_box_cull_md3_in, tr.pc.c_box_cull_md3_clip, tr.pc.c_box_cull_md3_out );
+			front->c_sphere_cull_md3_in, front->c_sphere_cull_md3_clip, front->c_sphere_cull_md3_out,
+			front->c_box_cull_md3_in, front->c_box_cull_md3_clip, front->c_box_cull_md3_out );
 	} else if (r_speeds->integer == 3) {
 		ri.Printf (PRINT_ALL, "viewcluster: %i\n", tr.viewCluster );
 	} else if (r_speeds->integer == 4) {
-		if ( backEnd.pc.c_dlightVertexes ) {
-			ri.Printf (PRINT_ALL, "dlight srf:%i  culled:%i  verts:%i  tris:%i\n", 
-				tr.pc.c_dlightSurfaces, tr.pc.c_dlightSurfacesCulled,
-				backEnd.pc.c_dlightVertexes, backEnd.pc.c_dlightIndexes / 3 );
+		if ( done->c_dlightVertexes ) {
+			ri.Printf (PRINT_ALL, "dlight srf:%i  culled:%i  verts:%i  tris:%i\n",
+				front->c_dlightSurfaces, front->c_dlightSurfacesCulled,
+				done->c_dlightVertexes, done->c_dlightIndexes / 3 );
 		}
-	} 
+	}
 	else if (r_speeds->integer == 5 )
 	{
 		ri.Printf( PRINT_ALL, "zFar: %.0f\n", tr.viewParms.zFar );
 	}
 	else if (r_speeds->integer == 6 )
 	{
-		ri.Printf( PRINT_ALL, "flare adds:%i tests:%i renders:%i\n", 
-			backEnd.pc.c_flareAdds, backEnd.pc.c_flareTests, backEnd.pc.c_flareRenders );
+		ri.Printf( PRINT_ALL, "flare adds:%i tests:%i renders:%i\n",
+			done->c_flareAdds, done->c_flareTests, done->c_flareRenders );
 	}
 	else if (r_speeds->integer == 7 )
 	{
 		// the frame's draws, those of 2D (the HUD, the UI, the console) apart
-		ri.Printf( PRINT_ALL, "draws:%i 2d draws:%i 2d verts:%i\n",
-			backEnd.pc.c_draws, backEnd.pc.c_draws2D, backEnd.pc.c_vertexes2D );
+		ri.Printf( PRINT_ALL, "draws:%i 2d draws:%i 2d verts:%i token:%llu\n",
+			done->c_draws, done->c_draws2D, done->c_vertexes2D, (unsigned long long)done->token );
 	}
 
+	if ( glConfig.smpActive && r_speeds->integer ) {
+		previous = tr.pc;
+	}
 	Com_Memset( &tr.pc, 0, sizeof( tr.pc ) );
-	Com_Memset( &backEnd.pc, 0, sizeof( backEnd.pc ) );
 }
 
 
@@ -98,10 +103,6 @@ void R_IssueRenderCommands( qboolean runPerformanceCounters ) {
 	// clear it out, in case this is a sync and not a buffer flip
 	cmdList->used = 0;
 
-	if ( runPerformanceCounters ) {
-		R_PerformanceCounters();
-	}
-
 	// actually start the commands going
 	if ( !r_skipBackEnd->integer ) {
 		// let it start on the new batch
@@ -124,7 +125,13 @@ void R_IssueRenderCommands( qboolean runPerformanceCounters ) {
 			}
 		} else {
 			RB_ExecuteRenderCommands( cmdList->cmds );
+			if ( runPerformanceCounters ) {
+				R_PerformanceCounters();
+			}
 		}
+	} else if ( runPerformanceCounters ) {
+		reportedMsec = 0;
+		Com_Memset( &tr.pc, 0, sizeof( tr.pc ) );
 	}
 }
 
@@ -596,10 +603,7 @@ void RE_EndFrame( int *frontEndMsec, int *backEndMsec ) {
 	}
 	tr.frontEndMsec = 0;
 	if ( backEndMsec ) {
-		*backEndMsec = glConfig.smpActive ? R_RenderThreadBackEndMsec() : backEnd.pc.msec;
-	}
-	if ( !glConfig.smpActive ) {
-		backEnd.pc.msec = 0;
+		*backEndMsec = reportedMsec;
 	}
 }
 

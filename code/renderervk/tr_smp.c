@@ -57,7 +57,6 @@ static struct {
 	const void		*pending;		// the list handed over, not taken yet
 	qboolean		busy;			// a list taken, not finished
 	qboolean		quit;
-	int				backEndMsec;	// of the last list finished
 	int				backEndUs;		// the thread's work on the last list, its waits left out
 
 	// the front end's wait before the next frame's input (R_IssueFrameThreaded)
@@ -101,7 +100,6 @@ static int SDLCALL R_RenderThreadMain( void *data ) {
 
 		SDL_LockMutex( smp.lock );
 		smp.busy = qfalse;
-		smp.backEndMsec = backEnd.pc.msec;
 		smp.backEndUs = start > waits ? (int)( start - waits ) : 0;
 		SDL_BroadcastCondition( smp.done );
 	}
@@ -186,6 +184,7 @@ void R_IssueFrameThreaded( const void *cmds ) {
 
 	R_SyncRenderThread();
 	// the thread is idle: its times and the fence are read now
+	R_PerformanceCounters();
 	gpu = vk_last_gpu_frame_us();
 	vk_prepare_input_wait();
 	if ( front > 0 ) {
@@ -210,10 +209,6 @@ void R_IssueFrameThreaded( const void *cmds ) {
 		}
 	}
 	smp.frameStartUs = R_SmpMicroseconds();
-}
-
-int R_RenderThreadBackEndMsec( void ) {
-	return smp.backEndMsec;
 }
 
 /*
