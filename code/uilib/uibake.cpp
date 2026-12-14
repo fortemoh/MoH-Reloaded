@@ -24,8 +24,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // font pages the renderer draws as it draws a RitualFont's; the URC's shapes
 // (circles, rings, frames, rounded boxes, polygons, gradients, text, PNG
 // pictures) are rasterized into one image a widget, at the size drawn. Each
-// is baked once (RegisterImage2D) and again only after the renderer restarts;
-// the images outlive map loads, their shaders are looked up again by name.
+// is baked once per design and renderer (RegisterImage2D). The images
+// outlive map loads, their shaders are looked up again by name.
 // stb_truetype reads the faces and fills every outline, glyph or shape.
 //
 // The texels are made on other threads where they can be ahead of their
@@ -174,51 +174,84 @@ the main thread read for it before (the faces, the pictures' files)
 
 static const std::thread::id bake_main = std::this_thread::get_id();
 
-// the jobs, run in order by up to 4 threads (two cores left to the game and
-// the renderer), made as jobs come; a thread leaves once no job has come for
-// a moment, so none stays idle (the jobs come in bursts: the UI's start, a
-// map's load). Never freed: a thread may still hold it as the process ends
-static struct uiJobs_s {
+// Only the main thread submits work and stops the queue. Running tasks may
+// need bake_lock or an earlier job, so never join them holding either lock.
+struct uiJobs_t {
     std::mutex                        lock;
     std::condition_variable           wake;
     std::deque<std::function<void()>> queue;
-    int                               threads;
-} *bake_jobs;
+    std::thread                       workers[4];
+    bool                              running[4] = {};
+    bool                              stopping = false;
 
-static void Bake_Work(void)
-{
-    std::unique_lock<std::mutex> l(bake_jobs->lock);
-
-    while (bake_jobs->wake.wait_for(l, std::chrono::milliseconds(250), [] { return !bake_jobs->queue.empty(); })) {
-        std::function<void()> job = std::move(bake_jobs->queue.front());
-
-        bake_jobs->queue.pop_front();
-        l.unlock();
-        job();
-        l.lock();
+    void Work(int slot)
+    {
+        std::unique_lock<std::mutex> l(lock);
+        while (wake.wait_for(l, std::chrono::milliseconds(250), [this] { return stopping || !queue.empty(); })) {
+            if (stopping) {
+                break;
+            }
+            auto job = std::move(queue.front());
+            queue.pop_front();
+            l.unlock();
+            job();
+            l.lock();
+        }
+        running[slot] = false;
     }
-    bake_jobs->threads--;
+
+    void Stop()
+    {
+        {
+            std::lock_guard<std::mutex> l(lock);
+            stopping = true;
+            queue.clear();
+        }
+        wake.notify_all();
+        for (auto& worker : workers) {
+            if (worker.joinable()) {
+                worker.join();
+            }
+        }
+        stopping = false;
+    }
+
+    ~uiJobs_t() { Stop(); }
+};
+
+static uiJobs_t& Bake_Jobs()
+{
+    static uiJobs_t jobs;
+    return jobs;
 }
 
-// f() on one of the threads (on the main thread only)
 template <typename F> static std::future<decltype(std::declval<F>()())> Bake_Run(F f)
 {
-    // (the cores counted once: hardware_concurrency reads a file each time)
     static const int most = Q_max(1, Q_min(4, (int)std::thread::hardware_concurrency() - 2));
-    auto             task = std::make_shared<std::packaged_task<decltype(f())()>>(f);
-
-    if (!bake_jobs) {
-        bake_jobs = new uiJobs_s();
+    auto task = std::make_shared<std::packaged_task<decltype(f())()>>(std::move(f));
+    auto result = task->get_future();
+    auto& jobs = Bake_Jobs();
+    std::unique_lock<std::mutex> l(jobs.lock);
+    for (int i = 0; i < most; ++i) {
+        if (jobs.running[i]) {
+            continue;
+        }
+        if (jobs.workers[i].joinable()) {
+            jobs.workers[i].join(); // already exited the work loop under lock
+        }
+        try {
+            jobs.workers[i] = std::thread(&uiJobs_t::Work, &jobs, i);
+            jobs.running[i] = true;
+        } catch (const std::system_error&) {
+            l.unlock();
+            (*task)();
+            return result;
+        }
+        break;
     }
-    std::lock_guard<std::mutex> l(bake_jobs->lock);
-
-    bake_jobs->queue.push_back([task] { (*task)(); });
-    if (bake_jobs->threads < most) {
-        bake_jobs->threads++;
-        std::thread(Bake_Work).detach();
-    }
-    bake_jobs->wake.notify_one();
-    return task->get_future();
+    jobs.queue.push_back([task] { (*task)(); });
+    jobs.wake.notify_one();
+    return result;
 }
 
 std::future<void> UI_BakeRun(std::function<void()> job)
@@ -1684,11 +1717,7 @@ void UI_BakeRelease(void)
     // (the jobs not begun dropped: theirs; the faces' pages made, and registered, first)
     Bake_FlushPages();
     bake_made.clear();
-    if (bake_jobs) {
-        std::lock_guard<std::mutex> l(bake_jobs->lock);
-
-        bake_jobs->queue.clear();
-    }
+    Bake_Jobs().Stop();
     std::lock_guard<std::mutex> l(bake_lock);
     bake_pictures.clear();
 }
