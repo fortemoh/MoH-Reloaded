@@ -1496,6 +1496,14 @@ ClientGameCommandManager::ClientGameCommandManager()
     InitializeEmitters();
 }
 
+ClientGameCommandManager::~ClientGameCommandManager()
+{
+    // The pointer container cannot destroy the strings in surviving emitters.
+    for (int i = 1; i <= m_emitters.NumObjects(); ++i) {
+        delete m_emitters.ObjectAt(i);
+    }
+}
+
 void ClientGameCommandManager::Print(Event *ev)
 {
     if (current_entity) {

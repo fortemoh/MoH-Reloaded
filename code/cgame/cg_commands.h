@@ -931,6 +931,7 @@ public:
     CLASS_PROTOTYPE(ClientGameCommandManager);
 
     ClientGameCommandManager();
+    ~ClientGameCommandManager() override;
     void AddTempModels(void);
     void UpdateEmitter(dtiki_t *tiki, vec3_t axis[3], int entity_number, int parent_number, Vector entity_origin);
     void UpdateBeam(dtiki_t *tiki, int entity_number, spawnthing_t *beamthing);

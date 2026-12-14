@@ -65,6 +65,16 @@ specialeffect_t::specialeffect_t()
     m_iCommandCount = 0;
 }
 
+specialeffect_t::~specialeffect_t()
+{
+    for (int i = 0; i < m_iCommandCount; ++i) {
+        // Block emitters belong to the effect. L_ShutdownEvents already
+        // reclaimed the pooled pEvent objects before module unload.
+        delete m_commands[i]->emitter;
+        delete m_commands[i];
+    }
+}
+
 specialeffectcommand_t *specialeffect_t::AddNewCommand()
 {
     if (m_iCommandCount == MAX_SPECIAL_EFFECT_COMMANDS - 1) {

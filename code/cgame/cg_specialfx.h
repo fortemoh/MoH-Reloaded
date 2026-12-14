@@ -166,6 +166,7 @@ public:
 
 public:
     specialeffect_t();
+    ~specialeffect_t() override;
 
     specialeffectcommand_t *AddNewCommand();
 };
