@@ -733,11 +733,20 @@ Key_Unbindall_f
 */
 void Key_Unbindall_f(void)
 {
+    // Existing configs reset only ordinary keys. A full save explicitly
+    // clears all three tables so removed modifier binds stay removed.
+    const bool all = Cmd_Argc() == 2 && !Q_stricmp(Cmd_Argv(1), "all");
     int i;
 
     for (i = 0; i < MAX_KEYS; i++) {
         if (keys[i].binding) {
             Key_SetBinding(i, "");
+        }
+        if (all && altkeys[i].binding) {
+            Key_SetAltBinding(i, "");
+        }
+        if (all && ctrlkeys[i].binding) {
+            Key_SetCtrlBinding(i, "");
         }
     }
 }
@@ -852,11 +861,17 @@ void Key_WriteBindings(fileHandle_t f)
 {
     int i;
 
-    FS_Printf(f, "unbindall\n");
+    FS_Printf(f, "unbindall all\n");
 
     for (i = 0; i < MAX_KEYS; i++) {
         if (keys[i].binding && keys[i].binding[0]) {
             FS_Printf(f, "bind %s \"%s\"\n", Key_KeynumToString(i), keys[i].binding);
+        }
+        if (altkeys[i].binding && *altkeys[i].binding) {
+            FS_Printf(f, "altbind %s \"%s\"\n", Key_KeynumToString(i), altkeys[i].binding);
+        }
+        if (ctrlkeys[i].binding && *ctrlkeys[i].binding) {
+            FS_Printf(f, "ctrlbind %s \"%s\"\n", Key_KeynumToString(i), ctrlkeys[i].binding);
         }
     }
 }
