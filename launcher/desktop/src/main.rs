@@ -63,6 +63,8 @@ enum UpdateEvent {
 struct State {
     /// The launcher's settings: mohlauncher.json in the game folder
     settings: Settings,
+    /// The normalized settings this launcher last loaded or saved.
+    saved_json: Option<String>,
     /// The launcher's own file (an update may replace it) and its folder
     own_exe: Option<PathBuf>,
     own_folder: PathBuf,
@@ -106,6 +108,7 @@ impl State {
         let mut state = State {
             game: 0,
             settings: Settings::from_json("{}"),
+            saved_json: None,
             own_exe: platform::own_exe(),
             own_folder: platform::own_folder(),
             chosen: None,
@@ -158,6 +161,7 @@ impl State {
             .as_ref()
             .and_then(|folder| std::fs::read_to_string(folder.join(SETTINGS_FILE)).ok())
             .map_or_else(|| Settings::from_json("{}"), |text| Settings::from_json(&text));
+        self.saved_json = serde_json::to_string_pretty(&self.settings).ok();
         self.game = self.settings.game;
         // an expansion picked last time whose data has gone
         if !self.available(self.game) {
@@ -254,6 +258,10 @@ impl State {
         // a new file in place of the old one, readable by the player only from its first byte: it holds
         // passwords (a temporary file left by a launcher stopped mid-save goes first: it keeps its own mode)
         let path = folder.join(SETTINGS_FILE);
+        // An idle window can close after another launcher has saved newer settings.
+        if self.saved_json.as_ref() == Some(&json) && path.is_file() {
+            return;
+        }
         let tmp = folder.join(format!("{SETTINGS_FILE}.tmp"));
         let _ = std::fs::remove_file(&tmp);
         let mut options = std::fs::OpenOptions::new();
@@ -262,7 +270,9 @@ impl State {
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let written = options.open(&tmp).and_then(|mut file| std::io::Write::write_all(&mut file, json.as_bytes())).is_ok()
             && std::fs::rename(&tmp, &path).is_ok();
-        if !written {
+        if written {
+            self.saved_json = Some(json);
+        } else {
             let _ = std::fs::remove_file(&tmp);
         }
         self.unwritable = !written;
@@ -414,12 +424,32 @@ fn choose_folder(ui: &LauncherWindow, state: &Shared) {
     show_all(ui, &mut st);
 }
 
+/// The selected folder can disappear or reappear between timer ticks.
+fn refresh_folder(ui: &LauncherWindow, st: &mut State) -> bool {
+    if !st.find_game() {
+        return false;
+    }
+    st.load_settings();
+    show_all(ui, st);
+    // Bookmark indices belong to the previous folder.
+    if matches!(st.dialog, Dialog::Rename(_) | Dialog::Remove(_))
+        || (st.folder.is_some() && st.dialog == Dialog::ChooseFolder)
+    {
+        close_dialog(ui, st);
+    }
+    true
+}
+
 fn start(ui: &LauncherWindow, state: &Shared, connect: bool) {
     let mut st = state.borrow_mut();
     if st.running || st.dialog != Dialog::None {
         return;
     }
-    st.find_game();
+    if refresh_folder(ui, &mut st) && st.folder.is_some() {
+        let text = "The game folder changed. Check the folder and settings before starting the game.";
+        show_dialog(ui, &mut st, Dialog::Message, "Game folder changed", text, "OK", "");
+        return;
+    }
     let Some(folder) = st.folder.clone() else {
         ask_for_folder(ui, &mut st, "Where is MOHAA?", FIND_GAME_TEXT);
         return;
@@ -670,7 +700,7 @@ fn finish_update(ui: &LauncherWindow, st: &mut State, result: Result<Vec<PathBuf
     match result {
         Ok(changed) => {
             let folder = st.exe.as_ref().and_then(|exe| exe.parent()).map(Path::to_path_buf);
-            st.find_game();
+            refresh_folder(ui, st);
             st.update_checked = st.exe.clone(); // the release's build now
             let replaced_self = st.own_exe.as_ref().is_some_and(|own| {
                 folder.as_ref().and_then(|f| f.canonicalize().ok()) == own.parent().and_then(|p| p.canonicalize().ok())
@@ -901,14 +931,7 @@ fn main() -> Result<(), slint::PlatformError> {
             if st.running || st.updating.is_some() {
                 return;
             }
-            if st.find_game() {
-                // another game folder (the data appeared or went away): its own settings
-                st.load_settings();
-                show_all(&ui, &mut st);
-                if st.folder.is_some() && st.dialog == Dialog::ChooseFolder {
-                    close_dialog(&ui, &mut st); // the question it asked is answered
-                }
-            } else if st.config_changed() {
+            if !refresh_folder(&ui, &mut st) && st.config_changed() {
                 st.reload_config();
                 show_cvars(&ui, &mut st);
             }
