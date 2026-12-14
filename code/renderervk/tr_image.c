@@ -3283,8 +3283,7 @@ texels and a texel of copies of its edges around them, so the sampler reads
 its own texels at its edges as it would clamped (what is outside the rooms
 is never read). The page doubles when full (up to 4096 texels a side), its
 texels copied on the GPU; an image too big for it is a texture of its own.
-An image made again at a bigger size gets a new room (the old one is left
-until the renderer restarts)
+A growing image returns its old room for reuse once pending draws retire.
 
 ====================================================================
 */
@@ -3300,6 +3299,8 @@ static struct {
 	int			side;
 	int			numNodes;
 	int			nodes[ATLAS_NODES][3];	// the skyline: x, y, width
+	int			numFree;
+	int			available[MAX_DRAWIMAGES][4]; // x, y, usable width and height
 } atlas;
 
 // the y at which a w x h room fits from node i, -1 when it doesn't
@@ -3481,19 +3482,52 @@ static void R_AtlasFill( image_t *image, const byte *rgba ) {
 	}
 }
 
+// Keep the original padding and capacity. Best fit leaves larger rooms
+// available for the next growing face. A full list loses only reuse.
+static void R_AtlasVacate( image_t *image ) {
+	if ( image->atlas && atlas.numFree < MAX_DRAWIMAGES ) {
+		memcpy( atlas.available[atlas.numFree++], image->atlasRoom, sizeof( image->atlasRoom ) );
+	}
+	image->atlas = NULL;
+}
+
 // a room for a w x h image in the page, grown as needed
 static qboolean R_AtlasRoom( image_t *image, int w, int h ) {
 	const int	maxSide = Q_min( ATLAS_MAX, glConfig.maxTextureSize > 0 ? glConfig.maxTextureSize : ATLAS_MAX );
-	int			x, y;
+	int			x, y, i, best = -1, area = INT_MAX;
 
 	if ( w + 2 > maxSide || h + 2 > maxSide ) {
 		return qfalse;
+	}
+	for ( i = 0; i < atlas.numFree; i++ ) {
+		const int *room = atlas.available[i];
+
+		if ( room[2] >= w && room[3] >= h && room[2] * room[3] < area ) {
+			best = i;
+			area = room[2] * room[3];
+		}
+	}
+	if ( best >= 0 ) {
+		memcpy( image->atlasRoom, atlas.available[best], sizeof( image->atlasRoom ) );
+		atlas.numFree--;
+		if ( best != atlas.numFree ) {
+			memcpy( atlas.available[best], atlas.available[atlas.numFree], sizeof( image->atlasRoom ) );
+		}
+		return qtrue;
+	}
+	// A face often grows a few texels at every slider step. Reserve
+	// headroom only for dimensions that just outgrew their room.
+	if ( w > image->atlasRoom[2] ) {
+		w = Q_max( w, Q_min( maxSide - 2, image->atlasRoom[2] * 3 / 2 ) );
+	}
+	if ( h > image->atlasRoom[3] ) {
+		h = Q_max( h, Q_min( maxSide - 2, image->atlasRoom[3] * 3 / 2 ) );
 	}
 	if ( !atlas.page ) {
 		R_AtlasResize( ATLAS_FIRST );
 	}
 	while ( !R_AtlasPack( w + 2, h + 2, &x, &y ) ) {
-		if ( atlas.side >= maxSide ) {
+		if ( atlas.side >= maxSide || atlas.numNodes == ATLAS_NODES ) {
 			return qfalse;
 		}
 		R_AtlasResize( atlas.side * 2 );
@@ -3561,7 +3595,12 @@ static image_t *R_Image2D(const char *name, int width, int height, qboolean own,
 	image->r_sequence = -1;
 	// (it may leave the atlas or move in it: the shaders' 2D info made again)
 	R_2DShadersChanged();
-	if (!own && ((image->atlas && width <= image->atlasRoom[2] && height <= image->atlasRoom[3]) || R_AtlasRoom(image, width, height))) {
+	if (image->atlas && (own || width > image->atlasRoom[2] || height > image->atlasRoom[3])) {
+		R_AtlasVacate(image);
+		// The standalone texture, if needed, has no storage at the atlas dimensions.
+		image->uploadWidth = image->uploadHeight = 0;
+	}
+	if (!own && (image->atlas || R_AtlasRoom(image, width, height))) {
 		image->atlas = atlas.page;
 		image->width = image->uploadWidth = width;
 		image->height = image->uploadHeight = height;

@@ -1346,9 +1346,7 @@ void UI_CompHud_Frame(void)
         return;
     }
     // cg_hud_font: the small text's faces baked again in it
-    if (Comp_HudFont()) {
-        UI_CompHud_PreBake(qfalse);
-    }
+    bool rebake = Comp_HudFont();
     // cg_hud_scale: the menus at the new size, their faces and shapes baked again
     {
         static int  read = -1;
@@ -1363,7 +1361,7 @@ void UI_CompHud_Frame(void)
             scale = end == v || scale != scale ? 1.0f : Com_Clamp(0.25f, 2.0f, scale);
             if (UI_SetDesignScale(scale)) {
                 menuManager.RealignMenus();
-                UI_CompHud_PreBake(qfalse);
+                rebake = true;
             }
         }
     }
@@ -1375,10 +1373,17 @@ void UI_CompHud_Frame(void)
         static int read = -1;
 
         if (Comp_Cvar("cg_hud_accent")->modificationCount != read) {
+            if (read != -1 && !rebake) {
+                UI_ResetBakedShapes();
+                rebake = true;
+            }
             read = Comp_Cvar("cg_hud_accent")->modificationCount;
             Comp_Accent();
             lastChange = -1;
         }
+    }
+    if (rebake) {
+        UI_CompHud_PreBake(qfalse);
     }
     // cg_hudstyle's preset: the menus shown
     {

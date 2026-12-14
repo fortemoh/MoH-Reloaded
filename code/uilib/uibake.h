@@ -61,6 +61,8 @@ bool  UI_SetDesignScale(float scale);
 // scale, the HUD's font
 int UI_FontStamp(void);
 
+// Retire shape keys and invalidate all retained views before reusing slots.
+void UI_ResetBakedShapes(void);
 // a map load: the shaders of the baked images are looked up again
 void UI_BakeForget(void);
 // changes when a baked handle may have: a map load, a renderer's restart

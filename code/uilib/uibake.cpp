@@ -122,9 +122,9 @@ bool UI_SetDesignScale(float scale)
     if (scale == bake_designScale) {
         return false;
     }
+    UI_ResetBakedShapes();
     bake_designScale = scale;
     bake_faceGen++;
-    bake_gen++;
     return true;
 }
 
@@ -133,10 +133,10 @@ bool UI_SetHudFont(const char *medium, const char *semibold)
     if (!Q_stricmp(bake_hudFont[0], medium) && !Q_stricmp(bake_hudFont[1], semibold)) {
         return false;
     }
+    UI_ResetBakedShapes();
     Q_strncpyz(bake_hudFont[0], medium, sizeof(bake_hudFont[0]));
     Q_strncpyz(bake_hudFont[1], semibold, sizeof(bake_hudFont[1]));
     bake_faceGen++;
-    bake_gen++;
     return true;
 }
 
@@ -1657,6 +1657,22 @@ static void Bake_Prepare(const char *text)
 // the shapes made ahead (UI_BakeAhead), by their keys, until baked
 static bool                                                            bake_ahead;
 static std::unordered_map<std::string, std::future<std::vector<byte>>> bake_made;
+
+// A slot belongs to a full shape key only until the design changes. The
+// stamp retires cached widget handles and draw lists together. Reusing a
+// numbered name then replaces its texels through R_Image2D's draw barrier.
+// Keep the separate font pages and non-shape images under their own names.
+void UI_ResetBakedShapes(void)
+{
+    // A worker can still be reading the old HUD font. Leave independent
+    // work (font pages, picture decoding and zoom masks) in the queue.
+    for (auto& item : bake_made) {
+        item.second.wait();
+    }
+    bake_made.clear();
+    bake_shapes.clear();
+    bake_gen++;
+}
 
 bool UI_BakeAhead(int on)
 {
