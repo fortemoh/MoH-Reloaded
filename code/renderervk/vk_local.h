@@ -804,6 +804,7 @@ void		VK_ChainPresentId( VkPresentInfoKHR *presentInfo, VkPresentIdKHR *presentI
 void		VK_ProbePresent( uint64_t inputUs, uint64_t presentAt, uint64_t id );
 VkResult	VK_WaitForPresentShown( uint64_t id, uint64_t *us );
 void		VK_JoinSubmittingJobs( void );
+qboolean	VK_InputFenceReady( int slot );
 void		VK_LockSubmitQueue( void );
 void		VK_UnlockSubmitQueue( void );
 void		VK_JoinSubmitJob( int slot );

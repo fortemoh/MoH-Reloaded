@@ -2723,7 +2723,10 @@ waited
 ===============
 */
 void vk_prepare_input_wait( void ) {
-	vk.inputWaitFence = vk.device ? vk.frames[( vk.frameIndex + 1 ) % VK_MAX_FRAMES].fence : VK_NULL_HANDLE;
+	int slot = ( vk.frameIndex + 1 ) % VK_MAX_FRAMES;
+
+	vk.inputWaitFence = vk.device && ( !vk.submitThread || VK_InputFenceReady( slot ) )
+		? vk.frames[slot].fence : VK_NULL_HANDLE;
 }
 
 int vk_input_wait( void ) {

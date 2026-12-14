@@ -462,7 +462,7 @@ static void VK_PrintThreadMessages( void ) {
 	char *text;
 	int i, length, lost;
 
-	if ( !vk_submit.messagesLength && !vk_submit.messagesLost ) {
+	if ( !vk.debugMessenger ) {
 		return;
 	}
 	SDL_LockMutex( vk_submit.messageLock );
@@ -592,6 +592,22 @@ void VK_DrainSubmitThread( void ) {
 	}
 }
 
+// Called before waking the render thread. It owns pending[] and cannot
+// reuse this slot until the next handoff. A whole-frame job may still be
+// inside (or about to enter) vkQueueSubmit with this fence. In that case
+// skip the optional early wait. Normal slot reuse still joins and waits.
+qboolean VK_InputFenceReady( int slot ) {
+	qboolean ready;
+
+	if ( !vk_submit.pending[slot] || vk_submit.jobs[slot].presentOnly ) {
+		return qtrue;
+	}
+	SDL_LockMutex( vk_submit.lock );
+	ready = vk_submit.finished[slot] && vk_submit.jobs[slot].result == VK_SUCCESS;
+	SDL_UnlockMutex( vk_submit.lock );
+	return ready;
+}
+
 /*
 ===============
 VK_TakeSubmitThreadImage
@@ -608,7 +624,10 @@ qboolean VK_TakeSubmitThreadImage( uint32_t *index, int *semaphore ) {
 		return qfalse;
 	}
 	SDL_LockMutex( vk_submit.lock );
-	ahead = vk_submit.ahead;
+	// An older queued offscreen frame has first claim. Taking its image
+	// here would force a second acquire for that frame and advance the
+	// semaphore ring before the corresponding frame slot has retired.
+	ahead = vk_submit.ahead && vk_submit.taken == vk_submit.queued;
 	if ( ahead ) {
 		*index = vk_submit.aheadIndex;
 		*semaphore = vk_submit.aheadSemaphore;
