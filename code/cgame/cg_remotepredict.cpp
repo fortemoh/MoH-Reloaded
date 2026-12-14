@@ -287,24 +287,23 @@ static int CG_RP_LegsSlot(rpEnt_t *e, const entityState_t *es)
     return slot;
 }
 
-// the model of the weapon the player holds (an attached entity), or 0
-static int CG_RP_Weapon(const snapshot_t *snap, int number)
+// First matching attachment per player, in the client's snapshot order.
+static void CG_RP_Weapons(const snapshot_t *snap, int weapons[RP_MAX_ENTS])
 {
     for (int i = 0; i < snap->numEntities; i++) {
         const entityState_t *c = &snap->entities[i];
         const int            m = c->modelindex;
 
-        if (c->parent != number || m <= 0 || m >= MAX_MODELS) {
+        if ((unsigned)c->parent >= RP_MAX_ENTS || weapons[c->parent] || m <= 0 || m >= MAX_MODELS) {
             continue;
         }
         if (!s_isWeapon[m]) {
             s_isWeapon[m] = !Q_stricmpn(CG_ConfigString(CS_MODELS + m), "models/weapons/", 15) ? 1 : 2;
         }
         if (s_isWeapon[m] == 1) {
-            return m;
+            weapons[c->parent] = m;
         }
     }
-    return 0;
 }
 
 /*
@@ -421,6 +420,8 @@ static void CG_RP_IngestPose(rpEnt_t *e, const entityState_t *es, int serverTime
 
 static void CG_RP_Ingest(const snapshot_t *snap)
 {
+    int weapons[RP_MAX_ENTS] = {};
+
     // our own lead: which of our commands this snapshot had run
     if (snap->ps.clientNum == cg.clientNum) {
         RP_LeadPush(&s_lead, snap->serverTime, snap->ps.commandTime, CG_RP_NextCmdTime(snap->ps.commandTime));
@@ -428,6 +429,7 @@ static void CG_RP_Ingest(const snapshot_t *snap)
         RP_ClickAck(&s_clickLead, snap->serverTime, snap->ps.commandTime);
     }
 
+    CG_RP_Weapons(snap, weapons);
     for (int i = 0; i < snap->numEntities; i++) {
         const entityState_t *es = &snap->entities[i];
         rpEnt_t             *e;
@@ -448,7 +450,7 @@ static void CG_RP_Ingest(const snapshot_t *snap)
         VectorCopy(es->netorigin, o.origin);
         VectorCopy(es->pos.trDelta, o.velocity);
 
-        weapon     = CG_RP_Weapon(snap, es->number);
+        weapon     = weapons[es->number];
         o.runSpeed = RP_LearnRunSpeed(&s_learn, weapon);
         if (!o.runSpeed) {
             // the stock run speed with an SMG until the server shows its own
