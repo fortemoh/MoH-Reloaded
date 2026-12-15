@@ -1012,11 +1012,6 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 		R_PrintInfoWorldtris();
 	}
 
-#if 0
-	RB_DrawSun();
-#endif
-	// darken down any stencil shadows
-	RB_ShadowFinish();		
 }
 
 /*
@@ -1513,6 +1508,9 @@ static void RB_SumOverdraw( byte *stencil, int width, int height, void *arg ) {
 	int i;
 	long sum = 0;
 
+	if ( !stencil ) {
+		return;
+	}
 	for ( i = 0; i < width * height; i++ ) {
 		sum += stencil[i];
 	}
@@ -1601,9 +1599,6 @@ void RB_ExecuteRenderCommands( const void *data ) {
 			break;
 		case RC_SCREENSHOT:
 			data = RB_TakeScreenshotCmd( data );
-			break;
-		case RC_VIDEOFRAME:
-			data = RB_TakeVideoFrameCmd( data );
 			break;
 		case RC_COLORMASK:
 			data = RB_ColorMask(data);

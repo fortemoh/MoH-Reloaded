@@ -24,13 +24,6 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "tr_local.h"
 
-typedef struct gatheredLight_s {
-    spherel_t       *pLight;
-    float            fIntensity;
-    gatheredLight_s *pPrev;
-    gatheredLight_s *pNext;
-} gatheredLight_t;
-
 vec3_t          spheredef[6];
 suninfo_t       s_sun;
 static vec3_t   ambientlight;
@@ -612,7 +605,7 @@ void RB_Light_Real(unsigned char *colors)
 }
 
 /*
-The sun trace of RB_Sphere_Light_Sun depends only on the trace origin, the sun's direction and the world: the
+The sun trace depends on the trace origin, the sun direction, the world and the collision model's curve setting. The
 entities attached to one entity share its trace origin, and an entity that doesn't move repeats it every frame.
 The results are kept by exactly those inputs (bit for bit) until the next world is loaded (R_Sphere_InitLights).
 */
@@ -624,9 +617,11 @@ typedef struct {
     vec3_t   endpos;
     qboolean valid;
     qboolean hitSun;
+    qboolean noCurves;
 } sunTrace_t;
 
 static sunTrace_t sunTraces[SUN_TRACES];
+static cvar_t *s_cmNoCurves;
 
 static void RB_Sphere_SunTrace(const vec3_t start, vec3_t endpos, qboolean *hitSun)
 {
@@ -635,9 +630,12 @@ static void RB_Sphere_SunTrace(const vec3_t start, vec3_t endpos, qboolean *hitS
     vec3_t      end;
     trace_t     trace;
 
+    const qboolean noCurves = s_cmNoCurves->integer != 0;
+
     memcpy(bits, start, sizeof(bits));
     st = &sunTraces[((bits[0] * 73856093u) ^ (bits[1] * 19349663u) ^ (bits[2] * 83492791u)) >> 24 & (SUN_TRACES - 1)];
-    if (st->valid && !memcmp(st->start, start, sizeof(vec3_t)) && !memcmp(st->direction, s_sun.direction, sizeof(vec3_t))) {
+    if (st->valid && st->noCurves == noCurves && !memcmp(st->start, start, sizeof(vec3_t))
+        && !memcmp(st->direction, s_sun.direction, sizeof(vec3_t))) {
         VectorCopy(st->endpos, endpos);
         *hitSun = st->hitSun;
         return;
@@ -650,7 +648,8 @@ static void RB_Sphere_SunTrace(const vec3_t start, vec3_t endpos, qboolean *hitS
     VectorCopy(s_sun.direction, st->direction);
     VectorCopy(trace.endpos, st->endpos);
     st->hitSun = (trace.surfaceFlags >> 2) & 1;
-    st->valid  = qtrue;
+    st->noCurves = noCurves;
+    st->valid = qtrue;
 
     VectorCopy(trace.endpos, endpos);
     *hitSun = st->hitSun;
@@ -1314,6 +1313,7 @@ void R_Sphere_InitLights()
 
     s_sun.szFlareName[0] = 0;
     s_sun.exists         = qfalse;
+    s_cmNoCurves = ri.Cvar_Get("cm_noCurves", "0", CVAR_CHEAT);
     memset(sunTraces, 0, sizeof(sunTraces));
 
     for (int i = 0; i < MAX_SPHERE_LIGHTS; i++) {
@@ -1432,58 +1432,41 @@ static qboolean R_CheckAddLightToList(spherel_t *pLight, const vec3_t vPos, floa
     return *pfFalloff >= 5.0;
 }
 
-static void R_InsertLightIntoList(spherel_t *pLight, float fIntensity, gatheredLight_t **pLightsList)
+#define MAX_GATHERED_LIGHTS 8
+
+struct gatheredLight_t {
+    spherel_t *light;
+    float intensity;
+};
+
+// Keep the strongest lights in descending order, preserving traversal order for ties.
+static void R_InsertLight(gatheredLight_t *lights, int &count, spherel_t *light, float intensity)
 {
-    gatheredLight_t *pCurrLight;
-    gatheredLight_t *pLastLight;
-
-    if (pLightsList[0]->pPrev->fIntensity >= fIntensity) {
-        return;
-    }
-
-    if (fIntensity > pLightsList[0]->fIntensity) {
-        pLightsList[0]             = pLightsList[0]->pPrev;
-        pLightsList[0]->pLight     = pLight;
-        pLightsList[0]->fIntensity = fIntensity;
-        return;
-    }
-
-    pCurrLight = pLightsList[0]->pNext;
-    if (!pCurrLight) {
-        return;
-    }
-
-    while (pCurrLight->fIntensity >= fIntensity) {
-        pCurrLight = pCurrLight->pNext;
-        if (!pCurrLight) {
+    int i = count;
+    if (count == MAX_GATHERED_LIGHTS) {
+        if (lights[count - 1].intensity >= intensity) {
             return;
         }
+        --i;
+    } else {
+        ++count;
     }
-
-    pLastLight                   = pLightsList[0]->pPrev->pPrev;
-    pCurrLight->pPrev->pNext     = pLightsList[0]->pPrev;
-    pLightsList[0]->pPrev->pPrev = pCurrLight->pPrev;
-    pLightsList[0]->pPrev->pNext = pCurrLight;
-    pCurrLight->pPrev            = pLightsList[0]->pPrev;
-    pLastLight->pNext            = pLightsList[0];
-    pLightsList[0]->pPrev        = pLastLight;
-    pCurrLight                   = pCurrLight->pPrev;
-    pCurrLight->fIntensity       = fIntensity;
-    pCurrLight->pLight           = pLight;
+    while (i && lights[i - 1].intensity < intensity) {
+        lights[i] = lights[i - 1];
+        --i;
+    }
+    lights[i] = {light, intensity};
 }
-
-#define MAX_GATHERED_LIGHTS 8
 
 int R_GatherLightSources(const vec3_t vPos, vec3_t *pvLightPos, vec3_t *pvLightIntensity, int iMaxLights)
 {
-    int              i, j;
+    int              i;
     int              iLightCount;
     vec3_t           vEnd;
     vec3_t           vDelta;
     spherel_t       *pCurrLight;
     gatheredLight_t  lights[MAX_GATHERED_LIGHTS];
-    gatheredLight_t *pLightsHead;
-    gatheredLight_t *pLightsCurr;
+    int              count = 0;
     float            fFalloff;
     trace_t          trace;
     mnode_t         *leaf;
@@ -1494,19 +1477,6 @@ int R_GatherLightSources(const vec3_t vPos, vec3_t *pvLightPos, vec3_t *pvLightI
     if (iMaxLights <= 0 || !r_drawspherelights->integer) {
         return 0;
     }
-
-    memset(lights, 0, sizeof(lights));
-
-    for (j = 0; j < MAX_GATHERED_LIGHTS - 2; j++) {
-        lights[j + 1].pNext = &lights[j + 2];
-        lights[j + 1].pPrev = &lights[j];
-    }
-
-    lights[0].pNext                       = &lights[1];
-    lights[0].pPrev                       = &lights[MAX_GATHERED_LIGHTS - 1];
-    lights[MAX_GATHERED_LIGHTS - 1].pNext = &lights[0];
-    lights[MAX_GATHERED_LIGHTS - 1].pPrev = &lights[MAX_GATHERED_LIGHTS - 2];
-    pLightsHead                           = &lights[0];
 
     if (tr.world->vis) {
         leaf = R_PointInLeaf(vPos);
@@ -1527,7 +1497,7 @@ int R_GatherLightSources(const vec3_t vPos, vec3_t *pvLightPos, vec3_t *pvLightI
                     if (!(mask & (1 << (pCurrLight->leaf->area & 7)))
                         && pCurrLight->reference_count != light_reference_count) {
                         if (R_CheckAddLightToList(pCurrLight, vPos, &fFalloff)) {
-                            R_InsertLightIntoList(pCurrLight, fFalloff, &pLightsHead);
+                            R_InsertLight(lights, count, pCurrLight, fFalloff);
                         }
 
                         pCurrLight->reference_count = light_reference_count;
@@ -1540,7 +1510,7 @@ int R_GatherLightSources(const vec3_t vPos, vec3_t *pvLightPos, vec3_t *pvLightI
             pCurrLight = &tr.sLights[i];
 
             if (R_CheckAddLightToList(pCurrLight, vPos, &fFalloff)) {
-                R_InsertLightIntoList(pCurrLight, fFalloff, &pLightsHead);
+                R_InsertLight(lights, count, pCurrLight, fFalloff);
             }
         }
     }
@@ -1562,23 +1532,16 @@ int R_GatherLightSources(const vec3_t vPos, vec3_t *pvLightPos, vec3_t *pvLightI
         }
     }
 
-    pLightsCurr = pLightsHead;
-
-    for (; iLightCount < iMaxLights && iLightCount < MAX_GATHERED_LIGHTS && pLightsCurr->pLight; iLightCount++) {
-        VectorCopy(pLightsCurr->pLight->origin, pvLightPos[iLightCount]);
-        vDelta[0] = pLightsCurr->fIntensity / 200.0 * pLightsCurr->pLight->color[0];
-        vDelta[1] = pLightsCurr->fIntensity / 200.0 * pLightsCurr->pLight->color[1];
-        vDelta[2] = pLightsCurr->fIntensity / 200.0 * pLightsCurr->pLight->color[2];
+    for (i = 0; i < count && iLightCount < iMaxLights && iLightCount < MAX_GATHERED_LIGHTS; ++i) {
+        VectorCopy(lights[i].light->origin, pvLightPos[iLightCount]);
+        VectorScale(lights[i].light->color, lights[i].intensity / 200.0, vDelta);
 
         if (vDelta[0] > 1.0 || vDelta[1] > 1.0 || vDelta[2] > 1.0) {
             NormalizeColor(vDelta, vDelta);
         }
 
         VectorCopy(vDelta, pvLightIntensity[iLightCount]);
-        pLightsCurr = pLightsCurr->pNext;
-        if (pLightsCurr == pLightsHead) {
-            break;
-        }
+        ++iLightCount;
     }
 
     return iLightCount;

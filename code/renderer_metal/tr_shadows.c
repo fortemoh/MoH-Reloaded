@@ -345,42 +345,21 @@ void RB_ComputeShadowVolume() {
 =================
 RB_ShadowFinish
 
-Darken everything that is is a shadow volume.
-We have to delay this until everything has been shadowed,
-because otherwise shadows from different body parts would
-overlap and double darken.
+Mode 2 draws foot shadows in cgame. Only mode 3 produces stencil volumes.
+Keep the state expected by the following lens flares without submitting a
+full-screen multiply against an empty stencil.
 =================
 */
 void RB_ShadowFinish( void ) {
-	if ( r_shadows->integer != 2 ) {
+	if ( r_shadows->integer != 2 || glConfig.stencilBits < 4 ) {
 		return;
 	}
-	if ( glConfig.stencilBits < 4 ) {
-		return;
-	}
-	mbEnable( MB_STENCIL_TEST );
-	mbStencilFunc( MB_NOTEQUAL, 0, 255 );
 
-	mbDisable (MB_CLIP_PLANE0);
-	mbDisable (MB_CULL_FACE);
-
+	mbDisable( MB_CLIP_PLANE0 );
+	mbDisable( MB_CULL_FACE );
 	R_Bind( tr.whiteImage );
-
-    mbLoadIdentity ();
-
-	mbColor3f( 0.6f, 0.6f, 0.6f );
+	mbLoadIdentity();
 	R_State( GLS_DEPTHMASK_TRUE | GLS_SRCBLEND_DST_COLOR | GLS_DSTBLEND_ZERO );
-
-//	mbColor3f( 1, 0, 0 );
-//	R_State( GLS_DEPTHMASK_TRUE | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
-
-	mbBegin( MB_QUADS );
-	mbVertex3f( -100, 100, -10 );
-	mbVertex3f( 100, 100, -10 );
-	mbVertex3f( 100, -100, -10 );
-	mbVertex3f( -100, -100, -10 );
-	mbEnd ();
-
-	mbColor4f(1,1,1,1);
+	mbColor4f( 1, 1, 1, 1 );
 	mbDisable( MB_STENCIL_TEST );
 }

@@ -22,7 +22,15 @@ static void checkPipelines(void)
     mb_layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
     assert(MB_CreatePipelines());
     assert(![mb_library.functionNames containsObject:@"mb_query_vs"]);
+    const uint32_t key = (MTLColorWriteMaskRed | MTLColorWriteMaskGreen | MTLColorWriteMaskBlue) << 12 | 1 | MB_PIPE_TEMPORAL;
+    MB_DeferTemporalKey(key);
+    mbPrecachePipeline(1, qfalse, qfalse, 0, 0, qfalse);
+    assert(mb_numDeferred == 1 && !mb_stageTemporalFS[1] && !mb_stageTemporalVS);
     assert(MB_TemporalPipelines() && MB_TaaPipeline());
+    MB_PrecacheDeferred();
+    MB_PrecacheWaitAll();
+    assert(!mb_numDeferred && mb_stageTemporalFS[1] && mb_pipelines[MB_PipelineSlot(key)].object);
+    assert(!mb_statPipelinesAtDraw);
     puts("Metal startup and temporal pipelines passed");
 }
 

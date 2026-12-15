@@ -384,15 +384,14 @@ void	mbColor4ubv( const byte *v );
 // synchronization and readback
 //
 void	mbFinish( void );						// doesn't wait (see tr_mtl.m): queueing is bounded by r_metalFramesInFlight
-void	mbReadPixels( int x, int y, int width, int height, int format, int type, void *pixels );	// MB_RGB/MB_RGBA, rows tightly packed, bottom row first; waits for the GPU
 void	mbDrawPixels( int width, int height, int format, int type, const void *pixels );
 void	mbPixelZoom( float xfactor, float yfactor );
 
 // Readback without waiting: the copy is recorded at this point of the frame (what has been drawn so far) and
 // done() gets the pixels once the GPU has finished the frame, from a later mbEndFrame (after that frame's
-// present, before the next frame's input sampling) or from mbFlushReadbacks. Pixels as mbReadPixels returns
-// them, MB_UNSIGNED_BYTE: format MB_RGB, MB_RGBA or MB_STENCIL_INDEX. They are valid during the call only, and
-// done() may modify them.
+// present, before the next frame's input sampling) or from mbFlushReadbacks. Tightly packed MB_UNSIGNED_BYTE
+// rows, bottom row first (MB_RGB, MB_RGBA or MB_STENCIL_INDEX), mutable and valid only during the callback.
+// On failure after enqueue, done(NULL, 0, 0, arg) lets the caller release its job.
 typedef void ( *mbReadbackFunc_t )( byte *pixels, int width, int height, void *arg );
 qboolean	mbReadPixelsAsync( int x, int y, int width, int height, int format, mbReadbackFunc_t done, void *arg );	// qfalse: done() is never called
 void		mbFlushReadbacks( void );		// waits for the pending readbacks and runs their callbacks

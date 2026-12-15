@@ -858,11 +858,14 @@ static int R_FatPVSClusters( mnode_t *node, const vec3_t mins, const vec3_t maxs
 			node = node->children[1];
 		} else {
 			count = R_FatPVSClusters( node->children[0], mins, maxs, list, count );
+			if ( count == MAX_FATPVS_CLUSTERS ) {
+				return count;
+			}
 			node = node->children[1];
 		}
 	}
 
-	if ( node->cluster < 0 || count == MAX_FATPVS_CLUSTERS ) {
+	if ( node->cluster < 0 ) {
 		return count;
 	}
 	for ( i = 0; i < count && list[i] != node->cluster; i++ ) {
@@ -917,7 +920,9 @@ static void R_MarkLeaves (void) {
 			mins[i] = tr.viewParms.pvsOrigin[i] - r_fatpvs->value;
 			maxs[i] = tr.viewParms.pvsOrigin[i] + r_fatpvs->value;
 		}
-		numFat = R_FatPVSClusters( tr.world->nodes, mins, maxs, fat, 0 );
+		// The union replaces the eye's PVS, even when the box covers more clusters than fit.
+		fat[0] = cluster;
+		numFat = R_FatPVSClusters( tr.world->nodes, mins, maxs, fat, 1 );
 		for ( i = 1; i < numFat; i++ ) {
 			const int c = fat[i];
 

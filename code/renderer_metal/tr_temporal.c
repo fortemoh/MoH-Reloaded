@@ -80,6 +80,7 @@ typedef struct {
 	float		vmProjection[16];		// the view weapon's (the view's when it has none)
 	vec3_t		origin;
 	float		fovX, fovY;
+	int			viewport[4];
 	int			time;					// refdef.time
 	float		zFar;
 	// this frame's: whether it has a last frame, the last frame's projections and its view times this one's inverse
@@ -319,7 +320,7 @@ R_TemporalCamera
 A camera's last frame, once a frame (slot 0 the main view's, 1 the sky portal's); this frame's is kept
 ===============
 */
-static void R_TemporalCamera( rtCamera_t *c ) {
+static void R_TemporalCamera( rtCamera_t *c, const int viewport[4] ) {
 	const float *view = backEnd.viewParms.world.modelMatrix;
 	float inv[16];
 	vec3_t delta;
@@ -327,6 +328,7 @@ static void R_TemporalCamera( rtCamera_t *c ) {
 	VectorSubtract( backEnd.viewParms.ori.origin, c->origin, delta );
 	c->history = c->frame && c->frame + 1 == rt.frame && VectorLength( delta ) <= r_temporalCutDist->value
 		&& fabsf( backEnd.refdef.fov_x - c->fovX ) < 0.01f && fabsf( backEnd.refdef.fov_y - c->fovY ) < 0.01f
+		&& !memcmp( c->viewport, viewport, sizeof( c->viewport ) )
 		&& backEnd.refdef.time >= c->time && R_TemporalInvertAffine( view, inv );
 	if ( c->history ) {
 		float dt = (float)( backEnd.refdef.time - c->time );
@@ -350,6 +352,7 @@ static void R_TemporalCamera( rtCamera_t *c ) {
 	VectorCopy( backEnd.viewParms.ori.origin, c->origin );
 	c->fovX = backEnd.refdef.fov_x;
 	c->fovY = backEnd.refdef.fov_y;
+	Com_Memcpy( c->viewport, viewport, sizeof( c->viewport ) );
 	c->time = backEnd.refdef.time;
 	c->zFar = backEnd.viewParms.zFar;
 	c->frame = rt.frame;
@@ -489,8 +492,12 @@ void RB_TemporalBeginView( void ) {
 	} else if ( backEnd.viewParms.isPortalSky ) {
 		camera = &rt.camera[1];
 	}
+	view.viewport[0] = backEnd.viewParms.viewportX;
+	view.viewport[1] = backEnd.viewParms.viewportY;
+	view.viewport[2] = backEnd.viewParms.viewportWidth;
+	view.viewport[3] = backEnd.viewParms.viewportHeight;
 	if ( camera && camera->frame != rt.frame ) {
-		R_TemporalCamera( camera );
+		R_TemporalCamera( camera, view.viewport );
 	}
 	// the occlusion, once a frame in the main view (RB_TemporalAo)
 	backEnd.temporalAo = primary && ( rt.on & MB_TEMPORAL_AO ) && rt.aoFrame != rt.frame;
@@ -507,10 +514,6 @@ void RB_TemporalBeginView( void ) {
 	Com_Memcpy( view.cameraDelta, camera && camera->history ? camera->delta : rt_identity, sizeof( view.cameraDelta ) );
 	view.jitter[0] = ( rt.on & MB_TEMPORAL_TAA ) ? rt.jitter[0] : 0.0f;
 	view.jitter[1] = ( rt.on & MB_TEMPORAL_TAA ) ? rt.jitter[1] : 0.0f;
-	view.viewport[0] = backEnd.viewParms.viewportX;
-	view.viewport[1] = backEnd.viewParms.viewportY;
-	view.viewport[2] = backEnd.viewParms.viewportWidth;
-	view.viewport[3] = backEnd.viewParms.viewportHeight;
 	view.primary = primary;
 	view.history = rt.camera[0].history;
 	mbTemporalBeginView( &view );

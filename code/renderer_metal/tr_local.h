@@ -1863,7 +1863,6 @@ void    R_FreeUnusedImages( void );
 int		R_SumOfUsedImages( void );
 skin_t	*R_GetSkinByHandle( qhandle_t hSkin );
 
-const void *RB_TakeVideoFrameCmd( const void *data );
 
 //
 // tr_shader.c
@@ -2483,18 +2482,9 @@ typedef struct {
 	int y;
 	int width;
 	int height;
-	char *fileName;
+	char fileName[MAX_OSPATH];
 	qboolean jpeg;
 } screenshotCommand_t;
-
-typedef struct {
-	int						commandId;
-	int						width;
-	int						height;
-	byte					*captureBuffer;
-	byte					*encodeBuffer;
-	qboolean			motionJpeg;
-} videoFrameCommand_t;
 
 typedef struct
 {
@@ -2517,7 +2507,6 @@ typedef enum {
 	RC_DRAW_BUFFER,
 	RC_SWAP_BUFFERS,
 	RC_SCREENSHOT,
-	RC_VIDEOFRAME,
 	RC_COLORMASK,
 	RC_CLEARDEPTH
 } renderCommand_t;

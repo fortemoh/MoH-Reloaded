@@ -247,7 +247,6 @@ cvar_t* r_noborder;
 cvar_t* r_ext_texture_filter_anisotropic;
 cvar_t* r_anaglyphMode;
 
-cvar_t* r_aviMotionJpegQuality;
 cvar_t* r_screenshotJpegQuality;
 
 cvar_t* r_developer;
@@ -447,9 +446,20 @@ later. The pixels arrive as GL returns them: RGB rows, bottom row first, tightly
 typedef struct {
 	char		fileName[MAX_OSPATH];
 	int			destWidth, destHeight;	// resampled shots (screenshot <name> <width> <height>, levelshots)
-	qboolean	jpeg;
+	mbReadbackFunc_t write;
 	qboolean	levelshot;
 } screenshotJob_t;
+
+static void R_FinishScreenshot( byte *pixels, int width, int height, void *arg ) {
+	screenshotJob_t *job = arg;
+
+	if ( pixels ) {
+		job->write( pixels, width, height, job );
+	} else {
+		ri.Printf( PRINT_WARNING, "Couldn't read back %s\n", job->fileName );
+	}
+	ri.Free( job );
+}
 
 /*
 ==================
@@ -461,9 +471,9 @@ static void R_ReadScreenshot( int x, int y, int width, int height, const screens
 
 	copy = ri.Malloc( sizeof( *copy ) );
 	*copy = *job;
-	if ( !mbReadPixelsAsync( x, y, width, height, MB_RGB, done, copy ) ) {
-		ri.Printf( PRINT_WARNING, "Couldn't read back %s\n", job->fileName );
-		ri.Free( copy );
+	copy->write = done;
+	if ( !mbReadPixelsAsync( x, y, width, height, MB_RGB, R_FinishScreenshot, copy ) ) {
+		R_FinishScreenshot( NULL, 0, 0, copy );
 	}
 }
 
@@ -511,7 +521,6 @@ static void RB_WriteScreenshot( byte *pixels, int width, int height, void *arg )
 	ri.FS_WriteFile(job->fileName, buffer, memcount + 18);
 
 	ri.Hunk_FreeTempMemory(buffer);
-	ri.Free(job);
 }
 
 /* 
@@ -527,7 +536,6 @@ static void RB_WriteScreenshotJPEG( byte *pixels, int width, int height, void *a
 		R_GammaCorrect(pixels, width * 3 * height);
 
 	RE_SaveJPG(job->fileName, r_screenshotJpegQuality->integer, width, height, pixels, 0);
-	ri.Free(job);
 }
 
 /*
@@ -543,7 +551,6 @@ const void *RB_TakeScreenshotCmd( const void *data ) {
 	
 	Com_Memset( &job, 0, sizeof( job ) );
 	Q_strncpyz( job.fileName, cmd->fileName, sizeof( job.fileName ) );
-	job.jpeg = cmd->jpeg;
 	R_ReadScreenshot( cmd->x, cmd->y, cmd->width, cmd->height, &job, cmd->jpeg ? RB_WriteScreenshotJPEG : RB_WriteScreenshot );
 	
 	return (const void *)(cmd + 1);	
@@ -555,7 +562,6 @@ R_TakeScreenshot
 ==================
 */
 void R_TakeScreenshot( int x, int y, int width, int height, char *name, qboolean jpeg ) {
-	static char	fileName[MAX_OSPATH]; // bad things if two screenshots per frame?
 	screenshotCommand_t	*cmd;
 
 	cmd = R_GetCommandBuffer( sizeof( *cmd ) );
@@ -568,8 +574,7 @@ void R_TakeScreenshot( int x, int y, int width, int height, char *name, qboolean
 	cmd->y = y;
 	cmd->width = width;
 	cmd->height = height;
-	Q_strncpyz( fileName, name, sizeof(fileName) );
-	cmd->fileName = fileName;
+	Q_strncpyz( cmd->fileName, name, sizeof( cmd->fileName ) );
 	cmd->jpeg = jpeg;
 }
 
@@ -683,7 +688,6 @@ static void R_WriteResampledScreenShot( byte *source, int width, int height, voi
 	if ( job->levelshot ) {
 		ri.Printf( PRINT_ALL, "Wrote %s\n", job->fileName );
 	}
-	ri.Free( job );
 }
 
 /*
@@ -868,85 +872,6 @@ void R_ScreenShotJPEG_f (void) {
 		ri.Printf (PRINT_ALL, "Wrote %s\n", checkname);
 	}
 } 
-
-//============================================================================
-
-/*
-==================
-RB_TakeVideoFrameCmd
-==================
-*/
-const void *RB_TakeVideoFrameCmd( const void *data )
-{
-	const videoFrameCommand_t	*cmd;
-	byte				*cBuf;
-	size_t				memcount, linelen;
-	int				padwidth, avipadwidth, padlen, avipadlen;
-	int packAlign;
-	
-	cmd = (const videoFrameCommand_t *)data;
-	
-	packAlign = 1;	// mbReadPixels writes tightly packed rows
-
-	linelen = cmd->width * 3;
-
-	// Alignment stuff for glReadPixels
-	padwidth = PAD(linelen, packAlign);
-	padlen = padwidth - linelen;
-	// AVI line padding
-	avipadwidth = PAD(linelen, AVI_LINE_PADDING);
-	avipadlen = avipadwidth - linelen;
-
-	cBuf = PADP(cmd->captureBuffer, packAlign);
-		
-	mbReadPixels(0, 0, cmd->width, cmd->height, MB_RGB,
-		MB_UNSIGNED_BYTE, cBuf);
-
-	memcount = padwidth * cmd->height;
-
-	// gamma correct
-	if(glConfig.deviceSupportsGamma)
-		R_GammaCorrect(cBuf, memcount);
-
-	if(cmd->motionJpeg)
-	{
-		memcount = RE_SaveJPGToBuffer(cmd->encodeBuffer, linelen * cmd->height,
-			r_aviMotionJpegQuality->integer,
-			cmd->width, cmd->height, cBuf, padlen);
-		ri.CL_WriteAVIVideoFrame(cmd->encodeBuffer, memcount);
-	}
-	else
-	{
-		byte *lineend, *memend;
-		byte *srcptr, *destptr;
-	
-		srcptr = cBuf;
-		destptr = cmd->encodeBuffer;
-		memend = srcptr + memcount;
-		
-		// swap R and B and remove line paddings
-		while(srcptr < memend)
-		{
-			lineend = srcptr + linelen;
-			while(srcptr < lineend)
-			{
-				*destptr++ = srcptr[2];
-				*destptr++ = srcptr[1];
-				*destptr++ = srcptr[0];
-				srcptr += 3;
-			}
-			
-			Com_Memset(destptr, '\0', avipadlen);
-			destptr += avipadlen;
-			
-			srcptr += padlen;
-		}
-		
-		ri.CL_WriteAVIVideoFrame(cmd->encodeBuffer, avipadwidth * cmd->height);
-	}
-
-	return (const void *)(cmd + 1);	
-}
 
 //============================================================================
 
@@ -1480,7 +1405,7 @@ void R_Register( void )
 
 	r_developer = ri.Cvar_Get("developer", "", 0);
     r_showSkeleton = ri.Cvar_Get("r_showSkeleton", "0", CVAR_CHEAT);
-	r_aviMotionJpegQuality = ri.Cvar_Get("r_aviMotionJpegQuality", "90", CVAR_ARCHIVE);
+	ri.Cvar_Get("r_aviMotionJpegQuality", "90", CVAR_ARCHIVE);
     r_screenshotJpegQuality = ri.Cvar_Get("r_screenshotJpegQuality", "90", CVAR_ARCHIVE);
 
 	ri.Cmd_AddCommand( "ter_crater", R_TerrainCrater_f );

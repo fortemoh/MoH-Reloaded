@@ -101,7 +101,9 @@ static id<MTLFunction>				mb_clearVS, mb_clearFS;
 static CAMetalLayer					*mb_layer;
 static id<MTLTexture>				mb_sceneColor;		// offscreen RGBA8, what the front end renders into
 static id<MTLTexture>				mb_sceneDepth;		// Depth32Float_Stencil8
-static id<MTLCommandBuffer>			mb_lastCommitted;	// for shutdown
+// The event is the fast path. Keep the actual submissions for timeout recovery and teardown.
+static id<MTLCommandBuffer>			mb_submitted[MB_MAX_FRAMES];
+static id<MTLCommandBuffer>			mb_submittedUploads[MB_MAX_FRAMES];
 static id<MTLSharedEvent>			mb_frameEvent;		// the GPU signals each frame's serial when its work is done
 
 // drawable acquisition (see the top of the file)
@@ -233,12 +235,12 @@ static mbRetired_t	*mb_retired;
 static int			mb_numRetired, mb_maxRetired;
 
 // Readbacks (mbReadPixelsAsync): a blit into a shared buffer at that point of the frame, handed to the callback
-// once the frame event has reached the frame's serial.
+// once the command containing the copy has completed successfully.
 #define MB_MAX_READBACKS	16
 
 typedef struct {
 	void				*buffer;		// id<MTLBuffer>, retained
-	uint64_t			serial;			// the frame that fills it
+	void				*command;		// retained until this exact blit completes or fails
 	int					width, height;
 	int					format;			// MB_RGB, MB_RGBA or MB_STENCIL_INDEX
 	mbReadbackFunc_t	done;
@@ -414,9 +416,10 @@ static void MB_MotionFreeTargets( void );
 static void MB_DofFreeTargets( void );
 static void MB_TemporalTransformChanged( void );
 
-static void MB_ProcessReadbacks( uint64_t completed );
+static void MB_ProcessReadbacks( qboolean drain );
 static void *MB_Pipeline( uint32_t key );
 static void MB_PrecacheKey( uint32_t key );
+static qboolean MB_PipelineWritesVelocity( uint32_t key );
 static void MB_PrecacheWaitAll( void );
 static void MB_PrecacheFinish( qboolean report );
 static void MB_SkinUniforms( void );
@@ -869,6 +872,9 @@ static void MB_BeginCommandBuffer( void )
 	if ( !mb_cmd ) {
 		@autoreleasepool {
 			mb_cmd = [mb_queue commandBufferWithUnretainedReferences];
+			if ( !mb_cmd ) {
+				ri.Error( ERR_FATAL, "Metal: cannot allocate scene command buffer" );
+			}
 		}
 	}
 }
@@ -887,6 +893,9 @@ static id<MTLCommandBuffer> MB_UploadCommands( void )
 	if ( !mb_uploadCmd ) {
 		@autoreleasepool {
 			mb_uploadCmd = [mb_queue commandBufferWithUnretainedReferences];
+			if ( !mb_uploadCmd ) {
+				ri.Error( ERR_FATAL, "Metal: cannot allocate upload command buffer" );
+			}
 			mb_uploadCmd.label = @"texture uploads";
 		}
 	}
@@ -920,6 +929,7 @@ static void MB_CommitUploads( void )
 	if ( mb_uploadCmd ) {
 		MB_UploadCommands();	// (its encoder ended)
 		[mb_uploadCmd commit];
+		mb_submittedUploads[mb_frameSlot] = mb_uploadCmd;
 		mb_uploadCmd = nil;
 	}
 }
@@ -1042,23 +1052,69 @@ static void MB_EndPass( qboolean keepDepth )
 	mb_depthValid = keepDepth;
 }
 
-/*
-** MB_FlushAndWait
-**
-** Submits everything recorded so far in this frame and waits for it (readback only).
-*/
-static void MB_FlushAndWait( void )
+// Only used for explicit drains and a missing GPU signal. A timeout alone never
+// releases storage. A permanently stalled queue cannot safely resume rendering.
+static void MB_WaitSubmission( id<MTLCommandBuffer> cmd )
 {
-	if ( mb_pendingClear ) {
-		MB_BeginPass();		// apply the clears before reading
+	if ( !cmd ) {
+		return;
 	}
-	MB_EndPass( qtrue );
+	CFTimeInterval deadline = CACurrentMediaTime() + 4.0;
+	while ( cmd.status < MTLCommandBufferStatusCompleted ) {
+		if ( CACurrentMediaTime() >= deadline ) {
+			ri.Error( ERR_FATAL, "Metal: stalled command buffer (status %lu)", (unsigned long)cmd.status );
+		}
+		[NSThread sleepForTimeInterval:0.001];
+	}
+	if ( cmd.status == MTLCommandBufferStatusError ) {
+		ri.Printf( PRINT_WARNING, "Metal: command failed: %s\n", cmd.error.localizedDescription.UTF8String );
+	}
+}
+
+// Called oldest first. A failed scene may never execute its signal. Only advance
+// the event (including GPU waits on it) once both users of this ring slot retired.
+static void MB_WaitFrame( uint64_t serial )
+{
+	if ( mb_frameEvent.signaledValue >= serial || [mb_frameEvent waitUntilSignaledValue:serial timeoutMS:2000] ) {
+		return;
+	}
+	int slot = (int)( serial % mb_framesInFlight );
+	if ( !mb_submitted[slot] ) {
+		ri.Error( ERR_FATAL, "Metal: missing submission for frame %llu", (unsigned long long)serial );
+	}
+	ri.Printf( PRINT_WARNING, "Metal: frame %llu missed its signal after 2 s\n", (unsigned long long)serial );
+	MB_WaitSubmission( mb_submittedUploads[slot] );
+	MB_WaitSubmission( mb_submitted[slot] );
+	if ( mb_frameEvent.signaledValue < serial ) {
+		mb_frameEvent.signaledValue = serial;
+	}
+}
+
+// Flushes and shutdown can end with uploads alone, a partial scene, or just
+// older frames. Drain in queue order, including any missing signals before
+// an upload waiting on that event. Partial scenes do not advance the serial.
+static void MB_DrainCommands( void )
+{
 	MB_CommitUploads();
 	if ( mb_cmd ) {
 		[mb_cmd commit];
-		[mb_cmd waitUntilCompleted];
+		mb_submitted[mb_frameSlot] = mb_cmd;
 		mb_cmd = nil;
 	}
+	for ( int age = mb_framesInFlight - 1; age >= 0; --age ) {
+		if ( (uint64_t)age >= mb_frameSerial ) {
+			continue;
+		}
+		uint64_t serial = mb_frameSerial - age;
+		int slot = (int)( serial % mb_framesInFlight );
+		if ( age && mb_submitted[slot] ) {
+			MB_WaitFrame( serial );
+		}
+		MB_WaitSubmission( mb_submittedUploads[slot] );
+		MB_WaitSubmission( mb_submitted[slot] );
+		mb_submittedUploads[slot] = mb_submitted[slot] = nil;
+	}
+	MB_ProcessReadbacks( qtrue );
 }
 
 /*
@@ -1246,6 +1302,31 @@ static void MB_OpenPipelineCache( void )
 	}
 }
 
+// Disk keys that need the optional vertex functions come first. Keep them
+// across cache rewrites even if this process never enables motion vectors.
+static uint32_t mb_deferredKeys[MB_PIPELINE_SLOTS];
+static int mb_numDeferred, mb_diskDeferred;
+
+static void MB_DeferTemporalKey( uint32_t key )
+{
+	for ( int i = 0; i < mb_numDeferred; ++i ) {
+		if ( mb_deferredKeys[i] == key ) {
+			return;
+		}
+	}
+	if ( mb_numDeferred < MB_PIPELINE_SLOTS ) {
+		mb_deferredKeys[mb_numDeferred++] = key;
+	}
+}
+
+static void MB_PrecacheDeferred( void )
+{
+	for ( int i = 0; i < mb_numDeferred; ++i ) {
+		MB_PrecacheKey( mb_deferredKeys[i] );
+	}
+	mb_numDeferred = mb_diskDeferred = 0;
+}
+
 /*
 ** MB_PrewarmPipelines
 **
@@ -1274,9 +1355,14 @@ static void MB_PrewarmPipelines( void )
 	cached = mb_statArchiveHits;
 	if ( fread( header, sizeof( header ), 1, f ) == 1 && header[0] == MB_CACHE_MAGIC && header[1] == MB_CACHE_VERSION ) {
 		for ( i = 0; i < (int)header[2] && fread( &key, sizeof( key ), 1, f ) == 1; i++ ) {
-			MB_PrecacheKey( key );
+			if ( MB_PipelineWritesVelocity( key ) ) {
+				MB_DeferTemporalKey( key );
+			} else {
+				MB_PrecacheKey( key );
+			}
 		}
 	}
+	mb_diskDeferred = mb_numDeferred;
 	fclose( f );
 	MB_PrecacheFinish( qfalse );
 	mb_savedCacheKeys = mb_numCacheKeys;
@@ -1340,9 +1426,10 @@ static void MB_SavePipelineCache( void )
 			}
 			header[0] = MB_CACHE_MAGIC;
 			header[1] = MB_CACHE_VERSION;
-			header[2] = mb_numCacheKeys;
+			header[2] = mb_numCacheKeys + mb_diskDeferred;
 			fwrite( header, sizeof( header ), 1, f );
 			fwrite( mb_cacheKeys, sizeof( mb_cacheKeys[0] ), mb_numCacheKeys, f );
+			fwrite( mb_deferredKeys, sizeof( mb_deferredKeys[0] ), mb_diskDeferred, f );
 			if ( fclose( f ) == 0 ) {
 				rename( tmp.fileSystemRepresentation, mb_keysPath.fileSystemRepresentation );
 			}
@@ -1640,6 +1727,8 @@ void mbPrecachePipeline( int numUnits, qboolean alphaTest, qboolean blend, int s
 	MB_PrecacheKey( key );
 	if ( mb_temporalEffects & MB_TEMPORAL_VECTORS ) {
 		MB_PrecacheKey( key | MB_PIPE_TEMPORAL );	// its scene's variant
+	} else {
+		MB_DeferTemporalKey( key | MB_PIPE_TEMPORAL );
 	}
 }
 
@@ -2322,6 +2411,19 @@ static void MB_WakeCommit( void )
 	}
 }
 
+static qboolean MB_InitFrameEvent( void )
+{
+	if ( !mb_frameEvent ) {
+		mb_frameEvent = [mb_device newSharedEvent];
+		if ( !mb_frameEvent ) {
+			ri.Printf( PRINT_WARNING, "Metal: cannot create frame completion event\n" );
+			return qfalse;
+		}
+		mb_frameEvent.label = @"frames";
+	}
+	return qtrue;
+}
+
 /*
 ** mbInit
 **
@@ -2381,9 +2483,9 @@ qboolean mbInit( void *metalLayer )
 	// Frames in flight: mbEndFrame waits, right after committing a frame, until the GPU has finished the frame
 	// whose ring slot the next one reuses (never between input sampling and encoding).
 	mb_framesInFlight = Com_Clamp( 1, 3, r_metalFramesInFlight->integer );
-	if ( !mb_frameEvent ) {
-		mb_frameEvent = [mb_device newSharedEvent];
-		mb_frameEvent.label = @"frames";
+	if ( !MB_InitFrameEvent() ) {
+		mbShutdown();
+		return qfalse;
 	}
 
 	for ( i = 0; i < mb_framesInFlight; i++ ) {
@@ -2414,19 +2516,7 @@ void mbShutdown( void )
 
 	// finish what was recorded, then wait for every frame in flight
 	MB_EndPass( qfalse );
-	MB_CommitUploads();
-	if ( mb_cmd ) {
-		[mb_cmd commit];
-		mb_lastCommitted = mb_cmd;
-		mb_cmd = nil;
-	}
-	if ( mb_lastCommitted ) {
-		[mb_lastCommitted waitUntilCompleted];
-		mb_lastCommitted = nil;
-	}
-
-	// Drain readbacks, including screenshots taken right before a quit.
-	MB_ProcessReadbacks( UINT64_MAX );
+	MB_DrainCommands();
 
 	MB_PrecacheWaitAll();
 	MB_SavePipelineCache();
@@ -2813,7 +2903,7 @@ void mbEndFrame( void )
 		if ( latency ) {
 			MB_LatencyCommitted( latency, committed, drawable != nil || late );
 		}
-		mb_lastCommitted = mb_cmd;
+		mb_submitted[mb_frameSlot] = mb_cmd;
 		mb_cmd = nil;
 	}
 
@@ -2824,13 +2914,7 @@ void mbEndFrame( void )
 		uint64_t t1;
 
 		if ( serial + 1 > (uint64_t)mb_framesInFlight ) {
-			uint64_t needed = serial + 1 - mb_framesInFlight;
-
-			while ( mb_frameEvent.signaledValue < needed ) {
-				if ( ![mb_frameEvent waitUntilSignaledValue:needed timeoutMS:2000] ) {
-					ri.Printf( PRINT_WARNING, "Metal: frame %llu has not completed after 2 s\n", (unsigned long long)needed );
-				}
-			}
+			MB_WaitFrame( serial + 1 - mb_framesInFlight );
 		}
 		t1 = mach_absolute_time();
 		mb_statSlotWait += t1 - t0;
@@ -2851,7 +2935,7 @@ void mbEndFrame( void )
 		mb_depthValid = qfalse;		// a new frame starts with depth/stencil cleared, even after a readback
 		MB_SelectRing( (int)( mb_frameSerial % mb_framesInFlight ) );
 		MB_ReleaseRetired( completed );
-		MB_ProcessReadbacks( completed );
+		MB_ProcessReadbacks( qfalse );
 	}
 }
 
@@ -5117,6 +5201,9 @@ qboolean mbReadPixelsAsync( int x, int y, int width, int height, int format, mbR
 
 		// GL rows are bottom-up, Metal rows top-down (flipped when the pixels are handed out)
 		blit = [mb_cmd blitCommandEncoder];
+		if ( !blit ) {
+			return qfalse;
+		}
 		[blit copyFromTexture:format == MB_STENCIL_INDEX ? mb_sceneDepth : mb_sceneColor sourceSlice:0 sourceLevel:0
 			sourceOrigin:MTLOriginMake( x, mb_height - y - height, 0 ) sourceSize:MTLSizeMake( width, height, 1 )
 			toBuffer:buffer destinationOffset:0 destinationBytesPerRow:width * bpp destinationBytesPerImage:width * height * bpp
@@ -5126,7 +5213,7 @@ qboolean mbReadPixelsAsync( int x, int y, int width, int height, int format, mbR
 		r = &mb_readbacks[mb_numReadbacks++];
 		r->buffer = (__bridge_retained void *)buffer;
 	}
-	r->serial = mb_frameSerial;
+	r->command = (__bridge_retained void *)mb_cmd;
 	r->width = width;
 	r->height = height;
 	r->format = format;
@@ -5150,12 +5237,17 @@ static void MB_DeliverReadback( mbReadback_t *r )
 	byte *dst;
 	int row, col;
 
-	r->buffer = NULL;
+	id<MTLCommandBuffer> cmd = (__bridge_transfer id<MTLCommandBuffer>)r->command;
+	if ( cmd.status != MTLCommandBufferStatusCompleted ) {
+		r->done( NULL, 0, 0, r->arg );
+		return;
+	}
 	if ( size > mb_readbackPixelsSize ) {
 		free( mb_readbackPixels );
 		mb_readbackPixels = malloc( size );
 		mb_readbackPixelsSize = mb_readbackPixels ? size : 0;
 		if ( !mb_readbackPixels ) {
+			r->done( NULL, 0, 0, r->arg );
 			return;
 		}
 	}
@@ -5183,19 +5275,27 @@ static void MB_DeliverReadback( mbReadback_t *r )
 **
 ** Hands the readbacks of completed frames to their callbacks, oldest first.
 */
-static void MB_ProcessReadbacks( uint64_t completed )
+static void MB_ProcessReadbacks( qboolean drain )
 {
 	mbReadback_t ready[MB_MAX_READBACKS];
-	int i, kept, numReady;
+	int i, numReady;
 
-	for ( i = kept = numReady = 0; i < mb_numReadbacks; i++ ) {
-		if ( mb_readbacks[i].serial <= completed ) {
-			ready[numReady++] = mb_readbacks[i];
-		} else {
-			mb_readbacks[kept++] = mb_readbacks[i];
+	// A higher event value can skip a failed command. Check the exact copy,
+	// without waiting for its completion handler during ordinary frames.
+	for ( numReady = 0; numReady < mb_numReadbacks; numReady++ ) {
+		id<MTLCommandBuffer> cmd = MB_OBJ( mb_readbacks[numReady].command );
+		if ( drain ) {
+			MB_WaitSubmission( cmd );
+		} else if ( cmd.status < MTLCommandBufferStatusCompleted ) {
+			break;
 		}
+		ready[numReady] = mb_readbacks[numReady];
 	}
-	mb_numReadbacks = kept;
+	if ( !numReady ) {
+		return;
+	}
+	mb_numReadbacks -= numReady;
+	memmove( mb_readbacks, mb_readbacks + numReady, mb_numReadbacks * sizeof( mb_readbacks[0] ) );
 
 	// after the list is updated: a callback may start a readback of its own
 	for ( i = 0; i < numReady; i++ ) {
@@ -5207,53 +5307,18 @@ static void MB_ProcessReadbacks( uint64_t completed )
 ** mbFlushReadbacks
 **
 ** Submits what this frame recorded so far, waits for it and for the frames in flight, and runs the callbacks
-** of every pending readback (vid_restart, map changes, quit, and synchronous reads).
+** of every pending readback (vid_restart, map changes and quit).
 */
 void mbFlushReadbacks( void )
 {
 	if ( !mb_numReadbacks ) {
 		return;
 	}
-	if ( mb_frameSerial > 1 && mb_frameEvent.signaledValue < mb_frameSerial - 1 ) {
-		[mb_frameEvent waitUntilSignaledValue:mb_frameSerial - 1 timeoutMS:2000];
+	if ( mb_pendingClear ) {
+		MB_BeginPass();
 	}
-	MB_FlushAndWait();
-	MB_ProcessReadbacks( UINT64_MAX );
-}
-
-typedef struct {
-	byte	*pixels;
-	int		bpp;
-} mbReadCopy_t;
-
-static void MB_CopyReadback( byte *pixels, int width, int height, void *arg )
-{
-	mbReadCopy_t *copy = arg;
-
-	memcpy( copy->pixels, pixels, (size_t)width * height * copy->bpp );
-}
-
-/*
-** mbReadPixels
-**
-** A synchronous read (video frames only, never in the normal frame path): the async readback, then a wait.
-*/
-void mbReadPixels( int x, int y, int width, int height, int format, int type, void *pixels )
-{
-	mbReadCopy_t copy;
-
-	copy.pixels = pixels;
-	copy.bpp = format == MB_RGBA ? 4 : ( format == MB_RGB ? 3 : 1 );
-	if ( type == MB_FLOAT ) {
-		copy.bpp *= sizeof( float );
-	}
-
-	if ( type != MB_UNSIGNED_BYTE || ( format != MB_RGB && format != MB_RGBA )
-		|| !mbReadPixelsAsync( x, y, width, height, format, MB_CopyReadback, &copy ) ) {
-		memset( pixels, 0, (size_t)width * height * copy.bpp );
-		return;
-	}
-	mbFlushReadbacks();
+	MB_EndPass( qtrue );
+	MB_DrainCommands();
 }
 
 // RE_DrawBackground_DrawPixels only, and GL1 leaves the DrawBackground export NULL
@@ -5803,6 +5868,9 @@ int mbTemporalEnable( int effects )
 			} else {
 				mb_temporalEffects |= MB_TEMPORAL_DOF;
 			}
+		}
+		if ( ( add & MB_TEMPORAL_VECTORS ) && ( mb_temporalEffects & MB_TEMPORAL_VECTORS ) ) {
+			MB_PrecacheDeferred();	// async, as for registration while the vectors are on
 		}
 		if ( !( mb_temporalEffects & MB_TEMPORAL_VECTORS ) && mb_velocity ) {
 			MB_TemporalFreeTargets();	// no effect left (or made) that draws the scene with the motion vectors

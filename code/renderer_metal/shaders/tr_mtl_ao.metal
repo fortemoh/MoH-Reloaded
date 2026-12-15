@@ -575,7 +575,6 @@ kernel void mb_ao_temporal_cs( texture2d<float, access::read> raw [[texture(0)]]
 	int2 origin = lo + int2( group ) * MB_AO_GROUP;
 	int2 local = int2( lid );
 	int2 p = origin + local;
-	int2 maxT = int2( grid.get_width(), grid.get_height() ) - 1;
 	uint i;
 
 	// the raw occlusion and the view distances, the view's edges repeated
@@ -647,7 +646,7 @@ kernel void mb_ao_temporal_cs( texture2d<float, access::read> raw [[texture(0)]]
 				float2 t = ( prevPixel - 0.5f ) * 0.5f;
 				int2 b0 = int2( floor( t ) );
 				float2 f = t - float2( b0 );
-				int2 q00 = clamp( b0, int2( 0 ), maxT ), q11 = clamp( b0 + 1, int2( 0 ), maxT );
+				int2 q00 = clamp( b0, lo, hi ), q11 = clamp( b0 + 1, lo, hi );
 				int2 q01 = int2( q00.x, q11.y ), q10 = int2( q11.x, q00.y );
 				float4 bilinear = float4( ( 1.0f - f.x ) * f.y, f.x * f.y, f.x * ( 1.0f - f.y ), ( 1.0f - f.x ) * ( 1.0f - f.y ) );
 				float4 prevD = float4( prevGrid.read( uint2( q01 ) ).r, prevGrid.read( uint2( q11 ) ).r,
@@ -796,6 +795,17 @@ fragment float4 mb_ao_apply_fs( MbAoFragmentIn in [[stage_in]],
 	float2 corner = float2( b + 1 ) / float2( grid.get_width(), grid.get_height() );
 	float4 td = grid.gather( nearest, corner );
 	float4 v = result.gather( nearest, corner );
+	// The textures span the whole target. Repeat the last in-view column and row
+	// for both the weighted samples and the nearest-depth fallback.
+	int2 hi = MB_AoGridHi( u );
+	if ( b.x == hi.x ) {
+		td.yz = td.xw;
+		v.yz = v.xw;
+	}
+	if ( b.y == hi.y ) {
+		td.xy = td.wz;
+		v.xy = v.wz;
+	}
 	float4 bilinear = float4( ( 1.0f - f.x ) * f.y, f.x * f.y, f.x * ( 1.0f - f.y ), ( 1.0f - f.x ) * ( 1.0f - f.y ) );
 	float tolerance = 0.03f * d + 1.0f;
 	float4 e = select( abs( abs( td ) - d ), float4( 3.0e38f ), ( td < 0.0f ) != weapon );
