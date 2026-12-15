@@ -33,9 +33,6 @@ int r_sequencenumber;
 
 static void GfxInfo_f( void );
 
-cvar_t	*r_flareSize;
-cvar_t	*r_flareFade;
-
 cvar_t	*r_ignoreFastPath;
 
 cvar_t	*r_verbose;
@@ -107,7 +104,6 @@ cvar_t	*r_entlight_errbound;
 cvar_t	*r_entlight_cubelevel;
 cvar_t	*r_entlight_cubefraction;
 cvar_t	*r_entlight_maxcalc;
-cvar_t	*r_flares;
 cvar_t	*r_mode;
 cvar_t	*r_maxmode;
 cvar_t	*r_vidmode1024;
@@ -1281,7 +1277,8 @@ void R_Register( void )
 	//
 	r_lerpmodels = ri.Cvar_Get("r_lerpmodels", "1", 0);
 	r_lodCurveError = ri.Cvar_Get( "r_lodCurveError", "250", CVAR_ARCHIVE|CVAR_CHEAT );
-	r_flares = ri.Cvar_Get ("r_flares", "0", CVAR_ARCHIVE );
+	// Legacy Q3 cvars for existing configs. MoHAA lens flares are independent.
+	ri.Cvar_Get ("r_flares", "0", CVAR_ARCHIVE );
 	r_znear = ri.Cvar_Get( "r_znear", "4", CVAR_CHEAT );
 	ri.Cvar_CheckRange( r_znear, 0.001f, 200, qtrue );
 	// on and a cheat by default, as in the Vulkan renderer: no seeing through a wall the view leans into
@@ -1354,8 +1351,8 @@ void R_Register( void )
 	r_lightmap = ri.Cvar_Get ("r_lightmap", "0", 0 );
 	r_portalOnly = ri.Cvar_Get ("r_portalOnly", "0", CVAR_CHEAT );
 
-	r_flareSize = ri.Cvar_Get ("r_flareSize", "40", CVAR_CHEAT);
-	r_flareFade = ri.Cvar_Get ("r_flareFade", "7", CVAR_CHEAT);
+	ri.Cvar_Get ("r_flareSize", "40", CVAR_CHEAT);
+	ri.Cvar_Get ("r_flareFade", "7", CVAR_CHEAT);
 
 	r_skipBackEnd = ri.Cvar_Get ("r_skipBackEnd", "0", CVAR_CHEAT);
 
@@ -1695,7 +1692,6 @@ void RE_BeginRegistration(glconfig_t* glconfigOut) {
 
 	r_sequencenumber++;
 	tr.viewCluster = -1;		// force markleafs to regenerate
-	R_ClearFlares();
 	RE_ClearScene();
 
 	// Added in OPM

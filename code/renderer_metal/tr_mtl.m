@@ -251,28 +251,6 @@ static int			mb_numReadbacks;
 static byte			*mb_readbackPixels;					// the callback's pixels, converted from the buffer
 static size_t		mb_readbackPixelsSize;
 
-// Depth queries (mbDepthQuery): one point per query, counted into the frame slot's visibility result buffer.
-// The counts are copied out when the slot wait at the end of a frame finds that frame complete (so a query is
-// answered r_metalFramesInFlight frames after it was issued) and stay readable for MB_QUERY_HISTORY frames.
-#define MB_MAX_QUERIES		256
-#define MB_QUERY_HISTORY	4
-#define MB_QUERY_KEEP		64				// frames a pass still gets the visibility buffer after the last query
-#define MB_QUERY_TAG( s )	( (int)( ( s ) % 0x7fffff ) + 1 )	// a frame serial as it is stored in a handle
-
-typedef struct {
-	uint64_t	serial;						// 0 = empty
-	int			count;
-	byte		passed[MB_MAX_QUERIES];
-} mbQueryResults_t;
-
-static id<MTLBuffer>				mb_queryBuffers[MB_MAX_FRAMES];	// per frame slot, MB_MAX_QUERIES counters
-static uint64_t						mb_querySerial[MB_MAX_FRAMES];	// the frame whose queries a slot's buffer holds, 0 = none
-static int							mb_queryCount[MB_MAX_FRAMES];
-static mbQueryResults_t				mb_queryResults[MB_QUERY_HISTORY];
-static int							mb_queryKeep;
-static qboolean						mb_encQueries;		// the current pass has the visibility buffer
-static id<MTLRenderPipelineState>	mb_queryPipeline;
-
 // the frame blurred (mbFrameBlur): its targets, a quarter of the scene target's size (rgba8: the image the menus draw)
 // and the Gaussian's across pass's result (half-float, the same size), made at the first blur for that size
 #define MB_BLUR_TARGETS		2
@@ -344,7 +322,7 @@ static uint64_t						mb_taaSerial;			// the frame it was written in
 static id<MTLFunction>				mb_stageTemporalVS, mb_skinTemporalVS;
 static id<MTLFunction>				mb_stageTemporalFS[8];
 static id<MTLComputePipelineState>	mb_taaPipeline;
-static id<MTLRenderPipelineState>	mb_compositePipeline, mb_queryTemporalPipeline;
+static id<MTLRenderPipelineState>	mb_compositePipeline;
 static mbTemporalView_t				mb_temporalView;		// the scene's current view
 static int							mb_temporalRect[4];		// the main view, target pixels from the top left
 static float						mb_temporalJitterPixels[2];
@@ -437,7 +415,6 @@ static void MB_MotionFreeTargets( void );
 static void MB_DofFreeTargets( void );
 static void MB_TemporalTransformChanged( void );
 
-static void MB_HarvestQueries( uint64_t completed );
 static void MB_ProcessReadbacks( uint64_t completed );
 static void *MB_Pipeline( uint32_t key );
 static void MB_PrecacheKey( uint32_t key );
@@ -1031,14 +1008,6 @@ static qboolean MB_BeginPass( void )
 			pass.stencilAttachment.clearStencil = ( mb_pendingClear & MB_STENCIL_BUFFER_BIT ) ? ( mb_pendingClearStencil & 0xff ) : 0;
 		} else {
 			pass.stencilAttachment.loadAction = MTLLoadActionLoad;
-		}
-
-		// depth queries count into the frame slot's buffer while they are in use (accumulated across the
-		// frame's passes: every query has its own counter, zeroed when its results are copied out)
-		mb_encQueries = ( mb_queryKeep > 0 && mb_queryBuffers[mb_frameSlot] ) ? qtrue : qfalse;
-		if ( mb_encQueries ) {
-			pass.visibilityResultBuffer = mb_queryBuffers[mb_frameSlot];
-			pass.visibilityResultType = MTLVisibilityResultTypeAccumulate;
 		}
 
 		mb_enc = [mb_cmd renderCommandEncoderWithDescriptor:pass];
@@ -1921,23 +1890,6 @@ static qboolean MB_CreatePipelines( void )
 		mb_skinVS = [mb_library newFunctionWithName:@"mb_skin_vs"];	// GPU skinning is off without it
 	}
 
-	if ( !mb_queryPipeline ) {
-		// depth queries: a point, depth-tested, no fragment function, nothing written (flares then just never
-		// test as visible if this fails)
-		desc = [MTLRenderPipelineDescriptor new];
-		desc.label = @"depth query";
-		desc.vertexFunction = [mb_library newFunctionWithName:@"mb_query_vs"];
-		desc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
-		desc.colorAttachments[0].writeMask = MTLColorWriteMaskNone;
-		desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
-		desc.stencilAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
-		desc.inputPrimitiveTopology = MTLPrimitiveTopologyClassPoint;
-		mb_queryPipeline = MB_NewRenderPipeline( desc, &error );
-		if ( !mb_queryPipeline ) {
-			ri.Printf( PRINT_WARNING, "Metal: depth query pipeline failed: %s\n", error.localizedDescription.UTF8String );
-		}
-	}
-
 	if ( !mb_finalPipeline ) {
 		// the layer's pixel format never changes
 		desc = [MTLRenderPipelineDescriptor new];
@@ -2466,8 +2418,7 @@ void mbShutdown( void )
 		mb_lastCommitted = nil;
 	}
 
-	// everything has completed: the last query results and readbacks (screenshots taken right before a quit)
-	MB_HarvestQueries( UINT64_MAX );
+	// Drain readbacks, including screenshots taken right before a quit.
 	MB_ProcessReadbacks( UINT64_MAX );
 
 	MB_PrecacheWaitAll();
@@ -2846,16 +2797,10 @@ void mbEndFrame( void )
 		}
 	}
 
-	// The frame whose slot the next frame reuses has completed: copy its query results out before the slot's
-	// buffer is reused, and hand finished readbacks to their callbacks (here, before the next frame's input
-	// sampling; nothing waited for them).
+	// Hand finished readbacks to their callbacks before the next frame's input sampling.
 	{
 		uint64_t completed = mb_frameEvent.signaledValue;
 
-		MB_HarvestQueries( completed );
-		if ( mb_queryKeep > 0 ) {
-			mb_queryKeep--;
-		}
 		mb_frameSerial++;
 		mb_depthValid = qfalse;		// a new frame starts with depth/stencil cleared, even after a readback
 		MB_SelectRing( (int)( mb_frameSerial % mb_framesInFlight ) );
@@ -3876,46 +3821,6 @@ static NSUInteger MB_LevelBytes( MTLPixelFormat format, int width, int height )
 }
 
 /*
-** MB_GrowMipChain
-**
-** A texture is created with one level; the first mip upload gives it the full chain (copying what it has).
-*/
-static void MB_GrowMipChain( mbTexture_t *t )
-{
-	id<MTLTexture> old = (__bridge_transfer id<MTLTexture>)t->texture;
-	id<MTLTexture> fresh;
-	uint64_t completed = mb_frameEvent.signaledValue;
-	int level;
-
-	t->levels = MB_FullMipCount( t->width, t->height );
-	fresh = MB_NewTexture( t->format, t->width, t->height, t->levels, t->rgbOnly );
-
-	for ( level = 0; level < (int)old.mipmapLevelCount && level < t->definedLevels; level++ ) {
-		int w = t->width >> level ? t->width >> level : 1;
-		int h = t->height >> level ? t->height >> level : 1;
-
-		if ( t->usedSerial > completed || t->blitSerial > completed ) {
-			[MB_UploadBlit() copyFromTexture:old sourceSlice:0 sourceLevel:level sourceOrigin:MTLOriginMake( 0, 0, 0 )
-				sourceSize:MTLSizeMake( w, h, 1 ) toTexture:fresh destinationSlice:0 destinationLevel:level
-				destinationOrigin:MTLOriginMake( 0, 0, 0 )];
-			t->blitSerial = mb_frameSerial;
-		} else {
-			NSUInteger bytesPerRow = MB_LevelBytesPerRow( t->format, w );
-			byte *copy = MB_Scratch( MB_LevelBytes( t->format, w, h ) );
-
-			[old getBytes:copy bytesPerRow:bytesPerRow fromRegion:MTLRegionMake2D( 0, 0, w, h ) mipmapLevel:level];
-			[fresh replaceRegion:MTLRegionMake2D( 0, 0, w, h ) mipmapLevel:level withBytes:copy bytesPerRow:bytesPerRow];
-		}
-	}
-
-	if ( t->usedSerial > completed || t->blitSerial > completed ) {
-		MB_Retire( old );	// still read by a frame in flight or by this frame's upload copies
-	}
-	t->texture = (__bridge_retained void *)fresh;
-	t->usedSerial = 0;
-}
-
-/*
 ** MB_PixelFormat
 **
 ** Internal formats as GL1 uploads them: everything uncompressed is RGBA8 (the 16-bit request formats of
@@ -4127,20 +4032,19 @@ void mbRadarHeight( unsigned int texture, float z )
 ** Makes sure the bound texture has a level of this size and format (glTexImage2D semantics). Returns the
 ** texture to write, or NULL.
 */
-static mbTexture_t *MB_DefineLevel( int level, int internalformat, int width, int height )
+static mbTexture_t *MB_DefineLevel( int level, MTLPixelFormat format, qboolean rgbOnly, int width, int height, qboolean mipmapped )
 {
 	mbTexture_t *t = MB_BoundTexture();
-	MTLPixelFormat format;
-	qboolean rgbOnly;
 
 	if ( !t || width <= 0 || height <= 0 || level < 0 ) {
 		return NULL;
 	}
 
-	format = MB_PixelFormat( internalformat, &rgbOnly );
-
 	if ( level == 0 ) {
-		if ( !t->texture || t->width != width || t->height != height || t->format != format || t->rgbOnly != rgbOnly || t->gpuOnly ) {
+		// Allocate the chain once. Only defined levels are visible to the sampler.
+		int levels = mipmapped ? MB_FullMipCount( width, height ) : 1;
+		if ( !t->texture || t->width != width || t->height != height || t->levels != levels
+			|| t->format != format || t->rgbOnly != rgbOnly || t->gpuOnly ) {
 			// a new image: a new texture (the old one lives until its frames are done)
 			MB_RadarForget( t );
 			t->gpuOnly = qfalse;
@@ -4148,7 +4052,7 @@ static mbTexture_t *MB_DefineLevel( int level, int internalformat, int width, in
 				MB_Retire( (__bridge_transfer id)t->texture );
 				t->texture = NULL;
 			}
-			t->texture = (__bridge_retained void *)MB_NewTexture( format, width, height, 1, rgbOnly );
+			t->texture = (__bridge_retained void *)MB_NewTexture( format, width, height, levels, rgbOnly );
 			if ( !t->texture ) {
 				return NULL;
 			}
@@ -4156,7 +4060,7 @@ static mbTexture_t *MB_DefineLevel( int level, int internalformat, int width, in
 			t->height = height;
 			t->format = format;
 			t->rgbOnly = rgbOnly;
-			t->levels = 1;
+			t->levels = levels;
 			t->definedLevels = 1;
 			t->usedSerial = t->blitSerial = 0;
 			t->samplerDirty = qtrue;
@@ -4164,17 +4068,12 @@ static mbTexture_t *MB_DefineLevel( int level, int internalformat, int width, in
 		return t;
 	}
 
-	if ( !t->texture || format != t->format || t->gpuOnly
+	// Both uploaders supply a contiguous prefix. Never expose a gap to the sampler.
+	if ( !t->texture || level >= t->levels || level > t->definedLevels || format != t->format || t->gpuOnly
 		|| width != ( t->width >> level ? t->width >> level : 1 ) || height != ( t->height >> level ? t->height >> level : 1 ) ) {
 		return NULL;	// not a mip level of the current image
 	}
-	if ( level >= t->levels ) {
-		MB_GrowMipChain( t );
-		if ( level >= t->levels ) {
-			return NULL;
-		}
-	}
-	if ( level >= t->definedLevels ) {
+	if ( level == t->definedLevels ) {
 		t->definedLevels = level + 1;
 		t->samplerDirty = qtrue;
 	}
@@ -4336,11 +4235,17 @@ void mbTexParameteri( int target, int pname, int param )
 	MB_TexParameter( pname, param );
 }
 
-void mbTexImage2D( int target, int level, int internalformat, int width, int height, int border, int format, int type, const void *pixels )
+void mbTexImage2D( int level, int internalformat, int width, int height, int format, const void *pixels, qboolean mipmapped )
 {
-	mbTexture_t *t = MB_DefineLevel( level, internalformat, width, height );
+	qboolean rgbOnly;
+	MTLPixelFormat storage = MB_PixelFormat( internalformat, &rgbOnly );
+	mbTexture_t *t;
 
-	if ( !t || !pixels || MB_IsCompressed( t->format ) ) {
+	if ( !pixels || MB_IsCompressed( storage ) ) {
+		return;
+	}
+	t = MB_DefineLevel( level, storage, rgbOnly, width, height, mipmapped );
+	if ( !t ) {
 		return;
 	}
 	if ( t->format != MTLPixelFormatR8Unorm ) {
@@ -4355,7 +4260,7 @@ void mbTexSubImage2D( int target, int level, int xoffset, int yoffset, int width
 	mbTexture_t *t = MB_BoundTexture();
 	int w, h;
 
-	if ( !t || !t->texture || !pixels || level >= t->levels || MB_IsCompressed( t->format ) || width <= 0 || height <= 0
+	if ( !t || !t->texture || !pixels || level < 0 || level >= t->definedLevels || MB_IsCompressed( t->format ) || width <= 0 || height <= 0
 		|| t->gpuOnly ) {
 		return;
 	}
@@ -4371,14 +4276,21 @@ void mbTexSubImage2D( int target, int level, int xoffset, int yoffset, int width
 
 void mbCompressedTexImage2D( int target, int level, int internalformat, int width, int height, int border, int imageSize, const void *data )
 {
-	mbTexture_t *t = MB_DefineLevel( level, internalformat, width, height );
+	qboolean rgbOnly;
+	MTLPixelFormat storage = MB_PixelFormat( internalformat, &rgbOnly );
+	mbTexture_t *t;
 	NSUInteger bytes;
 
-	if ( !t || !data || !MB_IsCompressed( t->format ) ) {
+	if ( !data || !MB_IsCompressed( storage ) || width <= 0 || height <= 0 || imageSize <= 0 ) {
 		return;
 	}
-	bytes = MB_LevelBytes( t->format, width, height );
+	bytes = MB_LevelBytes( storage, width, height );
 	if ( (NSUInteger)imageSize < bytes ) {
+		return;
+	}
+	// UploadCompressed supplies the whole chain, including the repeated final block of retail DDS files.
+	t = MB_DefineLevel( level, storage, rgbOnly, width, height, qtrue );
+	if ( !t ) {
 		return;
 	}
 	MB_WriteTexture( t, level, 0, 0, width, height, data, MB_LevelBytesPerRow( t->format, width ), bytes, t->levels == 1 );
@@ -5298,135 +5210,6 @@ void mbReadPixels( int x, int y, int width, int height, int format, int type, vo
 	mbFlushReadbacks();
 }
 
-/*
-** MB_HarvestQueries
-**
-** Copies the results of completed frames out of their slots' visibility buffers and zeroes the counters used
-** (the buffers accumulate).
-*/
-static void MB_HarvestQueries( uint64_t completed )
-{
-	int slot, i;
-
-	for ( slot = 0; slot < MB_MAX_FRAMES; slot++ ) {
-		uint64_t serial = mb_querySerial[slot];
-		mbQueryResults_t *r;
-		uint64_t *counts;
-
-		if ( !serial || serial > completed ) {
-			continue;
-		}
-		r = &mb_queryResults[serial % MB_QUERY_HISTORY];
-		counts = mb_queryBuffers[slot].contents;
-		r->serial = serial;
-		r->count = mb_queryCount[slot];
-		for ( i = 0; i < r->count; i++ ) {
-			r->passed[i] = counts[i] != 0;
-		}
-		memset( counts, 0, (size_t)r->count * sizeof( *counts ) );
-		mb_querySerial[slot] = 0;
-		mb_queryCount[slot] = 0;
-	}
-}
-
-/*
-** mbDepthQuery
-**
-** GL1 reads the depth under each flare with glReadPixels (a full GPU sync per flare). Here a point at the
-** pixel's center is depth-tested in the scene pass, counted by the visibility result buffer.
-*/
-int mbDepthQuery( int x, int y, float depth )
-{
-	int slot = mb_frameSlot;
-	int index;
-	float position[4];
-
-	if ( !mb_queryPipeline || !mb_sceneColor || x < 0 || y < 0 || x >= mb_width || y >= mb_height
-		|| ( mb_temporalPass && !mb_queryTemporalPipeline ) ) {
-		return 0;
-	}
-
-	if ( mb_querySerial[slot] != mb_frameSerial ) {
-		// the slot was harvested at the end of the frame that used it last
-		mb_querySerial[slot] = mb_frameSerial;
-		mb_queryCount[slot] = 0;
-	}
-	index = mb_queryCount[slot];
-	if ( index == MB_MAX_QUERIES ) {
-		return 0;
-	}
-	if ( !mb_queryBuffers[slot] ) {
-		mb_queryBuffers[slot] = [mb_device newBufferWithLength:MB_MAX_QUERIES * sizeof( uint64_t ) options:MTLResourceStorageModeShared];
-		if ( !mb_queryBuffers[slot] ) {
-			return 0;
-		}
-		mb_queryBuffers[slot].label = @"depth queries";
-		memset( mb_queryBuffers[slot].contents, 0, MB_MAX_QUERIES * sizeof( uint64_t ) );
-	}
-
-	// the pass needs the visibility buffer: a pass begun without it is ended (once; later passes get it)
-	mb_queryKeep = MB_QUERY_KEEP;
-	if ( mb_enc && !mb_encQueries ) {
-		MB_EndPass( qtrue );
-	}
-	if ( !MB_BeginPass() || !mb_encQueries ) {
-		return 0;
-	}
-
-	// GL window coordinates (origin bottom-left) to Metal's normalized device coordinates
-	position[0] = ( x + 0.5f ) * 2.0f / mb_width - 1.0f;
-	position[1] = ( y + 0.5f ) * 2.0f / mb_height - 1.0f;
-	position[2] = depth < 0.0f ? 0.0f : ( depth > 1.0f ? 1.0f : depth );
-	position[2] = mb_depthFloor + ( 1.0f - mb_depthFloor ) * position[2];	// the scene's full range (mbDepthFloor)
-	position[3] = 1.0f;
-
-	[mb_enc setRenderPipelineState:mb_temporalPass ? mb_queryTemporalPipeline : mb_queryPipeline];
-	[mb_enc setDepthStencilState:MB_OBJ( MB_DepthStencilState( 1 | ( (uint64_t)MTLCompareFunctionLess << 1 ) ) )];
-	[mb_enc setViewport:(MTLViewport){ 0.0, 0.0, mb_width, mb_height, 0.0, 1.0 }];
-	[mb_enc setScissorRect:(MTLScissorRect){ 0, 0, (NSUInteger)mb_width, (NSUInteger)mb_height }];
-	[mb_enc setDepthBias:0.0f slopeScale:0.0f clamp:0.0f];
-	[mb_enc setVertexBytes:position length:sizeof( position ) atIndex:1];
-	[mb_enc setVisibilityResultMode:MTLVisibilityResultModeCounting offset:(NSUInteger)index * sizeof( uint64_t )];
-	[mb_enc drawPrimitives:MTLPrimitiveTypePoint vertexStart:0 vertexCount:1];
-	[mb_enc setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
-	mb_statDraws++;
-
-	// the draw state must be set again
-	mb_encPipelineKey = 0xffffffff;
-	mb_encDepthStencil = NULL;
-	mb_dirty |= MB_DIRTY_VIEWPORT | MB_DIRTY_SCISSOR | MB_DIRTY_RASTER | MB_DIRTY_DEPTHSTENCIL | MB_DIRTY_PIPELINE;
-
-	mb_queryCount[slot]++;
-	return ( MB_QUERY_TAG( mb_frameSerial ) << 8 ) | index;
-}
-
-/*
-** mbDepthQueryResult
-*/
-int mbDepthQueryResult( int handle )
-{
-	int tag = (int)( (unsigned int)handle >> 8 );
-	int index = handle & 255;
-	int i;
-
-	if ( !tag ) {
-		return -2;
-	}
-	for ( i = 0; i < MB_QUERY_HISTORY; i++ ) {
-		const mbQueryResults_t *r = &mb_queryResults[i];
-
-		if ( r->serial && MB_QUERY_TAG( r->serial ) == tag ) {
-			return index < r->count ? r->passed[index] : -2;
-		}
-	}
-	for ( i = 0; i < MB_MAX_FRAMES; i++ ) {
-		if ( mb_querySerial[i] && MB_QUERY_TAG( mb_querySerial[i] ) == tag ) {
-			return -1;		// still in flight
-		}
-	}
-	return -2;
-}
-
 // RE_DrawBackground_DrawPixels only, and GL1 leaves the DrawBackground export NULL
 void mbDrawPixels( int width, int height, int format, int type, const void *pixels ) {}
 void mbPixelZoom( float xfactor, float yfactor ) {}
@@ -5487,7 +5270,7 @@ static qboolean MB_TemporalDepthTarget( qboolean readable )
 ** MB_TemporalPipelines
 **
 ** The motion vectors' scene's shaders and pipelines (the anti-aliasing's and the motion blur's: the temporal stage
-** shaders, the depth queries, the composite), made at their first use (none while neither was ever on).
+** shaders and the composite), made at their first use (none while neither was ever on).
 */
 static qboolean MB_TemporalPipelines( void )
 {
@@ -5505,20 +5288,6 @@ static qboolean MB_TemporalPipelines( void )
 		return qfalse;
 	}
 
-	if ( !mb_queryTemporalPipeline ) {
-		// the depth queries in a scene pass with the motion vectors (as mb_queryPipeline)
-		desc = [MTLRenderPipelineDescriptor new];
-		desc.label = @"depth query (temporal)";
-		desc.vertexFunction = [mb_library newFunctionWithName:@"mb_query_vs"];
-		desc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
-		desc.colorAttachments[0].writeMask = MTLColorWriteMaskNone;
-		desc.colorAttachments[1].pixelFormat = MTLPixelFormatRG16Float;
-		desc.colorAttachments[1].writeMask = MTLColorWriteMaskNone;
-		desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
-		desc.stencilAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
-		desc.inputPrimitiveTopology = MTLPrimitiveTopologyClassPoint;
-		mb_queryTemporalPipeline = MB_NewRenderPipeline( desc, &error );
-	}
 	if ( !mb_compositePipeline ) {
 		// the first draw of a scene pass after the temporal one (MB_TemporalResolve)
 		desc = [MTLRenderPipelineDescriptor new];
@@ -5530,7 +5299,7 @@ static qboolean MB_TemporalPipelines( void )
 		desc.stencilAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
 		mb_compositePipeline = MB_NewRenderPipeline( desc, &error );
 	}
-	if ( !mb_queryTemporalPipeline || !mb_compositePipeline ) {
+	if ( !mb_compositePipeline ) {
 		ri.Printf( PRINT_WARNING, "Metal: the temporal path's pipelines failed: %s\n", error.localizedDescription.UTF8String );
 		return qfalse;
 	}

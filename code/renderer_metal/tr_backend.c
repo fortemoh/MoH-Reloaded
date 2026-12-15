@@ -1003,7 +1003,6 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 
 	RB_ShadowFinish();
 	if (!(backEnd.refdef.rdflags & RDF_HUD)) {
-		RB_RenderFlares();
 		R_DrawLensFlares();
 	}
 
@@ -1018,9 +1017,6 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 #endif
 	// darken down any stencil shadows
 	RB_ShadowFinish();		
-
-	// add light flares on lights that aren't obscured
-	RB_RenderFlares();
 }
 
 /*
@@ -1156,7 +1152,7 @@ void RE_StretchRaw (int x, int y, int w, int h, int cols, int rows, int componen
 	if ( cols != tr.scratchImage->width || rows != tr.scratchImage->height ) {
 		tr.scratchImage->width = tr.scratchImage->uploadWidth = cols;
 		tr.scratchImage->height = tr.scratchImage->uploadHeight = rows;
-		mbTexImage2D( MB_TEXTURE_2D, 0, MB_RGB8, cols, rows, 0, MB_RGBA, MB_UNSIGNED_BYTE, data );
+		mbTexImage2D( 0, MB_RGB8, cols, rows, MB_RGBA, data, qfalse );
 		mbTexParameterf( MB_TEXTURE_2D, MB_TEXTURE_MIN_FILTER, MB_LINEAR );
 		mbTexParameterf( MB_TEXTURE_2D, MB_TEXTURE_MAG_FILTER, MB_LINEAR );
 		mbTexParameterf( MB_TEXTURE_2D, MB_TEXTURE_WRAP_S, MB_CLAMP );
@@ -1196,7 +1192,7 @@ void RE_UploadCinematic (int w, int h, int cols, int rows, const byte *data, int
 	if ( cols != tr.scratchImage[client].width || rows != tr.scratchImage[client].height ) {
 		tr.scratchImage[client].width = tr.scratchImage[client].uploadWidth = cols;
 		tr.scratchImage[client].height = tr.scratchImage[client].uploadHeight = rows;
-		mbTexImage2D( MB_TEXTURE_2D, 0, MB_RGB8, cols, rows, 0, MB_RGBA, MB_UNSIGNED_BYTE, data );
+		mbTexImage2D( 0, MB_RGB8, cols, rows, MB_RGBA, data, qfalse );
 		mbTexParameterf( MB_TEXTURE_2D, MB_TEXTURE_MIN_FILTER, MB_LINEAR );
 		mbTexParameterf( MB_TEXTURE_2D, MB_TEXTURE_MAG_FILTER, MB_LINEAR );
 		mbTexParameterf( MB_TEXTURE_2D, MB_TEXTURE_WRAP_S, haveClampToEdge ? MB_CLAMP_TO_EDGE : MB_CLAMP );

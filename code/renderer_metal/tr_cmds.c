@@ -61,8 +61,8 @@ void R_PerformanceCounters( void ) {
 	}
 	else if (r_speeds->integer == 6 )
 	{
-		ri.Printf( PRINT_ALL, "flare adds:%i tests:%i renders:%i\n", 
-			backEnd.pc.c_flareAdds, backEnd.pc.c_flareTests, backEnd.pc.c_flareRenders );
+		// Preserve the legacy r_speeds 6 output. MoHAA lens flares never used these counters.
+		ri.Printf( PRINT_ALL, "flare adds:0 tests:0 renders:0\n" );
 	}
 
 	Com_Memset( &tr.pc, 0, sizeof( tr.pc ) );

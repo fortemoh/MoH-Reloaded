@@ -622,7 +622,7 @@ static void Upload32(
 		( scaled_height == height ) ) {
 		if (!numMipmaps)
 		{
-			mbTexImage2D (MB_TEXTURE_2D, 0, internalFormat, scaled_width, scaled_height, 0, MB_RGBA, MB_UNSIGNED_BYTE, data);
+			mbTexImage2D( 0, internalFormat, scaled_width, scaled_height, MB_RGBA, data, qfalse );
 			*pUploadWidth = scaled_width;
 			*pUploadHeight = scaled_height;
 			*format = internalFormat;
@@ -655,7 +655,7 @@ static void Upload32(
 	*pUploadHeight = scaled_height;
 	*format = internalFormat;
 
-	mbTexImage2D (MB_TEXTURE_2D, 0, internalFormat, scaled_width, scaled_height, 0, MB_RGBA, MB_UNSIGNED_BYTE, scaledBuffer );
+	mbTexImage2D( 0, internalFormat, scaled_width, scaled_height, MB_RGBA, scaledBuffer, numMipmaps ? qtrue : qfalse );
 
 	*bytesUsed = samples * scaled_width * scaled_height;
 
@@ -679,7 +679,7 @@ static void Upload32(
 				R_BlendOverTexture( (byte *)scaledBuffer, scaled_width * scaled_height, mipBlendColors[miplevel] );
 			}
 
-			mbTexImage2D (MB_TEXTURE_2D, miplevel, internalFormat, scaled_width, scaled_height, 0, MB_RGBA, MB_UNSIGNED_BYTE, scaledBuffer );
+			mbTexImage2D( miplevel, internalFormat, scaled_width, scaled_height, MB_RGBA, scaledBuffer, qtrue );
 		}
 	}
 done:
@@ -3373,7 +3373,7 @@ static qhandle_t R_RegisterImage2D(const char *name, const byte *pixels, int wid
 		R_SelectTexture(image->TMU);
 	}
 	R_Bind(image);
-	mbTexImage2D(MB_TEXTURE_2D, 0, format, width, height, 0, MB_RGBA, MB_UNSIGNED_BYTE, pixels);
+	mbTexImage2D( 0, format, width, height, MB_RGBA, pixels, qfalse );
 	mbTexParameterf(MB_TEXTURE_2D, MB_TEXTURE_MIN_FILTER, MB_LINEAR);
 	mbTexParameterf(MB_TEXTURE_2D, MB_TEXTURE_MAG_FILTER, MB_LINEAR);
 	mbBindTexture(MB_TEXTURE_2D, 0);

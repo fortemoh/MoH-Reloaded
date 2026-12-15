@@ -683,7 +683,7 @@ void RE_DrawBackground_TexSubImage(int cols, int rows, int bgr, byte* data) {
 		tr.scratchImage->uploadWidth = cols;
 		tr.scratchImage->uploadHeight = rows;
 		tr.scratchImage->internalFormat = format;
-		mbTexImage2D(MB_TEXTURE_2D, 0, MB_RGB, cols, rows, 0, format, MB_UNSIGNED_BYTE, data);
+		mbTexImage2D( 0, MB_RGB, cols, rows, format, data, qfalse );
 		mbTexParameterf(MB_TEXTURE_2D, MB_TEXTURE_MIN_FILTER, MB_LINEAR);
 		mbTexParameterf(MB_TEXTURE_2D, MB_TEXTURE_MAG_FILTER, MB_LINEAR);
 	}

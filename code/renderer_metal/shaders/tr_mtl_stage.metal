@@ -516,29 +516,11 @@ fragment float4 mb_clear_fs( constant float4 &color [[buffer(0)]] )
 }
 
 //
-// depth queries (flares): one point at a pixel center and a window depth, depth-tested, counted by the
-// pass's visibility result buffer; no fragment function, nothing written
-//
-struct MbQueryOut
-{
-	float4	position [[position]];
-	float	size [[point_size]];
-};
-
-vertex MbQueryOut mb_query_vs( constant float4 &position [[buffer(1)]] )
-{
-	MbQueryOut out;
-	out.position = position;
-	out.size = 1.0f;
-	return out;
-}
-
-//
 // The temporal path (r_temporal; tr_temporal.c, mbTemporal* in tr_mtl.m; the idea from JayRewd's Vulkan renderer,
 // renderervk's temporal path): the scene pass has a second attachment, the motion vectors (RG16Float: each pixel's
 // surface's move since the last frame, in the view's texture coordinates, x right and y down, this frame's place
 // minus the last). The draws that write color without blending write them with these copies of mb_stage_vs,
-// mb_skin_vs and mb_stage_fs; the blended draws, the clears and the depth queries keep the shaders above, that
+// mb_skin_vs and mb_stage_fs; the blended draws and clears keep the shaders above, that
 // attachment's writes masked. The last frame's place comes from the draw's last frame's transform (buffer 3: the
 // camera's motion for what doesn't move, the entity's own for what does), this frame's from the draw's transform
 // without the projection's jitter. A skinned model moves as its entity does: its animation's own motion is not in

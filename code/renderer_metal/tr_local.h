@@ -1288,10 +1288,6 @@ typedef struct {
 	int		c_dlightVertexes;
 	int		c_dlightIndexes;
 
-	int		c_flareAdds;
-	int		c_flareTests;
-	int		c_flareRenders;
-
 	int		msec;			// total msec for backend run
 } backEndCounters_t;
 
@@ -1361,7 +1357,6 @@ typedef struct {
 	image_t					*scratchImage;
 	image_t					*fogImage;
 	image_t					*dlightImage;	// inverse-quare highlight for projective adding
-	image_t					*flareImage;
 	image_t					*whiteImage;			// full of 0xff
 	image_t					*identityLightImage;	// full of tr.identityLightByte
 	image_t					*frameBlurImage;		// "*frameblur.tga": the frame blurred where it is drawn (mbFrameBlur)
@@ -1371,7 +1366,6 @@ typedef struct {
 	shader_t				*shadowShader;
 	shader_t				*projectionShadowShader;
 
-	shader_t				*flareShader;
 	shader_t				*sunShader;
 
 	int						numLightmaps;
@@ -1467,9 +1461,6 @@ extern int r_sequencenumber;
 //
 // cvars
 //
-extern cvar_t	*r_flareSize;
-extern cvar_t	*r_flareFade;
-
 extern cvar_t	*r_ignore;				// used for debugging anything
 extern cvar_t	*r_verbose;				// used for verbose debug spew
 extern cvar_t	*r_ignoreFastPath;		// allows us to ignore our Tess fast paths
@@ -1571,7 +1562,6 @@ extern	cvar_t	*r_entlight_errbound;
 extern	cvar_t	*r_entlight_cubelevel;
 extern	cvar_t	*r_entlight_cubefraction;
 extern	cvar_t	*r_entlight_maxcalc;
-extern	cvar_t	*r_flares;						// light flares
 
 extern	cvar_t	*r_intensity;
 
@@ -2041,20 +2031,6 @@ int R_CheckDlightTerrain(cTerraPatchUnpacked_t* surf, int dlightBits);
 void R_AddWorldSurfaces( void );
 qboolean R_inPVS( const vec3_t p1, const vec3_t p2 );
 
-
-/*
-============================================================
-
-FLARES
-
-============================================================
-*/
-
-void R_ClearFlares( void );
-
-void RB_AddFlare( void *surface, int fogNum, vec3_t point, vec3_t color, vec3_t normal );
-void RB_AddDlightFlares( void );
-void RB_RenderFlares (void);
 
 /*
 ============================================================

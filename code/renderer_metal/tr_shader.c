@@ -4035,10 +4035,6 @@ static void CreateInternalShaders( void ) {
 	tr.shadowShader = FinishShader();
 }
 
-static void CreateExternalShaders( void ) {
-	tr.flareShader = R_FindShader( "flare", LIGHTMAP_NONE, qtrue, r_picmip->integer, qtrue, qtrue);
-}
-
 void R_StartupShaders()
 {
     ri.Printf(PRINT_ALL, "Initializing Shaders\n");
@@ -4089,7 +4085,6 @@ void R_SetupShaders()
 
     CreateInternalShaders();
     InitStaticShaders();
-    CreateExternalShaders();
 
     // ProjectDlightTexture's passes (models lit by dynamic lights, first seen in play)
     R_PrecacheState(GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE, 1, qfalse);

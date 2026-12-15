@@ -23,7 +23,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 //
 // renderer_metal is a copy of upstream's GL1 renderer (code/renderergl1, deleted in Phase 4) in which every
 // GL call became an mb call with the same arguments (glFoo -> mbFoo) and every GL constant an MB_ constant
-// of the same name and value. The backend (tr_mtl.m, Objective-C) mirrors the GL1 fixed-function state model
+// of the same name and value. mbTexImage2D takes the mip-chain intent in place of unused parameters.
+// The backend (tr_mtl.m, Objective-C) mirrors the GL1 fixed-function state model
 // the front end was written against (caps, blend/depth/alpha/stencil state, texenv per texture unit, client
 // arrays, matrices, fog, clip plane) and turns it into Metal pipeline/depth-stencil/sampler state at draw
 // time. That keeps visual parity with GL1 and keeps upstream GL1 renderer fixes portable file by file
@@ -290,7 +291,7 @@ void	mbBindTexture( int target, unsigned int texture );
 void	mbTexEnv( int mode );					// texture environment of the active unit (MB_MODULATE, ...)
 void	mbTexParameterf( int target, int pname, float param );
 void	mbTexParameteri( int target, int pname, int param );
-void	mbTexImage2D( int target, int level, int internalformat, int width, int height, int border, int format, int type, const void *pixels );
+void	mbTexImage2D( int level, int internalformat, int width, int height, int format, const void *pixels, qboolean mipmapped );
 void	mbTexSubImage2D( int target, int level, int xoffset, int yoffset, int width, int height, int format, int type, const void *pixels );
 void	mbCompressedTexImage2D( int target, int level, int internalformat, int width, int height, int border, int imageSize, const void *data );
 
@@ -394,13 +395,6 @@ void	mbPixelZoom( float xfactor, float yfactor );
 typedef void ( *mbReadbackFunc_t )( byte *pixels, int width, int height, void *arg );
 qboolean	mbReadPixelsAsync( int x, int y, int width, int height, int format, mbReadbackFunc_t done, void *arg );	// qfalse: done() is never called
 void		mbFlushReadbacks( void );		// waits for the pending readbacks and runs their callbacks
-
-// Depth queries without waiting (Q3 flares): a one-pixel point at window position x, y (origin bottom-left)
-// with the given window depth, depth-tested (less) against what has been drawn so far, nothing written.
-// mbDepthQuery returns a handle (0: none issued). mbDepthQueryResult returns 1 if the point passed, 0 if not,
-// -1 while its frame is still in flight (answered from r_metalFramesInFlight frames later), -2 if it is lost.
-int		mbDepthQuery( int x, int y, float depth );
-int		mbDepthQueryResult( int handle );
 
 // The frame as drawn so far, blurred into the texture (the Reloaded menus' backdrop, "*frameblur", tr_draw.c), once a
 // frame: the scene pass ends there and the frame goes on in a new one, its color loaded, depth and stencil cleared.

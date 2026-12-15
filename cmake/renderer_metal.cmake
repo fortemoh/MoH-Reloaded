@@ -24,7 +24,6 @@ set(RENDERER_METAL_SOURCES
     ${RENDERER_METAL_DIR}/tr_cmds.c
     ${RENDERER_METAL_DIR}/tr_curve.c
     ${RENDERER_METAL_DIR}/tr_draw.c
-    ${RENDERER_METAL_DIR}/tr_flares.c
     ${RENDERER_METAL_DIR}/tr_font.cpp
     ${RENDERER_METAL_DIR}/tr_ghost.cpp
     ${RENDERER_METAL_DIR}/tr_image.c
