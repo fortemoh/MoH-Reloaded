@@ -5820,7 +5820,7 @@ void ClientGameCommandManager::CGEvent(centity_t *cent)
         return;
     }
 
-    CG_EntityEffects(cent);
+    CG_EntityEffects(cent, qfalse);
 
     modelname    = cgi.TIKI_Name(tiki);
     m_spawnthing = InitializeSpawnthing(&m_localemitter);

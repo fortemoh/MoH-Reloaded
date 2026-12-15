@@ -428,6 +428,9 @@ void CG_ProcessConfigString(int num, qboolean modelOnly)
                 CG_ServerModelUnloaded(hOldModel);
             }
         }
+        if (hOldModel && hOldModel != cgs.model_draw[index]) {
+            CG_RP_ModelUnloaded((int)index);
+        }
     }
 
     if (!modelOnly) {

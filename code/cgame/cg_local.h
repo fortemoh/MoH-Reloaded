@@ -247,14 +247,6 @@ extern "C" {
         int iWeaponCommand;
         int iWeaponCommandSend;
 
-        // auto rotating items
-        vec3_t autoAngles;
-        vec3_t autoAxis[3];
-        vec3_t autoAnglesSlow;
-        vec3_t autoAxisSlow[3];
-        vec3_t autoAnglesFast;
-        vec3_t autoAxisFast[3];
-
         // view rendering
         refdef_t refdef;
         vec3_t   playerHeadPos;     // position of the players head
@@ -393,6 +385,7 @@ extern "C" {
         int        fraglimit;
         int        timelimit;
         int        maxclients;
+        int        serverFrameMsec; // parsed sv_fps, independent of the local command rate
         int        cinematic;
         int        mapChecksum;
         qboolean   useMapChecksum;
@@ -529,6 +522,13 @@ extern "C" {
     //
     qboolean    CG_UseLargeLightmaps(const char* mapName);
     void        CG_ProcessConfigString(int num, qboolean modelOnly);
+    // SV_Frame uses an integral period. Older servers can omit sv_fps.
+    static inline int CG_ServerFrameMsec(const char *rate)
+    {
+        const long fps = strtol(rate, NULL, 10);
+        return fps > 0 && fps <= 1000 ? 1000 / (int)fps : 50;
+    }
+
     const char *CG_ConfigString(int index);
     void        CG_AddToTeamChat(const char *str);
     void        CG_NewClientinfo(int clientNum);
@@ -712,7 +712,6 @@ extern "C" {
     // cg_ents.c
     //
     void BG_EvaluateTrajectory(const trajectory_t *tr, int atTime, const vec3_t base, vec3_t result);
-    void CG_SetEntitySoundPosition(centity_t *cent);
     void CG_AddPacketEntities(void);
     void CG_Beam(centity_t *cent);
     void CG_AdjustPositionForMover(const vec3_t in, int moverNum, int fromTime, int toTime, vec3_t out);
@@ -720,8 +719,7 @@ extern "C" {
     void CG_PositionEntityOnTag(refEntity_t *entity, const refEntity_t *parent, qhandle_t parentModel, char *tagName);
     void
     CG_PositionRotatedEntityOnTag(refEntity_t *entity, const refEntity_t *parent, qhandle_t parentModel, char *tagName);
-    void CG_GetOrigin(centity_t *cent, vec3_t origin);
-    void CG_EntityEffects(centity_t *cent);
+    void CG_EntityEffects(centity_t *cent, qboolean updateSound);
 
     //
     // cg_marks.c

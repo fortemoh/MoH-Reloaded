@@ -146,6 +146,14 @@ void CG_ClipMoveToEntities(
     vec3_t         origin, angles;
     centity_t     *cent;
 
+    // A centered sweep can reject distant unrotated boxes before building a
+    // temporary model. Leave room for clip epsilon and coordinate rounding.
+    // A capsule uses its X half-width as radius, including on the Y axis.
+    const qboolean centered = mins && maxs && mins[0] == -maxs[0] && mins[1] == -maxs[1]
+                              && (!cylinder || maxs[0] <= maxs[1]);
+    const float x0 = Q_min(start[0], end[0]), x1 = Q_max(start[0], end[0]);
+    const float y0 = Q_min(start[1], end[1]), y1 = Q_max(start[1], end[1]);
+
     for (i = 0; i < cg_numSolidEntities; i++) {
         cent = cg_solidEntities[i];
         ent  = &cent->currentState;
@@ -161,7 +169,18 @@ void CG_ClipMoveToEntities(
                 continue;
             }
         } else {
+            if (!(mask & CONTENTS_BBOX)) {
+                continue;
+            }
             IntegerToBoundingBox(ent->solid, bmins, bmaxs);
+            if (centered && !(ent->eFlags & EF_LINKANGLES)) {
+                const float *o = cent->netLerpOrigin;
+                const float margin = 2.0f;
+                if ((x0 - o[0]) + mins[0] > bmaxs[0] + margin || (x1 - o[0]) + maxs[0] < bmins[0] - margin ||
+                    (y0 - o[1]) + mins[1] > bmaxs[1] + margin || (y1 - o[1]) + maxs[1] < bmins[1] - margin) {
+                    continue;
+                }
+            }
             cmodel = cgi.CM_TempBoxModel(bmins, bmaxs, CONTENTS_BBOX);
         }
 

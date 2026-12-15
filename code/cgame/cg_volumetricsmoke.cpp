@@ -296,7 +296,9 @@ qboolean VSS_SourcePhysics(cvssource_t *pSource, float ftime)
     pSource->lastOrigin = pSource->newOrigin;
 
     if (pSource->flags & T_COLLISION) {
+        // This direct call has no world trace to supply an initial fraction.
         trace.allsolid = qfalse;
+        trace.fraction = 1.0f;
         CG_ClipMoveToEntities(
             pSource->newOrigin, vec3_origin, vec3_origin, pSource->newOrigin, -1, MASK_VOLUMETRIC_SMOKE, &trace, qfalse
         );

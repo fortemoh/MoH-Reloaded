@@ -36,6 +36,7 @@ extern "C" {
 void CG_RP_RegisterCvars(void);
 // a new connection or map: forget all players and snapshots
 void CG_RP_Init(void);
+void CG_RP_ModelUnloaded(int modelindex);
 // once a frame, after CG_ProcessSnapshots: reads the snapshots that came since
 void CG_RP_BeginFrame(void);
 // after an entity's stock position is worked out: keeps it in netLerpOrigin

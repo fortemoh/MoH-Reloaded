@@ -34,46 +34,22 @@ FUNCTIONS CALLED EACH FRAME
 ==========================================================================
 */
 
-/*
-======================
-CG_SetEntitySoundPosition
-======================
-*/
-void CG_SetEntitySoundPosition(centity_t *cent)
+// A parent can be absent from the render list. Use the interpolated entity
+// position in that case so lights and sound always receive a valid origin.
+static const float *CG_EffectOrigin(const centity_t *cent, vec3_t origin)
 {
-    vec3_t origin;
-
-    if (cent->currentState.solid == SOLID_BMODEL) {
-        float *v;
-        vec3_t vel;
-
-        v = cgs.inlineModelMidpoints[cent->currentState.modelindex];
-        VectorAdd(cent->lerpOrigin, v, origin);
-
-        vel[0] = 0.0;
-        vel[1] = 0.0;
-        vel[2] = 0.0;
-
-        cgi.S_UpdateEntity(cent->currentState.number, origin, vel, qfalse);
-    } else {
-        if (cent && cg.snap && cent->currentState.parent == cg.snap->ps.clientNum) {
-            vec3_t origin;
-            vec3_t velocity;
-
-            origin[0] = 0;
-            origin[1] = 0;
-            origin[2] = 0;
-
-            velocity[0] = 0;
-            velocity[1] = 0;
-            velocity[2] = 0;
-
-            cgi.S_UpdateEntity(cent->currentState.number, origin, velocity, qtrue);
-        } else {
-            CG_GetOrigin(cent, origin);
-            cgi.S_UpdateEntity(cent->currentState.number, origin, cent->currentState.pos.trDelta, qfalse);
-        }
+    const int number = cent->currentState.parent;
+    refEntity_t *parent = number == ENTITYNUM_NONE ? NULL : cgi.R_GetRenderEntity(number);
+    if (!parent) {
+        return cent->lerpOrigin;
     }
+
+    const orientation_t tag = cgi.TIKI_Orientation(parent, cent->currentState.tag_num);
+    VectorCopy(parent->origin, origin);
+    for (int i = 0; i < 3; ++i) {
+        VectorMA(origin, tag.origin[i], parent->axis[i], origin);
+    }
+    return origin;
 }
 
 /*
@@ -83,26 +59,30 @@ CG_EntityEffects
 Add continuous entity effects, like local entity emission and lighting
 ==================
 */
-void CG_EntityEffects(centity_t *cent)
+void CG_EntityEffects(centity_t *cent, qboolean updateSound)
 {
+    const entityState_t *state = &cent->currentState;
+    const float *origin = NULL;
+    vec3_t position;
+
     // initialize with the client colors
     cent->color[0] = cent->client_color[0];
     cent->color[1] = cent->client_color[1];
     cent->color[2] = cent->client_color[2];
     cent->color[3] = cent->client_color[3];
 
-    if (cent->currentState.constantLight != 0xffffff) {
+    if (state->constantLight != 0xffffff) {
         int      style;
         unsigned cl;
         float    i, r, g, b;
 
-        cl    = cent->currentState.constantLight;
+        cl    = state->constantLight;
         style = (cl & 255);
         r     = (float)style / 255.0f;
         g     = (float)((cl >> 8) & 255) / 255.0f;
         b     = (float)((cl >> 16) & 255) / 255.0f;
         i     = ((cl >> 24) & 255) * CONSTANTLIGHT_RADIUS_SCALE;
-        if (cent->currentState.renderfx & RF_LIGHTSTYLE_DLIGHT) {
+        if (state->renderfx & RF_LIGHTSTYLE_DLIGHT) {
             float color[4];
 
             CG_LightStyleColor(style, cg.time, color, qfalse);
@@ -115,23 +95,16 @@ void CG_EntityEffects(centity_t *cent)
             int flags;
 
             flags = 0;
-            if (cent->currentState.renderfx & RF_LENSFLARE) {
+            if (state->renderfx & RF_LENSFLARE) {
                 flags |= lensflare;
-            } else if (cent->currentState.renderfx & RF_VIEWLENSFLARE) {
+            } else if (state->renderfx & RF_VIEWLENSFLARE) {
                 flags |= viewlensflare;
             }
-            if (cent->currentState.renderfx & RF_ADDITIVE_DLIGHT) {
+            if (state->renderfx & RF_ADDITIVE_DLIGHT) {
                 flags |= additive;
             }
-            // Fixed in 2.0
-            //  Use the parent entity's tag for the effect
-            if (cent->currentState.parent == ENTITYNUM_NONE) {
-                cgi.R_AddLightToScene(cent->lerpOrigin, i, r, g, b, flags);
-            } else {
-                vec3_t origin;
-                CG_GetOrigin(cent, origin);
-                cgi.R_AddLightToScene(origin, i, r, g, b, flags);
-            }
+            origin = CG_EffectOrigin(cent, position);
+            cgi.R_AddLightToScene(origin, i, r, g, b, flags);
         }
         if (r < cent->color[0]) {
             cent->color[0] = r;
@@ -142,6 +115,21 @@ void CG_EntityEffects(centity_t *cent)
         if (b < cent->color[2]) {
             cent->color[2] = b;
         }
+    }
+
+    if (!updateSound) {
+        return;
+    }
+    if (state->solid == SOLID_BMODEL) {
+        VectorAdd(cent->lerpOrigin, cgs.inlineModelMidpoints[state->modelindex], position);
+        cgi.S_UpdateEntity(state->number, position, vec3_origin, qfalse);
+    } else if (cg.snap && state->parent == cg.snap->ps.clientNum) {
+        cgi.S_UpdateEntity(state->number, vec3_origin, vec3_origin, qtrue);
+    } else {
+        if (!origin) {
+            origin = CG_EffectOrigin(cent, position);
+        }
+        cgi.S_UpdateEntity(state->number, origin, state->pos.trDelta, qfalse);
     }
 }
 
@@ -559,9 +547,7 @@ void CG_AddCEntity(centity_t *cent)
     CG_CalcEntityLerpPositions(cent);
 
     // add automatic effects
-    CG_EntityEffects(cent);
-
-    CG_SetEntitySoundPosition(cent);
+    CG_EntityEffects(cent, qtrue);
 
     switch (cent->currentState.eType) {
     default:
@@ -627,86 +613,26 @@ CG_AddPacketEntities
 */
 void CG_AddPacketEntities(void)
 {
-    int        num;
-    centity_t *cent;
-    int        child, parent;
-    qboolean   processed[MAX_ENTITIES];
-    int        i;
+    // CL_GetSnapshot already resolves parents before their children. A
+    // spectator view model is appended after the player it attaches to.
+    byte added[MAX_GENTITIES] = {0};
+    unsigned short beams[MAX_ENTITIES_IN_SNAPSHOT];
+    int numBeams = 0;
 
-    // the auto-rotating items will all have the same axis
-    cg.autoAngles[0] = 0;
-    cg.autoAngles[1] = (cg.time & 2047) * 360 / 2048.0;
-    cg.autoAngles[2] = 0;
-
-    cg.autoAnglesSlow[0] = 0;
-    cg.autoAnglesSlow[1] = (cg.time & 4095) * 360 / 4096.0f;
-    cg.autoAnglesSlow[2] = 0;
-
-    cg.autoAnglesFast[0] = 0;
-    cg.autoAnglesFast[1] = (cg.time & 1023) * 360 / 1024.0f;
-    cg.autoAnglesFast[2] = 0;
-
-    AnglesToAxis(cg.autoAngles, cg.autoAxis);
-    AnglesToAxis(cg.autoAnglesSlow, cg.autoAxisSlow);
-    AnglesToAxis(cg.autoAnglesFast, cg.autoAxisFast);
-
-    for (i = 0; i < MAX_ENTITIES; i++) {
-        processed[i] = qtrue;
-    }
-
-    for (num = 0; num < cg.snap->numEntities; ++num) {
-        processed[cg.snap->entities[num].number] = qfalse;
-    }
-
-    // add each entity sent over by the server
-    for (num = 0; num < cg.snap->numEntities; num++) {
-        child = cg.snap->entities[num].number;
-        cent  = &cg_entities[child];
-        // add the parent first
-        // so attachments are consistent
-        for (parent = cent->currentState.parent; parent != ENTITYNUM_NONE && !processed[parent];
-             parent = cg_entities[parent].currentState.parent) {
-            processed[parent] = qtrue;
-            CG_AddCEntity(&cg_entities[parent]);
-        }
-
-        if (!processed[child]) {
-            // now add the children if not processed
-            processed[child] = qtrue;
+    for (int i = 0; i < cg.snap->numEntities; ++i) {
+        const int number = cg.snap->entities[i].number;
+        centity_t *cent = &cg_entities[number];
+        if (!added[number]) {
+            added[number] = 1;
             CG_AddCEntity(cent);
         }
-    }
-
-    // Add in the multibeams at the end
-    for (num = 0; num < cg.snap->numEntities; num++) {
-        cent = &cg_entities[cg.snap->entities[num].number];
         if (cent->currentState.eType == ET_MULTIBEAM) {
-            CG_MultiBeam(cent);
+            beams[numBeams++] = number;
         }
     }
-}
 
-void CG_GetOrigin(centity_t *cent, vec3_t origin)
-{
-    if (cent->currentState.parent == ENTITYNUM_NONE) {
-        VectorCopy(cent->lerpOrigin, origin);
-    } else {
-        int i;
-        orientation_t or ;
-        refEntity_t *parent;
-
-        parent = cgi.R_GetRenderEntity(cent->currentState.parent);
-
-        if (!parent) {
-            return;
-        }
-
-        or = cgi.TIKI_Orientation(parent, cent->currentState.tag_num);
-
-        VectorCopy(parent->origin, origin);
-
-        for (i = 0; i < 3; i++) {
-            VectorMA(origin, or.origin[i], parent->axis[i], origin);
-        }
+    // All beam segments need the positions calculated above.
+    for (int i = 0; i < numBeams; ++i) {
+        CG_MultiBeam(&cg_entities[beams[i]]);
     }
 }

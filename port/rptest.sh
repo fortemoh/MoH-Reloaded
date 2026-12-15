@@ -15,13 +15,11 @@ SRC=("$C/cgame/tests/test_remote_predict.cpp" "$C/cgame/remote_predict.cpp" "$C/
 	"$C/fgame/bg_slidemove.cpp" "$C/qcommon/q_math.c" "$C/qcommon/q_shared.c" "$C/qcommon/common_light.c")
 INC=(-I"$C" -I"$C/fgame" -I"$C/qcommon")
 
+# Always rebuild both small fixtures. The movement and prediction sources
+# share inline logic (e.g. bg_lean.h) outside the old header timestamp list.
 build() {	# name, flags
 	local name=$1 f o objs=()
 	shift
-	if [ -x "$OUT/$name" ] && [ -z "$(find "${SRC[@]}" "$C/cgame/remote_predict.h" "$C/fgame/bg_public.h" \
-		"$C/qcommon/q_shared.h" "$0" -newer "$OUT/$name")" ]; then
-		return
-	fi
 	mkdir -p "$OUT/$name.o"
 	for f in "${SRC[@]}"; do
 		o="$OUT/$name.o/$(basename "$f").o"

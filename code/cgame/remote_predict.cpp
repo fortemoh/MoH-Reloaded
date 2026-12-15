@@ -63,6 +63,7 @@ static const double rpBlend[RP_BLEND_FEATURES][3] = {
 // server (2026-11-09): after 1 or 2 silent frames most stalls end within the
 // next 100 ms; after 3 (150 ms), 70-75% are still frozen 100 ms later.
 #define RP_STALL_FRAMES 3
+#define RP_MAX_INTERVAL 300 // longest command span accepted for inference (ms)
 
 static const int rpKeys[9][2] = {
     {-127, -127}, {-127, 0}, {-127, 127}, {0, -127}, {0, 0}, {0, 127}, {127, -127}, {127, 0}, {127, 127},
@@ -374,34 +375,10 @@ static double RP_AnimPenalty(int key, int adir)
     }
 }
 
-// ground physics over total ms: keysA until switchMs, then keysB; the yaw moves linearly by dyaw
-static void RP_SimInterval(
-    float v0x, float v0y, double yaw0, double dyaw, int total, int keysA, int keysB, int switchMs, int W, int old,
-    float *vx, float *vy
-)
-{
-    float st[4] = {0, 0, v0x, v0y};
-    int   t     = 0;
-
-    while (t < total) {
-        int m = RP_PATH_STEP;
-        if (t + m > total) {
-            m = total - t;
-        }
-        t += m;
-        int k = t <= switchMs ? keysA : keysB;
-        RP_PmoveStep(st, m, rpKeys[k][0], rpKeys[k][1], RP_ShortYaw(yaw0 + dyaw * t / total), W, old);
-    }
-    *vx = st[2];
-    *vy = st[3];
-}
-
 static void RP_Infer(rpPlayer_t *p, const rpServer_t *srv)
 {
     rpRecord_t *cur  = RP_At(p, 0);
     rpRecord_t *prev = RP_At(p, 1);
-    int         total;
-    double      dyaw;
     double      best = 1e30;
     int         bk = -1, bs = 0;
 
@@ -412,37 +389,48 @@ static void RP_Infer(rpPlayer_t *p, const rpServer_t *srv)
     if (!cur->trans) {
         return;
     }
-    total = cur->obs.trTime - prev->obs.trTime;
-    dyaw  = RP_Wrap180((double)cur->obs.yaw - (double)prev->obs.yaw);
-    for (int k = 0; k < 9; k++) {
-        double pen = RP_AnimPenalty(k, cur->obs.legs.dir);
-        float  vx, vy;
-        double e;
-
-        RP_SimInterval(
-            prev->obs.velocity[0], prev->obs.velocity[1], prev->obs.yaw, dyaw, total, k, k, total, cur->W,
-            srv->oldCmdScale, &vx, &vy
-        );
-        e = hypot((double)(vx - cur->obs.velocity[0]), (double)(vy - cur->obs.velocity[1]));
-        if (e + pen < best - 1e-6) {
-            best = e + pen;
-            bk   = k;
-            bs   = 0;
+    // Every trial uses the same yaw at each step. A switch after step i
+    // always starts from the same velocity under the previous keys.
+    const int total = cur->obs.trTime - prev->obs.trTime;
+    const int full = total / RP_PATH_STEP;
+    const int n = (total + RP_PATH_STEP - 1) / RP_PATH_STEP;
+    const double dyaw = RP_Wrap180((double)cur->obs.yaw - (double)prev->obs.yaw);
+    struct {
+        float vx, vy, yaw;
+        int msec;
+    } step[(RP_MAX_INTERVAL + RP_PATH_STEP - 1) / RP_PATH_STEP];
+    float held[4] = {0, 0, prev->obs.velocity[0], prev->obs.velocity[1]};
+    for (int i = 0; i < n; i++) {
+        const int end = i + 1 == n ? total : (i + 1) * RP_PATH_STEP;
+        step[i].msec = end - i * RP_PATH_STEP;
+        step[i].yaw = RP_ShortYaw(prev->obs.yaw + dyaw * end / total);
+        step[i].vx = held[2];
+        step[i].vy = held[3];
+        if (prev->key >= 0 && i + 1 < full) {
+            RP_PmoveStep(held, RP_PATH_STEP, rpKeys[prev->key][0], rpKeys[prev->key][1], step[i].yaw,
+                         cur->W, srv->oldCmdScale);
         }
-        if (prev->key >= 0 && prev->key != k) {
-            // a switch from the previous keys; the new keys last at least one command
-            for (int s = RP_PATH_STEP; s <= total - RP_PATH_STEP; s += RP_PATH_STEP) {
-                RP_SimInterval(
-                    prev->obs.velocity[0], prev->obs.velocity[1], prev->obs.yaw, dyaw, total, prev->key, k, s,
-                    cur->W, srv->oldCmdScale, &vx, &vy
-                );
-                e = hypot((double)(vx - cur->obs.velocity[0]), (double)(vy - cur->obs.velocity[1]))
-                  + RP_SWITCH_COST + pen;
-                if (e < best - 1e-6) {
-                    best = e;
-                    bk   = k;
-                    bs   = s;
-                }
+    }
+
+    for (int k = 0; k < 9; k++) {
+        const double pen = RP_AnimPenalty(k, cur->obs.legs.dir);
+        // First hold k throughout, then try switches that leave a full command.
+        const int trials = prev->key >= 0 && prev->key != k && full ? full : 1;
+        for (int s = 0; s < trials; s++) {
+            const double cost = s ? RP_SWITCH_COST : 0;
+            if (cost + pen >= best - 1e-6) {
+                break;
+            }
+            float st[4] = {0, 0, step[s].vx, step[s].vy};
+            for (int i = s; i < n; ++i) {
+                RP_PmoveStep(st, step[i].msec, rpKeys[k][0], rpKeys[k][1], step[i].yaw, cur->W, srv->oldCmdScale);
+            }
+            const double e = hypot((double)(st[2] - cur->obs.velocity[0]), (double)(st[3] - cur->obs.velocity[1]))
+                           + cost + pen;
+            if (e < best - 1e-6) {
+                best = e;
+                bk   = k;
+                bs   = s * RP_PATH_STEP;
             }
         }
     }
@@ -516,7 +504,7 @@ void RP_Ingest(rpPlayer_t *p, const rpObs_t *obs, const rpServer_t *srv)
         // the server ran every command between the two command times, and the
         // keys are found over that span as over one frame's.
         cur->trans = obs->trTime && prev->obs.trTime && obs->teleportBit == prev->obs.teleportBit
-                  && (step == srv->frameMsec || step == 2 * srv->frameMsec) && dtr > 0 && dtr <= 300 && !cur->air
+                  && (step == srv->frameMsec || step == 2 * srv->frameMsec) && dtr > 0 && dtr <= RP_MAX_INTERVAL && !cur->air
                   && !prev->air;
     }
     RP_Infer(p, srv);
@@ -1011,15 +999,11 @@ void RP_LeadPush(rpLead_t *l, int serverTime, int commandTime, int nextCmdTime)
     }
 }
 
-float RP_LeadMean(const rpLead_t *l, int frameMsec)
+static float RP_Median(const float *samples, int n)
 {
     float v[64];
-    int   n = l->count;
 
-    if (n < 4) {
-        return -1;
-    }
-    memcpy(v, l->samples, sizeof(float) * n);
+    memcpy(v, samples, sizeof(float) * n);
     for (int i = 1; i < n; i++) {
         float x = v[i];
         int   j = i - 1;
@@ -1029,8 +1013,18 @@ float RP_LeadMean(const rpLead_t *l, int frameMsec)
         }
         v[j + 1] = x;
     }
+    return v[n / 2];
+}
+
+float RP_LeadMean(const rpLead_t *l, int frameMsec)
+{
+    int   n = l->count;
+
+    if (n < 4) {
+        return -1;
+    }
     // a command fires on the frame after it arrives: on average half a frame later
-    return v[n / 2] + 0.5f * frameMsec;
+    return RP_Median(l->samples, n) + 0.5f * frameMsec;
 }
 
 /*
@@ -1099,6 +1093,23 @@ void RP_ClickFrame(rpClickLead_t *l, int time, float fraction, int interval, int
     l->from        = now;
 }
 
+// Recompute only when an acknowledgement changes the sample set.
+static float RP_FilterClickLead(const rpClickLead_t *l)
+{
+    int   n = l->count;
+    float median = RP_Median(l->mean, n);
+    float sum = 0, weight = 0;
+
+    // commands that were held up (a hitch, lost packets) are not what the next ones are
+    for (int i = 0; i < n; i++) {
+        if (fabsf(l->mean[i] - median) <= 60) {
+            sum += l->mean[i] * l->weight[i];
+            weight += l->weight[i];
+        }
+    }
+    return weight > 0 ? sum / weight : -1;
+}
+
 void RP_ClickAck(rpClickLead_t *l, int serverTime, int commandTime)
 {
     float sum = 0, weight = 0;
@@ -1133,35 +1144,13 @@ void RP_ClickAck(rpClickLead_t *l, int serverTime, int commandTime)
         if (l->count < 64) {
             l->count++;
         }
+        if (l->count >= 4) {
+            l->filtered = RP_FilterClickLead(l);
+        }
     }
 }
 
 float RP_ClickMean(const rpClickLead_t *l)
 {
-    float v[64], median;
-    float sum = 0, weight = 0;
-    int   n   = l->count;
-
-    if (n < 4) {
-        return -1;
-    }
-    memcpy(v, l->mean, sizeof(float) * n);
-    for (int i = 1; i < n; i++) {
-        float x = v[i];
-        int   j = i - 1;
-        while (j >= 0 && v[j] > x) {
-            v[j + 1] = v[j];
-            j--;
-        }
-        v[j + 1] = x;
-    }
-    median = v[n / 2];
-    // commands that were held up (a hitch, lost packets) are not what the next ones are
-    for (int i = 0; i < n; i++) {
-        if (fabsf(l->mean[i] - median) <= 60) {
-            sum += l->mean[i] * l->weight[i];
-            weight += l->weight[i];
-        }
-    }
-    return weight > 0 ? sum / weight : -1;
+    return l->count < 4 ? -1 : l->filtered;
 }

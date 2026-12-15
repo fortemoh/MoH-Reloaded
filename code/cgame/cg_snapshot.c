@@ -126,6 +126,10 @@ static void CG_TransitionEntity(centity_t *cent)
     // reset if the entity wasn't in the last frame or was teleported
     if (!cent->interpolate) {
         CG_ResetEntity(cent);
+    } else if (cent->currentState.eType == ET_EVENTS) {
+        // Events fire here and skip the per-frame interpolation pass.
+        VectorCopy(cent->currentState.origin, cent->lerpOrigin);
+        VectorCopy(cent->currentState.angles, cent->lerpAngles);
     }
 
     // clear the next state.  if will be set by the next CG_SetNextSnap

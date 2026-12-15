@@ -140,7 +140,6 @@ static rpEnt_t    s_ents[RP_MAX_ENTS];
 static rpServer_t s_server;
 static rpLearn_t  s_learn;
 static rpLead_t   s_lead;
-static byte       s_isWeapon[MAX_MODELS]; // 0 unknown, 1 weapon, 2 not
 
 static rpClickLead_t s_clickLead;
 
@@ -184,18 +183,28 @@ void CG_RP_RegisterCvars(void)
     cl_movesubgrid = cgi.Cvar_Get("cl_movesubgrid", "1", 0);
 }
 
+// Model slots can be reassigned mid-map. Invalidate the animation keys
+// together so an empty slot cannot break a collision chain.
+void CG_RP_ModelUnloaded(int modelindex)
+{
+    memset(s_animKey, 0, sizeof(s_animKey));
+    s_learn.runCount[modelindex] = 0;
+    for (rpEnt_t &e : s_ents) {
+        if (e.modelindex == modelindex) {
+            memset(&e, 0, sizeof(e));
+        }
+    }
+}
+
 void CG_RP_Init(void)
 {
-    const int fps = atoi(Info_ValueForKey(CG_ConfigString(CS_SERVERINFO), "sv_fps"));
-
     memset(s_ents, 0, sizeof(s_ents));
-    memset(s_isWeapon, 0, sizeof(s_isWeapon));
     memset(s_animKey, 0, sizeof(s_animKey));
     RP_LearnReset(&s_learn);
     RP_LeadReset(&s_lead);
     RP_ClickReset(&s_clickLead);
     s_server.oldCmdScale = 0;
-    s_server.frameMsec   = fps > 0 ? 1000 / fps : 50;
+    s_server.frameMsec   = cgs.serverFrameMsec > 0 ? cgs.serverFrameMsec : 50;
 
     s_lastSnapNum    = 0;
     s_lastServerTime = 0;
@@ -276,24 +285,18 @@ static int CG_RP_LegsSlot(rpEnt_t *e, const entityState_t *es)
     return slot;
 }
 
-// the model of the weapon the player holds (an attached entity), or 0
-static int CG_RP_Weapon(const snapshot_t *snap, int number)
+// Keep the first matching attachment per player in snapshot order. Model
+// config strings can change while a server reuses a slot.
+static void CG_RP_Weapons(const snapshot_t *snap, int weapons[RP_MAX_ENTS])
 {
     for (int i = 0; i < snap->numEntities; i++) {
         const entityState_t *c = &snap->entities[i];
-        const int            m = c->modelindex;
-
-        if (c->parent != number || m <= 0 || m >= MAX_MODELS) {
-            continue;
-        }
-        if (!s_isWeapon[m]) {
-            s_isWeapon[m] = !Q_stricmpn(CG_ConfigString(CS_MODELS + m), "models/weapons/", 15) ? 1 : 2;
-        }
-        if (s_isWeapon[m] == 1) {
-            return m;
+        const int p = c->parent, m = c->modelindex;
+        if (p >= 0 && p < RP_MAX_ENTS && !weapons[p] && m > 0 && m < MAX_MODELS
+            && !Q_stricmpn(CG_ConfigString(CS_MODELS + m), "models/weapons/", 15)) {
+            weapons[p] = m;
         }
     }
-    return 0;
 }
 
 /*
@@ -411,12 +414,14 @@ static void CG_RP_IngestPose(rpEnt_t *e, const entityState_t *es, int serverTime
 static void CG_RP_Ingest(const snapshot_t *snap)
 {
     // our own lead: which of our commands this snapshot had run
-    if (!cg.demoPlayback && snap->ps.clientNum == cg.clientNum) {
+    if (snap->ps.clientNum == cg.clientNum) {
         RP_LeadPush(&s_lead, snap->serverTime, snap->ps.commandTime, CG_RP_NextCmdTime(snap->ps.commandTime));
         s_clickLead.frameMsec = s_server.frameMsec;
         RP_ClickAck(&s_clickLead, snap->serverTime, snap->ps.commandTime);
     }
 
+    int weapons[RP_MAX_ENTS] = {};
+    CG_RP_Weapons(snap, weapons);
     for (int i = 0; i < snap->numEntities; i++) {
         const entityState_t *es = &snap->entities[i];
         rpEnt_t             *e;
@@ -437,7 +442,7 @@ static void CG_RP_Ingest(const snapshot_t *snap)
         VectorCopy(es->netorigin, o.origin);
         VectorCopy(es->pos.trDelta, o.velocity);
 
-        weapon     = CG_RP_Weapon(snap, es->number);
+        weapon     = weapons[es->number];
         o.runSpeed = RP_LearnRunSpeed(&s_learn, weapon);
         if (!o.runSpeed) {
             // the stock run speed with an SMG until the server shows its own
@@ -875,7 +880,7 @@ ahead:
 // time (cg.time + lead) is nearest, if nearer than before
 static void CG_RP_RecordDrawn(rpEnt_t *e, const vec3_t pos, const rpRecord_t *r, float lead)
 {
-    const int    fm     = s_server.frameMsec > 0 ? s_server.frameMsec : 50;
+    const int    fm     = s_server.frameMsec;
     const double target = (double)cg.time + lead; // (CG_RP_UpdateEntity says why double)
     const int    phase  = ((s_latestTime % fm) + fm) % fm; // server frames needn't start at 0
     const int    frame  = (int)floor((target - phase) / fm + 0.5) * fm + phase;
@@ -1301,8 +1306,12 @@ void CG_RP_BeginFrame(void)
             continue;
         }
         s_lastServerTime = s_snap.serverTime;
-        if (s_readGap) {
-            // the histories and our lead are from before the gap
+        // A server can change sv_fps without a map restart. Discard samples
+        // taken on the old clock when the next valid snapshot arrives.
+        const int frameMsec = cgs.serverFrameMsec > 0 ? cgs.serverFrameMsec : 50;
+        if (s_readGap || s_server.frameMsec != frameMsec) {
+            s_server.frameMsec = frameMsec;
+            s_frameActive      = qfalse; // no drawings from this clock for the lagometer yet
             memset(s_ents, 0, sizeof(s_ents));
             RP_LeadReset(&s_lead);
             RP_ClickReset(&s_clickLead);

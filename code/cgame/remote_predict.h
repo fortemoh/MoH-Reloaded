@@ -257,6 +257,7 @@ typedef struct {
     int       lastAck;              // the serverTime of the snapshot before
     float     mean[64];             // a snapshot's clicks
     float     weight[64];
+    float     filtered;             // valid with at least four samples
     int       count, next;
 } rpClickLead_t;
 

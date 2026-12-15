@@ -64,9 +64,6 @@ cvar_t *cg_spectatefirstperson;
 // the player's model's animation slots: the legs in 0 and 1, the upper body in 2 and 3
 #define FE_TORSO_SLOT 2
 
-// a stock server's frame (ms; they run 20 a second)
-#define FE_SERVER_FRAME 50
-
 // the hit's view kick, as the server's Player::DamageFeedback (g_viewkick_pitch, _yaw, _roll defaults),
 // worked once a server frame
 #define FE_KICK_PITCH 0.3f
@@ -413,7 +410,7 @@ with what their upper body holds (the StG 44's magazine in the left hand)
 */
 static float FE_VMAnimStart(float time)
 {
-    return Q_max(0, time - FE_SERVER_FRAME / 1000.0f);
+    return Q_max(0, time - cgs.serverFrameMsec / 1000.0f);
 }
 
 /*
@@ -585,7 +582,7 @@ static int FE_FrameVMAnim(dtiki_t *tiki, int anim, float from, float to)
         }
         // the server runs it that long after the animation began (Animate::NewAnim posts it), and the time
         // snapshots show is a frame further on (the first shows a frame's)
-        t += FE_SERVER_FRAME / 1000.0f;
+        t += cgs.serverFrameMsec / 1000.0f;
 
         if (t > from && t <= to && FE_VMAnimForName(cmd->args[1]) != -1) {
             vm = FE_VMAnimForName(cmd->args[1]);
@@ -1145,9 +1142,10 @@ static void FE_HitFeedback(playerState_t *ps, const snapshot_t *snap, const enti
 {
     vec3_t axis[3], dir;
     int    frames, health, damage;
+    const int period = cgs.serverFrameMsec > 0 ? cgs.serverFrameMsec : 50;
 
     health = ps->stats[STAT_INFOCLIENT_HEALTH];
-    frames = lastServerTime ? (snap->serverTime - lastServerTime + FE_SERVER_FRAME / 2) / FE_SERVER_FRAME : 1;
+    frames = lastServerTime ? (snap->serverTime - lastServerTime + period / 2) / period : 1;
     frames = Com_Clamp(1, 40, frames);
 
     // the server frames before this snapshot's
@@ -1315,7 +1313,7 @@ static void FE_TurretFire(entityState_t *turret, dtiki_t *tiki, int serverTime)
         turret->frameInfo[fe.turretFireSlot].index = fire;
     }
     // the time as the snapshots show it: one server frame on (see FE_FrameVMAnim)
-    turret->frameInfo[fe.turretFireSlot].time   = (elapsed + FE_SERVER_FRAME) / 1000.0f;
+    turret->frameInfo[fe.turretFireSlot].time   = (elapsed + cgs.serverFrameMsec) / 1000.0f;
     turret->frameInfo[fe.turretFireSlot].weight = 1;
 }
 
@@ -1332,7 +1330,7 @@ view model taken from the models the server registered for it; with none (not re
 it is.
 ===============
 */
-static void FE_Turret(snapshot_t *snap, playerState_t *ps, int follow, int playerModel, const vec3_t eye)
+static void FE_Turret(snapshot_t *snap, playerState_t *ps, int follow, int playerModel, const vec3_t eye, int lastServerTime)
 {
     const entityState_t *turret = NULL;
     const frameInfo_t   *fi     = NULL;
@@ -1404,6 +1402,10 @@ static void FE_Turret(snapshot_t *snap, playerState_t *ps, int follow, int playe
         if (shot) {
             arg             = FE_ServerInitArg(tiki, "viewjitter");
             fe.turretJitter = arg ? atof(arg) : 0;
+        } else if (lastServerTime && snap->serverTime > lastServerTime) {
+            // This shake decays per second, including skipped snapshots.
+            const float elapsed = (snap->serverTime - lastServerTime) / 1000.0f;
+            fe.turretJitter = Q_max(0, fe.turretJitter - 6.0f * elapsed);
         }
         ps->pm_flags |= PMF_CAMERA_VIEW | PMF_TURRET;
         ps->camera_flags |= CF_CAMERA_ANGLES_TURRETMODE;
@@ -1413,7 +1415,6 @@ static void FE_Turret(snapshot_t *snap, playerState_t *ps, int follow, int playe
         ps->camera_angles[ROLL]  = ps->viewangles[ROLL] + crandom() * fe.turretJitter * 0.8f;
         VectorCopy(ofs, ps->camera_posofs);
         ps->stats[STAT_INZOOM] = ps->fov;
-        fe.turretJitter        = Q_max(0, fe.turretJitter - 6 * FE_SERVER_FRAME / 1000.0f);
     }
 
     COM_StripExtension(CG_ConfigString(CS_MODELS + turret->modelindex), name, sizeof(name));
@@ -1840,7 +1841,7 @@ void CG_FollowEyes_Snapshot(snapshot_t *snap)
 
         VectorCopy(pl->origin, eye);
         eye[2] += ps->viewheight;
-        FE_Turret(snap, ps, follow, pl->modelindex, eye);
+        FE_Turret(snap, ps, follow, pl->modelindex, eye, lastServerTime);
     } else {
         fe.turretAnim.index = -1;
         fe.turretSlot       = -1;

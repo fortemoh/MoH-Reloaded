@@ -316,6 +316,46 @@ static void test_lost_snapshot(void)
     expect_true(!r->trans && r->key < 0 && !p.pathValid, "two lost snapshots: not bridged");
 }
 
+static void test_short_intervals_and_ties(void)
+{
+    const rpServer_t srv = {0, 50};
+    rpPlayer_t p = {};
+    rpObs_t o = {};
+    o.serverTime = 1000;
+    o.trTime = 900;
+    o.runSpeed = 264;
+    RP_Ingest(&p, &o, &srv);
+
+    // A shorter interval still has a held-key candidate, even with no previous key.
+    for (int msec = 1; msec <= RP_PATH_STEP; ++msec) {
+        o.serverTime += 50;
+        o.trTime += msec;
+        RP_Ingest(&p, &o, &srv);
+        const rpRecord_t *r = RP_Newest(&p);
+        expect_true(r->key == 4 && !r->sw && r->res == 0, "stationary on a partial step");
+    }
+    o.serverTime += 50;
+    o.trTime += 300;
+    RP_Ingest(&p, &o, &srv);
+    expect_true(RP_Newest(&p)->key == 4 && !RP_Newest(&p)->sw, "maximum span with a partial last step");
+    o.serverTime += 50;
+    o.trTime += 301;
+    RP_Ingest(&p, &o, &srv);
+    expect_true(RP_Newest(&p)->key == -1 && !p.pathValid, "span beyond inference limit");
+    // With every direction tied, the first unpenalized candidate wins.
+    o.runSpeed = 0;
+    o.legs.dir = RPD_FWD;
+    o.serverTime += 50;
+    o.trTime += 48;
+    RP_Ingest(&p, &o, &srv);
+    expect_true(RP_Newest(&p)->key == 4, "animation penalty breaks a zero-speed tie");
+    o.legs.dir = RPD_NONE;
+    o.serverTime += 50;
+    o.trTime += 48;
+    RP_Ingest(&p, &o, &srv);
+    expect_true(RP_Newest(&p)->key == 0 && !RP_Newest(&p)->sw, "first equal candidate wins");
+}
+
 static void test_reset_on_teleport(void)
 {
     rpPlayer_t p;
@@ -933,6 +973,7 @@ int main(void)
     test_classify();
     test_keys_from_velocity();
     test_lost_snapshot();
+    test_short_intervals_and_ties();
     test_reset_on_teleport();
     test_stall();
     test_lead();

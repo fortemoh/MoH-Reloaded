@@ -13,7 +13,13 @@ static snapshot_t current;
 static int latest, missing, inactive, reads, clicks, lookups;
 static bool available;
 
-const char *CG_ConfigString(int) { return ""; }
+static const char *models[MAX_MODELS];
+const char *CG_ConfigString(int id)
+{
+    const int m = id - CS_MODELS;
+    assert(m > 0 && m < MAX_MODELS);
+    return models[m] ? models[m] : "";
+}
 int CG_PointContents(const vec3_t, int) { return 0; }
 void CG_Trace(trace_t *, const vec3_t, const vec3_t, const vec3_t, const vec3_t, int, int, qboolean, qboolean, const char *)
 {
@@ -91,6 +97,23 @@ static void modes()
         latest = 1;
         CG_RP_BeginFrame();
         assert(s_lastServerTime == 50 && s_ents[1].lastServerTime == 50 && s_frameActive);
+        s_ents[2].shownValid = 1;
+        s_lead.count = 4;
+        static int reports;
+        reports = 0;
+        cg_lagometer = &on;
+        cgi.Lagometer_Prediction = [](int, float, int, float, float) { ++reports; };
+        cgs.serverFrameMsec = 25;
+        ++latest;
+        CG_RP_BeginFrame();
+        assert(s_server.frameMsec == 25 && !s_ents[2].shownValid && !s_lead.count);
+        assert(s_ents[1].lastServerTime == 100 && s_ents[1].poseCount == 1);
+        assert(!reports && s_frameActive);
+        ++latest;
+        CG_RP_BeginFrame();
+        assert(reports == 1);
+        cg_lagometer = &off;
+        cgs.serverFrameMsec = 50;
     }
     puts("modes: SP, demo, disabled, resume, collision origin, missing/inactive, spectator, follow, restart passed");
 }
@@ -136,11 +159,69 @@ static void cache()
     CG_RP_Init();
     CG_RP_Anim(1, 7, &out);
     assert(lookups == 74);
-    puts("cache: absent model, 64 models, saturated wraparound, repeat hits and reset passed");
+    // A server can reuse this slot for a different model.
+    s_learn.runCount[1] = s_learn.runCount[2] = 1;
+    s_learn.runSpeed[1][0] = s_learn.runSpeed[2][0] = 260;
+    s_ents[5].modelindex = 1;
+    s_ents[6].modelindex = 2;
+    s_ents[5].shownValid = s_ents[6].shownValid = 1;
+    CG_RP_ModelUnloaded(1);
+    cgs.model_draw[1] = 2;
+    CG_RP_Anim(1, 7, &out);
+    assert(out.cls == RPL_JUMP && lookups == 75);
+    assert(!RP_LearnRunSpeed(&s_learn, 1) && RP_LearnRunSpeed(&s_learn, 2) == 260);
+    assert(!s_ents[5].shownValid && s_ents[6].shownValid);
+    puts("cache: absent model, 64 models, saturated wraparound, repeat hits, reset and reuse passed");
+}
+
+static void attachments()
+{
+    static snapshot_t snap;
+    models[1] = "models/other/item";
+    models[2] = "Models/Weapons/first";
+    models[MAX_MODELS - 1] = "models/weapons/second";
+    auto attach = [](int p, int m) {
+        entityState_t &e = snap.entities[snap.numEntities++];
+        e.parent = p;
+        e.modelindex = m;
+    };
+    attach(-1, 2);
+    attach(RP_MAX_ENTS, 2);
+    attach(ENTITYNUM_NONE, 2);
+    attach(0, -1);
+    attach(0, 0);
+    attach(0, MAX_MODELS);
+    attach(0, 1);
+    attach(RP_MAX_ENTS - 1, MAX_MODELS - 1);
+    attach(0, 2);
+    attach(0, MAX_MODELS - 1);
+    attach(1, 1);
+
+    for (int pass = 0; pass < 2; ++pass) {
+        int result[RP_MAX_ENTS] = {};
+        CG_RP_Weapons(&snap, result);
+        for (int p = 0; p < RP_MAX_ENTS; ++p) {
+            int expected = 0;
+            for (int i = 0; i < snap.numEntities; ++i) {
+                const entityState_t &e = snap.entities[i];
+                const int m = e.modelindex;
+                if (e.parent == p && m > 0 && m < MAX_MODELS
+                    && !Q_stricmpn(CG_ConfigString(CS_MODELS + m), "models/weapons/", 15)) {
+                    expected = m;
+                    break;
+                }
+            }
+            assert(result[p] == expected);
+        }
+        assert(result[0] == (pass ? MAX_MODELS - 1 : 2));
+        models[2] = "models/other/replacement";
+    }
+    puts("attachments: first match, slot replacement, mixed case and ID boundaries passed");
 }
 
 int main(int argc, char **argv)
 {
     if (argc == 1 || !strcmp(argv[1], "modes")) modes();
     if (argc == 1 || !strcmp(argv[1], "cache")) cache();
+    if (argc == 1 || !strcmp(argv[1], "attachments")) attachments();
 }
