@@ -1,6 +1,7 @@
 enable_testing()
 
 include(tests/lz77)
+include(tests/huffman)
 include(tests/serverlist_scheduler)
 include(tests/pm_cmdscale)
 include(tests/crosshair)
@@ -18,3 +19,15 @@ include(tests/masks_aa)
 include(tests/crate)
 include(tests/ladder)
 include(tests/stufftext_filter)
+
+add_executable(test_snapshot_store ${SOURCE_DIR}/server/tests/test_snapshot_store.c)
+add_test(NAME test_snapshot_store COMMAND test_snapshot_store)
+
+add_executable(test_snapshot_send ${SOURCE_DIR}/server/tests/test_snapshot_send.c)
+add_test(NAME test_snapshot_send COMMAND test_snapshot_send)
+
+add_executable(test_send_queue ${SOURCE_DIR}/server/tests/test_send_queue.c)
+add_test(NAME test_send_queue COMMAND test_send_queue)
+
+add_executable(test_sector ${SOURCE_DIR}/server/tests/test_sector.c)
+add_test(NAME test_sector COMMAND test_sector)

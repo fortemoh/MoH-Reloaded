@@ -542,7 +542,10 @@ void G_RunFrame(int levelTime, int frameTime)
         //
         // treat each object in turn
         //
-        for (edict = active_edicts.next; edict != &active_edicts; edict = edict->next) {
+        // Only Actors do anything here; skip the walk when none exist
+        // (ECF_ACTOR and the live count change together in Actor's ctor/dtor).
+        for (edict = G_AnyActorExists() ? active_edicts.next : &active_edicts; edict != &active_edicts;
+             edict = edict->next) {
             assert(edict);
             assert(edict->inuse);
             assert(edict->entity);
@@ -924,6 +927,32 @@ int qsort_compare_strings(const void *s1, const void *s2)
     return Q_stricmp(*(const char **)s1, *(const char **)s2);
 }
 
+/*
+Load the player pain and death lines with the map. Their aliases say streamed,
+so every client opens the file on its main thread whenever one plays, in the
+middle of a fight, and can stall if it isn't cached yet. The files are small
+mono WAVs. This runs after the aliases are parsed, which happens on every load.
+*/
+static void G_LoadPlayerVoiceSounds(void)
+{
+    static const char *const groups[] = {"player_pain", "player_death", "manon_pain", "manon_death"};
+
+    for (size_t g = 0; g < ARRAY_LEN(groups); g++) {
+        // numbered 01-09 or 1-9 depending on the group
+        for (int i = 1; i <= 9; i++) {
+            for (const char *format : {"%s%02d", "%s%d"}) {
+                AliasListNode_t *alias = NULL;
+                const char      *name  = gi.GlobalAlias_FindRandom(va(format, groups[g], i), &alias);
+
+                if (name && alias) {
+                    alias->streamed = qfalse;
+                    gi.soundindex(name, qfalse);
+                }
+            }
+        }
+    }
+}
+
 void G_RegisterSounds(void)
 {
     char **fileList;
@@ -949,6 +978,8 @@ void G_RegisterSounds(void)
     }
 
     gi.FS_FreeFileList(fileList);
+
+    G_LoadPlayerVoiceSounds();
 }
 
 void G_Restart(void)
@@ -1585,6 +1616,8 @@ qboolean G_ArchiveLevel(
 
         if (arc.Loading()) {
             arc.Close();
+            // SafePtrs are fixed in Close — restore per-Listener pending counts
+            L_RecountPendingEvents();
             LoadingSavegame = false;
             gi.Printf(HUD_MESSAGE_YELLOW "%s\n", gi.LV_ConvertString("Game Loaded"));
         } else {
@@ -1730,6 +1763,25 @@ void G_ClientEndServerFrames(void)
 {
     int        i;
     gentity_t *ent;
+
+    // FFA top score once per frame — UpdateStats reads level.highestScore
+    if (g_gametype->integer < GT_TEAM) {
+        int bestKills = -9999;
+
+        for (i = 0; i < game.maxclients; i++) {
+            ent = g_entities + i;
+            if (!ent->inuse || !ent->client || !ent->entity) {
+                continue;
+            }
+
+            Player *p = static_cast<Player *>(ent->entity);
+            if (p->GetNumKills() > bestKills) {
+                bestKills = p->GetNumKills();
+            }
+        }
+
+        level.highestScore = bestKills;
+    }
 
     // calc the player views now that all pushing
     // and damage has been added

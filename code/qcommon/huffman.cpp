@@ -39,6 +39,33 @@ void	Huff_putBit( int bit, byte *fout, int *offset) {
 	*offset = bloc;
 }
 
+/* Write the low n bits of value at bit b, lowest bit first, up to a byte at
+   a time. Same buffer contents as n single-bit writes: a byte is cleared when
+   writing starts at its bit 0, then bits are OR'd in. */
+static inline int put_bits(unsigned int value, int n, byte *fout, int b) {
+	while (n > 0) {
+		int pos = b & 7;
+		int take = 8 - pos;
+
+		if (take > n) {
+			take = n;
+		}
+		if (pos == 0) {
+			fout[b >> 3] = 0;
+		}
+		fout[b >> 3] |= (byte)((value & ((1u << take) - 1)) << pos);
+		value >>= take;
+		b += take;
+		n -= take;
+	}
+	return b;
+}
+
+void	Huff_putBits( unsigned int value, int n, byte *fout, int *offset) {
+	bloc = put_bits(value, n, fout, *offset);
+	*offset = bloc;
+}
+
 int		Huff_getBloc(void)
 {
 	return bloc;
@@ -340,6 +367,102 @@ void Huff_offsetTransmit (huff_t *huff, int ch, byte *fout, int *offset, int max
 	*offset = bloc;
 }
 
+void Huff_BuildCodeTable (const huff_t *huff, huffCodeTable_t *table) {
+	int ch;
+
+	Com_Memset(table->decode, 0, sizeof(table->decode));
+	for (ch = 0; ch < HMAX; ch++) {
+		const node_t	*node = huff->loc[ch];
+		unsigned int	leafFirst = 0;
+		int				depth = 0;
+		int				i;
+
+		table->length[ch] = -1;
+		table->bits[ch] = 0;
+
+		if (!node) {
+			continue;
+		}
+
+		// collect the branch bits from the leaf up to the root
+		for (; node->parent; node = node->parent) {
+			if (depth >= 32) {
+				break;
+			}
+			if (node->parent->right == node) {
+				leafFirst |= 1u << depth;
+			}
+			depth++;
+		}
+
+		if (node->parent) {
+			continue;	// deeper than 32 bits: keep the tree walk
+		}
+
+		// send() emits root first, so reverse the order
+		for (i = 0; i < depth; i++) {
+			if (leafFirst & (1u << (depth - 1 - i))) {
+				table->bits[ch] |= 1u << i;
+			}
+		}
+		table->length[ch] = depth;
+
+		// The first bit goes in the low bit. All suffixes decode identically.
+		if (depth > 0 && depth <= HUFF_PREFIX_BITS) {
+			for (i = table->bits[ch]; i < (1 << HUFF_PREFIX_BITS); i += 1 << depth) {
+				table->decode[i].symbol = (byte)ch;
+				table->decode[i].length = (byte)depth;
+			}
+		}
+	}
+	table->built = qtrue;
+}
+
+void Huff_offsetReceiveCode (const huffCodeTable_t *table, node_t *tree, int *ch, byte *fin, int *offset, int maxoffset) {
+	if (table->built && maxoffset - *offset >= HUFF_PREFIX_BITS) {
+		const byte *p = fin + (*offset >> 3);
+		int bits = (p[0] | (p[1] << 8)) >> (*offset & 7);
+		huffPrefix_t code = table->decode[bits & ((1 << HUFF_PREFIX_BITS) - 1)];
+
+		if (code.length) {
+			*ch = code.symbol;
+			*offset += code.length;
+			bloc = *offset;
+			return;
+		}
+	}
+
+	// Preserve NYT, long codes and the precise end-of-message behaviour.
+	Huff_offsetReceive(tree, ch, fin, offset, maxoffset);
+}
+
+void Huff_offsetTransmitCode (const huffCodeTable_t *table, huff_t *huff, int ch, byte *fout, int *offset, int maxoffset) {
+	int				length = table->length[ch];
+	unsigned int	bits = table->bits[ch];
+
+	if (!table->built || length < 0) {
+		Huff_offsetTransmit(huff, ch, fout, offset, maxoffset);
+		return;
+	}
+
+	bloc = *offset;
+	if (length > 0) {
+		// send() checks the limit before every bit, so it writes the bits
+		// that fit and then parks the offset at maxoffset + 1
+		int avail = maxoffset - bloc;
+
+		if (avail >= length) {
+			bloc = put_bits(bits, length, fout, bloc);
+		} else {
+			if (avail > 0) {
+				bloc = put_bits(bits, avail, fout, bloc);
+			}
+			bloc = maxoffset + 1;
+		}
+	}
+	*offset = bloc;
+}
+
 void Huff_Decompress(msg_t *mbuf, int offset) {
 	int			ch, i, j;
 	size_t		cch;
@@ -435,24 +558,14 @@ void Huff_Compress(msg_t *mbuf, int offset) {
 	Com_Memcpy(mbuf->data+offset, seq, (bloc>>3));
 }
 
-void Huff_Init(huffman_t *huff) {
-
-	Com_Memset(&huff->compressor, 0, sizeof(huff_t));
-	Com_Memset(&huff->decompressor, 0, sizeof(huff_t));
-
-	// Initialize the tree & list with the NYT node 
-	huff->decompressor.tree = huff->decompressor.lhead = huff->decompressor.ltail = huff->decompressor.loc[NYT] = &(huff->decompressor.nodeList[huff->decompressor.blocNode++]);
-	huff->decompressor.tree->symbol = NYT;
-	huff->decompressor.tree->weight = 0;
-	huff->decompressor.lhead->next = huff->decompressor.lhead->prev = NULL;
-	huff->decompressor.tree->parent = huff->decompressor.tree->left = huff->decompressor.tree->right = NULL;
-
-	// Add the NYT (not yet transmitted) node into the tree/list */
-	huff->compressor.tree = huff->compressor.lhead = huff->compressor.loc[NYT] =  &(huff->compressor.nodeList[huff->compressor.blocNode++]);
-	huff->compressor.tree->symbol = NYT;
-	huff->compressor.tree->weight = 0;
-	huff->compressor.lhead->next = huff->compressor.lhead->prev = NULL;
-	huff->compressor.tree->parent = huff->compressor.tree->left = huff->compressor.tree->right = NULL;
-	huff->compressor.loc[NYT] = huff->compressor.tree;
+void Huff_InitTree(huff_t *tree) {
+	Com_Memset(tree, 0, sizeof(*tree));
+	tree->tree = tree->lhead = tree->loc[NYT] = &tree->nodeList[tree->blocNode++];
+	tree->tree->symbol = NYT;
 }
 
+void Huff_Init(huffman_t *huff) {
+	Huff_InitTree(&huff->compressor);
+	Huff_InitTree(&huff->decompressor);
+	huff->decompressor.ltail = huff->decompressor.lhead;
+}

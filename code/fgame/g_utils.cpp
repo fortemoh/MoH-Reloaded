@@ -101,7 +101,6 @@ void G_TouchTriggers(Entity *ent)
     int        num;
     int        touch[MAX_GENTITIES];
     gentity_t *hit;
-    Event     *ev;
 
     // dead things don't activate triggers!
     if ((ent->client || (ent->edict->r.svFlags & SVF_MONSTER)) && (ent->IsDead())) {
@@ -126,8 +125,8 @@ void G_TouchTriggers(Entity *ent)
 
         assert(hit->entity);
 
-        ev = new Event(EV_Touch);
-        ev->AddEntity(ent);
+        Event ev(EV_Touch);
+        ev.AddEntity(ent);
         hit->entity->ProcessEvent(ev);
     }
 }
@@ -1810,7 +1809,9 @@ void G_BroadcastAIEvent(Entity *originator, Vector origin, int iType, float radi
     assert(originator);
 
     r2            = Square(radius);
-    iNumSentients = SentientList.NumObjects();
+    // Only Actors listen in this walk; skip it when none exist. The bots
+    // below are still told.
+    iNumSentients = G_AnyActorExists() ? SentientList.NumObjects() : 0;
     for (i = 1; i <= iNumSentients; i++) {
         ent = SentientList.ObjectAt(i);
         if ((ent == originator) || ent->deadflag) {

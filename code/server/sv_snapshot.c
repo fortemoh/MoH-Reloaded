@@ -52,6 +52,147 @@ A normal server packet will look like:
 
 /*
 =============
+Shared delta encodings
+
+MSG_WriteDeltaEntity's bits depend only on (from, to, force, frame time,
+protocol), and each Huffman code is the same at any bit position. Clients
+that delta the same entity between byte-identical states therefore get the
+same bits. Borrow the states from the snapshot ring instead of copying
+both into every entry. A slot pins its state until overwritten. The older
+slot suffices to check the lifetime of both states. Forced deltas use the
+per-map baseline, so only their destination needs a slot. A message close
+to full falls back to the normal call, so overflow behaves as before.
+=============
+*/
+#define DELTA_CACHE_ENTRIES		2048
+#define DELTA_CACHE_ARENA		( 512 * 1024 )
+#define DELTA_SCRATCH_SIZE		4096
+#define DELTA_ROOM_MARGIN		64		// bits kept free so no overflow check can trigger
+
+typedef struct {
+	int				next;
+	qboolean		force;
+	float			frameTime;
+	int				protocol;
+	int				ofs;
+	int				nbits;
+	snapshotDeltaKey_t	states;
+} deltaCacheEntry_t;
+
+static deltaCacheEntry_t	deltaCache[DELTA_CACHE_ENTRIES];
+static int					deltaCacheCount;
+static unsigned				deltaCacheStamp = 1;	// never 0, so zeroed heads never match
+static int					deltaCacheHead[MAX_GENTITIES];
+static unsigned				deltaCacheHeadStamp[MAX_GENTITIES];
+static byte					deltaCacheArena[DELTA_CACHE_ARENA];
+static int					deltaCacheArenaUsed;
+
+static void SV_DeltaCacheNewFrame( void ) {
+	if ( ++deltaCacheStamp == 0 ) {
+		Com_Memset( deltaCacheHeadStamp, 0, sizeof( deltaCacheHeadStamp ) );
+		deltaCacheStamp = 1;
+	}
+	deltaCacheCount = 0;
+	deltaCacheArenaUsed = 0;
+}
+
+static qboolean SV_DeltaHasRoom( const msg_t *msg, int nbits ) {
+	return !msg->overflowed && !msg->oob
+		&& (size_t)msg->bit + (size_t)nbits + DELTA_ROOM_MARGIN < ( msg->maxsize << 3 );
+}
+
+static void SV_AppendDeltaBits( msg_t *msg, const byte *src, int nbits ) {
+	int k = 0;
+
+	if ( nbits <= 0 ) {
+		return;
+	}
+	while ( nbits > 0 ) {
+		int n = nbits < 8 ? nbits : 8;
+
+		Huff_putBits( src[k++], n, msg->data, &msg->bit );
+		nbits -= n;
+	}
+	msg->cursize = ( msg->bit >> 3 ) + 1;
+}
+
+static void SV_WriteDeltaEntityShared( msg_t *msg, entityState_t *from, entityState_t *to, qboolean force, int oldestSlot ) {
+	static byte			scratchBuf[DELTA_SCRATCH_SIZE];
+	msg_t				scratch;
+	deltaCacheEntry_t	*entry;
+	int					num, i, bytes;
+
+	if ( !from || !to || msg->oob || msg->overflowed ) {
+		MSG_WriteDeltaEntity( msg, from, to, force, sv.frameTime );
+		return;
+	}
+	if ( !force && SV_SameSnapshotState( from, to ) ) {
+		return;		// MSG_WriteDeltaEntity writes nothing for this case
+	}
+
+	num = to->number;
+	if ( num < 0 || num >= MAX_GENTITIES ) {
+		MSG_WriteDeltaEntity( msg, from, to, force, sv.frameTime );	// stock error path
+		return;
+	}
+
+	if ( deltaCacheHeadStamp[num] == deltaCacheStamp ) {
+		for ( i = deltaCacheHead[num]; i >= 0; i = entry->next ) {
+			entry = &deltaCache[i];
+			if ( entry->force == force && entry->frameTime == sv.frameTime && entry->protocol == com_protocol->integer
+				&& SV_DeltaStatesMatch( &entry->states, svs.nextSnapshotEntities - svs.numSnapshotEntities, from, to ) ) {
+				if ( !SV_DeltaHasRoom( msg, entry->nbits ) ) {
+					break;
+				}
+				SV_AppendDeltaBits( msg, deltaCacheArena + entry->ofs, entry->nbits );
+				return;
+			}
+		}
+	}
+
+	// encode once into a scratch message
+	MSG_Init( &scratch, scratchBuf, sizeof( scratchBuf ) );
+	MSG_WriteDeltaEntity( &scratch, from, to, force, sv.frameTime );
+	if ( scratch.overflowed || !SV_DeltaHasRoom( msg, scratch.bit ) ) {
+		MSG_WriteDeltaEntity( msg, from, to, force, sv.frameTime );
+		return;
+	}
+	SV_AppendDeltaBits( msg, scratchBuf, scratch.bit );
+
+	bytes = ( scratch.bit + 7 ) >> 3;
+	if ( deltaCacheCount < DELTA_CACHE_ENTRIES && deltaCacheArenaUsed + bytes <= DELTA_CACHE_ARENA ) {
+		entry = &deltaCache[deltaCacheCount];
+		entry->force = force;
+		entry->frameTime = sv.frameTime;
+		entry->protocol = com_protocol->integer;
+		entry->ofs = deltaCacheArenaUsed;
+		entry->nbits = scratch.bit;
+		entry->states.oldestSlot = oldestSlot;
+		entry->states.from = from;
+		entry->states.to = to;
+		Com_Memcpy( deltaCacheArena + deltaCacheArenaUsed, scratchBuf, bytes );
+		deltaCacheArenaUsed += bytes;
+
+		if ( deltaCacheHeadStamp[num] != deltaCacheStamp ) {
+			deltaCacheHeadStamp[num] = deltaCacheStamp;
+			deltaCacheHead[num] = -1;
+		}
+		entry->next = deltaCacheHead[num];
+		deltaCacheHead[num] = deltaCacheCount;
+		deltaCacheCount++;
+	}
+}
+
+static entityState_t *SV_SnapshotEntity( int index ) {
+	static entityState_t empty;
+	snapshotValue_t *value = svs.snapshotEntities.slots[index % svs.numSnapshotEntities];
+
+	// Match the zero-filled old ring for a slot not yet written on this map.
+	return value ? &value->state : &empty;
+}
+
+/*
+=============
 SV_EmitPacketEntities
 
 Writes a delta update of an entityState_t list to the message.
@@ -78,14 +219,14 @@ static void SV_EmitPacketEntities( clientSnapshot_t *from, clientSnapshot_t *to,
 		if ( newindex >= to->num_entities ) {
 			newnum = 9999;
 		} else {
-			newent = &svs.snapshotEntities[(to->first_entity+newindex) % svs.numSnapshotEntities];
+			newent = SV_SnapshotEntity( to->first_entity + newindex );
 			newnum = newent->number;
 		}
 
 		if ( oldindex >= from_num_entities ) {
 			oldnum = 9999;
 		} else {
-			oldent = &svs.snapshotEntities[(from->first_entity+oldindex) % svs.numSnapshotEntities];
+			oldent = SV_SnapshotEntity( from->first_entity + oldindex );
 			oldnum = oldent->number;
 		}
 
@@ -93,7 +234,7 @@ static void SV_EmitPacketEntities( clientSnapshot_t *from, clientSnapshot_t *to,
 			// delta update from old position
 			// because the force parm is qfalse, this will not result
 			// in any bytes being emitted if the entity has not changed at all
-			MSG_WriteDeltaEntity (msg, oldent, newent, qfalse, sv.frameTime);
+			SV_WriteDeltaEntityShared( msg, oldent, newent, qfalse, from->first_entity + oldindex );
 			oldindex++;
 			newindex++;
 			continue;
@@ -101,7 +242,7 @@ static void SV_EmitPacketEntities( clientSnapshot_t *from, clientSnapshot_t *to,
 
 		if ( newnum < oldnum ) {
 			// this is a new entity, send it from the baseline
-			MSG_WriteDeltaEntity (msg, &sv.svEntities[newnum].baseline, newent, qtrue, sv.frameTime);
+			SV_WriteDeltaEntityShared( msg, &sv.svEntities[newnum].baseline, newent, qtrue, to->first_entity + newindex );
 			newindex++;
 			continue;
 		}
@@ -139,7 +280,7 @@ static void SV_WriteSnapshotToClient( client_t *client, msg_t *msg ) {
 		oldframe = NULL;
 		lastframe = 0;
 	} else if ( client->netchan.outgoingSequence - client->deltaMessage 
-		>= (PACKET_BACKUP - 3) ) {
+		>= SNAPSHOT_DELTA_LIMIT ) {
 		// client hasn't gotten a good message through in a long time
 		Com_DPrintf ("%s: Delta request from out of date packet.\n", client->name);
 		oldframe = NULL;
@@ -152,6 +293,10 @@ static void SV_WriteSnapshotToClient( client_t *client, msg_t *msg ) {
 		// the snapshot's entities may still have rolled off the buffer, though
 		if ( oldframe->first_entity <= svs.nextSnapshotEntities - svs.numSnapshotEntities ) {
 			Com_DPrintf ("%s: Delta request from out of date entities.\n", client->name);
+			oldframe = NULL;
+			lastframe = 0;
+		} else if ( !SV_ClientHasEntityHistory( client, lastframe, frame->num_entities ) ) {
+			// the client's own history no longer reaches the base
 			oldframe = NULL;
 			lastframe = 0;
 		}
@@ -301,6 +446,43 @@ static int QDECL SV_QsortEntityNumbers( const void *a, const void *b ) {
 	}
 
 	return 1;
+}
+
+/*
+=======================
+SV_SortSnapshotEntities
+
+Same result as the qsort: the list is usually ascending already, except the
+client's own entity, which is added first. Anything else, including a
+duplicate (which the qsort comparator reports), goes through qsort.
+=======================
+*/
+static void SV_SortSnapshotEntities( snapshotEntityNumbers_t *eNums ) {
+	int		*list = eNums->snapshotEntities;
+	int		count = eNums->numSnapshotEntities;
+	int		i, first, pos;
+
+	for ( i = 2; i < count; i++ ) {
+		if ( list[i - 1] >= list[i] ) {
+			qsort( list, count, sizeof( list[0] ), SV_QsortEntityNumbers );
+			return;
+		}
+	}
+
+	if ( count < 2 || list[0] < list[1] ) {
+		return;		// already ascending
+	}
+
+	first = list[0];
+	for ( pos = 1; pos < count && list[pos] < first; pos++ ) {
+	}
+	if ( pos < count && list[pos] == first ) {
+		qsort( list, count, sizeof( list[0] ), SV_QsortEntityNumbers );
+		return;
+	}
+
+	memmove( list, list + 1, ( pos - 1 ) * sizeof( list[0] ) );
+	list[pos - 1] = first;
 }
 
 /*
@@ -657,8 +839,68 @@ static byte *SV_FatPVS(const vec3_t origin, int cluster, byte *pvs) {
 SV_AddEntitiesVisibleFromPoint
 ===============
 */
+/*
+===============
+Snapshot entity pre-pass
+
+Within one SV_SendClientMessages pass no game code runs, so the checks of
+SV_AddEntitiesVisibleFromPoint that do not depend on the client give the
+same answer for every client. The first snapshot built in the pass collects
+the entities that survive them (in entity order) and marks every in-use
+entity SVF_SENT, exactly when the full loop would have; later snapshots in
+the pass walk only that list. Snapshots built elsewhere use the full loop.
+===============
+*/
+static qboolean	snapshotListActive;		// inside SV_SendClientMessages
+static qboolean	snapshotListBuilt;
+static int		snapshotListCount;
+static int		snapshotList[MAX_GENTITIES];
+
+// Called when a pass may have been cut short (an error drop longjmps out of
+// SV_SendClientMessages) so later snapshots never walk a stale list.
+void SV_SnapshotListReset( void ) {
+	snapshotListActive = qfalse;
+	snapshotListBuilt = qfalse;
+}
+
+static void SV_BuildSnapshotEntityList( void ) {
+	gentity_t	*ent;
+	int			e;
+
+	snapshotListCount = 0;
+	for ( e = 0 ; e < sv.num_entities ; e++ ) {
+		ent = SV_GentityNum( e );
+
+		if ( !ent->inuse ) {
+			continue;
+		}
+		ent->r.svFlags |= SVF_SENT;
+
+		if ( !ent->r.linked || ( ent->r.svFlags & SVF_NOCLIENT ) ) {
+			continue;
+		}
+
+		if ( ent->s.parent != ENTITYNUM_NONE ) {
+			gentity_t *parentEnt = SV_GentityNum( ent->s.parent );
+
+			if ( parentEnt && parentEnt->r.svFlags & SVF_NOCLIENT ) {
+				continue;
+			}
+		} else if ( !( ent->s.renderfx & RF_SKYORIGIN )
+			&& !( ent->r.svFlags & ( SVF_BROADCAST | SVF_SENDONCE ) )
+			&& !( ent->r.svFlags & SVF_SENDPVS ) && !ent->s.modelindex && !ent->s.loopSound ) {
+			continue;	// nothing to draw: the full loop drops it too
+		}
+
+		snapshotList[snapshotListCount++] = e;
+	}
+	snapshotListBuilt = qtrue;
+}
+
 static void SV_AddEntitiesVisibleFromPoint(const vec3_t origin, clientSnapshot_t* frame, snapshotEntityNumbers_t* eNums, svEntity_t* portalEnt, qboolean portalsky, client_t* client, const vec3_t angles ) {
 	int		e, i;
+	int		k, count;
+	const int	*list;
 	gentity_t *ent;
 	gentity_t *parentEnt;
 	playerState_t *ps;
@@ -708,24 +950,37 @@ static void SV_AddEntitiesVisibleFromPoint(const vec3_t origin, clientSnapshot_t
 
 	c_fullsend = 0;
 
-	for ( e = 0 ; e < sv.num_entities ; e++ ) {
+	list = NULL;
+	count = sv.num_entities;
+	if ( snapshotListActive ) {
+		if ( !snapshotListBuilt ) {
+			SV_BuildSnapshotEntityList();
+		}
+		list = snapshotList;
+		count = snapshotListCount;
+	}
+
+	for ( k = 0 ; k < count ; k++ ) {
+		e = list ? list[k] : k;
 		ent = SV_GentityNum(e);
 
-		// never send unused entities
-		if (!ent->inuse) {
-			continue;
-		}
+		if ( !list ) {
+			// never send unused entities
+			if (!ent->inuse) {
+				continue;
+			}
 
-		// mark the entity as sent
-		ent->r.svFlags |= SVF_SENT;
+			// mark the entity as sent
+			ent->r.svFlags |= SVF_SENT;
 
-		// never send entities that aren't linked in
-		if ( !ent->r.linked ) {
-			continue;
-		}
-		// entities can be flagged to explicitly not be sent to the client
-		if ( ent->r.svFlags & SVF_NOCLIENT ) {
-			continue;
+			// never send entities that aren't linked in
+			if ( !ent->r.linked ) {
+				continue;
+			}
+			// entities can be flagged to explicitly not be sent to the client
+			if ( ent->r.svFlags & SVF_NOCLIENT ) {
+				continue;
+			}
 		}
 		// entities can be flagged to be sent to only one client
 		if ( ent->r.svFlags & SVF_SINGLECLIENT ) {
@@ -1139,7 +1394,6 @@ static void SV_BuildClientSnapshot( client_t *client ) {
 	snapshotEntityNumbers_t		entityNumbers;
 	int							i;
 	gentity_t					*ent;
-	entityState_t				*state;
 	svEntity_t					*svEnt;
 	gentity_t					*clent;
 	int							clientNum;
@@ -1244,8 +1498,7 @@ static void SV_BuildClientSnapshot( client_t *client ) {
 	// in the list which will need to be resorted for the delta compression
 	// to work correctly.  This also catches the error condition
 	// of an entity being included twice.
-	qsort( entityNumbers.snapshotEntities, entityNumbers.numSnapshotEntities, 
-		sizeof( entityNumbers.snapshotEntities[0] ), SV_QsortEntityNumbers );
+	SV_SortSnapshotEntities( &entityNumbers );
 
 	// now that all viewpoint's areabits have been OR'd together, invert
 	// all of them to make it a mask vector, which is what the renderer wants
@@ -1259,18 +1512,26 @@ static void SV_BuildClientSnapshot( client_t *client ) {
 	frame->first_entity = svs.nextSnapshotEntities;
 	for ( i = 0 ; i < entityNumbers.numSnapshotEntities ; i++ ) {
 		ent = SV_GentityNum(entityNumbers.snapshotEntities[i]);
+		if ( (unsigned)ent->s.number >= MAX_GENTITIES ) {
+			Com_Error( ERR_FATAL, "Invalid snapshot entity number %i", ent->s.number );
+		}
 		if (ent->client && ent->s.number < svs.iNumClients) {
 			assert(ent->s.number < MAX_CLIENTS);
 			client->lastRadarTime[ent->s.number] = svs.time;
 		}
 
-		state = &svs.snapshotEntities[svs.nextSnapshotEntities % svs.numSnapshotEntities];
-		*state = ent->s;
 		// Added in Reloaded
 		//  a usageIndex of this client's own after a first-person view change (see above),
-		//  in [1, 65535] like the server's (0 is what the cgame resets entities to)
-		if (ent->s.number < MAX_CLIENTS && client->viewUsageSalt[ent->s.number] && state->usageIndex > 0) {
-			state->usageIndex = (state->usageIndex - 1 + client->viewUsageSalt[ent->s.number]) % 65535 + 1;
+		//  in [1, 65535] like the server's (0 is what the cgame resets entities to).
+		//  The store shares identical states only, so a salted copy gets a value of its own.
+		if (ent->s.number < MAX_CLIENTS && client->viewUsageSalt[ent->s.number] && ent->s.usageIndex > 0) {
+			entityState_t salted;
+
+			memcpy( &salted, &ent->s, sizeof( salted ) );
+			salted.usageIndex = (salted.usageIndex - 1 + client->viewUsageSalt[ent->s.number]) % 65535 + 1;
+			SV_StoreSnapshotEntity( &svs.snapshotEntities, svs.nextSnapshotEntities % svs.numSnapshotEntities, &salted );
+		} else {
+			SV_StoreSnapshotEntity( &svs.snapshotEntities, svs.nextSnapshotEntities % svs.numSnapshotEntities, &ent->s );
 		}
 		svs.nextSnapshotEntities++;
 		// this should never hit, map should always be restarted first in SV_Frame
@@ -1362,6 +1623,11 @@ void SV_SendClientSnapshot( client_t *client ) {
 	byte		msg_buf[MAX_MSGLEN];
 	msg_t		msg;
 
+	// Standalone sends must not borrow states from a previous pass or map.
+	if ( !snapshotListActive ) {
+		SV_DeltaCacheNewFrame();
+	}
+
 	// build the snapshot
 	SV_BuildClientSnapshot( client );
 
@@ -1425,6 +1691,10 @@ void SV_SendClientMessages(void)
 	int				rate;
 	client_t		*c;
 
+	SV_DeltaCacheNewFrame();
+	snapshotListActive = qtrue;
+	snapshotListBuilt = qfalse;
+
 	// send a message to each connected client
 	for(i=0; i < sv_maxclients->integer; i++)
 	{
@@ -1436,13 +1706,19 @@ void SV_SendClientMessages(void)
 		if(svs.time - c->lastSnapshotTime < c->snapshotMsec * com_timescale->value)
 			continue;		// It's not time yet
 
-		if (!SV_IsValidSnapshotClient(c))
-			continue; // not valid snapshot
+		if (!SV_IsValidSnapshotClient(c, &svs)) {
+			// Don't fill the effects buffer with old events during an outage.
+			// Keep reliable commands and queued packets for normal delivery.
+			if ( svs.time - c->lastPacketTime >= SNAPSHOT_SILENCE_MSEC ) {
+				SV_DiscardCGMessages( i );
+			}
+			continue;
+		}
 
 		if(*c->downloadName)
 			continue;		// Client is downloading, don't send snapshots
 
-		if(c->netchan.unsentFragments || c->netchan_start_queue)
+		if (SV_Netchan_HasPending(c))
 		{
 			c->rateDelayed = qtrue;
 			continue;		// Drop this snapshot if the packet queue is still full or delta compression will break
@@ -1467,24 +1743,6 @@ void SV_SendClientMessages(void)
 		c->lastSnapshotTime = svs.time;
 		c->rateDelayed = qfalse;
     }
-}
 
-qboolean SV_IsValidSnapshotClient(client_t* client) {
-	if (client->deltaMessage <= 0) {
-		return qtrue;
-	}
-
-	if (client->state != CS_ACTIVE) {
-		return qtrue;
-	}
-
-	if (client->lastPacketTime >= svs.lastTime) {
-		return qtrue;
-	}
-
-	if (client->netchan.outgoingSequence - client->deltaMessage < 29) {
-		return qtrue;
-	}
-
-	return qfalse;
+	snapshotListActive = qfalse;
 }

@@ -27,6 +27,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../qcommon/qcommon.h"
 #include "../fgame/bg_public.h"
 #include "../fgame/g_public.h"
+#include "sv_snapshot_store.h"
 #ifndef DEDICATED
 #  include "../client/snd_local.h"
 #endif
@@ -59,7 +60,6 @@ typedef struct voipServerPacket_s
 
 typedef struct svEntity_s {
 	struct worldSector_s *worldSector;
-	struct svEntity_s *nextEntityInWorldSector;
 	
 	entityState_t	baseline;		// for delta compression of initial sighting
 	int			numClusters;		// if -1, use headnode instead
@@ -153,6 +153,7 @@ typedef struct client_s {
 	int				messageAcknowledge;
 
 	int				gamestateMessageNum;	// netchan->outgoingSequence of gamestate
+	int				lastGamestateResendTime;	// svs.time of last dropped-gamestate resend
 	int				challenge;
     int				serverIdAcknowledge;
 
@@ -199,7 +200,7 @@ typedef struct client_s {
 	// in case large fragmented messages are stacking up
 	// buffer them into this queue, and hand them out to netchan as needed
 	netchan_buffer_t *netchan_start_queue;
-	netchan_buffer_t **netchan_end_queue;
+	netchan_buffer_t *netchan_end_queue;
 
 #ifdef USE_VOIP
 	qboolean hasVoip;
@@ -291,6 +292,12 @@ typedef struct {
 } nonpvs_sound_cache_t;
 
 // this structure will be cleared only when the game dll changes
+// Entity slots per client per backup frame in svs.snapshotEntities. Stock
+// used MAX_CLIENTS (64), which a full server wraps in under a second, so a
+// client whose last acknowledged snapshot was still in PACKET_BACKUP got a
+// full snapshot anyway. 256 covers PACKET_BACKUP frames at full load.
+#define SNAPSHOT_RING_ENTITIES	256
+
 typedef struct {
 	qboolean	initialized;				// sv_init has completed
 
@@ -306,9 +313,14 @@ typedef struct {
 
 	client_t	*clients;					// [sv_maxclients->integer];
 	int			iNumClients;
-	int			numSnapshotEntities;		// sv_maxclients->integer*PACKET_BACKUP*MAX_SNAPSHOT_ENTITIES
+
+	// Producers mark work. Only a complete drain pass can clear a flag.
+	qboolean		pendingFragments;
+	qboolean		pendingDownloads;
+
+	int			numSnapshotEntities;		// sv_maxclients->integer*PACKET_BACKUP*SNAPSHOT_RING_ENTITIES
 	int			nextSnapshotEntities;		// next snapshotEntities to use
-	entityState_t	*snapshotEntities;		// [numSnapshotEntities]
+	snapshotStore_t	snapshotEntities;
 	int			nextHeartbeatTime;
 	challenge_t	challenges[MAX_CHALLENGES];	// to prevent invalid IPs from connecting
 	netadr_t	redirectAddress;			// for rcon return messages
@@ -432,6 +444,7 @@ extern leakyBucket_t outboundLeakyBucket;
 
 qboolean SVC_RateLimit( leakyBucket_t *bucket, int burst, int period );
 qboolean SVC_RateLimitAddress( netadr_t from, int burst, int period );
+qboolean SVC_RateLimitQueryAddress( netadr_t from, int burst, int period );
 
 void SV_FinalMessage (const char *message);
 void QDECL SV_SendServerCommand( client_t *cl, const char *fmt, ...) Q_PRINTF_FUNC(2, 3);
@@ -481,6 +494,7 @@ void SV_AddSvsTimeFixup( int *piTime );
 void SV_SetConfigstring( int index, const char *val );
 char *SV_GetConfigstring( int index );
 int SV_FindIndex( const char *name, int start, int max, qboolean create );
+void SV_FindIndexCacheChanged( int index );
 int SV_ModelIndex( const char *name );
 void SV_ClearModel( int index );
 int SV_SoundIndex( const char *name, qboolean streamed );
@@ -550,7 +564,63 @@ void SV_WriteFrameToClient (client_t *client, msg_t *msg);
 void SV_SendMessageToClient( msg_t *msg, client_t *client );
 void SV_SendClientMessages( void );
 void SV_SendClientSnapshot( client_t *client );
-qboolean SV_IsValidSnapshotClient(client_t* client);
+
+// Leave room in the history for in-flight snapshots.
+#define SNAPSHOT_DELTA_LIMIT (PACKET_BACKUP - 3)
+#define SNAPSHOT_SILENCE_MSEC 1000
+
+// A stock client keeps the entities of the snapshots it parsed in a ring of
+// 2048 and refuses a delta whose base started more than 1920 entries back
+// ("Delta parseEntitiesNum too old"), even inside the packet window. That
+// happens when its own packets stop reaching us while ours still reach it:
+// the base stays put and every snapshot it parses uses up more of the ring.
+// Count the base and what it may have parsed since, and leave room for this
+// snapshot. A snapshot sent well before its last packet arrived, and still
+// not named by it, never reached the client and used no room.
+// The caller has already checked distance against SNAPSHOT_DELTA_LIMIT.
+#define CLIENT_PARSE_ENTITIES	2048
+#define CLIENT_PARSE_MARGIN		128
+#define CLIENT_ACK_ALLOWANCE	100		// msec on top of the ping
+
+static inline qboolean SV_ClientHasEntityHistory( const client_t *client, int distance, int incoming ) {
+	int remaining = CLIENT_PARSE_ENTITIES - MAX( CLIENT_PARSE_MARGIN, incoming );
+	int heardFrom = client->lastPacketTime - MIN( client->ping, 500 ) - CLIENT_ACK_ALLOWANCE;
+	int i;
+
+	for ( i = 1; i <= distance; i++ ) {
+		const clientSnapshot_t *sent = &client->frames[( client->netchan.outgoingSequence - i ) & PACKET_MASK];
+
+		if ( i < distance && sent->messageSent < heardFrom ) {
+			continue;
+		}
+		remaining -= sent->num_entities;
+		if ( remaining < 0 ) {
+			return qfalse;
+		}
+	}
+
+	return qtrue;
+}
+
+static inline qboolean SV_IsValidSnapshotClient( const client_t *client, const serverStatic_t *server ) {
+	int ack = client->deltaMessage;
+
+	if ( client->state != CS_ACTIVE || client->lastPacketTime >= server->lastTime ) {
+		return qtrue;
+	}
+
+	if ( ack <= 0 ) {
+		// A full update request clears the delta base, but still acknowledges
+		// a server packet. Use that ack only to bound sends to a silent peer.
+		// Allow time for a fresh request even if its ack was already old.
+		ack = client->messageAcknowledge;
+		if ( ack <= 0 || server->time - client->lastPacketTime < SNAPSHOT_SILENCE_MSEC ) {
+			return qtrue;
+		}
+	}
+
+	return client->netchan.outgoingSequence - ack < SNAPSHOT_DELTA_LIMIT ? qtrue : qfalse;
+}
 
 //
 // sv_game.c
@@ -565,13 +635,14 @@ int	SV_NumForGentity( gentity_t *ent );
 gentity_t *SV_GentityNum( int num );
 playerState_t *SV_GameClientNum( int num );
 svEntity_t	*SV_SvEntityForGentity( gentity_t *gEnt );
-gentity_t *SV_GEntityForSvEntity( svEntity_t *svEnt );
 void		SV_InitGameProgs ( void );
 void		SV_ShutdownGameProgs ( void );
 qboolean	SV_inPVS (const vec3_t p1, const vec3_t p2);
 // su44: MoHAA game -> cgame messages
 void SV_WriteCGMToClient (client_t *client, msg_t *msg);
+void SV_DiscardCGMessages( int clientNum );
 void SV_InitAllCGMessages ();
+void SV_SnapshotListReset( void );
 
 //
 // sv_snd.c
@@ -641,6 +712,33 @@ void SV_ClipToEntity( trace_t *trace, const vec3_t start, const vec3_t mins, con
 //
 // sv_net_chan.c
 //
+static inline qboolean SV_Netchan_HasPending( const client_t *client ) {
+	return client->netchan.unsentFragments || client->netchan_start_queue ? qtrue : qfalse;
+}
+
+// SV_ChangeMaxClients moves client_t records. Keep both ends pointing
+// to queue nodes (or NULL), never to a field in the old client array.
+static inline void SV_Netchan_Append( client_t *client, netchan_buffer_t *node ) {
+	node->next = NULL;
+	if ( client->netchan_end_queue ) {
+		client->netchan_end_queue->next = node;
+	} else {
+		client->netchan_start_queue = node;
+	}
+	client->netchan_end_queue = node;
+}
+
+static inline netchan_buffer_t *SV_Netchan_Pop( client_t *client ) {
+	netchan_buffer_t *node = client->netchan_start_queue;
+	if ( node ) {
+		client->netchan_start_queue = node->next;
+		if ( !node->next ) {
+			client->netchan_end_queue = NULL;
+		}
+	}
+	return node;
+}
+
 void SV_Netchan_Transmit( client_t *client, msg_t *msg);
 int SV_Netchan_TransmitNextFragment( client_t *client );
 qboolean SV_Netchan_Process( client_t *client, msg_t *msg );
