@@ -156,7 +156,70 @@ int main()
     report.commitUsec = lat_pump + 100;
     report.presentUsec = lat_pump + 500;
     CL_LatencyAfterEndFrame();
-    assert(lat_total.hist[LAT_EVENT_SCREEN].count == 100); // still waiting for real motion
+    // Only the last 500 us had newer movement waiting, not the whole millisecond.
+    assert(lat_total.hist[LAT_EVENT_SCREEN].count == 50);
+    assert(!lat_total.hist[LAT_EVENT_SCREEN].bins[150] && lat_total.hist[LAT_EVENT_SCREEN].bins[200]);
+    CL_LatencyShutdown();
+
+    // A late poll must not charge a past display interval for future motion.
+    CL_LatencyBeforeEndFrame();
+    lat_started = 1;
+    lat_pump = event = 199000;
+    cl.mouseDy[0] = 0;
+    CL_LatencyMouseEvent();
+    CL_LatencyMouseMove();
+    CL_LatencyBeforeEndFrame();
+    report.commitUsec = 199500;
+    report.presentUsec = 200000;
+    CL_LatencyAfterEndFrame();
+    lat_pump = event = 210003;
+    CL_LatencyMouseEvent();
+    CL_LatencyMouseMove();
+    CL_LatencyBeforeEndFrame();
+    int firstTag = report.tag;
+    lat_pump = event = 210400;
+    CL_LatencyMouseEvent();
+    CL_LatencyMouseMove();
+    CL_LatencyBeforeEndFrame();
+    int secondTag = report.tag;
+    report.tag = 0;
+    report.commitUsec = 207000;
+    report.presentUsec = 208000;
+    CL_LatencyAfterEndFrame();
+    assert(!lat_total.hist[LAT_EVENT_SCREEN].count);
+    report.commitUsec = 209000;
+    report.presentUsec = 210500;
+    CL_LatencyAfterEndFrame();
+    // Keep the 10 us grid, starting at 210010, even with a second tag queued.
+    assert(lat_total.hist[LAT_EVENT_SCREEN].count == 49);
+    assert(!lat_total.hist[LAT_EVENT_SCREEN].bins[1100] && lat_total.hist[LAT_EVENT_SCREEN].bins[1101]);
+    report.tag = firstTag;
+    report.commitUsec = 210300;
+    report.presentUsec = 0; // the skipped submission is still waiting
+    CL_LatencyAfterEndFrame();
+    report.tag = secondTag;
+    report.commitUsec = 210550;
+    report.presentUsec = 211000;
+    CL_LatencyAfterEndFrame();
+    assert(lat_total.hist[LAT_EVENT_SCREEN].count == 99);
+    assert(lat_total.hist[LAT_EVENT_PRESENT].count == 3 && lat_total.shownLater == 1);
+
+    // Several events merged into one frame. The oldest starts the wait.
+    lat_pump = event = 211500;
+    CL_LatencyMouseEvent();
+    lat_pump = event = 211900;
+    CL_LatencyMouseEvent();
+    CL_LatencyMouseMove();
+    CL_LatencyBeforeEndFrame();
+    report.commitUsec = 211950;
+    report.presentUsec = 212000;
+    CL_LatencyAfterEndFrame();
+    assert(lat_total.hist[LAT_EVENT_SCREEN].count == 149);
+    assert(lat_screenEvent == 211900);
+    report.commitUsec = 212100;
+    report.presentUsec = 213000;
+    CL_LatencyAfterEndFrame();
+    assert(lat_total.hist[LAT_EVENT_SCREEN].count == 149);
     CL_LatencyShutdown();
     puts("latency: first/last pumps, raw drain, separate GPU ends, deferred frames and invalid present suppression passed");
 }

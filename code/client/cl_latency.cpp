@@ -575,6 +575,35 @@ void CL_LatencyBeforeEndFrame( void ) {
 	}
 }
 
+// A late poll can see motion that happened after the presentation it reports.
+// Start at the first 10 us tick with a newer event actually waiting.
+static long long CL_LatencyFirstScreenSample( long long present ) {
+	long long first = present;
+	auto consider = [&]( const latInput_t &in ) {
+		long long event = in.eventOldest > lat_screenEvent ? in.eventOldest : in.eventNewest;
+		if ( event > lat_screenEvent && event < first ) {
+			first = event;
+		}
+	};
+
+	consider( lat_pending );
+	for ( int i = 0; i < lat_numWaiting; i++ ) {
+		consider( lat_waiting[i] );
+	}
+	// Reports arrive in order. Only the most recent tags are still outstanding.
+	for ( int i = 0; i < LAT_RING; i++ ) {
+		const latInput_t &in = lat_tagged[( lat_nextTag - i ) & ( LAT_RING - 1 )];
+		if ( !in.tag ) {
+			break;
+		}
+		consider( in );
+	}
+	if ( first <= lat_screenSince ) {
+		return lat_screenSince;
+	}
+	return lat_screenSince + ( first - lat_screenSince + LAT_BIN_USEC - 1 ) / LAT_BIN_USEC * LAT_BIN_USEC;
+}
+
 /*
 ==================
 CL_LatencyAfterEndFrame
@@ -646,7 +675,7 @@ void CL_LatencyAfterEndFrame( void ) {
 					&& present - lat_screenEvent <= LAT_STALE_USEC ) {
 					long long t;
 
-					for ( t = lat_screenSince; t < present; t += LAT_BIN_USEC ) {
+					for ( t = CL_LatencyFirstScreenSample( present ); t < present; t += LAT_BIN_USEC ) {
 						CL_LatencySample( LAT_EVENT_SCREEN, t - lat_screenEvent );
 					}
 				}
