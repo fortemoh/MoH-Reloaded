@@ -7,12 +7,12 @@
 
 Prints the process's total GPU busy time (union of all its GPU intervals, so overlapping vertex/fragment
 work counts once), the span from its first to last GPU interval and the utilization. With the timedemo's
-duration and frame count (from its result line) it finds the timedemo in the trace (the window of that length
-with the most trace frames) and prints the GPU busy time per game frame in it.
-Also prints per-"frame" stats using the trace's own frame numbers; note that
-Apple's GL-on-Metal splits one game frame into several trace frames, so those only mean something for
-the Metal renderer (one command buffer per frame).
+duration and frame count (from its result line) it estimates GPU time per game frame from the densest
+window with plausible coverage. The trace has no timedemo markers, so these checks can reject obvious
+truncation but cannot establish exact alignment. GL-on-Metal can split a frame into several passes.
+Metal uploads, GPU wakes and late presents can also add submissions. The last line uses trace frames.
 """
+from decimal import Decimal, InvalidOperation
 import statistics
 import sys
 import xml.etree.ElementTree as ET
@@ -34,7 +34,47 @@ def union_ns(intervals):
     return total + cur_e - cur_s
 
 
+def timedemo_window(starts, seconds, game_frames):
+    """Choose a half-open window [start, end) from sorted trace frame starts in ns."""
+    try:
+        duration = Decimal(seconds)
+        if not duration.is_finite() or game_frames <= 0:
+            raise ValueError
+        demo_ns = round(duration * 10**9)
+        if demo_ns <= 0:
+            raise ValueError
+    except (InvalidOperation, ValueError):
+        sys.exit("expected a positive timedemo duration and game frame count")
+
+    # CL_DemoCompleted prints tenths of a second. Honor more precise input
+    # when available. Try the upper rounding boundary only if needed.
+    precision = max(1, -duration.as_tuple().exponent)
+    rounding_ns = round(0.5 * 10**(9 - precision))
+    # CL_SetCGameTime can count the last tick before reading end-of-demo.
+    # Require at least N-1 trace frames and a span within one game period of
+    # the shortest plausible duration. Extra submissions cannot prove coverage.
+    min_count = max(2, game_frames - 1) if game_frames > 1 else 1
+    period_ns = demo_ns // game_frames
+    min_span = demo_ns - rounding_ns - period_ns
+    for width in (demo_ns, demo_ns + rounding_ns):
+        best_count = right = 0
+        for left, start in enumerate(starts):
+            end = start + width
+            while right < len(starts) and starts[right] < end:
+                right += 1
+            count = right - left
+            # A missing end-of-demo submission shortens the observable span by one more period.
+            required_span = min_span - (period_ns if count == game_frames - 1 else 0)
+            if count >= min_count and count > best_count and starts[right - 1] - start >= required_span:
+                best_start, best_count = start, count
+        if best_count:
+            return best_start, best_start + width, best_count
+    sys.exit(f"insufficient GPU trace coverage for {game_frames} game frames in {seconds} seconds")
+
+
 def main():
+    if len(sys.argv) not in (2, 3, 5):
+        sys.exit("usage: gpu_frame_times.py trace.xml [process-name [timedemo-seconds game-frames]]")
     path = sys.argv[1]
     proc_name = sys.argv[2] if len(sys.argv) > 2 else "mohreloaded"
     ids = {}            # xctrace writes repeated values once (id=) and then refers to them (ref=)
@@ -59,7 +99,9 @@ def main():
         if values["frame"][0] == "sentinel" or values["depth"][2] not in ("0", ""):
             continue
         start = int(values["start"][2])
-        frames.setdefault(values["frame"][2], []).append((start, start + int(values["duration"][2])))
+        duration = int(values["duration"][2])
+        if duration > 0:
+            frames.setdefault(values["frame"][2], []).append((start, start + duration))
 
     busy, first_start = [], []
     for intervals in frames.values():
@@ -72,30 +114,26 @@ def main():
     total_busy = union_ns(everything) / 1e6
     print(f"{proc_name}: GPU busy {total_busy:.1f} ms over a {span:.1f} ms span "
           f"({100 * total_busy / span:.1f}% utilization)")
-    # The timedemo is the stretch with the most frames: find the window of the timedemo's length with the most
-    # trace frames (robust to the loading screen, menus and the idle tail), then GPU busy time / game frames.
-    if len(sys.argv) > 4:
-        demo_ns, game_frames = int(float(sys.argv[3]) * 1e9), int(sys.argv[4])
-        starts = sorted(first_start)
-        best_count, best_start, j = 0, starts[0], 0
-        for i, s in enumerate(starts):
-            while starts[j] < s - demo_ns:
-                j += 1
-            if i - j + 1 > best_count:
-                best_count, best_start = i - j + 1, s - demo_ns
-        window = [(max(s, best_start), min(e, best_start + demo_ns)) for s, e in everything
-                  if e > best_start and s < best_start + demo_ns]
-        window_busy = union_ns(window) / 1e6
-        print(f"{proc_name}: timedemo window {demo_ns / 1e6:.0f} ms: GPU busy {window_busy:.1f} ms "
-              f"({100 * window_busy / (demo_ns / 1e6):.1f}% utilization), "
-              f"{window_busy / game_frames:.3f} ms GPU per game frame ({game_frames} frames)")
-    busy.sort()
     first_start.sort()
+    if len(sys.argv) > 4:
+        try:
+            game_frames = int(sys.argv[4])
+        except ValueError:
+            sys.exit("expected a positive game frame count")
+        start, end, count = timedemo_window(first_start, sys.argv[3], game_frames)
+        window = [(max(s, start), min(e, end)) for s, e in everything if e > start and s < end]
+        window_busy = union_ns(window) / 1e6
+        window_ms = (end - start) / 1e6
+        print(f"{proc_name}: estimated timedemo window {window_ms:.0f} ms: GPU busy {window_busy:.1f} ms "
+              f"({100 * window_busy / window_ms:.1f}% utilization), "
+              f"{window_busy / game_frames:.3f} ms GPU per game frame ({game_frames} game frames, {count} trace frames)")
+    busy.sort()
     gaps = [(b - a) / 1e6 for a, b in zip(first_start, first_start[1:])]
+    interval = f"{statistics.median(gaps):.3f} ms" if gaps else "unavailable"
     pct = lambda p: busy[min(len(busy) - 1, int(len(busy) * p))]
-    print(f"{proc_name}: {len(busy)} frames, GPU busy per frame median {statistics.median(busy):.3f} ms, "
+    print(f"{proc_name}: {len(busy)} trace frames, GPU busy per trace frame median {statistics.median(busy):.3f} ms, "
           f"mean {statistics.mean(busy):.3f} ms, p95 {pct(0.95):.3f} ms, p99 {pct(0.99):.3f} ms; "
-          f"median frame interval {statistics.median(gaps):.3f} ms")
+          f"median frame interval {interval}")
 
 
 if __name__ == "__main__":

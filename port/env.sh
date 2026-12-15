@@ -32,12 +32,17 @@ export OMM_METAL_BIN="/Volumes/MetalToolchainCryptex/Metal.xctoolchain/usr/bin"
 # Sets OMM_APP_DIR (the folder holding the .app: fs_basepath), OMM_EXE_NAME (the program's, and its process's, name)
 # and OMM_EXE; fails when the flavor isn't installed.
 omm_game() {
-	local name
+	local name exe manifest="$OMM_BUILD/$1/install_manifest.txt"
 	for name in mohreloaded openmohaa; do
-		if [ -x "$OMM_BUILD/$1-install/lib/$name/$name.app/Contents/MacOS/$name" ]; then
+		exe="$OMM_BUILD/$1-install/lib/$name/$name.app/Contents/MacOS/$name"
+		# Changing metalref across the rename leaves both apps in its install prefix.
+		if [ "$1" = metalref ] && [ -f "$manifest" ] && ! grep -Fxq "$exe" "$manifest"; then
+			continue
+		fi
+		if [ -x "$exe" ]; then
 			OMM_APP_DIR="$OMM_BUILD/$1-install/lib/$name"
 			OMM_EXE_NAME="$name"
-			OMM_EXE="$OMM_APP_DIR/$name.app/Contents/MacOS/$name"
+			OMM_EXE="$exe"
 			return 0
 		fi
 	done

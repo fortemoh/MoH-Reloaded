@@ -43,7 +43,7 @@ patch('code/renderer_metal/shaders/tr_mtl_stage.metal', [
 	constant MbVSUniforms &u [[buffer(1)]] )""", """vertex MbStageOut mb_stage_vs( uint vid [[vertex_id]],
 	device const uchar *ring [[buffer(0)]],
 	constant MbVSUniforms &u [[buffer(1)]],
-	device uchar *cap [[buffer(3)]] )"""),
+	device uchar *cap [[buffer(4)]] )"""),
     ("""	out.eyeZ = dot( u.eyeZ, pos );
 	out.clip[0] = dot( u.clipPlane, pos );
 	return out;
@@ -64,7 +64,7 @@ patch('code/renderer_metal/shaders/tr_mtl_stage.metal', [
     ("""	constant MbVSUniforms &u [[buffer(1)]],
 	device const uint *skin [[buffer(2)]] )""", """	constant MbVSUniforms &u [[buffer(1)]],
 	device const uint *skin [[buffer(2)]],
-	device uchar *cap [[buffer(3)]] )"""),
+	device uchar *cap [[buffer(4)]] )"""),
     ("""	out.eyeZ = dot( u.eyeZ, pos );
 	out.clip[0] = dot( u.clipPlane, pos );
 	return out;
@@ -104,44 +104,31 @@ static uint64_t mb_abFrames, mb_abPairsDone, mb_abVerts, mb_abCaptured, mb_abMis
 	mb_abXyzBits, mb_abXyzVal, mb_abSkinCol, mb_abDropped, mb_abLitVerts, mb_abPrinted;
 void mbABCapture( int which ) { mb_abWant = which; }
 """),
-    ("""	if ( mb_skinDraw && mb_encSkin != mb_skinBuffer ) {""", """	[mb_enc setVertexBuffer:mb_ring offset:0 atIndex:3];
+    ("""	if ( mb_skinDraw && mb_encSkin != mb_skinBuffer ) {""", """	[mb_enc setVertexBuffer:mb_ring offset:0 atIndex:4];
 	if ( mb_skinDraw && mb_encSkin != mb_skinBuffer ) {"""),
     # a capture is the one draw's it was taken for: every draw binds through here, the static buffer's and the
     # immediate mode's too, which would otherwise write their vertexes over the last capture (and past it, by the
     # static buffer's vertex numbers)
-    ("""	[mb_enc setVertexBytes:&mb_vsu length:sizeof( mb_vsu ) atIndex:1];
-	mb_statDraws++;""", """	[mb_enc setVertexBytes:&mb_vsu length:sizeof( mb_vsu ) atIndex:1];
-	mb_vsu.capture = 0;
-	mb_statDraws++;"""),
-    ("""	memcpy( indexDst, indices, (size_t)count * 4 );
+    ("""		[mb_enc setVertexBytes:&mb_vsu length:sizeof( mb_vsu ) atIndex:1];""", """		[mb_enc setVertexBytes:&mb_vsu length:sizeof( mb_vsu ) atIndex:1];
+		mb_vsu.capture = 0;"""),
+    # Allocate inside the draw's retry loop. A ring growth invalidates the offsets
+    # of the streams and uniforms, so leave the request pending for the next pass.
+    ("""		indexOffset = MB_StreamArrays( numVertexes, count, indices, batchIndices );""", """		indexOffset = MB_StreamArrays( numVertexes, count, indices, batchIndices );
+		if ( mb_abWant >= 0 ) {
+			uint32_t off;
+			byte *c = MB_RingAlloc( (NSUInteger)numVertexes * sizeof( mbCapture_t ), &off );
 
-	MB_BindVertices( mb_ring );""", """	memcpy( indexDst, indices, (size_t)count * 4 );
-
-	mb_vsu.capture = 0;
-	if ( mb_abWant >= 0 ) {
-		uint32_t off;
-		byte *c = MB_RingAlloc( (NSUInteger)numVertexes * sizeof( mbCapture_t ), &off );
-
-		memset( c, 0xff, (size_t)numVertexes * sizeof( mbCapture_t ) );
-		mb_vsu.capture = off;
-		mb_abOff[mb_abWant] = off;
-		mb_abGen[mb_abWant] = mb_ringGeneration;
-		mb_abWant = -1;
-	}
-
-	MB_BindVertices( mb_ring );"""),
-    ("""		MB_CommitUploads();
-		[mb_cmd commit];
-		mb_lastSubmit = mach_absolute_time();
-		late = !drawable && MB_PostLatePresent( latency );
-		if ( latency ) {
-			MB_LatencyCommitted( latency, drawable != nil || late );
-		}""", """		MB_CommitUploads();
-		[mb_cmd commit];
-		mb_lastSubmit = mach_absolute_time();
-		late = !drawable && MB_PostLatePresent( latency );
-		if ( latency ) {
-			MB_LatencyCommitted( latency, drawable != nil || late );
+			if ( generation != mb_ringGeneration ) {
+				continue;
+			}
+			memset( c, 0xff, (size_t)numVertexes * sizeof( mbCapture_t ) );
+			mb_vsu.capture = off;
+			mb_abOff[mb_abWant] = off;
+			mb_abGen[mb_abWant] = generation;
+			mb_abWant = -1;
+		}"""),
+    ("""			MB_LatencyCommitted( latency, committed, drawable != nil || late );
+		}""", """			MB_LatencyCommitted( latency, committed, drawable != nil || late );
 		}
 		if ( mb_abNumPairs ) {
 			[mb_cmd waitUntilCompleted];
@@ -363,7 +350,7 @@ patch('code/renderer_metal/tr_shade.c', [
 			extern vec3_t rb_abLightColors[];
 			extern int rb_abLightMulti;
 			mbABPair( (const float *)tess.xyz, (const byte *)tess.svars.colors, tess.numVertexes, skin == 2,
-				skin == 2 && rb_abLightMulti ? (const float *)rb_abLightColors : NULL );
+				skin == 2 && backEnd.currentSphere->TessFunction == RB_Light_Real && rb_abLightMulti ? (const float *)rb_abLightColors : NULL );
 		}"""),
 ])
 print("skinab: A/B patch applied to", root)
