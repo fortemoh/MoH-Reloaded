@@ -589,7 +589,7 @@ func isBuiltin(_ game: Game, _ address: String) -> Bool {
 
 /// The servers the launcher comes with, first in their game's list: they can't be renamed or removed
 public let builtinServers: [(game: Game, label: String, address: String)] = [
-    (.alliedAssault, "Forte FFA", "151.80.234.90:12203"),
+    (.alliedAssault, "MoH Reloaded FFA by FORTE", "151.80.234.90:12203"),
 ]
 
 /// A server as the list shows it

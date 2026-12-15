@@ -73,7 +73,7 @@ Your **game folder** is the folder that has a folder named `main` in it. Inside 
 
 `mohlauncher.app` starts Allied Assault, Spearhead or Breakthrough at its main menu (**Single Player**) or on a server (**Connect**).
 
-- **Servers:** the address, the server's password and the RCON password. **Bookmark** keeps a server in the list with its passwords, four at most (Allied Assault's has Forte FFA built in).
+- **Servers:** the address, the server's password and the RCON password. **Bookmark** keeps a server in the list with its passwords, four at most (Allied Assault's has MoH Reloaded FFA by FORTE built in).
 - **Settings:** your name, **Discord presence**, the resolution and the display mode (the fullscreen Space, exclusive or borderless fullscreen, a window). For exclusive fullscreen at another size than the screen's: **Fit**, **Stretch** or **1:1** (`r_fullscreenStretch`). Only what you change in the launcher goes to the game.
 - **Updates:** at each start it offers a newer build, and replaces the apps safely: if anything goes wrong, your files stay as they were.
 - **Portable:** it writes only into the game folder: `mohlauncher.json` (your servers and their passwords), and the game's configs, saves, screenshots, demos, logs and state files. A config kept in Application Support is copied over once.
