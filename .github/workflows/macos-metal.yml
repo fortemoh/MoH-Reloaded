@@ -5,7 +5,7 @@
 # Builds with README.md's commands as written (Xcode's Metal Toolchain component, Homebrew's CMake, Ninja and Bison),
 # plus the dedicated server (-DBUILD_SERVER=ON), checks the install, and uploads the ad-hoc-signed release zips
 # (port/release.sh: the game's mohreloaded-<version>-mac.zip, the server's mohreloaded-server-<version>-mac.zip) as
-# workflow artifacts. A push that changes code (not only docs/ or *.md files), or a run by hand on metal, then
+# workflow artifacts. A push that changes package inputs (including launcher/), or a run by hand on metal, then
 # replaces the two in the release of cmake/identity.cmake's version (v1.0.0), moves its tag to the commit and updates
 # their SHA-256s in the notes (job release; a missing row is added); the rest of the notes is written by hand. A Mac
 # zip of another name there (upstream's openmohaa-metal-..., -macos-arm64 of before, or an earlier version's) is
@@ -22,12 +22,40 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
+  release-changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      release: ${{ steps.changes.outputs.release }}
+    steps:
+    - uses: actions/checkout@v5
+      with:
+        fetch-depth: 2
+    - name: Code changed?
+      id: changes
+      env:
+        BEFORE: ${{ github.event.before }}
+      run: |
+        release=1
+        if [ "$GITHUB_EVENT_NAME" = push ] && [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ]; then
+          # Compare both trees, including deletions and both sides of renames. A
+          # limited list of changed paths can miss code in large docs updates.
+          git cat-file -e "$BEFORE^{tree}" || git fetch --no-tags --depth=1 origin "$BEFORE" || true
+          # The launcher stamps the whole launcher/ tree. Unknown changes still build and publish.
+          if git diff --quiet --no-renames "$BEFORE" HEAD -- . ':(exclude)docs/' ':(exclude,glob)**/*.md' &&
+             git diff --quiet "$BEFORE" HEAD -- launcher/; then
+            release=0
+          fi
+        fi
+        echo "release=$release" | tee -a "$GITHUB_OUTPUT"
+
   build:
+    needs: release-changes
+    # Keep the install checks on docs pushes, but never let one cancel a
+    # release build. Publication has its own non-cancelling lock below.
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}-${{ needs.release-changes.outputs.release }}
+      cancel-in-progress: true
     name: "Build, check and package (macOS 26, arm64)"
     runs-on: macos-26
     timeout-minutes: 60
@@ -129,29 +157,6 @@ jobs:
         path: dist/mohreloaded-*-mac.zip
         if-no-files-found: error
         retention-days: 1
-
-  release-changes:
-    if: github.ref == 'refs/heads/metal'
-    runs-on: ubuntu-24.04
-    outputs:
-      release: ${{ steps.changes.outputs.release }}
-    steps:
-    - name: Code changed?
-      id: changes
-      env:
-        GH_TOKEN: ${{ github.token }}
-        BEFORE: ${{ github.event.before }}
-      run: |
-        release=1
-        if [ "$GITHUB_EVENT_NAME" = push ] && [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ]; then
-          if files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$GITHUB_SHA" --jq '.files[].filename'); then
-            printf '%s\n' "$files"
-            if ! printf '%s\n' "$files" | grep -qvE '^docs/|\.md$'; then
-              release=0
-            fi
-          fi
-        fi
-        echo "release=$release" | tee -a "$GITHUB_OUTPUT"
 
   release:
     name: "Replace the Mac download in the version's release"

@@ -61,6 +61,7 @@ MOHL_SCRATCH="$OUT/mohlauncher-build" "$ROOT/launcher/macos/bundle.sh" "$STAGE" 
 ! grep -aq 'mohl-test-hooks' "$STAGE/mohlauncher.app/Contents/MacOS/mohlauncher" || die "mohlauncher has the test hooks"
 /usr/libexec/PlistBuddy -c 'Print MOHLauncherSource' "$STAGE/mohlauncher.app/Contents/Info.plist" > /dev/null || die "mohlauncher has no source stamp"
 cp "$ROOT/COPYING.txt" "$STAGE/"
+cp "$ROOT/assets/main/ui/outlines/glyphs/PHOSPHOR-LICENSE.txt" "$STAGE/licenses/"
 for l in "${LICENSES[@]}"; do
 	mkdir -p "$STAGE/licenses/${l%%:*}"
 	cp "$ROOT/code/thirdparty/${l#*:}" "$STAGE/licenses/${l%%:*}/"
