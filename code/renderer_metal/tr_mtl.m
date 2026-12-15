@@ -157,7 +157,7 @@ static _Atomic int		mb_statGPUFrames;
 static int				mb_statWakes;			// mbWakeGPU's command buffers
 static int			mb_statPipelines, mb_statRingGrowths;
 static uint64_t		mb_statPipelineTime, mb_statPipelineMax;		// mach ticks creating pipelines (total, slowest)
-static int			mb_statPipelinesCached;						// of mb_statPipelines, found in the pipeline cache
+static int			mb_statArchiveHits, mb_statArchiveLookups;	// all pipeline families, including fixed passes
 static int			mb_statPipelinesAhead, mb_statPipelinesAtDraw;	// compiled on Metal's threads ahead of their first draw, created at it
 
 // cl_latencyStats (mbLatencyTag/mbLatencyPoll): when each tagged frame was committed, finished on the GPU and
@@ -171,13 +171,12 @@ static int			mb_statPipelinesAhead, mb_statPipelinesAtDraw;	// compiled on Metal
 #define MB_LAT_COMMIT		1			// mbLatencyFrame_t.pending: times still to come
 #define MB_LAT_GPU			2
 #define MB_LAT_PRESENT		4
+#define MB_LAT_LATE_GPU		8
 
 typedef struct {
 	uint64_t	seq;					// 1-based
-	int			tag;
 	int			pending;				// MB_LAT_* bits
-	long long	commitUsec, gpuDoneUsec;
-	long long	presentUsec;			// > 0 shown at, 0 not presented (no drawable), -1 presented but never shown
+	refLatency_t times;
 } mbLatencyFrame_t;
 
 static os_unfair_lock		mb_latencyLock = OS_UNFAIR_LOCK_INIT;
@@ -1117,13 +1116,14 @@ static id<MTLRenderPipelineState> MB_ArchivePipeline( MTLRenderPipelineDescripto
 	if ( !mb_archive ) {
 		return nil;
 	}
+	mb_statArchiveLookups++;
 	desc.binaryArchives = @[ mb_archive ];
 	pipeline = [mb_device newRenderPipelineStateWithDescriptor:desc options:MTLPipelineOptionFailOnBinaryArchiveMiss
 		reflection:nil error:nil];
 	desc.binaryArchives = nil;
 	[mb_archiveDescs addObject:desc];
 	if ( pipeline ) {
-		mb_statPipelinesCached++;
+		mb_statArchiveHits++;
 	} else {
 		mb_archiveDirty = qtrue;
 	}
@@ -1271,7 +1271,7 @@ static void MB_PrewarmPipelines( void )
 	}
 	t0 = mach_absolute_time();
 	count = mb_numCacheKeys;
-	cached = mb_statPipelinesCached;
+	cached = mb_statArchiveHits;
 	if ( fread( header, sizeof( header ), 1, f ) == 1 && header[0] == MB_CACHE_MAGIC && header[1] == MB_CACHE_VERSION ) {
 		for ( i = 0; i < (int)header[2] && fread( &key, sizeof( key ), 1, f ) == 1; i++ ) {
 			MB_PrecacheKey( key );
@@ -1286,7 +1286,7 @@ static void MB_PrewarmPipelines( void )
 
 		mach_timebase_info( &tb );
 		ri.Printf( PRINT_ALL, "Metal: %d pipelines created up front (%d from the pipeline cache) in %.1f ms\n",
-			mb_numCacheKeys - count, mb_statPipelinesCached - cached,
+			mb_numCacheKeys - count, mb_statArchiveHits - cached,
 			(double)( mach_absolute_time() - t0 ) * tb.numer / tb.denom / 1e6 );
 	}
 }
@@ -2022,8 +2022,9 @@ static void MB_ResetState( void )
 	mb_dirty = MB_DIRTY_ALL;
 }
 
-static void MB_LatencyTime( uint64_t seq, int which, CFTimeInterval t );
+static void MB_LatencyTime( uint64_t seq, int which, CFTimeInterval t, uint64_t drawableID );
 static void MB_LatencyNotPresented( uint64_t seq );
+static void MB_LatencyLateCommit( uint64_t seq );
 
 /*
 ** MB_EncodeFinal
@@ -2056,7 +2057,7 @@ static void MB_EncodeFinal( id<MTLCommandBuffer> cmd, id<CAMetalDrawable> drawab
 	}
 	if ( latency ) {
 		[drawable addPresentedHandler:^( id<MTLDrawable> shown ) {
-			MB_LatencyTime( latency, MB_LAT_PRESENT, shown.presentedTime );
+			MB_LatencyTime( latency, MB_LAT_PRESENT, shown.presentedTime, shown.drawableID );
 		}];
 	}
 }
@@ -2072,6 +2073,12 @@ static void MB_PresentLate( id<MTLCommandBuffer> cmd, id<CAMetalDrawable> drawab
 {
 	MB_EncodeFinal( cmd, drawable, scene, fin, latency, stats );
 	[cmd presentDrawable:drawable];
+	if ( latency ) {
+		[cmd addCompletedHandler:^( id<MTLCommandBuffer> buffer ) {
+			MB_LatencyTime( latency, MB_LAT_LATE_GPU, buffer.GPUEndTime, 0 );
+		}];
+		MB_LatencyLateCommit( latency );
+	}
 	[cmd commit];
 	mb_statLate++;
 }
@@ -2441,16 +2448,16 @@ void mbShutdown( void )
 			(double)mb_statDrawableWait * tb.numer / tb.denom / 1e6 / mb_statFrames,
 			(double)mb_statSlotWait * tb.numer / tb.denom / 1e6 / mb_statFrames );
 		ri.Printf( PRINT_ALL, "Metal: per frame %.1f draws, %.2f passes, %.2f clear quads, %.1f KB ring; "
-			"%d pipelines (%d from the cache, %d compiled ahead of their first draw, %d at it; %.2f ms on the main thread, "
-			"slowest %.2f ms), %llu texture copies (in use), %d ring growths\n",
+			"%d stage/clear pipelines (%d compiled ahead, %d created at first draw; %.2f ms on the main thread, "
+			"slowest %.2f ms), %d/%d archive hits (all pipeline families), %llu texture copies (in use), %d ring growths\n",
 			(double)mb_statDraws / mb_statFrames, (double)mb_statPasses / mb_statFrames,
 			(double)mb_statClearQuads / mb_statFrames, (double)mb_statRingBytes / mb_statFrames / 1024.0,
-			mb_statPipelines, mb_statPipelinesCached, mb_statPipelinesAhead, mb_statPipelinesAtDraw,
+			mb_statPipelines, mb_statPipelinesAhead, mb_statPipelinesAtDraw,
 			(double)mb_statPipelineTime * tb.numer / tb.denom / 1e6,
 			(double)mb_statPipelineMax * tb.numer / tb.denom / 1e6,
-			(unsigned long long)mb_statOrphans, mb_statRingGrowths );
+			mb_statArchiveHits, mb_statArchiveLookups, (unsigned long long)mb_statOrphans, mb_statRingGrowths );
 		if ( mb_statGPUFrames ) {
-			ri.Printf( PRINT_ALL, "Metal: frame command buffer: %.3f ms GPU time; from commit: %.3f ms to GPU start, %.3f ms to completion (%d frames)\n",
+			ri.Printf( PRINT_ALL, "Metal: scene buffer (excludes late final pass): %.3f ms GPU time; from commit: %.3f ms to GPU start, %.3f ms to completion (%d frames)\n",
 				(double)mb_statGPUTime / 1e6 / mb_statGPUFrames, (double)mb_statGPULatency / 1e6 / mb_statGPUFrames,
 				(double)mb_statCompletion / 1e6 / mb_statGPUFrames, (int)mb_statGPUFrames );
 		}
@@ -2571,9 +2578,8 @@ static uint64_t MB_LatencyBegin( int tag )
 		f = &mb_latency[mb_latencyHead % MB_LATENCY_FRAMES];
 		seq = ++mb_latencyHead;
 		f->seq = seq;
-		f->tag = tag;
+		f->times = (refLatency_t){ .tag = tag };
 		f->pending = MB_LAT_COMMIT | MB_LAT_GPU | MB_LAT_PRESENT;
-		f->commitUsec = f->gpuDoneUsec = f->presentUsec = 0;
 	}
 	os_unfair_lock_unlock( &mb_latencyLock );
 
@@ -2585,18 +2591,35 @@ static uint64_t MB_LatencyBegin( int tag )
 **
 ** Fills in one of a record's times (host time in seconds, the CACurrentMediaTime clock; 0 = none).
 */
-static void MB_LatencyTime( uint64_t seq, int which, CFTimeInterval t )
+static void MB_LatencyTime( uint64_t seq, int which, CFTimeInterval t, uint64_t drawableID )
 {
 	mbLatencyFrame_t *f = &mb_latency[( seq - 1 ) % MB_LATENCY_FRAMES];
 
 	os_unfair_lock_lock( &mb_latencyLock );
 	if ( f->seq == seq && ( f->pending & which ) ) {
 		if ( which == MB_LAT_GPU ) {
-			f->gpuDoneUsec = (long long)( t * 1e6 );
+			f->times.gpuDoneUsec = (long long)( t * 1e6 );
+		} else if ( which == MB_LAT_LATE_GPU ) {
+			f->times.lateGpuDoneUsec = (long long)( t * 1e6 );
 		} else {
-			f->presentUsec = t > 0.0 ? (long long)( t * 1e6 ) : -1;	// 0: Core Animation says never shown
+			f->times.drawableID = drawableID;
+			f->times.presentUsec = t > 0.0 ? (long long)( t * 1e6 ) : -1;	// 0: Core Animation says never shown
 		}
 		f->pending &= ~which;
+	}
+	os_unfair_lock_unlock( &mb_latencyLock );
+}
+
+// The pending presentation keeps this record alive until the final pass is submitted.
+// A cancelled job never reaches here and has no second GPU completion to wait for.
+static void MB_LatencyLateCommit( uint64_t seq )
+{
+	mbLatencyFrame_t *f = &mb_latency[( seq - 1 ) % MB_LATENCY_FRAMES];
+
+	os_unfair_lock_lock( &mb_latencyLock );
+	if ( f->seq == seq && ( f->pending & MB_LAT_PRESENT ) ) {
+		f->pending |= MB_LAT_LATE_GPU;
+		f->times.lateCommitUsec = MB_LatencyUsec();
 	}
 	os_unfair_lock_unlock( &mb_latencyLock );
 }
@@ -2620,14 +2643,13 @@ static void MB_LatencyNotPresented( uint64_t seq )
 /*
 ** MB_LatencyCommitted
 */
-static void MB_LatencyCommitted( uint64_t seq, qboolean presented )
+static void MB_LatencyCommitted( uint64_t seq, long long committed, qboolean presented )
 {
 	mbLatencyFrame_t *f = &mb_latency[( seq - 1 ) % MB_LATENCY_FRAMES];
-	long long now = MB_LatencyUsec();
 
 	os_unfair_lock_lock( &mb_latencyLock );
 	if ( f->seq == seq ) {
-		f->commitUsec = now;
+		f->times.commitUsec = committed;
 		f->pending &= ~MB_LAT_COMMIT;
 		if ( !presented ) {
 			f->pending &= ~MB_LAT_PRESENT;	// no drawable was ready: presentUsec stays 0
@@ -2652,7 +2674,7 @@ void mbLatencyTag( int tag )
 **
 ** The oldest recorded frame, once its commit, GPU and present times are in.
 */
-qboolean mbLatencyPoll( int *tag, long long *commitUsec, long long *gpuDoneUsec, long long *presentUsec )
+qboolean mbLatencyPoll( refLatency_t *times )
 {
 	mbLatencyFrame_t *f;
 	qboolean ready = qfalse;
@@ -2660,17 +2682,14 @@ qboolean mbLatencyPoll( int *tag, long long *commitUsec, long long *gpuDoneUsec,
 	os_unfair_lock_lock( &mb_latencyLock );
 	if ( mb_latencyTail < mb_latencyHead ) {
 		f = &mb_latency[mb_latencyTail % MB_LATENCY_FRAMES];
-		if ( !( f->pending & MB_LAT_COMMIT ) && f->pending && MB_LatencyUsec() - f->commitUsec > MB_LATENCY_GIVEUP ) {
+		if ( !( f->pending & MB_LAT_COMMIT ) && f->pending && MB_LatencyUsec() - f->times.commitUsec > MB_LATENCY_GIVEUP ) {
 			if ( f->pending & MB_LAT_PRESENT ) {
-				f->presentUsec = -1;	// its presented handler never ran
+				f->times.presentUsec = -2;	// its presented handler never ran
 			}
 			f->pending = 0;
 		}
 		if ( !f->pending ) {
-			*tag = f->tag;
-			*commitUsec = f->commitUsec;
-			*gpuDoneUsec = f->gpuDoneUsec;
-			*presentUsec = f->presentUsec;
+			*times = f->times;
 			mb_latencyTail++;
 			ready = qtrue;
 		}
@@ -2678,6 +2697,34 @@ qboolean mbLatencyPoll( int *tag, long long *commitUsec, long long *gpuDoneUsec,
 	os_unfair_lock_unlock( &mb_latencyLock );
 
 	return ready;
+}
+
+// Diagnostics only. Take one timestamp after uploads and handler registration,
+// immediately before the scene commit. A late handoff can submit another buffer.
+static long long MB_CommitTimedScene( uint64_t latency, qboolean stats )
+{
+	__block CFTimeInterval committed;
+
+	[mb_cmd addCompletedHandler:^( id<MTLCommandBuffer> buffer ) {
+		CFTimeInterval end = buffer.GPUEndTime;
+
+		if ( stats ) {
+			CFTimeInterval start = buffer.GPUStartTime;
+
+			if ( end >= start && start >= committed ) {
+				mb_statGPUTime += (uint64_t)( ( end - start ) * 1e9 );
+				mb_statGPULatency += (uint64_t)( ( start - committed ) * 1e9 );
+				mb_statCompletion += (uint64_t)( ( CACurrentMediaTime() - committed ) * 1e9 );
+				mb_statGPUFrames++;
+			}
+		}
+		if ( latency ) {
+			MB_LatencyTime( latency, MB_LAT_GPU, end, 0 );
+		}
+	}];
+	committed = CACurrentMediaTime();
+	[mb_cmd commit];
+	return (long long)( committed * 1e6 );
 }
 
 /*
@@ -2742,30 +2789,29 @@ void mbEndFrame( void )
 		// while the screen was locked), so the frames-in-flight wait followed the notification, not the GPU.
 		[mb_cmd encodeSignalEvent:mb_frameEvent value:serial];
 		if ( drawable ) {
+			// The scene buffer uses unretained references. After a layer change
+			// Core Animation can drop the drawable before this buffer retires.
+			// Hold just its attachment through completion, never the drawable.
+			id<MTLTexture> target = drawable.texture;
+			[mb_cmd addCompletedHandler:^( id<MTLCommandBuffer> buffer ) {
+				(void)target;
+			}];
 			[mb_cmd presentDrawable:drawable];
 		}
 
-		if ( r_metalPresentStats->integer ) {
-			CFTimeInterval committed = CACurrentMediaTime();
-
-			[mb_cmd addCompletedHandler:^( id<MTLCommandBuffer> buffer ) {
-				mb_statGPUTime += (uint64_t)( ( buffer.GPUEndTime - buffer.GPUStartTime ) * 1e9 );
-				mb_statGPULatency += (uint64_t)( ( buffer.GPUStartTime - committed ) * 1e9 );
-				mb_statCompletion += (uint64_t)( ( CACurrentMediaTime() - committed ) * 1e9 );
-				mb_statGPUFrames++;
-			}];
-		}
-		if ( latency ) {
-			[mb_cmd addCompletedHandler:^( id<MTLCommandBuffer> buffer ) {
-				MB_LatencyTime( latency, MB_LAT_GPU, buffer.GPUEndTime );
-			}];
-		}
 		MB_CommitUploads();
-		[mb_cmd commit];
+		long long committed = 0;
+		qboolean stats = r_metalPresentStats->integer != 0;
+
+		if ( stats || latency ) {
+			committed = MB_CommitTimedScene( latency, stats );
+		} else {
+			[mb_cmd commit];
+		}
 		mb_lastSubmit = mach_absolute_time();
 		late = !drawable && MB_PostLatePresent( latency );
 		if ( latency ) {
-			MB_LatencyCommitted( latency, drawable != nil || late );
+			MB_LatencyCommitted( latency, committed, drawable != nil || late );
 		}
 		mb_lastCommitted = mb_cmd;
 		mb_cmd = nil;

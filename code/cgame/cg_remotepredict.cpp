@@ -145,7 +145,9 @@ static byte       s_isWeapon[MAX_MODELS]; // 0 unknown, 1 weapon, 2 not
 static rpClickLead_t s_clickLead;
 
 // legs animation classes, cached per (model, anim)
-#define RP_ANIM_CACHE 4096
+#define RP_ANIM_BITS 12
+#define RP_ANIM_CACHE (1u << RP_ANIM_BITS)
+#define RP_ANIM_PROBES 8
 static uint32_t s_animKey[RP_ANIM_CACHE];
 static rpAnim_t s_animVal[RP_ANIM_CACHE];
 
@@ -228,27 +230,32 @@ static int CG_RP_NextCmdTime(int commandTime)
 
 static void CG_RP_Anim(int modelindex, int anim, rpAnim_t *out)
 {
-    const uint32_t key  = ((uint32_t)modelindex << 16 | (uint32_t)(anim & 0xffff)) + 1;
-    uint32_t       slot = (key * 2654435761u) & (RP_ANIM_CACHE - 1);
+    if (modelindex <= 0 || modelindex >= MAX_MODELS || anim < 0 || anim > 0xffff) {
+        RP_ClassifyAnim(NULL, out);
+        return;
+    }
+    const uint32_t key  = ((uint32_t)modelindex << 16 | (uint32_t)anim) + 1;
+    // Take the high bits so the model participates in the hash.
+    uint32_t       slot = (key * 2654435761u) >> (32 - RP_ANIM_BITS);
     const char    *name = NULL;
 
-    for (int i = 0; i < 8; i++, slot = (slot + 1) & (RP_ANIM_CACHE - 1)) {
+    for (int i = 0; i < RP_ANIM_PROBES; i++, slot = (slot + 1) & (RP_ANIM_CACHE - 1)) {
         if (s_animKey[slot] == key) {
             *out = s_animVal[slot];
             return;
         }
-        if (!s_animKey[slot]) {
+        if (!s_animKey[slot] || i == RP_ANIM_PROBES - 1) { // replace within the window we search
             break;
         }
     }
-    if (modelindex > 0 && modelindex < MAX_MODELS) {
-        dtiki_t *tiki = cgi.R_Model_GetHandle(cgs.model_draw[modelindex]);
-
-        if (tiki && anim >= 0 && anim < cgi.TIKI_NumAnims(tiki)) {
-            name = cgi.Anim_NameForNum(tiki, anim);
-        }
+    dtiki_t *tiki = cgi.R_Model_GetHandle(cgs.model_draw[modelindex]);
+    if (tiki && anim < cgi.TIKI_NumAnims(tiki)) {
+        name = cgi.Anim_NameForNum(tiki, anim);
     }
     RP_ClassifyAnim(name, out);
+    if (!name) {
+        return; // retry after the model becomes available
+    }
     s_animKey[slot] = key;
     s_animVal[slot] = *out;
 }
@@ -522,9 +529,8 @@ static int CG_RP_MaxPush(void)
 
 static qboolean CG_RP_Active(void)
 {
-    // not in single player; demos can't measure a lead; spectators don't shoot
-    return cg_remotePrediction->integer && cgs.gametype != GT_SINGLE_PLAYER && !cg.demoPlayback
-            && !(cg.snap->ps.pm_flags & PMF_SPECTATING) && cg.snap->ps.clientNum == cg.clientNum
+    // Keep history warm while spectating. After a read gap wait for a fresh snapshot.
+    return !s_readGap && !(cg.snap->ps.pm_flags & PMF_SPECTATING) && cg.snap->ps.clientNum == cg.clientNum
              ? qtrue
              : qfalse;
 }
@@ -1279,10 +1285,9 @@ void CG_RP_BeginFrame(void)
         s_lastSnapNum = latest - 1;
     }
 
-    // snapshots aren't read while cg_remotePrediction is 0. Turned on again, it
-    // starts from the newest snapshot (older ones are past the commands kept for
-    // the lead) and falls back to the velocity until a second one comes
-    if (!cg_remotePrediction->integer) {
+    // Only live multiplayer can use this history. Resume from the newest
+    // snapshot after a gap, as when cg_remotePrediction is turned back on.
+    if (!cg_remotePrediction->integer || cgs.gametype == GT_SINGLE_PLAYER || cg.demoPlayback) {
         s_lastSnapNum = latest - 1;
         s_readGap     = qtrue;
         s_frameActive = qfalse;

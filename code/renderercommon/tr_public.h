@@ -28,7 +28,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 extern "C" {
 #endif
 
-#define	REF_API_VERSION		21	// 15: RegisterImage2D, 16: 2D lists, 17: DrawPolygon2D, 18: RegisterTexture2D, 19: refdef_t viewmodel_fov_x/_y (vulkan's 17-21), 20: no SavePerformanceCounters, SetPerformanceCounters (vulkan's 23), 21: RegisterMask2D
+#define	REF_API_VERSION		22	// 15: RegisterImage2D, 16: 2D lists, 17: DrawPolygon2D, 18: RegisterTexture2D, 19: refdef_t viewmodel_fov_x/_y (vulkan's 17-21), 20: no SavePerformanceCounters, SetPerformanceCounters (vulkan's 23), 21: RegisterMask2D, 22: late pass timings in LatencyPoll
 
 typedef struct dtiki_s dtiki_t;
 typedef struct skelAnimFrame_s skelAnimFrame_t;
@@ -68,6 +68,16 @@ typedef struct {
     void (*release)(void *memory);
 } radar2D_t;
 
+
+// Host microseconds. The scene buffer includes the final pass only on immediate presents.
+// A late final pass has its own timestamps. Zero GPU times are unavailable.
+typedef struct refLatency_s {
+    int tag;
+    long long commitUsec, gpuDoneUsec;
+    long long lateCommitUsec, lateGpuDoneUsec;
+    unsigned long long drawableID; // from the presented handler, for Metal System Trace
+    long long presentUsec; // 0 skipped, -1 never shown, -2 missing callback, positive shown
+} refLatency_t;
 
 //
 // these are the functions exported by the refresh module
@@ -218,11 +228,9 @@ typedef struct {
     // Added for the Metal port: the cl_latencyStats probe (client/cl_latency.cpp). NULL in renderers that
     // can't report present times (GL1). LatencyTag, called before EndFrame: record the frame being ended
     // under the client's tag (0 = no new input). LatencyPoll: the oldest recorded frame whose times are all
-    // in, in frame order: its tag, when it was committed, when the GPU finished it (0 = unknown) and when it
-    // was shown on screen (microseconds on the mach_absolute_time clock; presentUsec 0 = not presented,
-    // -1 = presented but reported as never shown). Returns qfalse when no frame is ready.
+    // in, in frame order (mach_absolute_time clock). Returns qfalse when no frame is ready.
     void        (*LatencyTag)(int tag);
-    qboolean    (*LatencyPoll)(int *tag, long long *commitUsec, long long *gpuDoneUsec, long long *presentUsec);
+    qboolean    (*LatencyPoll)(refLatency_t *times);
 
     // Added for the Metal port: called by Com_Frame once per frame, right after the frame limiter's wait (before the
     // input is sampled), so the renderer can wake an idle GPU before the frame commits. May be NULL.

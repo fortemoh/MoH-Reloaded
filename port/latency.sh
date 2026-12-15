@@ -1,13 +1,13 @@
 #!/bin/bash
-# Input-to-present latency in a live map: the cl_latencyStats probe with synthetic mouse movement.
+# Event-to-present latency on a local map. Default input is synthetic, not physical mouse or photon timing.
 #   port/latency.sh <renderer> <name> [seconds] [engine args...]
 #       renderer: metal | opengl1 (Metal from the metal install, or OMM_FLAVOR's, e.g. OMM_FLAVOR=sdlref; GL1 from
 #       the GL1 reference install, port/build.sh gl);
 #       seconds of mouse movement (default 20)
 #       -> build.noindex/latency/<name>.log; prints the probe's whole-run numbers and the mouse tool's line
 # Spawns in dm/mohdm6 (single-player mode on a local server, like the fixed views), turns the probe on, then
-# port/mousemove.c posts 1000 Hz mouse moves at the HID event tap (the same WindowServer -> application path
-# as a real mouse; see that file) while the probe runs, and the game quits. Window: 1280x720, vsync off,
+# port/mousemove.c posts 1000 Hz mouse moves at the HID event tap by default (see that file)
+# while the probe runs, and the game quits. Window: 1280x720, vsync off,
 # com_maxfps 250 (the user's setting) and the stock mode (cl_movefps 0, as every number recorded with it; the game's
 # default is the decoupled mode at 100 since session 39; cl_cmdRate 0 too, its name before session 47, for older
 # flavors) and m_filter 0 (the default since session 68; older flavors default to 1, which halves each frame's
@@ -17,6 +17,8 @@
 # The screen must be unlocked: while it is locked the WindowServer composites nothing (checked first).
 # The game window must have the keyboard focus, or the game ignores the mouse: don't click elsewhere during a run.
 # Environment:
+#   MOUSE=app post synthetic motion directly to the game process to isolate the application path.
+#             This bypasses part of the normal input route. Compare only runs with the same source.
 #   MOUSE=0     no mouse movement (to look at presents alone, or the user's own mouse; the probe then has no input
 #               frames unless the user moves it). With the synthetic movement the runs set in_mouseRaw 0 (the native
 #               layer's default is 1, GCMouse, which never sees it; sdlref's SDL has no such cvar): the engine
@@ -35,6 +37,13 @@ source "$(dirname "$0")/env.sh"
 
 R="${1:?renderer}"; NAME="${2:?name}"; SECS="${3:-20}"
 [ $# -ge 3 ] && shift 3 || shift $#
+MOUSE="${MOUSE:-1}"
+case "$MOUSE" in
+	1)   source_label="synthetic CGEvent via HID tap" ;;
+	app) source_label="synthetic CGEvent directly to game process" ;;
+	0)   source_label="no synthetic input, see pump counts for actual event source" ;;
+	*)   echo "latency.sh: MOUSE must be 0, 1 or app" >&2; exit 1 ;;
+esac
 OUT="$OMM_BUILD/latency"
 TOOL="$OMM_BUILD/tools/mousemove"
 mkdir -p "$OUT" "$OMM_BUILD/tools" "$OMM_HOME/main"
@@ -44,13 +53,14 @@ if ioreg -n Root -d1 -a | grep -A1 CGSSessionScreenIsLocked | grep -q true; then
 	exit 1
 fi
 
-if [ ! -x "$TOOL" ] || [ "$OMM_PORT/mousemove.c" -nt "$TOOL" ]; then
+if [ "$MOUSE" != 0 ] && { [ ! -x "$TOOL" ] || [ "$OMM_PORT/mousemove.c" -nt "$TOOL" ]; }; then
 	clang -O2 -Wall -framework ApplicationServices -o "$TOOL" "$OMM_PORT/mousemove.c" || exit 1
 fi
 
 # Spawn, turn the probe on, tell the script, then keep running a little longer than the mouse moves.
 cat > "$OMM_HOME/main/lat_probe.cfg" <<EOF
-// written by port/latency.sh
+// Keep the map and the quit command together under the startup command limit.
+devmap dm/mohdm6
 wait 6000
 finishloadingscreen
 wait 2000
@@ -63,15 +73,20 @@ EOF
 LOG="$OUT/$NAME.log"
 rm -rf "$OMM_HOME/main/configs"
 RAW=()
-[ "${MOUSE:-1}" = 1 ] && RAW=(+set in_mouseRaw 0)
+if [ "$MOUSE" != 0 ]; then
+	RAW=(+set in_mouseRaw 0)
+	source_label="$source_label at ${MOUSEHZ:-1000} Hz, delivered event timestamp"
+fi
+echo "latency.sh: $source_label"
 if [ "$R" = opengl1 ]; then FLAVOR=gl; else FLAVOR="${OMM_FLAVOR:-metal}"; fi
 perl -e 'alarm shift; exec @ARGV' $(( SECS + 90 )) "$OMM_PORT/run.sh" "$FLAVOR" +set cl_renderer "$R" \
 	+set r_mode -1 +set r_customwidth 1280 +set r_customheight 720 +set r_fullscreen 0 \
 	+set r_swapInterval 0 +set com_maxfps 250 +set com_maxfpsUnfocused 0 +set com_maxfpsMinimized 0 +set cl_cmdRate 0 +set cl_movefps 0 \
 	+set m_filter 0 +set s_volume 0 +set s_musicvolume 0 +set r_primitives 2 \
-	+set g_gametype 0 +set thereisnomonkey 1 ${RAW[@]+"${RAW[@]}"} "$@" +devmap dm/mohdm6 +exec lat_probe.cfg \
+	+set g_gametype 0 +set thereisnomonkey 1 ${RAW[@]+"${RAW[@]}"} "$@" +exec lat_probe.cfg \
 	> "$LOG" 2>&1 &
 GAME=$!
+status=0
 
 # wait for the probe to start (or the game to end)
 for _ in $(seq 1 600); do
@@ -86,20 +101,37 @@ if grep -q '^latency-probe-start' "$LOG"; then
 		( sleep 2; xcrun xctrace record --template 'Metal System Trace' --output "$TRACE_FILE" --time-limit 6s \
 			--all-processes > "$OUT/$NAME-xctrace.log" 2>&1 ) &
 	fi
-	if [ "${MOUSE:-1}" = 1 ]; then
-		"$TOOL" "$SECS" "${MOUSEHZ:-1000}" 2 400 > "$OUT/$NAME-mouse.txt" 2>&1
+	if [ "$MOUSE" != 0 ]; then
+		args=("$SECS" "${MOUSEHZ:-1000}" 2 400)
+		if [ "$MOUSE" = app ]; then args+=("$GAME"); fi
+		"$TOOL" "${args[@]}" > "$OUT/$NAME-mouse.txt" 2>&1 || status=$?
 	else
 		rm -f "$OUT/$NAME-mouse.txt"
 		sleep "$SECS"
 	fi
 fi
-wait
-
-cat "$OUT/$NAME-mouse.txt" 2>/dev/null
-grep -E '^Metal: [0-9]+ frames' "$LOG"
-grep -A8 '^cl_latencyStats, whole run' "$LOG" | grep -v '^RE_Shutdown'
+wait "$GAME" || status=$?
+wait # xctrace can exit nonzero on timeout, check its export below
+echo "latency.sh: $source_label" >> "$LOG"
+if [ "$MOUSE" != 0 ]; then
+	cat "$OUT/$NAME-mouse.txt" 2>/dev/null
+fi
+grep -E '^Metal: [0-9]+ frames|^cl_latencyStats settings:' "$LOG"
+awk '/^cl_latencyStats, whole run/ { summary=1; print; next }
+     summary && /^  / { print; next }
+     { summary=0 }' "$LOG"
+if [ "$status" -ne 0 ] || ! grep -q '^latency-probe-start' "$LOG"; then
+	echo "latency.sh: failed probe (see $LOG)" >&2
+	exit 1
+fi
 if [ "${TRACE:-0}" = 1 ]; then
 	omm_game "$FLAVOR" || true
-	PROCESS="${PROCESS:-${OMM_EXE_NAME:-mohreloaded}}" /usr/bin/python3 -I "$OMM_PORT/display_trace.py" "$TRACE_FILE" "$LOG"
+	PROCESS="${PROCESS:-${OMM_EXE_NAME:-mohreloaded}}" /usr/bin/python3 -I "$OMM_PORT/display_trace.py" "$TRACE_FILE" "$LOG" || exit 1
 fi
-grep -q '^cl_latencyStats, whole run' "$LOG" || { echo "latency.sh: no whole-run numbers (see $LOG)" >&2; exit 1; }
+if [ "${LATSTATS:-1}" != 0 ]; then
+	grep -q '^cl_latencyStats, whole run' "$LOG" || { echo "latency.sh: no whole-run numbers (see $LOG)" >&2; exit 1; }
+	if [ "$MOUSE" != 0 ] && ! grep -Eq '^cl_latencyStats, whole run: [1-9][0-9]* frames with mouse input' "$LOG"; then
+		echo "latency.sh: no input frames for synthetic movement (see $LOG)" >&2
+		exit 1
+	fi
+fi

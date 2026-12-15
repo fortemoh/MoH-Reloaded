@@ -1,21 +1,22 @@
 // mousemove.c -- synthetic mouse movement for the cl_latencyStats probe (port/latency.sh builds and runs it).
 //
-// Posts mouse-moved events at the HID event tap (CGEventPost(kCGHIDEventTap)): from there they take the same
-// path as a real mouse's events (WindowServer -> the application's event queue -> its pump); only the mouse itself,
-// the USB transfer and the HID driver are skipped. Each event carries its creation time as its timestamp,
-// which the game sees as NSEvent.timestamp. The posting process needs the Accessibility permission
-// (CGPreflightPostEventAccess); without it macOS drops the events silently, so this checks first.
+// By default, post at the HID event tap. Supplying the game PID targets its event stream directly
+// for an application-only control. Neither route reaches GCMouse. AppKit can merge movements and
+// change timestamps. The probe reads the delivered NSEvent timestamp, which can differ from post time.
+// CGPreflightPostEventAccess checks the posting process's Accessibility permission.
 //
-//   mousemove <seconds> [rate_hz (1000)] [dx per event (2)] [sweep_ms (400)]
+//   mousemove <seconds> [rate_hz (1000)] [dx per event (2)] [sweep_ms (400)] [game_pid]
 //
 // The horizontal direction flips every sweep_ms, so the view swings back and forth around where it started.
 // Events are paced on absolute mach deadlines, like a 1000 Hz gaming mouse.
 
 #include <ApplicationServices/ApplicationServices.h>
+#include <limits.h>
 #include <mach/mach_time.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 
 int main( int argc, char **argv )
 {
@@ -28,9 +29,12 @@ int main( int argc, char **argv )
 	long count, total, perSweep, i;
 	CGEventRef probe;
 	CGPoint where;
+	char *end = NULL;
+	long target = argc > 5 ? strtol( argv[5], &end, 10 ) : 0;
 
-	if ( seconds <= 0 || rate <= 0 || rate > 8000 ) {
-		fprintf( stderr, "usage: mousemove <seconds> [rate_hz] [dx] [sweep_ms]\n" );
+	if ( seconds <= 0 || rate <= 0 || rate > 8000 || argc > 6
+		|| ( end && ( *end || target <= 0 || target > INT_MAX ) ) ) {
+		fprintf( stderr, "usage: mousemove <seconds> [rate_hz] [dx] [sweep_ms] [game_pid]\n" );
 		return 2;
 	}
 	if ( !CGPreflightPostEventAccess() ) {
@@ -72,7 +76,12 @@ int main( int argc, char **argv )
 		}
 		CGEventSetIntegerValueField( ev, kCGMouseEventDeltaX, dir * dx );
 		CGEventSetIntegerValueField( ev, kCGMouseEventDeltaY, 0 );
-		CGEventPost( kCGHIDEventTap, ev );
+		if ( target ) {
+			CGEventSetTimestamp( ev, clock_gettime_nsec_np( CLOCK_UPTIME_RAW ) );
+			CGEventPostToPid( (pid_t)target, ev );
+		} else {
+			CGEventPost( kCGHIDEventTap, ev );
+		}
 		CFRelease( ev );
 		count++;
 	}

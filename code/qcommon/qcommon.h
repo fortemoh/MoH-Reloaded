@@ -952,7 +952,6 @@ void		Com_GameRestart(int checksumFeed, qboolean disconnect);
 void		Com_ExecuteConfigFile(cbufExec_t exec_when);
 
 int			Com_Milliseconds( void );	// will be journaled properly
-long long	Com_Microseconds( void );	// wall clock, for benchmark measurements only
 unsigned	Com_BlockChecksum( const void *buffer, int length );
 int			Com_HashKey(char *string, int maxlen);
 int			Com_Filter(const char *filter, const char *name, int casesensitive);
@@ -1439,7 +1438,7 @@ qboolean Sys_OpenFolderInFileManager( const char *path, qboolean create );
 // cl_latencyStats: OS timestamps (microseconds, mach_absolute_time clock) of the mouse movement that
 // reached the game since the last call (macos_input.m)
 void Sys_MouseEventMonitor( qboolean on );
-qboolean Sys_TakeMouseEventTimes( long long *oldest, long long *newest );
+qboolean Sys_TakeMouseEventTimes( long long *oldest, long long *newest, long long *rawDrain );
 #endif
 
 /* This is based on the Adaptive Huffman algorithm described in Sayood's Data

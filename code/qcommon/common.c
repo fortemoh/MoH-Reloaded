@@ -2245,21 +2245,6 @@ static void Com_FrameWait( long long deadlineUs, long long pollUs )
 
 /*
 =================
-Com_Microseconds
-
-Wall clock in microseconds, for benchmark measurements only.
-=================
-*/
-long long Com_Microseconds(void)
-{
-	struct timespec ts;
-
-	timespec_get(&ts, TIME_UTC);
-	return (long long)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
-}
-
-/*
-=================
 Com_Frame
 =================
 */
@@ -2379,6 +2364,11 @@ void Com_Frame( void ) {
     {
         if (com_renderFrame)
             nextFrameUs += periodUs;
+        // A command-only tick can restore focus while the slower background
+        // deadline is still pending. Keep at most one current render period
+        // ahead, leaving the independent usercmd deadline untouched.
+        if (nextFrameUs - nowUs > periodUs)
+            nextFrameUs = nowUs + periodUs;
         if (nowUs - nextFrameUs > periodUs)
             nextFrameUs = nowUs;
         if (periodUs % 1000 == 0)
@@ -2414,12 +2404,12 @@ void Com_Frame( void ) {
     if (periodUs / 2 > pollUs && !com_unfocused->integer && !com_minimized->integer)
         pollUs = periodUs / 2;
 
-    waitStartUsec = com_timedemo->integer ? Com_Microseconds() : 0;
+    waitStartUsec = com_timedemo->integer ? Sys_Microseconds() : 0;
 
     Com_FrameWait(deadlineUs, pollUs);
 
     if (com_timedemo->integer) {
-        com_timedemoWaitUsec += Com_Microseconds() - waitStartUsec;
+        com_timedemoWaitUsec += Sys_Microseconds() - waitStartUsec;
     }
 
     frameStartUs = Sys_Microseconds();

@@ -1333,7 +1333,7 @@ void CL_SetCGameTime( void ) {
 	// each time it is played back
 	if ( cl_timedemo->integer ) {
 		int now = Sys_Milliseconds( );
-		long long nowUsec = Com_Microseconds( );
+		long long nowUsec = Sys_Microseconds( );
 		int frameDuration;
 		int frameWorkUsec;
 

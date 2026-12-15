@@ -214,7 +214,8 @@ int			mbMaxTextureSize( void );
 
 // the cl_latencyStats probe (re.LatencyTag/re.LatencyPoll, see renderercommon/tr_public.h)
 void		mbLatencyTag( int tag );
-qboolean	mbLatencyPoll( int *tag, long long *commitUsec, long long *gpuDoneUsec, long long *presentUsec );
+struct refLatency_s;
+qboolean	mbLatencyPoll( struct refLatency_s *times );
 
 // re.WakeGPU: a frame starts (right after the engine's frame limiter); wakes the GPU if it has been idle
 void		mbWakeGPU( void );

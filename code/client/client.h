@@ -226,9 +226,9 @@ typedef struct {
 	int			timeDemoLastFrame;// time the last frame was rendered
 	int			timeDemoMinDuration;	// minimum frame duration
 	int			timeDemoMaxDuration;	// maximum frame duration
-	long long	timeDemoStartUsec;		// Com_Microseconds() before first frame
+	long long	timeDemoStartUsec;		// Sys_Microseconds() before first frame
 	long long	timeDemoStartWaitUsec;	// com_timedemoWaitUsec before first frame
-	long long	timeDemoLastUsec;		// Com_Microseconds() at the last frame
+	long long	timeDemoLastUsec;		// Sys_Microseconds() at the last frame
 	long long	timeDemoLastWaitUsec;	// com_timedemoWaitUsec at the last frame
 	unsigned char	timeDemoDurations[ MAX_TIMEDEMO_DURATIONS ];	// log of frame durations
 	int			timeDemoWorkUsec[ MAX_TIMEDEMO_DURATIONS ];	// log of frame work: usec minus the frame limiter wait

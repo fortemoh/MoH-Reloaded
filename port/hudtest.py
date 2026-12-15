@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Two complete HUD scale sweeps in a local game. Requires port/build.sh metal and OMM_GAME_DIR."""
+"""Run two HUD scale sweeps and restart under both frame completion paths.
+Requires port/build.sh metal and OMM_GAME_DIR. Use MTL_DEBUG_LAYER=1 to check resource lifetime.
+"""
 from pathlib import Path
 import re
 import subprocess
@@ -12,15 +14,20 @@ def config():
         for step in range(5, 41):
             # Apply in gameplay, with several draws before each renderer snapshot.
             yield f"echo SWEEP_{sweep}_{step}\nset cg_hud_scale {step / 20:g}\nwait 100\nimagelist"
-    yield "echo SWEEPS_DONE\nwait 100\nvid_restart\nwait 1200\nset cg_hud_scale 1\nwait 200\nimagelist"
-    yield "echo RESTART_DONE\nwait 100\nquit"
+    yield "echo SWEEPS_DONE"
+    # Retire the old layer with and without the diagnostic completion handler.
+    for stats in (1, 0, 1):
+        yield f"set r_metalPresentStats {stats}\nwait 200\nvid_restart\nwait 1200"
+        yield "set cg_hud_scale 1\nwait 200\nimagelist\necho RESTART_DONE"
+    yield "wait 100\nquit"
 
 
 def verify(log):
     before, _, after = log.partition("SWEEPS_DONE")
     steps = re.split(r"(?m)^SWEEP_\d_\d+\s*$", before)[1:]
-    if len(steps) != 72 or "RESTART_DONE" not in after or "total images" not in after:
-        raise RuntimeError("Game did not complete both sweeps and the renderer restart")
+    restarts = after.split("RESTART_DONE")[:-1]
+    if len(steps) != 72 or len(restarts) != 3 or any("total images" not in step for step in restarts):
+        raise RuntimeError("Game did not complete both sweeps and all renderer restarts")
     slots, totals, sizes = [], [], []
     for i, step in enumerate(steps):
         if step.count("Competitive HUD: baked") != 1:
@@ -35,7 +42,7 @@ def verify(log):
     # should not grow the image table, and the shapes must actually resize.
     if len(set(slots)) != 1 or len(set(totals[36:])) != 1 or sizes[:36] != sizes[36:] or len(set(sizes)) < 2:
         raise RuntimeError(f"Image table grew or sizes did not repeat: {totals}, {sizes}")
-    print(f"72 scale changes and restart passed. Peak {max(slots)} shape slots, {max(totals)} total images.")
+    print(f"72 scale changes and three restarts passed. Peak {max(slots)} shape slots, {max(totals)} total images.")
 
 
 if __name__ == "__main__":

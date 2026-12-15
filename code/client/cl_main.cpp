@@ -528,7 +528,7 @@ void CL_DemoCompleted( void )
 			// Frame work time: wall time minus the time Com_Frame spent padding frames to its 1 ms minimum,
 			// so renderers faster than 1000 fps can still be compared (Metal port benchmark)
 			{
-				double wallUsec = (double)( Com_Microseconds() - clc.timeDemoStartUsec );
+				double wallUsec = (double)( Sys_Microseconds() - clc.timeDemoStartUsec );
 				double waitUsec = (double)( com_timedemoWaitUsec - clc.timeDemoStartWaitUsec );
 
 				Com_Printf( "timedemo work: %.3f ms/frame (wall %.3f, frame limiter wait %.3f)\n",

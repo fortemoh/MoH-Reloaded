@@ -895,7 +895,7 @@ static int				in_rawNumButtons;					// under in_rawLock
 
 // cl_latencyStats: the times of the movement that reached the game (Sys_MouseEventMonitor)
 static qboolean		in_eventTimes;
-static long long	in_eventOldest, in_eventNewest;
+static long long	in_eventOldest, in_eventNewest, in_rawDrain;
 
 static void IN_SendMouseButton( int button, qboolean down );
 
@@ -1175,6 +1175,9 @@ static void IN_RawMouseFrame( void )
 	if( !dx && !dy )
 		return;
 
+	// Handler times can postdate the pump. Sample just after draining its raw deltas.
+	if( in_eventTimes )
+		in_rawDrain = (long long)( clock_gettime_nsec_np( CLOCK_UPTIME_RAW ) / 1000 );
 	IN_MotionTime( oldest );
 	IN_MotionTime( newest );
 	Com_QueueEvent( in_eventTime, SE_MOUSE, dx, -dy, 0, NULL );
@@ -1705,7 +1708,7 @@ clock), or with GCMouse when its handler ran.
 void Sys_MouseEventMonitor( qboolean on )
 {
 	in_eventTimes = on;
-	in_eventOldest = in_eventNewest = 0;
+	in_eventOldest = in_eventNewest = in_rawDrain = 0;
 }
 
 /*
@@ -1715,7 +1718,7 @@ Sys_TakeMouseEventTimes
 The oldest and newest mouse movement that reached the game since the last call (qfalse if none).
 ==============
 */
-qboolean Sys_TakeMouseEventTimes( long long *oldest, long long *newest )
+qboolean Sys_TakeMouseEventTimes( long long *oldest, long long *newest, long long *rawDrain )
 {
 	qboolean any = in_eventNewest != 0;
 
@@ -1723,7 +1726,9 @@ qboolean Sys_TakeMouseEventTimes( long long *oldest, long long *newest )
 		*oldest = in_eventOldest;
 	if( newest )
 		*newest = in_eventNewest;
-	in_eventOldest = in_eventNewest = 0;
+	if( rawDrain )
+		*rawDrain = in_rawDrain;
+	in_eventOldest = in_eventNewest = in_rawDrain = 0;
 	return any;
 }
 
