@@ -126,6 +126,8 @@ static const byte in_vkToScancode[ 128 ] =
 };
 
 static byte					in_keyState[ SC_NUM ];	// SDL's key state: 1 = down
+static keyNum_t				in_downKey[ SC_NUM ];	// logical key emitted on the initial press
+static int					in_keyHolds[ MAX_KEYS ]; // physical keys holding each logical key
 static int					in_keymap[ SC_NUM ];	// scancode -> sym, for the current layout
 static int					in_modState;			// KMOD_*
 static TISInputSourceRef	in_keyLayout;			// the layout in_keymap was built from
@@ -384,7 +386,7 @@ IN_TranslateKey
 sdl_input.c's IN_TranslateSDLToQ3Key, case for case.
 ===============
 */
-static keyNum_t IN_TranslateKey( int virtualKey, int scancode, int sym, qboolean down )
+static keyNum_t IN_TranslateKey( int scancode, int sym )
 {
 	keyNum_t key = 0;
 
@@ -499,9 +501,6 @@ static keyNum_t IN_TranslateKey( int virtualKey, int scancode, int sym, qboolean
 		}
 	}
 
-	if( in_keyboardDebug->integer )
-		IN_PrintKey( virtualKey, scancode, sym, key, down );
-
 	if( IN_IsConsoleKey( key, 0 ) )
 	{
 		// Console keys can't be bound or generate characters
@@ -575,12 +574,20 @@ static void IN_SendKey( int virtualKey, int scancode, qboolean down )
 	sym = in_keymap[ scancode ];
 	IN_UpdateModState( sym, down );
 
+	if( repeat && Key_GetCatcher( ) == 0 )
+		return;
+
+	// A layout or console binding change applies to the next press. Repeats,
+	// releases and focus resets belong to the original logical key.
+	if( down && !repeat )
+		in_downKey[ scancode ] = IN_TranslateKey( scancode, sym );
+	key = in_downKey[ scancode ];
+	if( in_keyboardDebug->integer )
+		IN_PrintKey( virtualKey, scancode, sym, key, down );
+
 	if( down )
 	{
-		if( repeat && Key_GetCatcher( ) == 0 )
-			return;
-
-		if( ( key = IN_TranslateKey( virtualKey, scancode, sym, qtrue ) ) )
+		if( key && ( repeat || ++in_keyHolds[ key ] == 1 ) )
 			Com_QueueEvent( in_eventTime, SE_KEY, key, qtrue, 0, NULL );
 
 		if( key == K_BACKSPACE )
@@ -594,7 +601,8 @@ static void IN_SendKey( int virtualKey, int scancode, qboolean down )
 	}
 	else
 	{
-		if( ( key = IN_TranslateKey( virtualKey, scancode, sym, qfalse ) ) )
+		in_downKey[ scancode ] = 0;
+		if( key && --in_keyHolds[ key ] == 0 )
 			Com_QueueEvent( in_eventTime, SE_KEY, key, qfalse, 0, NULL );
 
 		lastKeyDown = 0;
@@ -626,8 +634,8 @@ static qboolean IN_IsModifierPressed( unsigned int flags, unsigned int side, uns
 ===============
 IN_SendModifiers
 
-A modifier changed: as SDL, every modifier side is set from the flags in this order (a side that is still down
-sends a repeat), then caps lock sends a press and a release when it toggled.
+A flags change reports the current state of every side. Send only the changes.
+Caps lock sends a press and a release when it toggled.
 ===============
 */
 static void IN_SendModifiers( unsigned int flags )
@@ -651,8 +659,12 @@ static void IN_SendModifiers( unsigned int flags )
 
 	for( i = 0; i < ARRAY_LEN( modifiers ); i++ )
 	{
-		IN_SendKey( -1, modifiers[ i ].scancode, IN_IsModifierPressed( flags, modifiers[ i ].side,
-			modifiers[ i ].otherSide, modifiers[ i ].either ) );
+		const int scancode = modifiers[ i ].scancode;
+		const qboolean pressed = IN_IsModifierPressed( flags, modifiers[ i ].side,
+			modifiers[ i ].otherSide, modifiers[ i ].either );
+
+		if( pressed != in_keyState[ scancode ] )
+			IN_SendKey( -1, scancode, pressed );
 	}
 
 	// caps lock is a toggle: AppKit tells its state, not the key's

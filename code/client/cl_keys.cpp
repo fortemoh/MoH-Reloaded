@@ -1054,11 +1054,11 @@ void CL_KeyEvent(int key, qboolean down, unsigned time)
             anykeydown++;
         }
     } else {
-        keys[key].repeats = 0;
-        anykeydown--;
-        if (anykeydown < 0) {
-            anykeydown = 0;
+        // Key_ClearStates may already have released this physical hold.
+        if (keys[key].repeats && anykeydown > 0) {
+            anykeydown--;
         }
+        keys[key].repeats = 0;
     }
 
     if ((key == K_ALT || key == K_INS) && cl_altbindings->integer) {
