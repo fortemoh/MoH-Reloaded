@@ -5,6 +5,7 @@
 #include <string>
 
 refexport_t re;
+clientActive_t cl;
 static cvar_t level, interval;
 cvar_t *cl_movefps = &interval, *m_filter = &interval;
 static long long event, drain;
@@ -120,5 +121,42 @@ int main()
     assert(output.find("present metrics suppressed") != std::string::npos);
     assert(output.find("-> present") == std::string::npos);
     assert(!lat_frame.pumps && !lat_pending.pumps && !lat_total.frames);
+    // Opposite motions can cancel before sampling. A nonempty sample
+    // can still be used on a later command or by the two-sample filter.
+    CL_LatencyBeforeEndFrame();
+    lat_started = 1;
+    lat_pump = event = 500;
+    drain = 0;
+    cl.mouseDx[1] = 1;
+    CL_LatencyMouseEvent();
+    CL_LatencyBeforeEndFrame();
+    assert(lat_pending.firstPump == 500);
+    cl.mouseDx[1] = 0;
+    CL_LatencyBeforeEndFrame();
+    assert(!lat_pending.pumps);
+    lat_pump = event = 500 + LAT_STALE_USEC + 1;
+    CL_LatencyMouseEvent();
+    CL_LatencyMouseMove();
+    lat_pump = event = lat_pump + 5;
+    CL_LatencyMouseEvent(); // cancels, keep the earlier command's contribution
+    CL_LatencyBeforeEndFrame();
+    assert(!lat_pending.pumps && lat_tagged[report.tag & (LAT_RING - 1)].pumps == 1);
+    report.commitUsec = lat_pump + 100;
+    report.presentUsec = lat_pump + 500;
+    CL_LatencyAfterEndFrame();
+    assert(lat_total.shownOwn == 1 && !lat_total.stale);
+    report.commitUsec = lat_pump + 1000;
+    report.presentUsec = lat_pump + 1500;
+    CL_LatencyAfterEndFrame();
+    assert(!lat_total.hist[LAT_EVENT_SCREEN].count); // idle after cancellation
+    lat_pump = event = lat_pump + 2000;
+    cl.mouseDy[0] = 1;
+    CL_LatencyMouseEvent();
+    CL_LatencyBeforeEndFrame();
+    report.commitUsec = lat_pump + 100;
+    report.presentUsec = lat_pump + 500;
+    CL_LatencyAfterEndFrame();
+    assert(lat_total.hist[LAT_EVENT_SCREEN].count == 100); // still waiting for real motion
+    CL_LatencyShutdown();
     puts("latency: first/last pumps, raw drain, separate GPU ends, deferred frames and invalid present suppression passed");
 }

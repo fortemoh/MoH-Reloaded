@@ -885,7 +885,18 @@ static NSCursor		*in_cursor;				// the UI's color cursor, nil = the arrow
 #define MAX_RAW_BUTTONS	64
 
 static dispatch_queue_t	in_rawQueue;
-static NSMutableSet		*in_rawMice;				// the mice with handlers
+// Each installation has its own lifetime. A callback already queued by
+// GameController can outlive removal, even across recapture of the same mouse.
+@interface RawMouseState : NSObject {
+@public
+	qboolean detached;
+	unsigned held;
+}
+@end
+@implementation RawMouseState
+@end
+
+static NSMapTable<GCMouse *, RawMouseState *> *in_rawMice;
 static qboolean			in_rawOn;					// the handlers are installed
 static os_unfair_lock	in_rawLock = OS_UNFAIR_LOCK_INIT;
 static float			in_rawX, in_rawY;			// under in_rawLock
@@ -893,11 +904,15 @@ static long long		in_rawOldest, in_rawNewest;	// under in_rawLock: when the hand
 static int				in_rawButtons[ MAX_RAW_BUTTONS ];	// under in_rawLock: SDL's button numbers, < 0 = up
 static int				in_rawNumButtons;					// under in_rawLock
 
+static unsigned			in_rawHolders[ 32 ];				// under in_rawLock: mice holding each button
+static unsigned			in_rawOverflow;						// buttons whose last edge didn't fit
+
 // cl_latencyStats: the times of the movement that reached the game (Sys_MouseEventMonitor)
 static qboolean		in_eventTimes;
 static long long	in_eventOldest, in_eventNewest, in_rawDrain;
 
 static void IN_SendMouseButton( int button, qboolean down );
+static void IN_DrainRawMouse( RawMouseState *leaving );
 
 /*
 ===============
@@ -946,7 +961,7 @@ movement events, like the cursor over a window).
 */
 static qboolean IN_RawMouseUsed( void )
 {
-	return in_rawOn && in_rawMice.count > 0 && !in_guimouse;
+	return !in_guimouse && in_rawOn && in_rawMice.count > 0;
 }
 
 /*
@@ -955,7 +970,7 @@ IN_RawButtonsUsed
 
 GCMouse's buttons are the game's while its handlers are installed (captured, in_mouseRaw 1): they reach the process
 ~1.8 ms before the button events reach the main thread (session 21, the user's mouse: 0.05 to 3.6 ms over 12 clicks).
-The button events then only release (MacOS_MouseButton).
+AppKit can still release a button with no raw holder (MacOS_MouseButton).
 ===============
 */
 static qboolean IN_RawButtonsUsed( void )
@@ -963,14 +978,33 @@ static qboolean IN_RawButtonsUsed( void )
 	return in_rawOn && in_rawMice.count > 0;
 }
 
+// Under in_rawLock. All mice share one logical button, including on disconnect.
+static void IN_RawButton( RawMouseState *state, int button, qboolean down )
+{
+	unsigned bit = 1u << ( button - 1 );
+	unsigned *holders = &in_rawHolders[ button - 1 ];
+
+	if( !!( state->held & bit ) == down )
+		return;
+	state->held ^= bit;
+	*holders += down ? 1 : -1;
+	if( *holders != (unsigned)down )
+		return;
+
+	if( in_rawNumButtons < MAX_RAW_BUTTONS )
+		in_rawButtons[ in_rawNumButtons++ ] = down ? button : -button;
+	else
+		in_rawOverflow |= bit;
+}
+
 /*
 ===============
 IN_WatchRawButton
 ===============
 */
-static void IN_WatchRawButton( GCControllerButtonInput *input, int button, qboolean watch )
+static void IN_WatchRawButton( GCControllerButtonInput *input, int button, RawMouseState *state )
 {
-	if( !watch || button > 32 )
+	if( !state || button > 32 )
 	{
 		input.pressedChangedHandler = nil;
 		return;
@@ -979,8 +1013,8 @@ static void IN_WatchRawButton( GCControllerButtonInput *input, int button, qbool
 	input.pressedChangedHandler = ^( GCControllerButtonInput *b, float value, BOOL pressed )
 	{
 		os_unfair_lock_lock( &in_rawLock );
-		if( in_rawNumButtons < MAX_RAW_BUTTONS )
-			in_rawButtons[ in_rawNumButtons++ ] = pressed ? button : -button;
+		if( !state->detached )
+			IN_RawButton( state, button, pressed );
 		os_unfair_lock_unlock( &in_rawLock );
 	};
 }
@@ -997,38 +1031,55 @@ user-interactive QoS, at the mouse's polling rate.
 static void IN_WatchRawMouse( GCMouse *mouse, qboolean watch )
 {
 	GCMouseInput *input = mouse.mouseInput;
+	RawMouseState *state = [in_rawMice objectForKey:mouse];
 	int i;
 
-	if( !input )
-		return;
+	if( watch )
+	{
+		if( !input || state )
+			return;
+		state = [RawMouseState new];
+		mouse.handlerQueue = in_rawQueue;
+		[in_rawMice setObject:state forKey:mouse];
+	}
+	else
+	{
+		if( !state )
+			return;
 
-	IN_WatchRawButton( input.leftButton, SDL_BUTTON_LEFT, watch );
-	IN_WatchRawButton( input.rightButton, SDL_BUTTON_RIGHT, watch );
-	IN_WatchRawButton( input.middleButton, SDL_BUTTON_MIDDLE, watch );
+		IN_DrainRawMouse( state );
+		[in_rawMice removeObjectForKey:mouse];
+		state = nil;
+	}
+
+	IN_WatchRawButton( input.leftButton, SDL_BUTTON_LEFT, state );
+	IN_WatchRawButton( input.rightButton, SDL_BUTTON_RIGHT, state );
+	IN_WatchRawButton( input.middleButton, SDL_BUTTON_MIDDLE, state );
 	for( i = 0; i < (int)input.auxiliaryButtons.count; i++ )
-		IN_WatchRawButton( input.auxiliaryButtons[ i ], SDL_BUTTON_X1 + i, watch );
+		IN_WatchRawButton( input.auxiliaryButtons[ i ], SDL_BUTTON_X1 + i, state );
 
 	if( !watch )
 	{
 		input.mouseMovedHandler = nil;
-		[in_rawMice removeObject:mouse];
 		return;
 	}
 
-	mouse.handlerQueue = in_rawQueue;
 	input.mouseMovedHandler = ^( GCMouseInput *m, float deltaX, float deltaY )
 	{
-		long long now = (long long)( clock_gettime_nsec_np( CLOCK_UPTIME_RAW ) / 1000 );
-
 		os_unfair_lock_lock( &in_rawLock );
-		in_rawX += deltaX;
-		in_rawY += deltaY;
-		if( !in_rawOldest )
-			in_rawOldest = now;
-		in_rawNewest = now;
+		if( !state->detached )
+		{
+			in_rawX += deltaX;
+			in_rawY += deltaY;
+			if( in_eventTimes )
+			{
+				in_rawNewest = (long long)( clock_gettime_nsec_np( CLOCK_UPTIME_RAW ) / 1000 );
+				if( !in_rawOldest )
+					in_rawOldest = in_rawNewest;
+			}
+		}
 		os_unfair_lock_unlock( &in_rawLock );
 	};
-	[in_rawMice addObject:mouse];
 }
 
 /*
@@ -1062,7 +1113,7 @@ static void IN_InitRawMouse( void )
 
 	in_rawQueue = dispatch_queue_create( "openmohaa.mouse",
 		dispatch_queue_attr_make_with_qos_class( DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0 ) );
-	in_rawMice = [NSMutableSet set];
+	in_rawMice = [NSMapTable strongToStrongObjectsMapTable];
 
 	[center addObserverForName:GCMouseDidConnectNotification object:nil queue:main usingBlock:^( NSNotification *n )
 	{
@@ -1082,31 +1133,6 @@ static void IN_InitRawMouse( void )
 
 /*
 ===============
-IN_RawButtonsFrame
-
-GCMouse's buttons since the last frame, in their order.
-===============
-*/
-static void IN_RawButtonsFrame( void )
-{
-	int buttons[ MAX_RAW_BUTTONS ];
-	int numButtons, i;
-
-	os_unfair_lock_lock( &in_rawLock );
-	numButtons = in_rawNumButtons;
-	memcpy( buttons, in_rawButtons, numButtons * sizeof( buttons[ 0 ] ) );
-	in_rawNumButtons = 0;
-	os_unfair_lock_unlock( &in_rawLock );
-
-	if( !IN_RawButtonsUsed( ) )
-		return;
-
-	for( i = 0; i < numButtons; i++ )
-		IN_SendMouseButton( abs( buttons[ i ] ), buttons[ i ] > 0 );
-}
-
-/*
-===============
 IN_RawMouse
 
 GCMouse's handlers are installed only while its movement may be used: captured, with in_mouseRaw 1.
@@ -1117,70 +1143,97 @@ static void IN_RawMouse( qboolean on )
 	if( on == in_rawOn )
 		return;
 
-	// the buttons pressed or released while captured still count
-	if( !on )
-		IN_RawButtonsFrame( );
-
-	in_rawOn = on;
 	IN_InitRawMouse( );
 
 	@autoreleasepool
 	{
-		for( GCMouse *mouse in GCMouse.mice )
+		// The connected list can change before the disconnect notification.
+		NSArray *mice = on ? GCMouse.mice : in_rawMice.keyEnumerator.allObjects;
+		for( GCMouse *mouse in mice )
 			IN_WatchRawMouse( mouse, on );
 	}
+	in_rawOn = on;
 
 	IN_DropRawMotion( );
 }
 
 /*
 ===============
-IN_RawMouseFrame
+IN_DrainRawMouse
 
-GCMouse's buttons and movement since the last frame: the buttons in their order, then the movement's whole counts
-as one SE_MOUSE (the fractions stay for the next frame). GameController's y points up.
+Take buttons and movement together. On detach take just the buttons, leaving
+movement for the frame. Events received after the unlock belong to the next drain.
 ===============
 */
-static void IN_RawMouseFrame( void )
+static void IN_DrainRawMouse( RawMouseState *leaving )
 {
-	qboolean used;
-	float x, y;
+	int buttons[ MAX_RAW_BUTTONS ], count, i;
 	int dx = 0, dy = 0;
-	long long oldest, newest;
-
-	if( !in_rawOn )
-		return;
-
-	IN_RawButtonsFrame( );
-
-	used = IN_RawMouseUsed( );
+	long long oldest = 0, newest = 0;
+	unsigned overflow, held = 0;
+	qboolean connected = IN_RawButtonsUsed( );
 
 	os_unfair_lock_lock( &in_rawLock );
-	x = in_rawX;
-	y = in_rawY;
-	oldest = in_rawOldest;
-	newest = in_rawNewest;
-	if( used )
+	if( leaving )
 	{
-		dx = (int)x;
-		dy = (int)y;
-		in_rawX = x - dx;
-		in_rawY = y - dy;
+		leaving->detached = qtrue;
+		for( i = 0; leaving->held; i++ )
+			if( leaving->held & ( 1u << i ) )
+				IN_RawButton( leaving, i + 1, qfalse );
 	}
 	else
-		in_rawX = in_rawY = 0;
-	in_rawOldest = in_rawNewest = 0;
+	{
+		if( connected && !in_guimouse )
+		{
+			dx = (int)in_rawX;
+			dy = (int)in_rawY;
+			in_rawX -= dx;
+			in_rawY -= dy;
+			oldest = in_rawOldest;
+			newest = in_rawNewest;
+		}
+		else
+			in_rawX = in_rawY = 0;
+		in_rawOldest = in_rawNewest = 0;
+	}
+	count = in_rawNumButtons;
+	if( count )
+		memcpy( buttons, in_rawButtons, count * sizeof( buttons[ 0 ] ) );
+	in_rawNumButtons = 0;
+	// A long stall can fill the edge list. Preserve the final state of affected buttons.
+	overflow = in_rawOverflow;
+	if( overflow )
+	{
+		for( i = 0; i < 32; i++ )
+			if( in_rawHolders[ i ] )
+				held |= 1u << i;
+		in_rawOverflow = 0;
+	}
 	os_unfair_lock_unlock( &in_rawLock );
 
-	if( !dx && !dy )
-		return;
-
-	// Handler times can postdate the pump. Sample just after draining its raw deltas.
-	if( in_eventTimes )
+	if( newest && ( dx || dy ) )
 		in_rawDrain = (long long)( clock_gettime_nsec_np( CLOCK_UPTIME_RAW ) / 1000 );
-	IN_MotionTime( oldest );
-	IN_MotionTime( newest );
-	Com_QueueEvent( in_eventTime, SE_MOUSE, dx, -dy, 0, NULL );
+
+	if( connected )
+		for( i = 0; i < count; i++ )
+			IN_SendMouseButton( abs( buttons[ i ] ), buttons[ i ] > 0 );
+	for( i = 0; overflow; i++, overflow >>= 1 )
+		if( overflow & 1 )
+			IN_SendMouseButton( i + 1, ( held >> i ) & 1 );
+
+	if( dx || dy )
+	{
+		IN_MotionTime( oldest );
+		IN_MotionTime( newest );
+		Com_QueueEvent( in_eventTime, SE_MOUSE, dx, -dy, 0, NULL );
+	}
+}
+
+static void IN_QueueAppKitMotion( NSEvent *event, int dx, int dy )
+{
+	if( in_eventTimes && event )
+		IN_MotionTime( (long long)( event.timestamp * 1e6 ) );
+	Com_QueueEvent( in_eventTime, SE_MOUSE, dx, dy, 0, NULL );
 }
 
 /*
@@ -1209,7 +1262,7 @@ void MacOS_MouseMotion( NSEvent *event )
 		return;
 	}
 
-	if( in_gobbleMotion || !in_captured || !mouseActive )
+	if( in_gobbleMotion || !in_captured || !mouseActive || IN_RawMouseUsed( ) )
 		return;
 
 	// movement over the title bar
@@ -1218,10 +1271,6 @@ void MacOS_MouseMotion( NSEvent *event )
 
 	if( in_guimouse )
 		IN_PixelMap( &scaleX, &scaleY, &left, &top );	// a fullscreen UI's cursor, in pixels
-	else if( IN_RawMouseUsed( ) )
-		return;
-
-	IN_MotionTime( (long long)( event.timestamp * 1e6 ) );
 
 	if( scaleX != 1 || scaleY != 1 )
 	{
@@ -1242,7 +1291,7 @@ void MacOS_MouseMotion( NSEvent *event )
 	if( !dx && !dy )
 		return;
 
-	Com_QueueEvent( in_eventTime, SE_MOUSE, dx, dy, 0, NULL );
+	IN_QueueAppKitMotion( event, dx, dy );
 }
 
 /*
@@ -1254,7 +1303,7 @@ UI's cursor goes there. Leaving the window it stops at the edge, unless a button
 mouse and follows it outside). With in_nograb in a window the game takes the movement as deltas, in points.
 ===============
 */
-static void IN_MouseAt( NSPoint point, long long usec )
+static void IN_MouseAt( NSPoint point, NSEvent *event )
 {
 	NSSize size = in_window.contentView.bounds.size;
 	CGFloat scaleX, scaleY, left, top;
@@ -1292,10 +1341,7 @@ static void IN_MouseAt( NSPoint point, long long usec )
 	in_lastY = y;
 
 	if( mouseActive && !in_captured && !in_gobbleMotion && ( dx || dy ) )
-	{
-		IN_MotionTime( usec );
-		Com_QueueEvent( in_eventTime, SE_MOUSE, dx, dy, 0, NULL );
-	}
+		IN_QueueAppKitMotion( event, dx, dy );
 }
 
 /*
@@ -1310,7 +1356,7 @@ void MacOS_MouseMoved( NSEvent *event )
 	if( !in_window || in_captured )
 		return;
 
-	IN_MouseAt( event.locationInWindow, (long long)( event.timestamp * 1e6 ) );
+	IN_MouseAt( event.locationInWindow, event );
 }
 
 /*
@@ -1361,10 +1407,6 @@ void MacOS_MouseButton( NSEvent *event, qboolean down )
 	if( down && event.window && !NSMouseInRect( event.locationInWindow, event.window.contentView.frame, NO ) )
 		return;
 
-	// GCMouse presses the buttons first (a release still goes through: it may be a mouse GCMouse doesn't see)
-	if( down && IN_RawButtonsUsed( ) )
-		return;
-
 	switch( event.buttonNumber )
 	{
 		case 0:		button = SDL_BUTTON_LEFT;	break;
@@ -1373,8 +1415,21 @@ void MacOS_MouseButton( NSEvent *event, qboolean down )
 		default:	button = (byte)( event.buttonNumber + 1 ); break;
 	}
 
-	if( button >= 1 && button <= 32 )
-		IN_SendMouseButton( button, down );
+	if( button < 1 || button > 32 )
+		return;
+
+	if( IN_RawButtonsUsed( ) )
+	{
+		// A late AppKit release must not cancel another mouse's press or a new raw press.
+		if( down )
+			return;
+		os_unfair_lock_lock( &in_rawLock );
+		unsigned holders = in_rawHolders[ button - 1 ];
+		os_unfair_lock_unlock( &in_rawLock );
+		if( holders )
+			return;
+	}
+	IN_SendMouseButton( button, down );
 }
 
 /*
@@ -1707,7 +1762,12 @@ clock), or with GCMouse when its handler ran.
 */
 void Sys_MouseEventMonitor( qboolean on )
 {
+	// The raw callback reads this switch under the same lock. Keep any
+	// pending motion, but don't attribute an older timestamp to a new run.
+	os_unfair_lock_lock( &in_rawLock );
 	in_eventTimes = on;
+	in_rawOldest = in_rawNewest = 0;
+	os_unfair_lock_unlock( &in_rawLock );
 	in_eventOldest = in_eventNewest = in_rawDrain = 0;
 }
 
@@ -1795,7 +1855,7 @@ static void IN_WindowFocused( qboolean focused )
 		IN_SyncCapsLock( );
 
 		if( !in_captured )
-			IN_MouseAt( in_window.mouseLocationOutsideOfEventStream, 0 );
+			IN_MouseAt( in_window.mouseLocationOutsideOfEventStream, nil );
 	}
 	else
 	{
@@ -1806,6 +1866,7 @@ static void IN_WindowFocused( qboolean focused )
 		[client unmarkText];
 
 		IN_Capture( qfalse );
+		IN_ResetMouseButtons( );
 		mouseActive = qfalse;
 		in_mouseInside = qfalse;
 	}
@@ -1867,7 +1928,8 @@ static void IN_ProcessEvents( void )
 
 	MacOS_PumpEvents( );
 
-	IN_RawMouseFrame( );
+	if( in_rawOn )
+		IN_DrainRawMouse( nil );
 
 	if( MacOS_TakeQuitRequest( ) )
 		Cbuf_ExecuteText( EXEC_NOW, "quit Closed window\n" );
@@ -1886,7 +1948,7 @@ void IN_Frame( void )
 	loading = ( clc.state != CA_DISCONNECTED && clc.state != CA_ACTIVE );
 
 	// update isFullscreen since it might of changed since the last vid_restart
-	cls.glconfig.isFullscreen = Cvar_VariableIntegerValue( "r_fullscreen" ) != 0;
+	cls.glconfig.isFullscreen = cl_r_fullscreen && cl_r_fullscreen->integer != 0;
 
 	if( !cls.glconfig.isFullscreen && ( Key_GetCatcher( ) & (KEYCATCH_CONSOLE|KEYCATCH_UI) ) )
 	{

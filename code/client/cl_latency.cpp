@@ -112,7 +112,7 @@ static int			lat_numWaiting;
 static latStats_t	lat_window, lat_total;
 static long long	lat_screenSince;		// the last present, 0 = none yet
 static long long	lat_screenEvent;		// the newest event in the image on screen since then
-static long long	lat_newestEvent;		// the newest event pumped
+static long long	lat_newestEvent;		// the newest event used by a mouse move
 
 /*
 ==================
@@ -466,9 +466,6 @@ void CL_LatencyMouseEvent( void ) {
 		lat_pending.eventNewest = newest;
 		lat_pending.rawDrain = drain;
 	}
-	if ( newest > lat_newestEvent ) {
-		lat_newestEvent = newest;
-	}
 	lat_pending.pump = lat_pump;
 }
 
@@ -496,6 +493,9 @@ void CL_LatencyMouseMove( void ) {
 			lat_pending.eventNewest = lat_frame.eventNewest;
 			lat_pending.rawDrain = lat_frame.rawDrain;
 		}
+	}
+	if ( lat_pending.eventNewest > lat_newestEvent ) {
+		lat_newestEvent = lat_pending.eventNewest;
 	}
 	lat_frame = lat_pending;
 	lat_pending = {};
@@ -541,6 +541,12 @@ void CL_LatencyBeforeEndFrame( void ) {
 		}
 		CL_LatencyReset();
 		lat_rendererTimes = rendererTimes;
+	}
+
+	// Opposing events can sum to zero without reaching CL_LatencyMouseMove.
+	// Keep any sample the next command or smoothing pass can still use.
+	if ( lat_pending.pump && !cl.mouseDx[0] && !cl.mouseDx[1] && !cl.mouseDy[0] && !cl.mouseDy[1] ) {
+		lat_pending = {};
 	}
 
 	lat_endFrameTag = 0;
@@ -635,7 +641,8 @@ void CL_LatencyAfterEndFrame( void ) {
 				}
 				// the image before this one was on screen until now, with its newest event's age growing
 				// (not after the movement stopped: then nothing newer is missing from it)
-				if ( lat_screenSince && lat_screenEvent && lat_newestEvent > lat_screenEvent
+				if ( lat_screenSince && lat_screenEvent
+					&& ( lat_newestEvent > lat_screenEvent || lat_pending.eventNewest > lat_screenEvent )
 					&& present - lat_screenEvent <= LAT_STALE_USEC ) {
 					long long t;
 
