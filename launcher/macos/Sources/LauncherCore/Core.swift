@@ -254,10 +254,10 @@ public struct Link: Equatable {
     public var password: String
 }
 
-/// A join link, `mohreloaded:[//]<server>/<game>[/<password>][/]`, by the join page's rules (its `parseLink` is the
-/// reference). Nil for anything else, without a reason: the join page gives it. Anyone can post a link, so nothing
-/// is repaired, and a link gives a server, a game and a join password, never more. Read byte by byte: a combining
-/// character hides a `/` from a search by characters.
+/// A join link, `mohreloaded:[//]<server>[/<game>[/<password>]][/]`, by the join page's rules (its `parseLink` is
+/// the reference): without a game it's Allied Assault. Nil for anything else, without a reason: the join page gives
+/// it. Anyone can post a link, so nothing is repaired, and a link gives a server, a game and a join password, never
+/// more. Read byte by byte: a combining character hides a `/` from a search by characters.
 public func parseLink(_ text: String) -> Link? {
     let scheme = Array("mohreloaded:".utf8)
     var rest = ArraySlice(text.utf8)
@@ -268,8 +268,9 @@ public func parseLink(_ text: String) -> Link? {
     guard !rest.contains(UInt8(ascii: "?")), !rest.contains(UInt8(ascii: "#")) else { return nil }
     var parts = rest.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false)
     if parts.count > 1, parts[parts.count - 1].isEmpty { parts.removeLast() } // one `/` at the end
-    guard parts.count == 2 || parts.count == 3, isLinkServer(parts[0]),
-          let k = ["aa", "sh", "bt"].firstIndex(where: { $0.utf8.elementsEqual(parts[1].map(lowercase)) }),
+    let name = parts.count > 1 ? parts[1].map(lowercase) : Array("aa".utf8) // no game: Allied Assault
+    guard parts.count <= 3, isLinkServer(parts[0]),
+          let k = ["aa", "sh", "bt"].firstIndex(where: { $0.utf8.elementsEqual(name) }),
           let game = Game(rawValue: k) else { return nil }
     var password = ""
     if parts.count == 3 {

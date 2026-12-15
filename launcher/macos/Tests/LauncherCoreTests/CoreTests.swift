@@ -259,9 +259,12 @@ final class CoreTests: XCTestCase {
     func testLinks() {
         let a64 = String(repeating: "a", count: 64)
         let valid: [(String, Game, String, String)] = [
+            // no game: Allied Assault
+            ("mohreloaded://ffa.mohreloaded.com", .alliedAssault, "ffa.mohreloaded.com", ""),
+            ("mohreloaded://ffa.mohreloaded.com/", .alliedAssault, "ffa.mohreloaded.com", ""),
+            ("mohreloaded:ffa.mohreloaded.com", .alliedAssault, "ffa.mohreloaded.com", ""),
             ("mohreloaded://ffa.mohreloaded.com/aa", .alliedAssault, "ffa.mohreloaded.com", ""),
             ("mohreloaded://ffa.mohreloaded.com/aa/", .alliedAssault, "ffa.mohreloaded.com", ""),
-            ("mohreloaded:ffa.mohreloaded.com/aa", .alliedAssault, "ffa.mohreloaded.com", ""),
             ("MOHRELOADED://151.80.234.90:12203/SH", .spearhead, "151.80.234.90:12203", ""),
             ("mohreloaded://151.80.234.90:12204/sh/k3Xp9q", .spearhead, "151.80.234.90:12204", "k3Xp9q"),
             ("mohreloaded://151.80.234.90:12204/sh/k3Xp9q/", .spearhead, "151.80.234.90:12204", "k3Xp9q"),
@@ -280,8 +283,8 @@ final class CoreTests: XCTestCase {
             XCTAssertEqual(parseLink(text), Link(server: server, game: game, password: password), text)
         }
         let invalid: [String] = [
-            "mohreloaded://ffa.mohreloaded.com", // no game
-            "mohreloaded://ffa.mohreloaded.com/",
+            "mohreloaded://", // no server
+            "mohreloaded://host//", // empty game
             "mohreloaded://host//pw",
             "mohreloaded://host/xx", // unknown game
             "mohreloaded://host/sh//", // empty password

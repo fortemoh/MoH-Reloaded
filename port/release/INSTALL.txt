@@ -68,9 +68,10 @@ Join links
 ----------
 
 A join link opens MoHAA Launcher, which starts the right game on the link's server. After the # come the
-server, the game (aa, sh or bt) and, if the server needs one, its password:
+server, the game (aa, sh or bt; without one it is Allied Assault) and, if the server needs one, its
+password:
 
-  https://join.mohreloaded.com/#ffa.mohreloaded.com/aa          Allied Assault on ffa.mohreloaded.com
+  https://join.mohreloaded.com/#ffa.mohreloaded.com             Allied Assault on ffa.mohreloaded.com
   https://join.mohreloaded.com/#151.80.234.90:12204/sh          Spearhead
   https://join.mohreloaded.com/#151.80.234.90:12204/sh/k3Xp9q   Spearhead, with the password k3Xp9q
 

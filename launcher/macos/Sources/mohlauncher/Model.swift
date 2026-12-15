@@ -510,7 +510,7 @@ final class LauncherModel: ObservableObject {
     /// The launcher's own start isn't over: it hasn't looked at its folder yet (startUpdater)
     private var startingUp: Bool { updateBusy && !updaterOff && !updating && !recoveryPending }
 
-    /// A join link was opened (`mohreloaded://<server>/<game>[/<password>]`): its game starts on its server, as
+    /// A join link was opened (`mohreloaded://<server>[/<game>[/<password>]]`): its game starts on its server, as
     /// Connect starts the selected one. What the link gives goes to the game and nowhere else: not through the fields
     /// or the settings, which a later save would keep, and nothing is saved. `waited`: the launcher was opened for the
     /// link, and quits once the game runs; one that was open already stays as it is.
