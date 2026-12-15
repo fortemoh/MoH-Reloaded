@@ -378,7 +378,7 @@ static void CG_ServerCommand(qboolean modelOnly)
     }
 
     if (!strcmp(cmd, "scores")) {
-        CG_ParseScores();
+        // Already consumed by the client (CL_ParseScores).
         return;
     }
 

@@ -79,38 +79,24 @@ void CG_SetDesiredObjectiveAlpha(float fAlpha)
 void CG_ScoresDown_f(void)
 {
     if (cgs.gametype == GT_SINGLE_PLAYER) {
-        if (!cg.scoresRequestTime) {
-            cg.scoresRequestTime = cg.time;
+        if (!cg.showingObjectives) {
+            cg.showingObjectives = qtrue;
             CG_SetDesiredObjectiveAlpha(1.0f);
         }
 
         return;
     }
 
-    if (cg.scoresRequestTime + 2000 >= cg.time) {
-        // send another request
-        cg.showScores = qtrue;
-        CG_PrepScoreBoardInfo();
-        cgi.UI_ShowScoreBoard(cg.scoresMenuName);
-        return;
-    }
-
-    cg.scoresRequestTime = cg.time;
-    cgi.SendClientCommand("score");
-
-    if (!cg.showScores) {
-        // don't display anything until first score returns
-        cg.showScores = qtrue;
-        CG_PrepScoreBoardInfo();
-        cgi.UI_ShowScoreBoard(cg.scoresMenuName);
-    }
+    cg.showScores = qtrue;
+    CG_PrepScoreBoardInfo();
+    cgi.UI_ShowScoreBoard(cg.scoresMenuName);
 }
 
 void CG_ScoresUp_f(void)
 {
     if (cgs.gametype == GT_SINGLE_PLAYER) {
-        if (cg.scoresRequestTime) {
-            cg.scoresRequestTime = 0;
+        if (cg.showingObjectives) {
+            cg.showingObjectives = qfalse;
             CG_SetDesiredObjectiveAlpha(0.0f);
         }
 

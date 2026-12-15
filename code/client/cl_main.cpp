@@ -28,6 +28,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "cl_ui.h"
 #include "cl_uicomp.h"
 #include "cl_uimenus.h"
+#include "cl_scores.h"
 #include "../corepp/tiki.h"
 #include "../qcommon/cm_terrain.h"
 #include "../qcommon/localization.h"
@@ -857,6 +858,7 @@ void CL_ClearState( void )
 	}
 
 	UI_ClearState();
+	CL_ClearScores();
 
 	Com_Memset( &cl, 0, sizeof( clientActive_t ) );
 

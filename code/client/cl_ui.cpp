@@ -32,6 +32,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../uilib/uibake.h"
 #include "cl_uicomp.h"
 #include "cl_uimenus.h"
+#include "cl_scores.h"
 #include "cl_uiextras.h"
 
 #include <chrono>
@@ -2371,6 +2372,7 @@ UI_ShowScoreboard_f
 */
 void UI_ShowScoreboard_f(const char *pszMenuName)
 {
+    CL_RequestScores();
     if (pszMenuName) {
         if (scoreboard_menuname.length() && str::icmp(scoreboard_menuname, pszMenuName) && scoreboard_menu) {
             scoreboard_menu->ForceHide();

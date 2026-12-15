@@ -43,6 +43,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "client.h"
 #include "cl_ui.h"
 #include "cl_uimenus.h"
+#include "cl_scores.h"
 #include "cl_uicomp.h"
 #include "cl_uidraw.h"
 #include "cl_uiwidget.h"
@@ -101,14 +102,6 @@ scoreboard's own source)
 
 enum { NAT_US, NAT_UK, NAT_RU, NAT_DE, NAT_IT };
 
-typedef struct {
-    int      team; // TEAM_*: the row's own, or its header's (free-for-all)
-    int      kills, deaths; // round modes (from round-based on): this round's kills, the match's (no deaths counted)
-    char     time[16], ping[16];
-    qboolean dead;
-    int      order; // its place in the server's list
-} rlScore_t;
-
 // the configstrings' changes (UI_Menus_ConfigString)
 static int rl_csChanges;
 
@@ -116,15 +109,6 @@ void UI_Menus_ConfigString(void)
 {
     rl_csChanges++;
 }
-
-static struct {
-    int       stamp; // a parse's number, 0 none yet
-    rlScore_t client[MAX_CLIENTS];
-    int       seen[MAX_CLIENTS]; // the stamp a client's row came with
-    int       teamScore[2];      // the headers', -1 none
-    int       tow[2][5];         // Tug of War: each side's objectives, 1 held
-    int       requested;         // when a score was last asked for
-} rl_sb;
 
 // the columns the scoreboard sorts by (DrawScoreboard): the ping, then the right columns' (rl_cols, rl_colsTotals:
 // from round-based on the third is the match's kills, its Total)
@@ -222,52 +206,11 @@ static void RL_Info(rlInfo_t *in)
     }
     // the teams' scores: the server's (CS_TEAMSCORES), else the scoreboard's
     if (sscanf(CL_ConfigString(CS_TEAMSCORES), "%d %d", &in->teamScore[0], &in->teamScore[1]) != 2) {
-        in->teamScore[0] = rl_sb.teamScore[0];
-        in->teamScore[1] = rl_sb.teamScore[1];
+        in->teamScore[0] = CL_Scores().teamScore[0];
+        in->teamScore[1] = CL_Scores().teamScore[1];
     }
 }
 
-// the scoreboard asked for now and every 2 s while a menu shows it (the
-// HUD's own requests count)
-static void RL_WantScores(void)
-{
-    // (not in a demo: nothing acknowledges the commands there, and 64 unacknowledged drop the client)
-    if (clc.state == CA_ACTIVE && !clc.demoplaying && (!rl_sb.requested || (unsigned)(cls.realtime - rl_sb.requested) >= 2000)) {
-        rl_sb.requested = cls.realtime;
-        CL_AddReliableCommand("score", qfalse);
-    }
-}
-
-// a player's row of "scores": the kills, deaths, time and ping from the argument at (a client out of range: none)
-static void RL_ScoreRow(int client, int at, int team, qboolean dead, int& order)
-{
-    if (client < 0 || client >= MAX_CLIENTS) {
-        return;
-    }
-    rlScore_t *r = &rl_sb.client[client];
-
-    r->team   = team;
-    r->kills  = atoi(Cmd_Argv(at));
-    r->deaths = atoi(Cmd_Argv(at + 1));
-    Q_strncpyz(r->time, Cmd_Argv(at + 2), sizeof(r->time));
-    Q_strncpyz(r->ping, Cmd_Argv(at + 3), sizeof(r->ping));
-    r->dead  = dead;
-    r->order = order++;
-    rl_sb.seen[client] = rl_sb.stamp;
-}
-
-/*
-================
-UI_Menus_ServerCommand
-
-"disconnect"'s reason (the connect screen shows it), and "scores"
-(fgame's DM_Manager::Score, read as the cgame's CG_ParseScores reads it):
-its entries, the team games' a header per team (-1, the team, [SH/BT: the
-players], the score, ...) and a row per player (client, team negative when
-dead, kills, deaths, time, ping); free-for-all's rows (client, kills,
-deaths, time, ping)
-================
-*/
 void UI_Menus_ServerCommand(void)
 {
     // (the server drops the player: its reason for the connect screen)
@@ -280,67 +223,15 @@ void UI_Menus_ServerCommand(void)
         RL_VoteRead(Cmd_Argv(0)[2] - '0', Cmd_Argv(1));
         return;
     }
-    if (strcmp(Cmd_Argv(0), "scores")) {
-        return;
-    }
-    const int  gametype = RL_Gametype();
-    const bool v15      = Cvar_VariableIntegerValue("com_protocol") >= PROTOCOL_MOHTA_MIN;
-    int        cur      = 2;
-    // (Q_min is a macro: the count read once)
-    const int  count    = atoi(Cmd_Argv(1));
-    const int  n        = Q_min(count, MAX_CLIENTS + 8);
-    int        order    = 0;
-
-    rl_sb.stamp++;
-    rl_sb.teamScore[0] = rl_sb.teamScore[1] = -1;
-    if (gametype > GT_FFA) {
-        if (gametype == GT_TOW && v15) {
-            // the objectives' states: the Allies' five, the Axis' five
-            for (int i = 0; i < 10; i++) {
-                rl_sb.tow[i / 5][i % 5] = atoi(Cmd_Argv(cur + i));
-            }
-            cur += 10;
-        }
-        if (gametype == GT_LIBERATION && v15) {
-            cur += 2;
-        }
-        for (int i = 0; i < n; i++) {
-            const int client = atoi(Cmd_Argv(cur + 6 * i));
-            int       team   = atoi(Cmd_Argv(cur + 6 * i + 1));
-            const int dead   = team < 0;
-
-            team = abs(team);
-            if (client == -1) {
-                if (team == TEAM_ALLIES || team == TEAM_AXIS) {
-                    if (v15) {
-                        cur++; // the team's players
-                    }
-                    // (below protocol 15 a round mode's line has the wins in a row, then the wins: fgame's BuildTeamInfo_ver6)
-                    rl_sb.teamScore[team == TEAM_AXIS] = atoi(Cmd_Argv(cur + 6 * i + (!v15 && gametype >= GT_TEAM_ROUNDS ? 3 : 2)));
-                }
-                continue;
-            }
-            RL_ScoreRow(client, cur + 6 * i + 2, team, dead, order);
-        }
-    } else {
-        // (a header's client is -1 - its team: the players', the spectators')
-        int team = TEAM_FREEFORALL;
-
-        for (int i = 0; i < n; i++) {
-            const int client = atoi(Cmd_Argv(cur + 5 * i));
-
-            if (client < 0) {
-                team = -1 - client;
-                continue;
-            }
-            RL_ScoreRow(client, cur + 5 * i + 1, team, qfalse, order);
-        }
+    if (!strcmp(Cmd_Argv(0), "scores")) {
+        CL_ParseScores(RL_Gametype(), com_protocol->integer);
     }
 }
 
 static const rlScore_t *RL_Score(int client)
 {
-    return rl_sb.stamp && rl_sb.seen[client] == rl_sb.stamp ? &rl_sb.client[client] : NULL;
+    const rlScore_t& row = CL_Scores().client[client];
+    return row.present ? &row : NULL;
 }
 
 int UI_Menus_ScoreTeam(int client)
@@ -2138,7 +2029,7 @@ void UIReloadedMenu::Tick(void)
     }
     if (m_screen == SCR_SCOREBOARD || m_screen == SCR_TEAM) {
         // (the teams' players on stock servers, the scores)
-        RL_WantScores();
+        CL_RequestScores();
     }
     if (m_screen == SCR_SCOREBOARD) {
         // (its cursor on: what it is over hot)
@@ -2198,7 +2089,7 @@ int UIReloadedMenu::DrawKey(void)
         k.banner = UI_Extras_BannerKey();
     }
     if (m_screen == SCR_SCOREBOARD || m_screen == SCR_TEAM) {
-        k.scores = rl_sb.stamp;
+        k.scores = CL_Scores().sequence;
     }
     if (m_screen == SCR_WEAPON || m_screen == SCR_ESC || m_screen == SCR_SCOREBOARD) {
         // (the time left's seconds)
@@ -3633,7 +3524,7 @@ static void RL_MapObjectives(std::string objs[2])
 
 // Tug of War's objectives (the map's g_obj_alliedtext1-5, g_obj_axistext1-5, one each), the sides side by side
 // under the header: a band each (emblem, ALLIED or AXIS OBJECTIVES, how many held), a row each, its box ticked while the side
-// holds it (the "scores" states, rl_sb.tow). RL_TowObjectives: the rows, 0 without objectives
+// holds it (the "scores" states, CL_Scores().tow). RL_TowObjectives: the rows, 0 without objectives
 #define RL_TOWBAND 38.0f
 #define RL_TOWROW  30.0f
 
@@ -3663,7 +3554,7 @@ static void RL_SbTow(const rlView_t& v, float x, float y, float w, const std::st
 
         for (int i = 0; i < n; i++) {
             all += !text[t][i].empty();
-            held += !text[t][i].empty() && rl_sb.tow[t][i];
+            held += !text[t][i].empty() && CL_Scores().tow[t][i];
         }
         RL_HGradient(v, cx, y, cw, RL_TOWBAND, RL_T(T.mid, 235), RL_T(T.base, 235));
         RL_TeamIcon(v, t, cx + 24, y + RL_TOWBAND / 2, 24);
@@ -3671,7 +3562,7 @@ static void RL_SbTow(const rlView_t& v, float x, float y, float w, const std::st
         RL_Text(v, cx + cw - 16, y + RL_TOWBAND / 2, va("%d / %d held", held, all), RL_SbSmall(v), RL_T(T.pale, 220), false, RL_RIGHT, 0, RL_MID);
         for (int i = 0; i < n; i++) {
             const float     ry  = y + RL_TOWBAND + i * RL_TOWROW, cy = ry + RL_TOWROW / 2;
-            const bool      on  = rl_sb.tow[t][i] != 0;
+            const bool      on  = CL_Scores().tow[t][i] != 0;
             const rlColor_t row = RL_Rgb(22, 24, 26, 232);
 
             // (touching, every other row a little lighter, as the scoreboard's)

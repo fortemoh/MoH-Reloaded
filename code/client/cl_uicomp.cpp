@@ -33,6 +33,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "cl_uicomp.h"
 #include "cl_uiextras.h"
 #include "cl_uimenus.h"
+#include "cl_scores.h"
 #include "../uilib/uibake.h"
 #include "../qcommon/localization.h"
 
@@ -153,7 +154,6 @@ static struct {
     char     roundStart[64];
     int      sbCount;           // ui_hud_sb's modificationCount read
     int      sbScore[2];        // the scoreboard's teams' scores, -1 unknown
-    int      scoreTime;         // the last silent score request
     qboolean wantScores, wasPlaying;
     char     cards[2][MAX_CLIENTS + 1]; // a card each: b alive with a bar, a alive, d dead
 
@@ -865,11 +865,8 @@ static void Comp_Roster(int gametype)
         comp.wantScores = qtrue;
     }
     comp.wasPlaying = playing;
-    if (gametype >= GT_TEAM && (comp.wantScores || !cs.floodProtect)
-        && (unsigned)(cls.realtime - comp.scoreTime) >= 2000) {
+    if (gametype >= GT_TEAM && (comp.wantScores || !cs.floodProtect) && CL_RequestScores()) {
         comp.wantScores = qfalse;
-        comp.scoreTime  = cls.realtime;
-        CL_AddReliableCommand("score", qfalse);
     }
     // in the clients' order, a dead player's card in its place; the bars
     // under the player's own team (both while spectating)

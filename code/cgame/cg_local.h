@@ -304,7 +304,7 @@ extern "C" {
         qboolean bIntermissionDisplay;
 
         // scoreboard
-        int      scoresRequestTime;
+        qboolean showingObjectives;
         qboolean showScores;
         char     scoresMenuName[MAX_STRING_TOKENS];
         int      iInstaMessageMenu;
@@ -941,7 +941,6 @@ qboolean CG_LightStyleColor(int style, int realtime, vec4_t color, qboolean clam
     int  CG_GetScoreBoardDrawHeader();
     //const char* CG_GetColumnName(int iColumnNum, int* iColumnWidth);
     void CG_PrepScoreBoardInfo();
-    void CG_ParseScores();
     void CG_InitScoresAPI(clientGameExport_t *cge);
 
     //
