@@ -1288,6 +1288,29 @@ void CM_TraceThroughTree( traceWork_t *tw, int num, float p1f, float p2f, vec3_t
 
 //======================================================================
 
+// Match the horizontal tests in CM_TraceToLeaf before setting up a
+// trace for a distant inline model. Symmetry keeps recentering exact.
+// A tilted capsule can extend beyond the nominal box.
+static qboolean CM_MissesInlineBounds( const cmodel_t *model, const vec3_t start, const vec3_t end,
+									 const vec3_t mins, const vec3_t maxs, int cylinder ) {
+	const float margin = SURFACE_CLIP_EPSILON + 1.0f;
+	if ( !model->brushBoundsValid || mins[0] != -maxs[0] || mins[1] != -maxs[1]
+		|| ( cylinder && !sphere.use ) ) {
+		return qfalse;
+	}
+	if ( sphere.use && !( sphere.radius + fabs( sphere.offset[0] ) <= maxs[0]
+						&& sphere.radius + fabs( sphere.offset[1] ) <= maxs[1] ) ) {
+		return qfalse;
+	}
+	for ( int i = 0; i < 2; ++i ) {
+		if ( Q_min( start[i], end[i] ) + mins[i] > model->maxs[i] + margin
+			|| Q_max( start[i], end[i] ) + maxs[i] < model->mins[i] - margin ) {
+			return qtrue;
+		}
+	}
+	return qfalse;
+}
+
 /*
 ==================
 CM_BoxTrace
@@ -1306,6 +1329,17 @@ void CM_BoxTrace( trace_t *results, const vec3_t start, const vec3_t end,
 	cm.checkcount++;		// for multi-check avoidance
 
 	c_traces++;				// for statistics, may be zeroed
+
+	if ( model && CM_MissesInlineBounds( cmod, start, end, mins, maxs, cylinder ) ) {
+		trace_t miss;
+		Com_Memset( &miss, 0, sizeof( miss ) );
+		miss.fraction = 1;
+		miss.location = -1;
+		VectorCopy( end, miss.endpos );
+		*results = miss;
+		sphere.use = qfalse;
+		return;
+	}
 
 	// fill in a default trace
 	Com_Memset( &tw, 0, sizeof( tw ) );

@@ -175,6 +175,9 @@ void CMod_LoadSubmodels( gamelump_t *l ) {
 			continue;	// world model doesn't need other info
 		}
 
+		// Only use the model as a broad phase when its bounds actually
+		// contain the collision geometry. Inline models have no terrain.
+		out->brushBoundsValid = qtrue;
 		// make a "leaf" just to hold the model's brushes and surfaces
 		out->leaf.numLeafBrushes = LittleLong( in->numBrushes );
 		if( out->leaf.numLeafBrushes )
@@ -183,6 +186,16 @@ void CMod_LoadSubmodels( gamelump_t *l ) {
 			out->leaf.firstLeafBrush = indexes - cm.leafbrushes;
 			for( j = 0; j < out->leaf.numLeafBrushes; j++ ) {
 				indexes[ j ] = LittleLong( in->firstBrush ) + j;
+				if ( (unsigned)indexes[j] >= (unsigned)cm.numBrushes ) {
+					out->brushBoundsValid = qfalse;
+					continue;
+				}
+				const cbrush_t *brush = &cm.brushes[indexes[j]];
+				for ( int k = 0; k < 3; ++k ) {
+					if ( !( brush->bounds[0][k] >= out->mins[k] && brush->bounds[1][k] <= out->maxs[k] ) ) {
+						out->brushBoundsValid = qfalse;
+					}
+				}
 			}
 		}
 		else
@@ -197,6 +210,9 @@ void CMod_LoadSubmodels( gamelump_t *l ) {
 			out->leaf.firstLeafSurface = indexes - cm.leafsurfaces;
 			for( j = 0; j < out->leaf.numLeafSurfaces; j++ ) {
 				indexes[ j ] = LittleLong( in->firstSurface ) + j;
+				if ( (unsigned)indexes[j] >= (unsigned)cm.numSurfaces || cm.surfaces[indexes[j]] ) {
+					out->brushBoundsValid = qfalse;
+				}
 			}
 		}
 		else

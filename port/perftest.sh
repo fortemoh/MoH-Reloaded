@@ -13,6 +13,7 @@ clang++ "${flags[@]}" -std=gnu++17 -DCGAME_DLL -Wl,-dead_strip port/tests/predic
 	"$out/q_math.o" "$out/q_shared.o" "$out/common_light.o" -o "$out/prediction"
 "$out/prediction" "$@"
 if [ $# -eq 0 ]; then
+	python3 port/tests/movement_test.py
 	clang "${flags[@]}" -std=gnu17 -DCGAME_DLL -Wl,-dead_strip port/tests/clipboxes.c \
 		"$out/q_math.o" "$out/q_shared.o" "$out/common_light.o" -o "$out/clipboxes"
 	"$out/clipboxes"

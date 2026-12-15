@@ -269,12 +269,25 @@ void CG_Trace(
     }
 }
 
+// Adjacent movement steps often end and start with the same ground and
+// water queries. Solids and their transforms stay fixed during one prediction.
+// Forget both results before the next prediction, even on the same snapshot.
+static struct {
+    qboolean traceValid, pointValid;
+    vec3_t   start, end, mins, maxs;
+    int      skip, mask;
+    qboolean cylinder, deep;
+    trace_t  trace;
+    vec3_t   point;
+    int      pass, contents;
+} cg_lastMove;
+
 /*
 ================
 CG_PlayerTrace
 ================
 */
-void CG_PlayerTrace(
+static void CG_PlayerTrace(
     trace_t     *result,
     const vec3_t start,
     const vec3_t mins,
@@ -286,7 +299,31 @@ void CG_PlayerTrace(
     qboolean     tracedeep
 )
 {
+    if (cg_traceinfo->integer || !mins || !maxs) {
+        cg_lastMove.traceValid = qfalse;
+        CG_Trace(result, start, mins, maxs, end, skipNumber, mask, cylinder, qtrue, "PlayerTrace");
+        return;
+    }
+    if (cg_lastMove.traceValid && cg_lastMove.skip == skipNumber && cg_lastMove.mask == mask
+        && cg_lastMove.cylinder == cylinder && cg_lastMove.deep == tracedeep
+        && !memcmp(cg_lastMove.start, start, sizeof(vec3_t)) && !memcmp(cg_lastMove.end, end, sizeof(vec3_t))
+        && !memcmp(cg_lastMove.mins, mins, sizeof(vec3_t)) && !memcmp(cg_lastMove.maxs, maxs, sizeof(vec3_t))) {
+        *result = cg_lastMove.trace;
+        return;
+    }
+
+    // A caller can pass a vector inside the destination trace as input.
+    VectorCopy(start, cg_lastMove.start);
+    VectorCopy(end, cg_lastMove.end);
+    VectorCopy(mins, cg_lastMove.mins);
+    VectorCopy(maxs, cg_lastMove.maxs);
+    cg_lastMove.skip     = skipNumber;
+    cg_lastMove.mask     = mask;
+    cg_lastMove.cylinder = cylinder;
+    cg_lastMove.deep     = tracedeep;
     CG_Trace(result, start, mins, maxs, end, skipNumber, mask, cylinder, qtrue, "PlayerTrace");
+    cg_lastMove.trace      = *result;
+    cg_lastMove.traceValid = qtrue;
 }
 
 /*
@@ -326,6 +363,20 @@ int CG_PointContents(const vec3_t point, int passEntityNum)
     }
 
     return contents;
+}
+
+static int CG_MovePointContents(const vec3_t point, int passEntityNum)
+{
+    if (cg_lastMove.pointValid && cg_lastMove.pass == passEntityNum
+        && !memcmp(cg_lastMove.point, point, sizeof(vec3_t))) {
+        return cg_lastMove.contents;
+    }
+
+    VectorCopy(point, cg_lastMove.point);
+    cg_lastMove.pass       = passEntityNum;
+    cg_lastMove.contents   = CG_PointContents(point, passEntityNum);
+    cg_lastMove.pointValid = qtrue;
+    return cg_lastMove.contents;
 }
 
 /*
@@ -533,7 +584,7 @@ void CG_PredictPlayerState(void)
     // prepare for pmove
     cg_pmove.ps            = &cg.predicted_player_state;
     cg_pmove.trace         = CG_PlayerTrace;
-    cg_pmove.pointcontents = CG_PointContents;
+    cg_pmove.pointcontents = CG_MovePointContents;
 
     if (cg_pmove.ps->pm_type == PM_DEAD) {
         cg_pmove.tracemask = MASK_PLAYERSOLID & ~CONTENTS_BODY;
@@ -604,6 +655,8 @@ void CG_PredictPlayerState(void)
 
     cg_pmove.pmove_fixed = pmove_fixed->integer;
     cg_pmove.pmove_msec  = pmove_msec->integer;
+
+    cg_lastMove.traceValid = cg_lastMove.pointValid = qfalse;
 
     // run cmds
     moved     = qfalse;

@@ -248,6 +248,9 @@ int CM_PointContents( const vec3_t p, clipHandle_t model ) {
 
 	if ( model ) {
 		clipm = CM_ClipHandleToModel( model );
+		if ( clipm->brushBoundsValid && !CM_BoundsIntersectPoint( clipm->mins, clipm->maxs, p ) ) {
+			return 0;
+		}
 		leaf = &clipm->leaf;
 	} else {
 		leafnum = CM_PointLeafnum_r (p, 0);

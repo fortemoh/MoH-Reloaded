@@ -74,6 +74,7 @@ typedef struct {
 typedef struct cmodel_s {
 	vec3_t		mins, maxs;
 	cLeaf_t		leaf;			// submodels don't reference the main tree
+	qboolean	brushBoundsValid;	// all collision brushes fit, no colliding patches
 } cmodel_t;
 
 typedef struct {
