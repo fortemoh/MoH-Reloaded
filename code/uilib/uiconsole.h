@@ -22,6 +22,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #pragma once
 
+#include <stdint.h>
 #include <vector>
 
 typedef void (*consoleHandler_t)(const char *text);
@@ -31,6 +32,7 @@ class item
 public:
     str              string;
     int              lines;
+    uint64_t         firstRow; // wrapped row number, relative to the last reflow
     // Changed: as many rows as the text needs (there were 10, the rest ran off on the last one)
     std::vector<int> begins;
     std::vector<int> breaks;
@@ -41,8 +43,9 @@ public:
 
 inline item::item()
 {
-    lines  = 0;
-    pColor = NULL;
+    firstRow = 0;
+    lines    = 0;
+    pColor   = NULL;
 }
 
 #define MAX_CONSOLE_ITEMS 300
@@ -60,19 +63,13 @@ protected:
     int              m_firstitem;
     int              m_numitems;
     size_t           m_caret;
-    str              m_completionbuffer;
-    bool             m_refreshcompletionbuffer;
-    int              m_cntcmdnumber;
-    int              m_cntcvarnumber;
     consoleHandler_t m_consolehandler;
 
 public:
     CLASS_PROTOTYPE(UIConsole);
 
 protected:
-    int  getNextItem(int prev);
-    int  getLastItem(void);
-    int  AddLine(void);
+    item& ItemAt(int index) { return m_items[(m_firstitem + index) % m_maxitems]; }
     void DrawBottomLine(void);
     void AddHistory(void);
     void Paste(void);
@@ -92,13 +89,12 @@ public:
     // Added: the line being typed, the caret in it
     const str& getCurrentLine(void) const { return m_currentline; }
     size_t     getCaret(void) const { return m_caret; }
-    // Added: the line being typed dropped, as after one is sent (its place in the history and its completion too)
+    // Added: the line being typed dropped, as after one is sent (including its place in the history)
     void       ClearCurrentLine(void)
     {
-        m_currentline             = "";
-        m_caret                   = 0;
-        m_historyposition         = NULL;
-        m_refreshcompletionbuffer = true;
+        m_currentline     = "";
+        m_caret           = 0;
+        m_historyposition = NULL;
     }
     void     CalcLineBreaks(item& theItem);
     void     Clear(void);

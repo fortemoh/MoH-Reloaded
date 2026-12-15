@@ -1987,22 +1987,23 @@ void UI_DrawReset(void)
     }
 }
 
-int UI_DrawHash(int h, const void *data, size_t size)
+int UI_DrawHash(int seed, const void *data, size_t size)
 {
+    uint32_t    h = (uint32_t)seed;
     const byte *p = (const byte *)data;
     size_t      i = 0;
 
     // (a word at a time: every kept widget's state, every frame)
     for (; i + 4 <= size; i += 4) {
-        int w;
+        uint32_t w;
 
-        memcpy(&w, p + i, 4);
-        h = (h ^ w) * 16777619;
+        memcpy(&w, p + i, sizeof(w));
+        h = (h ^ w) * 16777619u;
     }
     for (; i < size; i++) {
-        h = (h ^ p[i]) * 16777619;
+        h = (h ^ p[i]) * 16777619u;
     }
-    return h;
+    return (int)h;
 }
 
 void UIWidget::AddDrawDep(cvar_t *cvar)

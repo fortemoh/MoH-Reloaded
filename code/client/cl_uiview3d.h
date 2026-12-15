@@ -22,9 +22,11 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #pragma once
 
+#include "cl_hudtimer.h"
+
 class View3D : public UIWidget
 {
-    float             m_printfadetime;
+    HudTimer          m_printTimer;
     float             m_printalpha;
     str               m_printstring;
     UIReggedMaterial *m_print_mat;

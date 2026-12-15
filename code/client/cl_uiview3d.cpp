@@ -35,8 +35,7 @@ CLASS_DECLARATION(UIWidget, View3D, NULL) {
 
 cvar_t *subs[MAX_SUBTITLES];
 cvar_t *teams[MAX_SUBTITLES];
-float   fadeTime[MAX_SUBTITLES];
-float   subLife[MAX_SUBTITLES];
+static HudTimer subtitleTimers[MAX_SUBTITLES];
 float   alpha[MAX_SUBTITLES];
 char    oldStrings[MAX_SUBTITLES][2048];
 
@@ -48,7 +47,6 @@ View3D::View3D()
     setBorderStyle(border_none);
     AllowActivate(true);
 
-    m_printfadetime = 0.0;
     m_print_mat     = NULL;
     m_locationprint = qfalse;
 }
@@ -64,7 +62,7 @@ void View3D::UpdateCenterPrint(const char *s, float alpha)
     }
 
     m_printalpha    = alpha;
-    m_printfadetime = 4000.0;
+    m_printTimer.Start(cls.realtime, 4000.0f);
     m_locationprint = qfalse;
 }
 
@@ -72,7 +70,7 @@ void View3D::UpdateLocationPrint(int x, int y, const char *s, float alpha)
 {
     m_printstring   = s;
     m_printalpha    = alpha;
-    m_printfadetime = 4000.0;
+    m_printTimer.Start(cls.realtime, 4000.0f);
     m_x_coord       = x;
     m_y_coord       = y;
     m_locationprint = qtrue;
@@ -152,12 +150,12 @@ void View3D::Draw2D(void)
 
         // Changed: no prints under the Reloaded weapon and Esc menus (no HUD there); they run down there
         // as if drawn, so one that came under a menu isn't shown in full when it closes
-        if (UI_Menus_Covering()) {
-            m_printfadetime = Q_max(0.0f, m_printfadetime - cls.frametime);
-        } else if (m_locationprint) {
-            LocationPrint();
-        } else {
-            CenterPrint();
+        if (!UI_Menus_Covering()) {
+            if (m_locationprint) {
+                LocationPrint();
+            } else {
+                CenterPrint();
+            }
         }
         // Added: the Competitive HUD's round banner
         UI_Extras_Draw2D();
@@ -180,17 +178,18 @@ void View3D::CenterPrint(void)
     float       x, y;
     float       w, h;
 
-    if (!m_printfadetime) {
+    const float remaining = m_printTimer.Remaining(cls.realtime, cls.frametime);
+    if (!remaining) {
         return;
     }
 
     p = Sys_LV_CL_ConvertString(m_printstring);
-    if (m_printfadetime > 3250) {
-        alpha = 1.f - (m_printfadetime - 3250.f) / 750.f * m_printalpha;
-    } else if (m_printfadetime >= 750) {
+    if (remaining > 3250) {
+        alpha = 1.f - (remaining - 3250.f) / 750.f * m_printalpha;
+    } else if (remaining >= 750) {
         alpha = 1.f;
     } else {
-        alpha = m_printfadetime / 750.f * m_printalpha;
+        alpha = remaining / 750.f * m_printalpha;
     }
 
     alpha = Q_clamp_float(alpha, 0, 1);
@@ -210,12 +209,6 @@ void View3D::CenterPrint(void)
 
         re.DrawStretchPic(x, y, w, h, 0, 0, 1, 1, mat);
     }
-
-    m_printfadetime -= cls.frametime;
-
-    if (m_printfadetime < 0) {
-        m_printfadetime = 0;
-    }
 }
 
 void View3D::LocationPrint(void)
@@ -223,25 +216,25 @@ void View3D::LocationPrint(void)
     const char *p;
     float       alpha;
 
-    if (!m_printfadetime) {
+    const float remaining = m_printTimer.Remaining(cls.realtime, cls.frametime);
+    if (!remaining) {
         m_locationprint = false;
         return;
     }
 
     p = Sys_LV_CL_ConvertString(m_printstring);
-    if (m_printfadetime > 3250) {
-        alpha = 1.f - (m_printfadetime - 3250.f) / 750.f * m_printalpha;
-    } else if (m_printfadetime >= 750) {
+    if (remaining > 3250) {
+        alpha = 1.f - (remaining - 3250.f) / 750.f * m_printalpha;
+    } else if (remaining >= 750) {
         alpha = 1.f;
     } else {
-        alpha = m_printfadetime / 750.f * m_printalpha;
+        alpha = remaining / 750.f * m_printalpha;
     }
 
     alpha = Q_clamp_float(alpha, 0, 1);
 
     // Changed: the Competitive HUD's boxed print
     UI_Extras_Print(p, alpha, m_x_coord, m_y_coord);
-    m_printfadetime = Q_max(0.0f, m_printfadetime - cls.frametime);
 }
 
 void View3D::DrawLetterbox(void)
@@ -311,8 +304,7 @@ void View3D::InitSubtitle(void)
         subs[i]  = Cvar_Get(va("subtitle%d", i), "", 0);
         teams[i] = Cvar_Get(va("subteam%d", i), "0", 0);
         Q_strncpyz(oldStrings[i], subs[i]->string, sizeof(oldStrings[i]));
-        fadeTime[i] = 4000.0;
-        subLife[i]  = 4000.0;
+        subtitleTimers[i].Start(cls.realtime, 4000.0f);
     }
 
     totalWidth = 0.0;
@@ -343,6 +335,7 @@ static int UI_SubtitleWord(const char *text)
 
 void View3D::DrawSubtitleOverlay(void)
 {
+    float   fadeTime[MAX_SUBTITLES];
     cvar_t *subAlpha;
     int     i;
     float   minX, maxX;
@@ -355,28 +348,27 @@ void View3D::DrawSubtitleOverlay(void)
 
     for (i = 0; i < MAX_SUBTITLES; i++) {
         if (strcmp(oldStrings[i], subs[i]->string)) {
-            fadeTime[i] = 2500 * ((strlen(subs[i]->string) / 68) + 1.f) + 1500;
-            subLife[i]  = fadeTime[i];
+            subtitleTimers[i].Start(cls.realtime, 2500 * ((strlen(subs[i]->string) / 68) + 1.f) + 1500);
             Q_strncpyz(oldStrings[i], subs[i]->string, sizeof(oldStrings[i]));
         }
 
-        if (fadeTime[i] > subLife[i] - 750.f) {
-            alpha[i] = 1.f - (fadeTime[i] - (subLife[i] - 750.f)) / 750.f;
-        } else if (fadeTime[i] < 750) {
-            alpha[i] = fadeTime[i] / 750.f;
-        } else {
-            alpha[i] = 1.f;
-        }
-
-        fadeTime[i] -= cls.frametime;
-        if (fadeTime[i] < 0) {
+        fadeTime[i] = subtitleTimers[i].Remaining(cls.realtime);
+        if (!fadeTime[i]) {
             // Clear the subtitle
-            fadeTime[i]      = 0;
             oldStrings[i][0] = 0;
 
             if (subs[i]->string && subs[i]->string[0]) {
                 Cvar_Set(va("subtitle%d", i), "");
             }
+            continue;
+        }
+
+        if (fadeTime[i] > subtitleTimers[i].Life() - 750.f) {
+            alpha[i] = 1.f - (fadeTime[i] - (subtitleTimers[i].Life() - 750.f)) / 750.f;
+        } else if (fadeTime[i] < 750) {
+            alpha[i] = fadeTime[i] / 750.f;
+        } else {
+            alpha[i] = 1.f;
         }
     }
 
@@ -496,7 +488,7 @@ void View3D::DrawSubtitleOverlay(void)
 
 void View3D::ClearCenterPrint(void)
 {
-    m_printfadetime = 0.0;
+    m_printTimer = {};
 }
 
 qboolean View3D::LetterboxActive(void)

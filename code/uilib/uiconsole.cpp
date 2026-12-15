@@ -48,10 +48,11 @@ CLASS_DECLARATION(UIWidget, UIConsole, NULL) {
 
 UIConsole::UIConsole()
 {
-	m_scroll    = NULL;
-	m_firstitem = 0;
-	m_numitems  = 0;
-	m_caret     = 0;
+	m_historyposition = NULL;
+	m_consolehandler  = NULL;
+	m_firstitem       = 0;
+	m_numitems        = 0;
+	m_caret           = 0;
 
 	m_scroll = new UIVertScroll();
 	AllowActivate(true);
@@ -77,67 +78,6 @@ void UIConsole::setMaxItems(int count)
 	Clear();
 }
 
-int UIConsole::getNextItem(int prev)
-{
-	if (prev == -1) {
-		return -1;
-	}
-
-	prev = prev + 1;
-
-	if (m_numitems < m_maxitems) {
-		if (prev > m_firstitem) {
-			if (prev - m_firstitem >= m_numitems) {
-				return -1;
-			}
-		} else if (m_firstitem + m_numitems >= prev + m_maxitems) {
-			return -1;
-		}
-	}
-
-	if (prev >= m_maxitems) {
-		prev = 0;
-	}
-
-	if (prev != m_firstitem) {
-		return prev;
-	}
-
-	return -1;
-}
-
-int UIConsole::getLastItem(void)
-{
-	int item = m_firstitem + m_numitems;
-
-	if (item - 1 >= m_maxitems) {
-		return item - (m_maxitems + 1);
-	}
-
-	return item - 1;
-}
-
-int UIConsole::AddLine(void)
-{
-	int line = getLastItem() + 1;
-
-	if (line >= m_maxitems) {
-		line = 0;
-	}
-
-	if (m_numitems < m_maxitems) {
-		m_numitems++;
-	} else {
-		m_firstitem++;
-		if (m_firstitem >= m_maxitems) {
-			m_firstitem = 0;
-		}
-	}
-
-	assert(line < m_maxitems);
-	return line;
-}
-
 void UIConsole::DrawBottomLine(void)
 {
 	int        promptwidth;
@@ -161,68 +101,38 @@ void UIConsole::DrawBottomLine(void)
 		m_caret = m_currentline.length();
 	}
 
-	if (m_caret < 0) {
-		m_caret = 0;
-	}
-
 	widthbeforecaret = promptwidth + m_font->getWidth(m_currentline.c_str(), m_caret);
 
-	if (m_refreshcompletionbuffer || m_completionbuffer.length() >= m_currentline.length()) {
-		static const char *indicator = "...";
-		const char        *pString;
-		int                indicatorwidth;
-		int                iChar;
-		int                iCharLength;
-		int                iStringLength;
+	static const char *indicator = "...";
+	const char        *pString;
+	int                indicatorwidth;
+	int                iChar;
+	int                iCharLength;
+	int                iStringLength;
 
-		if (widthbeforecaret < iMaxStringWidth) {
-			m_font->Print(iXPos, topScaled, m_currentline.c_str(), -1, getHighResScale());
-		} else {
-			indicatorwidth = m_font->getWidth(indicator, -1);
-			m_font->Print(iXPos, topScaled, indicator, -1, getHighResScale());
-
-			iXPos += indicatorwidth;
-			iMaxStringWidth -= indicatorwidth;
-
-			if (m_caret > 0) {
-				pString       = &m_currentline[m_caret - 1];
-				iStringLength = 0;
-				iCharLength   = m_font->getCharWidth(pString[0]);
-
-				for (iChar = m_caret; iChar > 1 && iStringLength + iCharLength < iMaxStringWidth; iChar--) {
-					iCharLength = m_font->getCharWidth(*pString);
-					iStringLength += iCharLength;
-					pString--;
-				}
-
-				m_font->Print(iXPos, topScaled, pString + 1, -1, getHighResScale());
-				widthbeforecaret = iXPos + m_font->getWidth(pString + 1, m_caret - iChar);
-			}
-		}
+	if (widthbeforecaret < iMaxStringWidth) {
+		m_font->Print(iXPos, topScaled, m_currentline.c_str(), -1, getHighResScale());
 	} else {
-		int completewidth;
-		int linewidth;
+		indicatorwidth = m_font->getWidth(indicator, -1);
+		m_font->Print(iXPos, topScaled, indicator, -1, getHighResScale());
 
-		completewidth = m_font->getWidth(m_completionbuffer.c_str(), -1);
-		linewidth     = m_font->getWidth(&m_currentline[m_completionbuffer.length()], -1);
-		m_font->Print(iXPos, topScaled, m_completionbuffer.c_str(), -1, getHighResScale());
+		iXPos += indicatorwidth;
+		iMaxStringWidth -= indicatorwidth;
 
-		iXPos += completewidth;
-		m_font->Print(iXPos, topScaled, &m_currentline[m_completionbuffer.length()], -1, getHighResScale());
+		if (m_caret > 0) {
+			pString       = &m_currentline[m_caret - 1];
+			iStringLength = 0;
+			iCharLength   = m_font->getCharWidth(pString[0]);
 
-		DrawBoxWithSolidBorder(
-			UIRect2D(
-				iXPos * getHighResScale()[0],
-				top,
-				linewidth * getHighResScale()[0],
-				m_font->getHeight(getHighResScale())
-			),
-			UBlack,
-			URed,
-			1,
-			2,
-			1.0
-		);
+			for (iChar = m_caret; iChar > 1 && iStringLength + iCharLength < iMaxStringWidth; iChar--) {
+				iCharLength = m_font->getCharWidth(*pString);
+				iStringLength += iCharLength;
+				pString--;
+			}
+
+			m_font->Print(iXPos, topScaled, pString + 1, -1, getHighResScale());
+			widthbeforecaret = iXPos + m_font->getWidth(pString + 1, m_caret - iChar);
+		}
 	}
 
 	//
@@ -284,60 +194,46 @@ void UIConsole::setConsoleHandler(consoleHandler_t handler)
 
 void UIConsole::AddText(const char *text, const UColor *pColor)
 {
-	bool  atbottom;
-	int   newtop;
-	int   i, size;
-	item *curitem;
-
-	atbottom = m_scroll->getPageHeight() + m_scroll->getTopItem() >= m_scroll->getNumItems();
-	newtop   = m_scroll->getTopItem();
+	const int  top      = m_scroll->getTopItem();
+	const bool atbottom = top + m_scroll->getPageHeight() >= m_scroll->getNumItems();
 
 	if (!m_numitems) {
-		m_numitems                  = 1;
-		m_items[m_firstitem].string = "";
-		m_items[m_firstitem].lines  = 0;
-		m_items[m_firstitem].pColor = &m_foreground_color;
+		m_numitems         = 1;
+		ItemAt(0).firstRow = 0;
+		ItemAt(0).string   = "";
 	}
 
-	curitem = &m_items[getLastItem()];
-	if (!pColor) {
-		pColor = &m_foreground_color;
-	}
-
-	for (i = 0; text[i]; i++) {
-		if (text[i] == '\n') {
-			curitem->pColor = pColor;
-			CalcLineBreaks(*curitem);
-
-			int line = AddLine();
-			curitem  = &m_items[line];
-			newtop -= curitem->lines;
-			curitem->lines  = 0;
-			curitem->string = "";
-		} else {
-			curitem->string += text[i];
+	// Appending only changes the tail. Keep the row numbers of earlier items
+	// stable even when the ring wraps, and subtract the rows that fell out.
+	const uint64_t first = ItemAt(0).firstRow;
+	item *tail = &ItemAt(m_numitems - 1);
+	for (;; text++) {
+		if (*text && *text != '\n') {
+			tail->string += *text;
+			continue;
 		}
+		tail->pColor = pColor ? pColor : &m_foreground_color;
+		CalcLineBreaks(*tail);
+		if (!*text) {
+			break;
+		}
+
+		const uint64_t next = tail->firstRow + tail->lines;
+		if (m_numitems == m_maxitems) {
+			m_firstitem = (m_firstitem + 1) % m_maxitems;
+		} else {
+			m_numitems++;
+		}
+		tail           = &ItemAt(m_numitems - 1);
+		tail->firstRow = next;
+		tail->string   = "";
 	}
 
-	curitem->pColor = pColor;
-	CalcLineBreaks(*curitem);
-
-	size = 0;
-	for (i = m_firstitem; i != -1; i = getNextItem(i)) {
-		size += m_items[i].lines;
-	}
-
-	m_scroll->setNumItems(size);
-
-	if (atbottom || newtop > m_scroll->getNumItems() - m_scroll->getPageHeight()) {
-		m_scroll->setTopItem(m_scroll->getNumItems() - m_scroll->getPageHeight());
-	} else {
-		m_scroll->setTopItem(newtop);
-	}
-
-	if (m_scroll->getTopItem() < 0) {
-		m_scroll->setTopItem(0);
-	}
+	const int dropped = (int)(ItemAt(0).firstRow - first);
+	const int rows    = (int)(tail->firstRow - ItemAt(0).firstRow) + tail->lines;
+	const int bottom  = rows - m_scroll->getPageHeight();
+	m_scroll->setNumItems(rows);
+	m_scroll->setTopItem(atbottom || top - dropped > bottom ? bottom : top - dropped);
 }
 
 void UIConsole::CalcLineBreaks(item& theItem)
@@ -402,13 +298,6 @@ void UIConsole::CalcLineBreaks(item& theItem)
 
 void UIConsole::Clear(void)
 {
-	int i;
-
-	// clear items line
-	for (i = 0; i < m_maxitems; i++) {
-		m_items[i].lines = 0;
-	}
-
 	m_numitems    = 0;
 	m_firstitem   = 0;
 	m_caret       = 0;
@@ -416,6 +305,7 @@ void UIConsole::Clear(void)
 
 	if (m_scroll) {
 		m_scroll->setNumItems(0);
+		m_scroll->setTopItem(0);
 	}
 }
 
@@ -438,70 +328,37 @@ void UIConsole::Draw(void)
 	m_scroll->setForegroundColor(m_foreground_color);
 
 	if (m_numitems) {
-		int i, item;
-		int top;
-		int lines_drawn, at_line;
-		int topitem;
-
-		top     = (int)(m_frame.size.height - m_font->getHeight(getHighResScale()) * (m_scroll->getPageHeight() + 2));
-		item    = m_firstitem;
-		topitem = m_scroll->getTopItem() - 1;
-
-		if (item == -1) {
-			return;
-		}
-
-		for (i = m_items[item].lines; i < topitem; i += m_items[item].lines) {
-			item = getNextItem(item);
-			if (item == -1) {
-				return;
+		int top = (int)(m_frame.size.height - m_font->getHeight(getHighResScale()) * (m_scroll->getPageHeight() + 2));
+		// The partially visible row above the page is blank at the very top.
+		const int row = m_scroll->getTopItem() - 1;
+		int index = 0;
+		int end = m_numitems;
+		while (index + 1 < end) {
+			const int mid = (index + end) / 2;
+			if ((int)(ItemAt(mid).firstRow - ItemAt(0).firstRow) <= row) {
+				index = mid;
+			} else {
+				end = mid;
 			}
 		}
 
-		if (item == -1) {
-			// no item available
-			return;
-		}
-
-		at_line     = m_items[item].lines - (i - topitem);
-		lines_drawn = 0;
-		while (lines_drawn < m_scroll->getPageHeight() + 1) {
-			while (at_line >= m_items[item].lines) {
-				item    = getNextItem(item);
-				at_line = 0;
-				if (item == -1) {
-					break;
+		int line = row - (int)(ItemAt(index).firstRow - ItemAt(0).firstRow);
+		for (int drawn = 0; drawn <= m_scroll->getPageHeight() && index < m_numitems; ) {
+			const item& entry = ItemAt(index++);
+			for (; line < entry.lines && drawn <= m_scroll->getPageHeight(); line++) {
+				if (line >= 0) {
+					if (entry.pColor != pCurrColor) {
+						m_font->setColor(*entry.pColor);
+						pCurrColor = entry.pColor;
+					}
+					m_font->setAlpha(m_alpha);
+					m_font->Print(0.0, top / getHighResScale()[1], entry.string.c_str() + entry.begins[line],
+					              entry.breaks[line], getHighResScale());
 				}
+				top += m_font->getHeight(getHighResScale());
+				drawn++;
 			}
-
-			if (item == -1) {
-				break;
-			}
-
-			if (at_line >= 0) {
-				if (at_line >= m_items[item].lines) {
-					break;
-				}
-
-				const ::item *theItem = &m_items[item];
-				if (theItem->pColor != pCurrColor) {
-					m_font->setColor(*theItem->pColor);
-					pCurrColor = theItem->pColor;
-				}
-
-				m_font->setAlpha(m_alpha);
-				m_font->Print(
-					0.0,
-					top / getHighResScale()[1],
-					&theItem->string.c_str()[theItem->begins[at_line]],
-					theItem->breaks[at_line],
-					getHighResScale()
-				);
-			}
-
-			top += m_font->getHeight(getHighResScale());
-			lines_drawn++;
-			at_line++;
+			line = 0;
 		}
 	}
 
@@ -525,14 +382,8 @@ void UIConsole::CharEvent(int ch)
 		ch = '?';
 	}
 
-	m_refreshcompletionbuffer = true;
-
 	if (m_caret > m_currentline.length()) {
 		m_caret = m_currentline.length();
-	}
-
-	if (m_caret < 0) {
-		m_caret = 0;
 	}
 
 	if (m_currentline.length() == m_caret) {
@@ -595,8 +446,7 @@ void UIConsole::Paste(void)
 		m_caret = m_currentline.length();
 	}
 
-	m_refreshcompletionbuffer = true;
-	m_currentline             = str(m_currentline, 0, m_caret) + text + (m_currentline.c_str() + m_caret);
+	m_currentline = str(m_currentline, 0, m_caret) + text + (m_currentline.c_str() + m_caret);
 	m_caret += text.length();
 }
 
@@ -605,8 +455,6 @@ void UIConsole::Paste(void)
 void UIConsole::TabComplete(void)
 {
 	char line[MAX_STRING_CHARS];
-
-	m_refreshcompletionbuffer = true;
 
 	if (m_currentline.length() >= sizeof(line)) {
 		return;
@@ -620,10 +468,6 @@ void UIConsole::TabComplete(void)
 
 qboolean UIConsole::KeyEvent(int key, unsigned int time)
 {
-	if (key != K_TAB && key != K_BACKSPACE) {
-		m_refreshcompletionbuffer = true;
-	}
-
 	switch (key) {
 	case K_TAB:
 		TabComplete();
@@ -641,17 +485,8 @@ qboolean UIConsole::KeyEvent(int key, unsigned int time)
 			break;
 		}
 
-		if (m_refreshcompletionbuffer) {
-			m_currentline = str(m_currentline, 0, m_caret - 1) + (m_currentline.c_str() + m_caret);
-			m_caret--;
-		} else {
-			m_currentline             = m_completionbuffer;
-			m_cntcvarnumber           = 0;
-			m_cntcmdnumber            = 0;
-			m_refreshcompletionbuffer = true;
-
-			m_caret = m_currentline.length();
-		}
+		m_currentline = str(m_currentline, 0, m_caret - 1) + (m_currentline.c_str() + m_caret);
+		m_caret--;
 		break;
 
 	case K_UPARROW:
@@ -806,17 +641,18 @@ void UIConsole::OnSizeChanged(Event *ev)
 		m_scroll->setPageHeight(1);
 	}
 
-	for (item = m_firstitem; item != -1; item = getNextItem(item)) {
-		atscroll += m_items[item].lines;
+	for (item = 0; item < m_numitems; item++) {
+		atscroll += ItemAt(item).lines;
 		if (atscroll >= m_scroll->getTopItem() && topitem == -1) {
 			topitem = item;
 		}
 
-		CalcLineBreaks(m_items[item]);
+		ItemAt(item).firstRow = numscroll;
+		CalcLineBreaks(ItemAt(item));
 
-		numscroll += m_items[item].lines;
+		numscroll += ItemAt(item).lines;
 		if (topitem == -1 || topitem == item) {
-			topline += m_items[item].lines;
+			topline += ItemAt(item).lines;
 		}
 	}
 

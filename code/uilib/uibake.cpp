@@ -24,7 +24,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // font pages the renderer draws as it draws a RitualFont's; the URC's shapes
 // (circles, rings, frames, rounded boxes, polygons, gradients, text, PNG
 // pictures) are rasterized into one image a widget, at the size drawn. Each
-// is baked once (RegisterImage2D) and again only after the renderer restarts;
+// is baked once per scale and renderer (RegisterImage2D);
 // the images outlive map loads, their shaders are looked up again by name.
 // stb_truetype reads the faces and fills every outline, glyph or shape.
 //
@@ -90,7 +90,7 @@ typedef struct {
 } uiBakedFont_t;
 
 typedef struct {
-    int       seq, gen;
+    unsigned  gen;
     qhandle_t handle;
     char      image[32];
 } uiBaked_t;
@@ -102,7 +102,7 @@ static std::vector<uiBakedFont_t *>               bake_fonts;
 static std::unordered_map<std::string, uiBakedFont_t *> bake_fontNames;
 static std::unordered_map<std::string, uiBaked_t> bake_shapes;
 static thread_local std::vector<uiVertex_t>       bake_path; // the outline being filled
-static int                                        bake_gen;
+static unsigned                                   bake_gen;
 static std::mutex                                 bake_lock; // bake_faces, bake_pictures, bake_svgs
 
 static const float SLANT = 0.21256f; // tan 12 degrees: CSS's text-skew -12deg
@@ -117,6 +117,19 @@ float UI_DesignScale(float w, float h)
     return Q_min(uid.vidWidth / Q_min(w, h * 4.0f / 3.0f), uid.vidHeight / h) * bake_designScale;
 }
 
+// Only the main thread registers a shape. Workers return texels to bake_made
+// and never hold a slot. Discarding a future cannot publish stale texels.
+static std::unordered_map<std::string, std::future<std::vector<byte>>> bake_made;
+
+static void Bake_ResetShapes(void)
+{
+    // UI_BakeStamp invalidates widget handles and retained lists before the
+    // next draw. Reuse ui_bake/0... for the new set. RegisterImage2D drains
+    // pending draws and Metal keeps the previous textures until GPU completion.
+    bake_shapes.clear();
+    bake_made.clear();
+}
+
 bool UI_SetDesignScale(float scale)
 {
     if (scale == bake_designScale) {
@@ -125,6 +138,7 @@ bool UI_SetDesignScale(float scale)
     bake_designScale = scale;
     bake_faceGen++;
     bake_gen++;
+    Bake_ResetShapes();
     return true;
 }
 
@@ -158,7 +172,7 @@ void UI_BakeForget(void)
 
 int UI_BakeStamp(void)
 {
-    return (bake_gen << 16) ^ uii.GetRefSequence();
+    return (int)((bake_gen << 16) ^ (unsigned)uii.GetRefSequence());
 }
 
 /*
@@ -1654,9 +1668,8 @@ static void Bake_Prepare(const char *text)
     }
 }
 
-// the shapes made ahead (UI_BakeAhead), by their keys, until baked
-static bool                                                            bake_ahead;
-static std::unordered_map<std::string, std::future<std::vector<byte>>> bake_made;
+// make texels ahead of registration (UI_BakeAhead)
+static bool bake_ahead;
 
 bool UI_BakeAhead(int on)
 {
@@ -1707,11 +1720,16 @@ void UI_BakeTexels(const char *const *layers, int numLayers, int w, int h, float
 
 qhandle_t UI_BakeShape(const char *key, const char *const *layers, int numLayers, int w, int h, float scale)
 {
+    static int  shapeSequence = -1;
+    const int   sequence = uii.GetRefSequence();
     std::string k = key;
-    uiBaked_t  *b;
 
     if (w <= 0 || h <= 0 || numLayers <= 0) {
         return 0;
+    }
+    if (shapeSequence != sequence) {
+        Bake_ResetShapes();
+        shapeSequence = sequence;
     }
     k += va(" %dx%d %g", w, h, scale);
     for (int i = 0; i < numLayers; i++) {
@@ -1721,7 +1739,7 @@ qhandle_t UI_BakeShape(const char *key, const char *const *layers, int numLayers
     auto it = bake_shapes.find(k);
     if (bake_ahead) {
         // its texels begun now, unless baked or begun
-        if ((it == bake_shapes.end() || it->second.seq != uii.GetRefSequence()) && !bake_made.count(k)) {
+        if (it == bake_shapes.end() && !bake_made.count(k)) {
             const std::vector<std::string> lines(layers, layers + numLayers);
 
             for (const std::string& l : lines) {
@@ -1737,21 +1755,15 @@ qhandle_t UI_BakeShape(const char *key, const char *const *layers, int numLayers
         return 0;
     }
     if (it == bake_shapes.end()) {
-        uiBaked_t nb;
+        uiBaked_t nb = {};
 
-        memset(&nb, 0, sizeof(nb));
-        nb.seq = -1;
         Com_sprintf(nb.image, sizeof(nb.image), "ui_bake/%d", (int)bake_shapes.size());
+        nb.gen    = bake_gen;
+        nb.handle = Bake_Shape(k, nb.image, layers, numLayers, w, h, scale);
         it = bake_shapes.emplace(k, nb).first;
+    } else if (it->second.gen != bake_gen) {
+        it->second.gen    = bake_gen;
+        it->second.handle = uii.Rend_RegisterMaterial(it->second.image);
     }
-    b = &it->second;
-    if (b->seq != uii.GetRefSequence()) {
-        b->seq    = uii.GetRefSequence();
-        b->gen    = bake_gen;
-        b->handle = Bake_Shape(k, b->image, layers, numLayers, w, h, scale);
-    } else if (b->gen != bake_gen) {
-        b->gen    = bake_gen;
-        b->handle = uii.Rend_RegisterMaterial(b->image);
-    }
-    return b->handle;
+    return it->second.handle;
 }
