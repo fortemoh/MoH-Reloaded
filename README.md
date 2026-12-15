@@ -88,7 +88,7 @@ You need a 64-bit PC with Ubuntu 22.04, Debian 12, Fedora 36 or newer, and a Vul
 
 `mohlauncher` (`mohlauncher.exe` on Windows) starts Allied Assault, Spearhead or Breakthrough at its main menu (**Single player**) or on a server (**Connect**).
 
-- **Servers:** the address, the server's password and the RCON password. **Bookmark** keeps a server in the list with its passwords, four at most (Allied Assault's has Forte FFA built in).
+- **Servers:** the address, the server's password and the RCON password. **Bookmark** keeps a server in the list with its passwords, four at most (Allied Assault's has MoH Reloaded FFA by FORTE built in).
 - **Settings:** your name, **Discord presence** (off unless you turn it on), the resolution and the display mode. Only what you change in the launcher goes to the game.
 - **Updates** are offered when [the release](https://github.com/fortemoh/MoH-Reloaded/releases/latest) has a newer build and a SHA-256 checksum for your download. The launcher checks the size and checksum before installing changed files. If it can't finish, it tries to restore the originals. See [troubleshooting](#it-doesnt-work) if it asks you to check the installation.
 - **Portable:** it writes only into the game folder: `mohlauncher.json` (your servers and their passwords), and the game's configs, saves, screenshots, demos and logs.
