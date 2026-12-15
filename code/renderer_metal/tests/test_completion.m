@@ -66,9 +66,16 @@ static void queueCopy(TestCommand *cmd)
 
 // The encoder keeps index 1 until a different draw or a clear replaces it.
 @interface TestEncoder : NSObject
-@property int uniforms, temporal;
+@property int uniforms, temporal, culls, fills, biases;
+@property float bias;
 @end
 @implementation TestEncoder
+- (void)setCullMode:(MTLCullMode)mode { self.culls++; }
+- (void)setTriangleFillMode:(MTLTriangleFillMode)mode { self.fills++; }
+- (void)setDepthBias:(float)bias slopeScale:(float)slope clamp:(float)clamp {
+    self.biases++;
+    self.bias = bias;
+}
 - (void)setVertexBuffer:(id)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index {}
 - (void)setVertexBytes:(const void *)bytes length:(NSUInteger)length atIndex:(NSUInteger)index {
     if (index == 1) {
@@ -80,6 +87,43 @@ static void queueCopy(TestCommand *cmd)
     }
 }
 @end
+
+static void checkRaster(void)
+{
+    TestEncoder *encoder = [TestEncoder new];
+    mb_enc = (id)encoder;
+    mbPolygonMode(MB_FRONT, MB_FILL);
+    MB_InvalidateEncoderState();
+    MB_ApplyRaster();
+    assert(encoder.culls == 1 && encoder.fills == 1 && encoder.biases == 1);
+
+    mb_dirty = 0;
+    mbEnable(MB_CULL_FACE);
+    MB_ApplyRaster();
+    assert(encoder.culls == 2 && encoder.fills == 1 && encoder.biases == 1);
+
+    mb_dirty = 0;
+    mbPolygonOffset(1, 2);
+    mbEnable(MB_POLYGON_OFFSET_FILL);
+    MB_ApplyRaster();
+    assert(encoder.culls == 2 && encoder.fills == 1 && encoder.biases == 2 && encoder.bias == 2);
+    mb_dirty = 0;
+    mbPolygonMode(MB_FRONT, MB_LINE);
+    MB_ApplyRaster();
+    assert(!encoder.bias);
+    mb_dirty = 0;
+    mbPolygonMode(MB_FRONT, MB_FILL);
+    MB_ApplyRaster();
+    assert(encoder.culls == 2 && encoder.fills == 3 && encoder.biases == 4 && encoder.bias == 2);
+
+    mb_dirty = 0;
+    mbEnable(MB_ALPHA_TEST);
+    assert(mb_dirty == MB_DIRTY_PIPELINE);
+    mbAlphaFunc(MB_GREATER, 0.5f);
+    assert(mb_dirty & MB_DIRTY_FSUNIFORMS);
+    mb_enc = nil;
+    puts("Independent cull, fill, polygon offset and alpha state passed");
+}
 
 static void checkVertexBindings(void)
 {
@@ -124,45 +168,65 @@ static void checkStreams(void)
     mb_ringUsed = 0;
     mb_texMask = 3;
     mb_vertexArray.enabled = qtrue;
-    MB_SetPointer(&mb_vertexArray, 3, MB_FLOAT, 16, positions);
+    mbVertexPointer(3, MB_FLOAT, 16, positions);
     for (int i = 0; i < 2; ++i) {
         mb_units[i].texCoords.enabled = qtrue;
         MB_SetPointer(&mb_units[i].texCoords, 2, MB_FLOAT, 16, uv[0] + i * 2);
     }
-    for (int lock = 0; lock < 2; ++lock) {
-        mb_ringUsed = 0;
-        if (lock) mbLockArraysEXT(0, 3);
+    MB_StreamArrays(3, 12, &indices);
+    assert(indices == 96 && mb_vsu.offset[2] == 48 && mb_vsu.offset[3] == 56);
+    assert(!memcmp(ring + 48, uv, sizeof(uv)));
+
+    // Subsequent stages reuse positions, but rewrite colors and UVs in place.
+    byte colors[12] = {0};
+    mb_colorArray.enabled = qtrue;
+    mbColorPointer(4, MB_UNSIGNED_BYTE, 0, colors);
+    for (int i = 1; i <= 2; ++i) {
+        colors[11] = i;
+        uv[2][3] = 24 + i;
         MB_StreamArrays(3, 12, &indices);
-        assert(indices == 96 && mb_vsu.offset[2] == 48 && mb_vsu.offset[3] == 56);
-        assert(!memcmp(ring + 48, uv, sizeof(uv)));
+        assert(mb_vsu.offset[0] == 0 && mb_vsu.stride[0] == 16);
+        assert(!memcmp(ring + mb_vsu.offset[1], colors, sizeof(colors)));
+        assert(!memcmp(ring + mb_vsu.offset[2], uv, sizeof(uv)));
+        assert(mb_vsu.offset[3] == mb_vsu.offset[2] + 8);
     }
-    MB_StreamArrays(3, 12, &indices);
-    assert(indices == 112 && mb_vsu.offset[3] == 56);
     MB_SetPointer(&mb_units[1].texCoords, 2, MB_FLOAT, 16, alternate);
     MB_StreamArrays(3, 12, &indices);
-    assert(indices == 176 && mb_vsu.offset[2] == 48 && mb_vsu.offset[3] == 128);
-    MB_SetPointer(&mb_units[1].texCoords, 2, MB_FLOAT, 16, uv[0] + 2);
+    assert(mb_vsu.offset[3] == mb_vsu.offset[2] + 48);
+    assert(!memcmp(ring + mb_vsu.offset[3], alternate, 40));
+
+    // Same address on a new batch must be read again, even across static draws.
+    positions[2][2] = 42;
+    mb_staticArrays = qtrue;
+    mbVertexPointer(3, MB_FLOAT, 16, (void *)16);
+    mb_staticArrays = qfalse;
+    mbVertexPointer(3, MB_FLOAT, 16, positions);
     MB_StreamArrays(3, 12, &indices);
-    assert(indices == 240 && mb_vsu.offset[3] == 192); // only the first UV is cached
-    ++mb_ringGeneration;
+    assert(mb_vsu.offset[0] && !memcmp(ring + mb_vsu.offset[0], positions, 44));
+    uint32_t previous = mb_vsu.offset[0];
+    positions[0][0] = 17;
+    mbVertexPointer(3, MB_FLOAT, 16, positions);
     MB_StreamArrays(3, 12, &indices);
-    assert(indices == 352 && mb_vsu.offset[3] == 312);
-    assert(!memcmp(ring + 304, uv, sizeof(uv)));
-    mbUnlockArraysEXT();
-    MB_SetPointer(&mb_units[1].texCoords, 2, MB_FLOAT, 16, alternate);
+    assert(mb_vsu.offset[0] != previous && !memcmp(ring + mb_vsu.offset[0], positions, 44));
+
+    // Switching the ring between passes invalidates the saved range.
+    MB_SelectRing(0);
+    mb_ringBase = ring;
+    mb_ringSize = sizeof(ring);
     MB_StreamArrays(3, 12, &indices);
-    assert(indices == 512 && mb_vsu.offset[3] == 464);
-    mb_vertexArray = (mbArray_t){0};
+    assert(!mb_vsu.offset[0] && !memcmp(ring, positions, 44));
+    mb_vertexArray = mb_colorArray = (mbArray_t){0};
     mb_units[0].texCoords = mb_units[1].texCoords = (mbArray_t){0};
-    mb_texMask = mb_ringSize = mb_ringUsed = 0;
+    mb_texMask = mb_ringSize = mb_ringUsed = mb_positionCount = 0;
     mb_ringBase = NULL;
-    puts("Shared lightmap UVs, independent arrays, locks and ring generations passed");
+    puts("Batch positions, fresh stage colors and UVs, static arrays and ring changes passed");
 }
 
 int main(void)
 {
     @autoreleasepool {
         checkVertexBindings();
+        checkRaster();
         checkStreams();
         @try {
             MB_NewRingBuffer(4096); // no device, must stop before a zero-length ring can be selected

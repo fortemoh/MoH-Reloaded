@@ -506,7 +506,7 @@ static void ParseTexMod( char *_text, shaderStage_t *stage, int cntBundle )
 
 		tmi->type = TMOD_TURBULENT;
 
-		shader.flags |= 2;
+		shader.flags |= SHADER_TIME_DEPENDENT;
 	}
 	//
 	// scale
@@ -579,7 +579,7 @@ static void ParseTexMod( char *_text, shaderStage_t *stage, int cntBundle )
 
 		tmi->type = TMOD_SCROLL;
 
-		shader.flags |= 2;
+		shader.flags |= SHADER_TIME_DEPENDENT;
 	}
 	//
 	// stretch
@@ -588,19 +588,19 @@ static void ParseTexMod( char *_text, shaderStage_t *stage, int cntBundle )
 	{
 		ParseWaveForm(text, &tmi->wave);
 		tmi->type = TMOD_STRETCH;
-		shader.flags |= 2;
+		shader.flags |= SHADER_TIME_DEPENDENT;
 	}
 	else if ( !Q_stricmp( token, "wavetrans" ) )
     {
 		ParseWaveForm(text, &tmi->wave);
 		tmi->type = TMOD_WAVETRANS;
-		shader.flags |= 2;
+		shader.flags |= SHADER_TIME_DEPENDENT;
 	}
 	else if ( !Q_stricmp( token, "wavetrant" ) )
     {
         ParseWaveForm(text, &tmi->wave);
         tmi->type = TMOD_WAVETRANT;
-        shader.flags |= 2;
+        shader.flags |= SHADER_TIME_DEPENDENT;
 	}
 	else if ( !Q_stricmp( token, "bulge" ) )
 	{
@@ -637,7 +637,7 @@ static void ParseTexMod( char *_text, shaderStage_t *stage, int cntBundle )
 		tmi->wave.phase = atof(token);
 
 		tmi->type = TMOD_BULGETRANS;
-		shader.flags |= 2;
+		shader.flags |= SHADER_TIME_DEPENDENT;
 	}
 	//
 	// transform
@@ -731,7 +731,7 @@ static void ParseTexMod( char *_text, shaderStage_t *stage, int cntBundle )
 		}
 
 		tmi->type = TMOD_ROTATE;
-		shader.flags |= 2;
+		shader.flags |= SHADER_TIME_DEPENDENT;
 	}
     else if (!Q_stricmp(token, "offset")) {
         token = COM_ParseExt(text, qfalse);
@@ -997,7 +997,7 @@ static qboolean ParseStage(shaderStage_t* stage, char** text, qboolean picmip)
 		{
 			qboolean phased;
 
-			shader.flags |= 3;
+			shader.flags |= SHADER_TIME_DEPENDENT | SHADER_ENTITY_TIME;
 
 			if (!Q_stricmp(token, "animMapOnce")) {
 				stage->bundle[cntBundle].flags |= BUNDLE_ANIMATE_ONCE;
@@ -1178,7 +1178,7 @@ static qboolean ParseStage(shaderStage_t* stage, char** text, qboolean picmip)
 				stage->colorConst[1] = v[1] * 255.0;
 				stage->colorConst[2] = v[2] * 255.0;
 				stage->rgbGen = CGEN_MULTIPLY_BY_WAVEFORM;
-				shader.flags |= 2;
+				shader.flags |= SHADER_TIME_DEPENDENT;
 			}
 			else if (!Q_stricmp(token, "identity"))
 			{
@@ -2371,7 +2371,7 @@ static qboolean ParseShader( char **text, qboolean picmip )
 			}
 		else if (!Q_stricmp(token, "noMerge"))
 		{
-			shader.flags |= 1;
+			shader.flags |= SHADER_ENTITY_TIME;
 			continue;
 		}
 		// portal
@@ -2576,8 +2576,8 @@ static qboolean ParseShader( char **text, qboolean picmip )
 		return qfalse;
 	}
 
-	if (!(shader.flags & 2)) {
-		shader.flags &= ~1;
+	if (!(shader.flags & SHADER_TIME_DEPENDENT)) {
+		shader.flags &= ~SHADER_ENTITY_TIME;
 	}
 
 	if ((shader.contentFlags & CONTENTS_FENCE) != 0 && shader.cullType == CT_TWO_SIDED) {
@@ -2886,10 +2886,6 @@ static void FixRenderCommandList( int newShader ) {
 	n = tr.refdef.numDrawSurfs < MAX_DRAWSURFS ? tr.refdef.numDrawSurfs : MAX_DRAWSURFS;
 	for ( i = 0; i < n; i++ ) {
 		R_FixSortedIndex( &backEndData->drawSurfs[i], newShader );
-	}
-	n = tr.refdef.numSpriteSurfs < MAX_SPRITESURFS ? tr.refdef.numSpriteSurfs : MAX_SPRITESURFS;
-	for ( i = 0; i < n; i++ ) {
-		R_FixSortedIndex( &backEndData->spriteSurfs[i], newShader );
 	}
 	// each sprite once (a sprite has a sprite surface in each view that has it)
 	for ( i = 0; i < r_numsprites; i++ ) {

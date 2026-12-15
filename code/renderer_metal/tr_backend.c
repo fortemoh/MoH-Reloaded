@@ -625,7 +625,7 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 	qboolean		bStaticModel, oldbStaticModel;
 	int				i;
 	drawSurf_t		*drawSurf;
-	int				oldSort;
+	unsigned		oldSort;
 	float			originalTime;
 
 	// save original time for entity shader offsets
@@ -640,7 +640,7 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 	oldShader = NULL;
 	oldDepthRange = qfalse;
 	oldDlightMap = 0;
-	oldSort = -1;
+	oldSort = ~0u;
 	oldbStaticModel = -1;
 	depthRange = qfalse;
 
@@ -648,26 +648,19 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 	backEnd.numSpheresUsed = 0;
 
 	for (i = 0, drawSurf = drawSurfs ; i < numDrawSurfs ; i++, drawSurf++) {
-		if ( drawSurf->sort == (unsigned)oldSort && *drawSurf->surface != SF_SPRITE ) {
+		if ( drawSurf->sort == oldSort ) {
 			// fast path, same as previous sort
 			rb_surfaceTable[ *drawSurf->surface ]( drawSurf->surface );
 			continue;
 		}
-		oldSort = (int)drawSurf->sort;
-		if (*drawSurf->surface != SF_SPRITE) {
-			R_DecomposeSort(drawSurf->sort, &entityNum, &shader, &dlightMap, &bStaticModel);
-		} else {
-			shader = tr.sortedShaders[((refSprite_t*)drawSurf->surface)->shaderNum];
-			entityNum = ENTITYNUM_WORLD;
-			dlightMap = 0;
-			bStaticModel = qfalse;
-		}
+		oldSort = drawSurf->sort;
+		R_DecomposeSort(oldSort, &entityNum, &shader, &dlightMap, &bStaticModel);
 
 		//
 		// change the tess parameters if needed
 		// a "entityMergable" shader is a shader that can have surfaces from seperate
 		// entities merged into a single batch, like smoke and blood puff sprites
-		if (shader != oldShader || dlightMap != oldDlightMap || (oldShader->flags & 1)
+		if (shader != oldShader || dlightMap != oldDlightMap || (shader->flags & SHADER_ENTITY_TIME)
 			|| ( entityNum != oldEntityNum && !shader->entityMergable )
 			|| ( bStaticModel != oldbStaticModel && !shader->entityMergable )) {
 			if (oldShader != NULL) {
@@ -679,7 +672,6 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 			if (backEnd.temporalAo && shader->sort >= SS_UNDERWATER) {
 				RB_TemporalAo();
 			}
-			rb_spriteBatch = *drawSurf->surface == SF_SPRITE;
 			RB_BeginSurface( shader );
 			oldShader = shader;
 			oldDlightMap = dlightMap;
@@ -800,10 +792,6 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 			}
 		}
 
-		if (*drawSurf->surface == SF_SPRITE) {
-			backEnd.shaderStartTime = ((refSprite_t*)drawSurf->surface)->shaderTime;
-		}
-
 		// add the triangles for this surface
 		rb_surfaceTable[ *drawSurf->surface ]( drawSurf->surface );
 	}
@@ -847,70 +835,51 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 RB_RenderSpriteSurfList
 ==================
 */
-void RB_RenderSpriteSurfList(drawSurf_t* drawSurfs, int numDrawSurfs) {
-	shader_t	*shader;
-	shader_t	*oldShader;
-	qboolean	depthRange;
-	qboolean	oldDepthRange;
+void RB_RenderSpriteSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
+	shader_t	*oldShader = NULL;
+	qboolean	oldDepthRange = qfalse;
 	int			i;
-	drawSurf_t	*drawSurf;
 
-    backEnd.currentEntity = &tr.worldEntity;
-    backEnd.currentStaticModel = 0;
+	backEnd.currentEntity = &tr.worldEntity;
+	backEnd.currentStaticModel = NULL;
 	rb_spriteBatch = qtrue;
 
 	backEnd.pc.c_surfaces += numDrawSurfs;
 	backEnd.ori = backEnd.viewParms.world;
+	mbLoadMatrixf( backEnd.ori.modelMatrix );
 
-	oldShader = NULL;
-    depthRange = qfalse;
-    oldDepthRange = qfalse;
+	for ( i = 0; i < numDrawSurfs; i++ ) {
+		surfaceType_t *surface = drawSurfs[i].surface;
+		const refSprite_t *sprite = (const refSprite_t *)surface;
+		shader_t *shader = tr.sortedShaders[sprite->shaderNum];
+		qboolean depthRange = (sprite->renderfx & RF_DEPTHHACK) != 0;
 
-    for (i = 0, drawSurf = drawSurfs; i < numDrawSurfs; i++, drawSurf++) {
-		shader = tr.sortedShaders[((refSprite_t*)drawSurf->surface)->shaderNum];
-		depthRange = (((refSprite_t*)drawSurf->surface)->renderfx & RF_DEPTHHACK) != 0;
-
-        if ((shader != oldShader || (oldShader->flags & RF_THIRD_PERSON) != 0) && !shader->entityMergable)
-        {
-			if (oldShader) {
+		// Sprites share the world entity. Finish the batch before changing its
+		// projection or per-entity clock.
+		if ( shader != oldShader || depthRange != oldDepthRange || (shader->flags & SHADER_ENTITY_TIME) ) {
+			if ( oldShader ) {
 				RB_EndSurface();
 			}
-
-            RB_BeginSurface(shader);
-            oldShader = shader;
-        }
-
-        mbLoadMatrixf(backEnd.ori.modelMatrix);
-
-        if (oldDepthRange != depthRange)
-        {
-			if (depthRange) {
-				mbDepthRange(0.0, DEPTHHACK_FAR);
-			} else {
-                mbDepthRange(0.0, 1.0);
+			if ( depthRange != oldDepthRange ) {
+				mbDepthRange( 0.0, depthRange ? DEPTHHACK_FAR : 1.0 );
+				RB_DepthHackProjection( depthRange );
+				oldDepthRange = depthRange;
 			}
-			RB_DepthHackProjection(depthRange);
-
-            oldDepthRange = depthRange;
-        }
-
-        backEnd.shaderStartTime = ((refSprite_t*)drawSurf->surface)->shaderTime;
-
-        // add the triangles for this surface
-        rb_surfaceTable[*drawSurf->surface](drawSurf->surface);
+			backEnd.shaderStartTime = sprite->shaderTime;
+			RB_BeginSurface( shader );
+			oldShader = shader;
+		}
+		rb_surfaceTable[ *surface ]( surface );
 	}
 
-	if (oldShader) {
+	if ( oldShader ) {
 		RB_EndSurface();
 	}
 	rb_spriteBatch = qfalse;
 
-    // go back to the world modelview matrix
-    mbLoadMatrixf(backEnd.viewParms.world.modelMatrix);
-	// go back to the previous depth range
-	if (depthRange) {
-		mbDepthRange(0.0, 1.0);
-		RB_DepthHackProjection(qfalse);
+	if ( oldDepthRange ) {
+		mbDepthRange( 0.0, 1.0 );
+		RB_DepthHackProjection( qfalse );
 	}
 }
 

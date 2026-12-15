@@ -51,9 +51,9 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // nothing is allocated per draw or per frame in the steady state.
 //
 // Vertices: client arrays are read at draw time and copied as they are into the frame slot's shared buffer
-// ring (the shader fetches them by offset and stride). Inside mbLockArraysEXT the arrays that were enabled at
-// the lock are copied once for all draws (the compiled-vertex-array contract); arrays enabled later are
-// copied per draw. Immediate mode (mbBegin/mbEnd) collects vertices and converts quads/polygons/line loops.
+// ring. Positions can be shared across one batch's passes. Colors and texture coordinates can change
+// at the same addresses between passes and are copied per draw. Immediate mode (mbBegin/mbEnd) converts
+// quads, polygons and line loops.
 //
 // Textures: names index a texture table. A write to a texture that no frame in flight uses goes straight
 // to its memory (replaceRegion). A write to a texture that a frame in flight (or the frame being recorded)
@@ -438,13 +438,16 @@ GL STATE
 enum {
 	MB_DIRTY_VIEWPORT		= 1 << 0,
 	MB_DIRTY_SCISSOR		= 1 << 1,
-	MB_DIRTY_RASTER			= 1 << 2,		// cull mode, fill mode, depth bias
+	MB_DIRTY_CULL			= 1 << 2,
 	MB_DIRTY_DEPTHSTENCIL	= 1 << 3,
 	MB_DIRTY_STENCILREF		= 1 << 4,
 	MB_DIRTY_PIPELINE		= 1 << 5,
 	MB_DIRTY_FSUNIFORMS		= 1 << 6,
 	MB_DIRTY_TRANSFORM		= 1 << 7,		// mvp, eye z row, clip plane
-	MB_DIRTY_ALL			= 0xff
+	MB_DIRTY_FILL			= 1 << 8,
+	MB_DIRTY_BIAS			= 1 << 9,
+	MB_DIRTY_RASTER			= MB_DIRTY_CULL | MB_DIRTY_FILL | MB_DIRTY_BIAS,
+	MB_DIRTY_ALL			= 0x3ff
 };
 
 static unsigned		mb_dirty = MB_DIRTY_ALL;
@@ -453,11 +456,6 @@ typedef struct {
 	qboolean		enabled;
 	int				size, type, stride;		// stride: actual bytes between elements
 	const byte		*pointer;
-	// compiled vertex array: copied once per lock if enabled when the arrays were locked
-	qboolean		lockable;
-	qboolean		snapValid;
-	uint32_t		snapOffset;
-	unsigned		snapGeneration;
 } mbArray_t;
 
 typedef struct {
@@ -512,8 +510,8 @@ static int			mb_clearStencil;
 static mbUnit_t		mb_units[MB_MAX_UNITS];
 static int			mb_activeUnit;
 static mbArray_t	mb_vertexArray, mb_colorArray;
-static qboolean		mb_locked;
-static int			mb_lockFirst, mb_lockCount;
+static int			mb_positionCount;
+static uint32_t		mb_positionOffset;
 
 static int			mb_matrixMode;
 static float		mb_modelview[MB_MATRIX_STACK][16];
@@ -828,6 +826,7 @@ static void MB_SelectRing( int slot )
 	mb_ringSize = mb_ring.length;
 	mb_ringUsed = 0;
 	mb_ringGeneration++;
+	mb_positionCount = 0;
 }
 
 static id<MTLBuffer> MB_NewRingBuffer( NSUInteger size )
@@ -2100,7 +2099,7 @@ static void MB_ResetState( void )
 	mb_activeUnit = 0;
 	memset( &mb_vertexArray, 0, sizeof( mb_vertexArray ) );
 	memset( &mb_colorArray, 0, sizeof( mb_colorArray ) );
-	mb_locked = qfalse;
+	mb_positionCount = 0;
 
 	mb_matrixMode = MB_MODELVIEW;
 	mb_modelviewDepth = mb_projectionDepth = 0;
@@ -3032,19 +3031,19 @@ static void MB_SetCap( int cap, qboolean on )
 	case MB_ALPHA_TEST:
 		if ( mb_alphaTest != on ) {
 			mb_alphaTest = on;
-			mb_dirty |= MB_DIRTY_PIPELINE | MB_DIRTY_FSUNIFORMS;
+			mb_dirty |= MB_DIRTY_PIPELINE;
 		}
 		break;
 	case MB_CULL_FACE:
 		if ( mb_cull != on ) {
 			mb_cull = on;
-			mb_dirty |= MB_DIRTY_RASTER;
+			mb_dirty |= MB_DIRTY_CULL;
 		}
 		break;
 	case MB_POLYGON_OFFSET_FILL:
 		if ( mb_polygonOffset != on ) {
 			mb_polygonOffset = on;
-			mb_dirty |= MB_DIRTY_RASTER;
+			mb_dirty |= MB_DIRTY_BIAS;
 		}
 		break;
 	case MB_STENCIL_TEST:
@@ -3154,7 +3153,7 @@ void mbCullFace( int mode )
 {
 	if ( mb_cullFace != mode ) {
 		mb_cullFace = mode;
-		mb_dirty |= MB_DIRTY_RASTER;
+		mb_dirty |= MB_DIRTY_CULL;
 	}
 }
 
@@ -3162,7 +3161,7 @@ void mbPolygonMode( int face, int mode )
 {
 	if ( mb_fillMode != mode ) {
 		mb_fillMode = mode;
-		mb_dirty |= MB_DIRTY_RASTER;
+		mb_dirty |= MB_DIRTY_FILL | MB_DIRTY_BIAS;
 	}
 }
 
@@ -3171,7 +3170,7 @@ void mbPolygonOffset( float factor, float units )
 	if ( mb_offsetFactor != factor || mb_offsetUnits != units ) {
 		mb_offsetFactor = factor;
 		mb_offsetUnits = units;
-		mb_dirty |= MB_DIRTY_RASTER;
+		mb_dirty |= MB_DIRTY_BIAS;
 	}
 }
 
@@ -3498,17 +3497,22 @@ static void MB_ApplyViewport( double zNear, double zFar )
 
 static void MB_ApplyRaster( void )
 {
-	MTLCullMode cull = MTLCullModeNone;
-
-	if ( mb_cull ) {
-		cull = mb_cullFace == MB_FRONT ? MTLCullModeFront : MTLCullModeBack;
+	if ( mb_dirty & MB_DIRTY_CULL ) {
+		MTLCullMode cull = MTLCullModeNone;
+		if ( mb_cull ) {
+			cull = mb_cullFace == MB_FRONT ? MTLCullModeFront : MTLCullModeBack;
+		}
+		[mb_enc setCullMode:cull];
 	}
-	[mb_enc setCullMode:cull];
-	[mb_enc setTriangleFillMode:mb_fillMode == MB_LINE ? MTLTriangleFillModeLines : MTLTriangleFillModeFill];
-	if ( mb_polygonOffset && mb_fillMode != MB_LINE ) {
-		[mb_enc setDepthBias:mb_offsetUnits slopeScale:mb_offsetFactor clamp:0.0f];
-	} else {
-		[mb_enc setDepthBias:0.0f slopeScale:0.0f clamp:0.0f];
+	if ( mb_dirty & MB_DIRTY_FILL ) {
+		[mb_enc setTriangleFillMode:mb_fillMode == MB_LINE ? MTLTriangleFillModeLines : MTLTriangleFillModeFill];
+	}
+	if ( mb_dirty & MB_DIRTY_BIAS ) {
+		if ( mb_polygonOffset && mb_fillMode != MB_LINE ) {
+			[mb_enc setDepthBias:mb_offsetUnits slopeScale:mb_offsetFactor clamp:0.0f];
+		} else {
+			[mb_enc setDepthBias:0.0f slopeScale:0.0f clamp:0.0f];
+		}
 	}
 }
 
@@ -3646,7 +3650,8 @@ static qboolean MB_PrepareDraw( void )
 
 // after the vertices were copied (the ring may have grown since MB_PrepareDraw); streams: the buffer the
 // stream offsets point into (the ring, or the static buffer)
-static void MB_BindVertices( id<MTLBuffer> streams )
+// The caller owns the selected ring or static buffer throughout this call.
+static void MB_BindVertices( __unsafe_unretained id<MTLBuffer> streams )
 {
 	// Static world draws often share the entire vertex layout and transform.
 	// Ring offsets change on every allocation, so leave those draws uncached.
@@ -3669,17 +3674,6 @@ static void MB_BindVertices( id<MTLBuffer> streams )
 		mb_tvsuDirty = qfalse;
 	}
 	mb_statDraws++;
-}
-
-static MTLPrimitiveType MB_PrimitiveType( int mode )
-{
-	switch ( mode ) {
-	case MB_POINTS:			return MTLPrimitiveTypePoint;
-	case MB_LINES:			return MTLPrimitiveTypeLine;
-	case MB_LINE_STRIP:		return MTLPrimitiveTypeLineStrip;
-	case MB_TRIANGLE_STRIP:	return MTLPrimitiveTypeTriangleStrip;
-	default:				return MTLPrimitiveTypeTriangle;
-	}
 }
 
 /*
@@ -4463,29 +4457,21 @@ void mbDisableClientState( int array )
 
 	if ( a ) {
 		a->enabled = qfalse;
-		a->lockable = qfalse;
 	}
 }
 
 static void MB_SetPointer( mbArray_t *a, int size, int type, int stride, const void *pointer )
 {
-	int elementSize = size * ( type == MB_UNSIGNED_BYTE ? 1 : 4 );
-
-	if ( !stride ) {
-		stride = elementSize;
-	}
-	if ( a->pointer != pointer || a->stride != stride || a->size != size || a->type != type ) {
-		a->size = size;
-		a->type = type;
-		a->stride = stride;
-		a->pointer = pointer;
-		a->lockable = qfalse;	// different data than what the lock covered
-		a->snapValid = qfalse;
-	}
+	a->pointer = pointer;
+	a->stride = stride ? stride : size * ( type == MB_UNSIGNED_BYTE ? 1 : 4 );
+	a->size = size;
+	a->type = type;
 }
 
 void mbVertexPointer( int size, int type, int stride, const void *pointer )
 {
+	// Every batch sets this, even when it reuses the same tessellation buffer.
+	mb_positionCount = 0;
 	MB_SetPointer( &mb_vertexArray, size, type, stride, pointer );
 }
 
@@ -4499,45 +4485,9 @@ void mbTexCoordPointer( int size, int type, int stride, const void *pointer )
 	MB_SetPointer( &mb_units[mb_activeUnit].texCoords, size, type, stride, pointer );
 }
 
-void mbLockArraysEXT( int first, int count )
-{
-	int u;
-
-	mb_locked = qtrue;
-	mb_lockFirst = first;
-	mb_lockCount = count;
-
-	// the arrays enabled now are copied once, at the first draw of the lock
-	mb_vertexArray.lockable = mb_vertexArray.enabled;
-	mb_vertexArray.snapValid = qfalse;
-	mb_colorArray.lockable = mb_colorArray.enabled;
-	mb_colorArray.snapValid = qfalse;
-	for ( u = 0; u < MB_MAX_UNITS; u++ ) {
-		mb_units[u].texCoords.lockable = mb_units[u].texCoords.enabled;
-		mb_units[u].texCoords.snapValid = qfalse;
-	}
-}
-
-void mbUnlockArraysEXT( void )
-{
-	int u;
-
-	mb_locked = qfalse;
-	mb_vertexArray.lockable = mb_vertexArray.snapValid = qfalse;
-	mb_colorArray.lockable = mb_colorArray.snapValid = qfalse;
-	for ( u = 0; u < MB_MAX_UNITS; u++ ) {
-		mb_units[u].texCoords.lockable = mb_units[u].texCoords.snapValid = qfalse;
-	}
-}
-
 static NSUInteger MB_ArrayBytes( const mbArray_t *a, int numVertexes )
 {
 	return (NSUInteger)( numVertexes - 1 ) * a->stride + a->size * ( a->type == MB_UNSIGNED_BYTE ? 1 : 4 );
-}
-
-static qboolean MB_ArraySnapshotValid( const mbArray_t *a )
-{
-	return mb_locked && a->lockable && a->snapValid && a->snapGeneration == mb_ringGeneration;
 }
 
 /*
@@ -4550,6 +4500,7 @@ static byte *MB_StreamArrays( int numVertexes, NSUInteger extraBytes, uint32_t *
 {
 	mbArray_t *arrays[4];
 	NSUInteger offsets[4], bytes[4];
+	qboolean reusePositions;
 	NSUInteger total;
 	byte *base;
 	uint32_t baseOffset;
@@ -4563,11 +4514,13 @@ static byte *MB_StreamArrays( int numVertexes, NSUInteger extraBytes, uint32_t *
 	arrays[3] = ( ( mb_texMask & 2 ) && mb_units[1].texCoords.enabled && mb_units[1].texCoords.pointer ) ? &mb_units[1].texCoords : NULL;
 
 	for ( ;; ) {
+		// A ring change invalidates the saved position range in MB_SelectRing.
+		reusePositions = arrays[0] && mb_positionCount == numVertexes;
 		total = 0;
-		for ( i = 0; i < 4; i++ ) {
+		for ( i = reusePositions ? 1 : 0; i < 4; i++ ) {
 			mbArray_t *a = arrays[i];
 			bytes[i] = 0;
-			if ( !a || MB_ArraySnapshotValid( a ) ) {
+			if ( !a ) {
 				continue;
 			}
 			// Lightmapped geometry interleaves the two float2 UVs. Include
@@ -4576,6 +4529,8 @@ static byte *MB_StreamArrays( int numVertexes, NSUInteger extraBytes, uint32_t *
 				&& a->size == 2 && arrays[2]->size == 2 && a->stride == 16 && arrays[2]->stride == 16
 				&& a->pointer == (const byte *)arrays[2]->pointer + 8 ) {
 				offsets[3] = offsets[2] + 8;
+				// The ring rounds the first UV stream (16*n - 8) up to the full pair.
+				_Static_assert( MB_RING_ALIGN % 16 == 0, "UV pairs require 16-byte alignment" );
 				bytes[2] += 8;
 				continue;
 			}
@@ -4588,27 +4543,25 @@ static byte *MB_StreamArrays( int numVertexes, NSUInteger extraBytes, uint32_t *
 		if ( generation == mb_ringGeneration ) {
 			break;
 		}
-		// the ring grew: snapshots in the old buffer are gone, count them again
+		// The ring grew. Allocate space for positions in the new buffer too.
 	}
 
-	for ( i = 0; i < 4; i++ ) {
+	if ( reusePositions ) {
+		mb_vsu.offset[0] = mb_positionOffset;
+		mb_vsu.stride[0] = arrays[0]->stride;
+	} else if ( arrays[0] ) {
+		mb_positionOffset = baseOffset; // positions are the first stream
+		mb_positionCount = numVertexes;
+	}
+	for ( i = reusePositions ? 1 : 0; i < 4; i++ ) {
 		mbArray_t *a = arrays[i];
 
 		if ( !a ) {
 			mb_vsu.stride[i] = 0;
 			continue;
 		}
-		if ( MB_ArraySnapshotValid( a ) ) {
-			mb_vsu.offset[i] = a->snapOffset;
-		} else {
-			if ( bytes[i] ) memcpy( base + offsets[i], a->pointer, bytes[i] );
-			mb_vsu.offset[i] = baseOffset + (uint32_t)offsets[i];
-			if ( mb_locked && a->lockable ) {
-				a->snapValid = qtrue;
-				a->snapOffset = mb_vsu.offset[i];
-				a->snapGeneration = mb_ringGeneration;
-			}
-		}
+		if ( bytes[i] ) memcpy( base + offsets[i], a->pointer, bytes[i] );
+		mb_vsu.offset[i] = baseOffset + (uint32_t)offsets[i];
 		mb_vsu.stride[i] = a->stride;
 	}
 	mb_vsu.posSize = mb_vertexArray.size;
@@ -4621,9 +4574,9 @@ static byte *MB_StreamArrays( int numVertexes, NSUInteger extraBytes, uint32_t *
 /*
 ** MB_DrawStaticElements
 **
-** mbDrawElements with the arrays in the static buffer: only the indices are copied.
+** mbDrawTriangles with the arrays in the static buffer: only the indices are copied.
 */
-static void MB_DrawStaticElements( int mode, int count, const void *indices, int baseVertex )
+static void MB_DrawStaticElements( int count, const void *indices, int baseVertex )
 {
 	const mbArray_t *arrays[4];
 	uint32_t indexOffset;
@@ -4659,48 +4612,30 @@ static void MB_DrawStaticElements( int mode, int count, const void *indices, int
 	}
 
 	MB_BindVertices( mb_staticBuffer );
-	[mb_enc drawIndexedPrimitives:MB_PrimitiveType( mode ) indexCount:count indexType:MTLIndexTypeUInt32
+	[mb_enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:count indexType:MTLIndexTypeUInt32
 		indexBuffer:mb_ring indexBufferOffset:indexOffset];
 }
 
 void mbDrawStaticMesh( int count, const short *indices, int baseVertex )
 {
 	if ( count > 0 && mb_staticArrays && MB_PrepareDraw() ) {
-		MB_DrawStaticElements( MB_TRIANGLES, count, indices, baseVertex );
+		MB_DrawStaticElements( count, indices, baseVertex );
 	}
 }
 
-void mbDrawElements( int mode, int count, int type, const void *indices )
+void mbDrawTriangles( int numVertexes, int count, const unsigned int *indices )
 {
-	int numVertexes, i;
 	uint32_t indexOffset;
 	byte *indexDst;
 
-	if ( count <= 0 || !mb_vertexArray.enabled || !mb_vertexArray.pointer || type != MB_UNSIGNED_INT ) {
+	if ( count <= 0 || numVertexes <= 0 || !mb_vertexArray.enabled || !mb_vertexArray.pointer ) {
 		return;
 	}
 	if ( !MB_PrepareDraw() ) {
 		return;
 	}
 	if ( mb_staticArrays ) {
-		MB_DrawStaticElements( mode, count, indices, -1 );
-		return;
-	}
-
-	if ( mb_locked ) {
-		numVertexes = mb_lockFirst + mb_lockCount;
-	} else {
-		const unsigned int *idx = indices;
-		unsigned int maxIndex = 0;
-
-		for ( i = 0; i < count; i++ ) {
-			if ( idx[i] > maxIndex ) {
-				maxIndex = idx[i];
-			}
-		}
-		numVertexes = (int)maxIndex + 1;
-	}
-	if ( numVertexes <= 0 ) {
+		MB_DrawStaticElements( count, indices, -1 );
 		return;
 	}
 
@@ -4719,7 +4654,7 @@ void mbDrawElements( int mode, int count, int type, const void *indices )
 	memcpy( indexDst, indices, (size_t)count * 4 );
 
 	MB_BindVertices( mb_ring );
-	[mb_enc drawIndexedPrimitives:MB_PrimitiveType( mode ) indexCount:count indexType:MTLIndexTypeUInt32
+	[mb_enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:count indexType:MTLIndexTypeUInt32
 		indexBuffer:mb_ring indexBufferOffset:indexOffset];
 }
 

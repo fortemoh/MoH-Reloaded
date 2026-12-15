@@ -151,31 +151,14 @@ static void R_DrawStripElements( int numIndexes, const glIndex_t *indexes, void 
 
 
 
-/*
-==================
-R_DrawElements
-
-Optionally performs our own glDrawElements that looks for strip conditions
-instead of using the single glDrawElements call that may be inefficient
-without compiled vertex arrays.
-==================
-*/
 static void R_DrawElements( int numIndexes, const glIndex_t *indexes ) {
-	int		primitives;
+	const int primitives = r_primitives->integer;
 
-	primitives = r_primitives->integer;
-
-	// default is to use triangles if compiled vertex arrays are present
-	if ( primitives == 0 ) {
-		primitives = 2;	// the Metal backend always has them
-	}
-
-
-	if ( primitives == 2 ) {
+	if ( primitives == 0 || primitives == 2 ) {
 		if ( tess.staticIndexes && indexes == tess.indexes ) {
 			mbDrawStaticMesh( numIndexes, tess.staticIndexes, tess.staticJobs[0].staticBase );
 		} else {
-			mbDrawElements( MB_TRIANGLES, numIndexes, MB_INDEX_TYPE, indexes );
+			mbDrawTriangles( tess.numVertexes, numIndexes, indexes );
 		}
 		return;
 	}
@@ -203,8 +186,6 @@ SURFACE SHADERS
 */
 
 shaderCommands_t	tess;
-static qboolean	setArraysOnce;
-static qboolean	setArraysStatic;	// the arrays are in the static vertex buffer (static models, RB_StaticMesh)
 
 /*
 =================
@@ -261,11 +242,7 @@ static void DrawTris (shaderCommands_t *input, int flags) {
 
 		mbVertexPointer(3, MB_FLOAT, 16, input->xyz);	// padded for SIMD
 
-		mbLockArraysEXT(0, input->numVertexes);
-
 		R_DrawElements(input->numIndexes, input->indexes);
-
-		mbUnlockArraysEXT();
 		mbDepthRange(0, 1);
 	}
 
@@ -383,19 +360,11 @@ static void DrawMultitextured( shaderCommands_t *input, int stage ) {
 
 	R_State( pStage->stateBits );
 
-	// this is an ugly hack to work around a GeForce driver
-	// bug with multitexture and clip planes
-	if ( backEnd.viewParms.isPortal ) {
-		mbPolygonMode( MB_FRONT_AND_BACK, MB_FILL );
-	}
-
 	//
 	// base
 	//
 	R_SelectTexture( 0 );
-	mbTexCoordPointer( 2, MB_FLOAT, 0, input->svars.texcoords[0] );
 	R_BindAnimatedImage( &pStage->bundle[0] );
-
 
 	//
 	// lightmap/secondary pass
@@ -440,22 +409,8 @@ Perform dynamic lighting with another rendering pass
 */
 static void ProjectDlightTexture( void ) {
 	int		i, l;
-#if idppc_altivec
-	vec_t	origin0, origin1, origin2;
-	float   texCoords0, texCoords1;
-	vector float floatColorVec0, floatColorVec1;
-	vector float modulateVec, colorVec, zero;
-	vector short colorShort;
-	vector signed int colorInt;
-	vector unsigned char floatColorVecPerm, modulatePerm, colorChar;
-	vector unsigned char vSel = (vector unsigned char)(0x00, 0x00, 0x00, 0xff,
-							   0x00, 0x00, 0x00, 0xff,
-							   0x00, 0x00, 0x00, 0xff,
-							   0x00, 0x00, 0x00, 0xff);
-#else
 	vec3_t	origin;
 	vec3_t	normal;
-#endif
 	float	*texCoords;
 	byte	*colors;
 	byte	clipBits[SHADER_MAX_VERTEXES];
@@ -473,102 +428,30 @@ static void ProjectDlightTexture( void ) {
 		return;
 	}
 
-#if idppc_altivec
-	// There has to be a better way to do this so that floatColor 
-	// and/or modulate are already 16-byte aligned.
-	floatColorVecPerm = vec_lvsl(0,(float *)floatColor);
-	modulatePerm = vec_lvsl(0,(float *)&modulate);
-	modulatePerm = (vector unsigned char)vec_splat((vector unsigned int)modulatePerm,0);
-	zero = (vector float)vec_splat_s8(0);
-#endif
-
 	for ( l = 0 ; l < backEnd.refdef.num_dlights ; l++ ) {
 		dlight_t	*dl;
 
 		if ( !( tess.dlightBits & ( 1u << l ) ) ) {
-			continue;	// this surface definately doesn't have any of this light
+			continue;
 		}
 		texCoords = texCoordsArray[0];
 		colors = colorArray[0];
 
 		dl = &backEnd.refdef.dlights[l];
-#if idppc_altivec
-		origin0 = dl->transformed[0];
-		origin1 = dl->transformed[1];
-		origin2 = dl->transformed[2];
-#else
 		VectorCopy( dl->transformed, origin );
-#endif
 		radius = dl->radius * 1.75f;
 		scale = 1.75f / radius;
 
 		floatColor[0] = dl->color[0] * 255.0f;
 		floatColor[1] = dl->color[1] * 255.0f;
 		floatColor[2] = dl->color[2] * 255.0f;
-#if idppc_altivec
-		floatColorVec0 = vec_ld(0, floatColor);
-		floatColorVec1 = vec_ld(11, floatColor);
-		floatColorVec0 = vec_perm(floatColorVec0,floatColorVec0,floatColorVecPerm);
-#endif
 		for ( i = 0 ; i < tess.numVertexes ; i++, texCoords += 2, colors += 4 ) {
-#if idppc_altivec
-			vec_t dist0, dist1, dist2;
-#else
 			vec3_t	dist;
-#endif
 			float	vertdist;
 			int		clip;
 
 			backEnd.pc.c_dlightVertexes++;
 
-#if idppc_altivec
-			//VectorSubtract( origin, tess.xyz[i], dist );
-			dist0 = origin0 - tess.xyz[i][0];
-			dist1 = origin1 - tess.xyz[i][1];
-			dist2 = origin2 - tess.xyz[i][2];
-			texCoords0 = 0.5f + dist0 * scale;
-			texCoords1 = 0.5f + dist1 * scale;
-
-			clip = 0;
-			if ( texCoords0 < 0.0f ) {
-				clip |= 1;
-			} else if ( texCoords0 > 1.0f ) {
-				clip |= 2;
-			}
-			if ( texCoords1 < 0.0f ) {
-				clip |= 4;
-			} else if ( texCoords1 > 1.0f ) {
-				clip |= 8;
-			}
-			texCoords[0] = texCoords0;
-			texCoords[1] = texCoords1;
-			
-			// modulate the strength based on the height and color
-			if ( dist2 > radius ) {
-				clip |= 16;
-				modulate = 0.0f;
-			} else if ( dist2 < -radius ) {
-				clip |= 32;
-				modulate = 0.0f;
-			} else {
-				dist2 = Q_fabs(dist2);
-				if ( dist2 < radius * 0.5f ) {
-					modulate = 1.0f;
-				} else {
-					modulate = 2.0f * (radius - dist2) * scale;
-				}
-			}
-			clipBits[i] = clip;
-
-			modulateVec = vec_ld(0,(float *)&modulate);
-			modulateVec = vec_perm(modulateVec,modulateVec,modulatePerm);
-			colorVec = vec_madd(floatColorVec0,modulateVec,zero);
-			colorInt = vec_cts(colorVec,0);	// RGBx
-			colorShort = vec_pack(colorInt,colorInt);		// RGBxRGBx
-			colorChar = vec_packsu(colorShort,colorShort);	// RGBxRGBxRGBxRGBx
-			colorChar = vec_sel(colorChar,vSel,vSel);		// RGBARGBARGBARGBA replace alpha with 255
-			vec_ste((vector unsigned int)colorChar,0,(unsigned int *)colors);	// store color
-#else
 			VectorCopy(tess.normal[i], normal);
 
 			if (fabs(normal[0]) > fabs(normal[1])) {
@@ -639,7 +522,6 @@ static void ProjectDlightTexture( void ) {
 			colors[1] = myftol(floatColor[1] * modulate);
 			colors[2] = myftol(floatColor[2] * modulate);
 			colors[3] = 255;
-#endif
 		}
 
 		// build a list of triangles that need light
@@ -1308,7 +1190,7 @@ static qboolean RB_StaticColorsAsIs( const shaderStage_t *pStage )
 /*
 ** RB_StaticGenericShader
 **
-** Whether RB_StageIteratorGeneric reads the batch's vertexes as they are: one stage, set once before the lock (no
+** Whether RB_StageIteratorGeneric reads the batch's vertexes as they are: one stage (no
 ** multitexture), no deforms, the texcoords of tcGen texture without tcMods (the colors: RB_StaticColorsAsIs).
 */
 qboolean RB_StaticGenericShader( void )
@@ -1320,7 +1202,7 @@ qboolean RB_StaticGenericShader( void )
 		&& ( !pStage->bundle[0].numTexMods || pStage->bundle[0].texMods[0].type == TMOD_NONE );
 }
 
-static void RB_IterateStagesGeneric( shaderCommands_t *input )
+static void RB_IterateStagesGeneric( shaderCommands_t *input, qboolean staticVerts )
 {
 	int stage;
 
@@ -1340,15 +1222,9 @@ static void RB_IterateStagesGeneric( shaderCommands_t *input )
 			continue;
 		}
 
-		if (!setArraysStatic) {
+		if ( !staticVerts ) {
 			ComputeTexCoords(pStage);
 			ComputeColors(pStage);
-		}
-
-		if (!setArraysOnce)
-		{
-			mbEnableClientState(MB_COLOR_ARRAY);
-			mbColorPointer(4, MB_UNSIGNED_BYTE, 0, input->svars.colors);
 		}
 
 		//
@@ -1365,11 +1241,6 @@ static void RB_IterateStagesGeneric( shaderCommands_t *input )
 			}
 			else {
 				R_State(pStage->stateBits);
-			}
-
-			if (!setArraysOnce)
-			{
-				mbTexCoordPointer(2, MB_FLOAT, 0, input->svars.texcoords[0]);
 			}
 
 			//
@@ -1410,6 +1281,7 @@ void RB_StageIteratorGeneric( void )
 	shaderCommands_t *input;
 	const void		*xyz, *colors, *st0;
 	int				stride, colorStride, stStride;
+	qboolean		staticVerts = qfalse;
 
 	input = &tess;
 
@@ -1417,15 +1289,15 @@ void RB_StageIteratorGeneric( void )
 	// static model surfaces left in the static vertex buffer (RB_StaticMesh): drawn from there if the stage reads
 	// them as they are; the arrays are offsets there
 	//
-	setArraysStatic = qfalse;
+
 	if ( tess.numStaticJobs ) {
 		if ( RB_StaticGenericShader() && RB_StaticColorsAsIs( tess.xstages[0] ) && mbStaticArrays( qtrue ) ) {
-			setArraysStatic = qtrue;
+			staticVerts = qtrue;
 		} else {
 			RB_StaticMaterialize();
 		}
 	}
-	if ( setArraysStatic ) {
+	if ( staticVerts ) {
 		xyz = (const void *)(intptr_t)tr.world->staticModelVerts;
 		st0 = (const void *)(intptr_t)( tr.world->staticModelVerts + offsetof( staticModelVert_t, st ) );
 		colors = (const void *)(intptr_t)( tr.world->staticModelVerts + offsetof( staticModelVert_t, color ) );
@@ -1439,7 +1311,7 @@ void RB_StageIteratorGeneric( void )
 	}
 
 	input->shaderTime = backEnd.refdef.floatTime;
-	if ((input->shader->flags & BUNDLE_ANIMATE_ONCE) != 0) {
+	if ((input->shader->flags & SHADER_ENTITY_TIME) != 0) {
 		input->shaderTime = backEnd.refdef.floatTime - backEnd.shaderStartTime;
 	}
 
@@ -1457,51 +1329,16 @@ void RB_StageIteratorGeneric( void )
 		mbPolygonOffset( r_offsetFactor->value, r_offsetUnits->value );
 	}
 
-	//
-	// if there is only a single pass then we can enable color
-	// and texture arrays before we compile, otherwise we need
-	// to avoid compiling those arrays since they will change
-	// during multipass rendering
-	//
-	if (tess.numPasses > 1 || (tess.xstages[0] && tess.xstages[0]->multitextureEnv))
-	{
-		setArraysOnce = qfalse;
-		mbDisableClientState(MB_COLOR_ARRAY);
-		mbDisableClientState(MB_TEXTURE_COORD_ARRAY);
-	}
-	else
-	{
-		setArraysOnce = qtrue;
+	// Stage computations update these arrays in place.
+	mbEnableClientState( MB_COLOR_ARRAY );
+	mbColorPointer( 4, MB_UNSIGNED_BYTE, colorStride, colors );
+	mbEnableClientState( MB_TEXTURE_COORD_ARRAY );
+	mbTexCoordPointer( 2, MB_FLOAT, stStride, st0 );
+	mbVertexPointer( 3, MB_FLOAT, stride, xyz );
 
-		mbEnableClientState(MB_COLOR_ARRAY);
-		mbColorPointer(4, MB_UNSIGNED_BYTE, colorStride, colors);
-
-		mbEnableClientState(MB_TEXTURE_COORD_ARRAY);
-		mbTexCoordPointer(2, MB_FLOAT, stStride, st0);
-	}
-
-	//
-	// lock XYZ
-	//
-	mbVertexPointer (3, MB_FLOAT, stride, xyz);	// padded for SIMD
-	mbLockArraysEXT(0, input->numVertexes);
-
-	//
-	// enable color and texcoord arrays after the lock if necessary
-	//
-	if ( !setArraysOnce )
-	{
-		mbEnableClientState( MB_TEXTURE_COORD_ARRAY );
-		mbEnableClientState( MB_COLOR_ARRAY );
-	}
-
-	//
-	// call shader function
-	//
-	RB_IterateStagesGeneric( input );
-	if ( setArraysStatic ) {
+	RB_IterateStagesGeneric( input, staticVerts );
+	if ( staticVerts ) {
 		mbStaticArrays( qfalse );
-		setArraysStatic = qfalse;
 	}
 
 	// 
@@ -1510,11 +1347,6 @@ void RB_StageIteratorGeneric( void )
 	if (tess.dlightBits && !tess.dlightMap && tess.shader->sort <= SS_OPAQUE) {
 		ProjectDlightTexture();
 	}
-
-	// 
-	// unlock arrays
-	//
-	mbUnlockArraysEXT();
 
 	//
 	// reset polygon offset
@@ -1608,7 +1440,7 @@ void RB_StageIteratorVertexLitTextureUnfogged( void )
 	R_Cull( input->shader->cullType );
 
 	//
-	// set arrays and lock
+	// set arrays
 	//
 	mbEnableClientState( MB_COLOR_ARRAY);
 	mbEnableClientState( MB_TEXTURE_COORD_ARRAY);
@@ -1616,8 +1448,6 @@ void RB_StageIteratorVertexLitTextureUnfogged( void )
 	mbColorPointer( 4, MB_UNSIGNED_BYTE, colorStride, colors );
 	mbTexCoordPointer( 2, MB_FLOAT, stride, st0 );
 	mbVertexPointer (3, MB_FLOAT, stride, xyz);
-
-	mbLockArraysEXT(0, input->numVertexes);
 
 	//
 	// call special shade routine
@@ -1638,11 +1468,6 @@ void RB_StageIteratorVertexLitTextureUnfogged( void )
 	if ( tess.dlightBits && !tess.dlightMap && tess.shader->sort <= SS_OPAQUE ) {
 		ProjectDlightTexture();
 	}
-
-	// 
-	// unlock arrays
-	//
-	mbUnlockArraysEXT();
 }
 
 void RB_StageIteratorLightmappedMultitextureUnfogged( void ) {
@@ -1676,7 +1501,7 @@ void RB_StageIteratorLightmappedMultitextureUnfogged( void ) {
 	R_Cull( input->shader->cullType );
 
 	//
-	// set color, pointers, and lock
+	// set color and pointers
 	//
 	R_State( GLS_DEFAULT | (tess.xstages[0]->stateBits & (GLS_ATEST_BITS | GLS_FOG_BITS)));
 	mbVertexPointer( 3, MB_FLOAT, stride, xyz );
@@ -1712,10 +1537,6 @@ void RB_StageIteratorLightmappedMultitextureUnfogged( void ) {
 	mbEnableClientState( MB_TEXTURE_COORD_ARRAY );
 	mbTexCoordPointer( 2, MB_FLOAT, stride, st1 );
 
-	//
-	// lock arrays
-	//
-	mbLockArraysEXT(0, input->numVertexes);
 
 	R_DrawElements( input->numIndexes, input->indexes );
 	if ( staticFaces ) {
@@ -1737,10 +1558,6 @@ void RB_StageIteratorLightmappedMultitextureUnfogged( void ) {
 		ProjectDlightTexture();
 	}
 
-	//
-	// unlock arrays
-	//
-	mbUnlockArraysEXT();
 }
 
 /*

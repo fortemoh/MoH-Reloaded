@@ -112,7 +112,6 @@ extern "C" {
 
 // data types
 #define MB_UNSIGNED_BYTE				0x1401
-#define MB_UNSIGNED_INT					0x1405
 #define MB_FLOAT						0x1406
 
 // pixel and texture formats
@@ -275,12 +274,11 @@ void	mbCompressedTexImage2D( int target, int level, int internalformat, int widt
 //
 void	mbEnableClientState( int array );
 void	mbDisableClientState( int array );
+// Start a new batch. Its positions remain unchanged across the stage draws.
 void	mbVertexPointer( int size, int type, int stride, const void *pointer );
 void	mbColorPointer( int size, int type, int stride, const void *pointer );
 void	mbTexCoordPointer( int size, int type, int stride, const void *pointer );
-void	mbLockArraysEXT( int first, int count );
-void	mbUnlockArraysEXT( void );
-void	mbDrawElements( int mode, int count, int type, const void *indices );
+void	mbDrawTriangles( int numVertexes, int count, const unsigned int *indices );
 void	mbDrawStaticMesh( int count, const short *indices, int baseVertex );
 void	mbArrayElement( int i );
 
@@ -288,7 +286,7 @@ void	mbArrayElement( int i );
 // Static vertex data (the world's faces): copied once into a GPU buffer and kept until mbStaticReset. While
 // mbStaticArrays( qtrue ) is in effect, the pointers given to mbVertexPointer, mbColorPointer and mbTexCoordPointer
 // are byte offsets into that buffer (like arrays in a bound GL vertex buffer object) and the indices of
-// mbDrawElements count vertexes from there, so a draw copies only its indices. mbArrayElement and the immediate
+// mbDrawTriangles count vertexes from there, so a draw copies only its indices. mbArrayElement and the immediate
 // mode don't read the static buffer.
 //
 // Fill the returned range before the next static allocation. Only the offset survives buffer growth.
@@ -335,7 +333,7 @@ typedef struct {
 	unsigned			scene;		// bones and morphs are copied once per scene: same scene and pointer = same data
 } mbSkinDraw_t;
 
-// The mbDrawElements calls until mbSkinEnd are skinned (nothing else may be drawn in between); the descriptor and
+// The mbDrawTriangles calls until mbSkinEnd are skinned (nothing else may be drawn in between); the descriptor and
 // what it points to are read at each of them. qfalse: GPU skinning is unavailable, nothing changed.
 qboolean	mbSkinBegin( const mbSkinDraw_t *draw );
 void		mbSkinEnd( void );

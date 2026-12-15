@@ -32,7 +32,6 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 extern "C" {
 #endif
 
-#define MB_INDEX_TYPE		MB_UNSIGNED_INT
 typedef unsigned int glIndex_t;
 
 // fast float to int conversion
@@ -497,6 +496,11 @@ typedef struct {
 	float	depthForOpaque;
 } fogParms_t;
 
+
+// Shader flags are independent of texture bundle flags. Animated maps and
+// time-dependent noMerge shaders use a separate clock for each entity.
+#define SHADER_ENTITY_TIME     1
+#define SHADER_TIME_DEPENDENT  2
 
 typedef struct shader_s {
 	char		name[MAX_QPATH];		// game path, including extension
@@ -1162,30 +1166,14 @@ extern	refimport_t		ri;
 #define MAX_SPRITE_DIST				16384.0f
 #define MAX_SPRITE_DIST_SQUARED		(MAX_SPRITE_DIST * MAX_SPRITE_DIST)
 
-/*
-
-the drawsurf sort data is packed into a single 32 bit value so it can be
-compared quickly during the qsorting process
-
-the bits are allocated as follows:
-
-21 - 31	: sorted shader index
-11 - 20	: entity index
-2 - 6	: fog index
-//2		: used to be clipped flag REMOVED - 03.21.00 rad
-0 - 1	: dlightmap index
-
-	TTimo - 1.32
-17-31 : sorted shader index
-7-16  : entity index
-2-6   : fog index
-0-1   : dlightmap index
-*/
-#define	QSORT_SHADERNUM_SHIFT	21 // was 22, decreased in 2.30
-#define	QSORT_ENTITYNUM_SHIFT	8
-#define	QSORT_FOGNUM_SHIFT		2
-#define	QSORT_REFENTITYNUM_SHIFT	7
-#define	QSORT_STATICMODEL_SHIFT	20 // was 21, decreased in 2.30
+// Ordinary draw keys in ascending priority. Leave bit 31 free so the
+// back end's initial key (~0u) can never match a real surface.
+#define QSORT_ENTITYNUM_SHIFT    4   // bits 0..3 hold the dynamic light map
+#define QSORT_STATICMODEL_SHIFT 16   // bits 4..15 hold the entity or model
+#define QSORT_SHADERNUM_SHIFT   17   // bits 17..30 hold the sorted shader
+#if MAX_SHADERS > (1 << (31 - QSORT_SHADERNUM_SHIFT))
+#error MAX_SHADERS exceeds the draw key
+#endif
 
 extern	int			mb_filter_min, mb_filter_max;
 
@@ -1622,7 +1610,13 @@ void R_AddLightningBoltSurfaces( trRefEntity_t *e );
 
 void R_AddPolygonSurfaces( void );
 
-void R_DecomposeSort(unsigned int sort, int* entityNum, shader_t** shader, int* dlightMap, qboolean* bStaticModel);
+static inline void R_DecomposeSort(unsigned sort, int *entityNum, shader_t **shader, int *dlightMap, qboolean *isStatic)
+{
+	*shader = tr.sortedShaders[(sort >> QSORT_SHADERNUM_SHIFT) & (MAX_SHADERS - 1)];
+	*entityNum = (sort >> QSORT_ENTITYNUM_SHIFT) & 4095;
+	*dlightMap = sort & 15;
+	*isStatic = (sort >> QSORT_STATICMODEL_SHIFT) & 1;
+}
 
 void R_AddDrawSurf(surfaceType_t* surface, shader_t* shader, int dlightMap);
 
@@ -2321,7 +2315,6 @@ void	RB_CalcSpecularAlpha(unsigned char* alphas, float alphaMax, vec3_t lightOri
 void	RB_CalcLightGridColor(unsigned char* colors);
 void	RB_CalcAlphaFromDotView(unsigned char* colors, float alphaMin, float alphaMax);
 void	RB_CalcAlphaFromOneMinusDotView(unsigned char* colors, float alphaMin, float alphaMax);
-void	RB_CalcDiffuseColor( unsigned char *colors );
 
 void	RB_CalcStretchTexCoords(const waveForm_t* wf, float* st);
 void	RB_CalcTransWaveTexCoords(const waveForm_t* wf, float* st);

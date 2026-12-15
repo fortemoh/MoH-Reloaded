@@ -1259,9 +1259,7 @@ void R_AddDrawSurf(surfaceType_t* surface, shader_t* shader, int dlightMap) {
 	// instead of checking for overflow, we just mask the index
 	// so it wraps around
 	index = tr.refdef.numDrawSurfs & DRAWSURF_MASK;
-	// the sort data is packed into a single 32 bit value so it can be
-	// compared quickly during the qsorting process
-	tr.refdef.drawSurfs[index].sort = (shader->sortedIndex << QSORT_SHADERNUM_SHIFT) 
+	tr.refdef.drawSurfs[index].sort = ((unsigned)shader->sortedIndex << QSORT_SHADERNUM_SHIFT)
 		| tr.shiftedEntityNum | tr.shiftedIsStatic | (dlightMap & 15);
 	tr.refdef.drawSurfs[index].surface = surface;
 	tr.refdef.numDrawSurfs++;
@@ -1281,21 +1279,12 @@ void R_AddSpriteSurf(surfaceType_t* surface, shader_t* shader, float zDistance)
 	}
 
 	index = tr.refdef.numSpriteSurfs % MAX_SPRITESURFS;	// the array's size, which R_SortDrawSurfs clamps the count to
-    tr.refdef.spriteSurfs[index].sort = (int)(MAX_SPRITE_DIST_SQUARED - zDistance) | (shader->sortedIndex << QSORT_SHADERNUM_SHIFT);
+	// Preserve the original sprite distance ordering. The sprite pass
+	// reads shaderNum directly, never by unpacking this key.
+	tr.refdef.spriteSurfs[index].sort = (unsigned)(MAX_SPRITE_DIST_SQUARED - zDistance)
+		| ((unsigned)shader->sortedIndex << 21);
     tr.refdef.spriteSurfs[index].surface = surface;
     tr.refdef.numSpriteSurfs++;
-}
-
-/*
-=================
-R_DecomposeSort
-=================
-*/
-void R_DecomposeSort(unsigned int sort, int* entityNum, shader_t** shader, int* dlightMap, qboolean* bStaticModel) {
-	*shader = tr.sortedShaders[ ( sort >> QSORT_SHADERNUM_SHIFT ) & (MAX_SHADERS-1) ];
-	*entityNum = ( sort >> QSORT_ENTITYNUM_SHIFT ) & 4095;
-	*dlightMap = sort & 15;
-	*bStaticModel = sort & (1 << QSORT_STATICMODEL_SHIFT);
 }
 
 /*
