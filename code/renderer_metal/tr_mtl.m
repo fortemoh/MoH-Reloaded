@@ -4549,7 +4549,7 @@ static qboolean MB_ArraySnapshotValid( const mbArray_t *a )
 static byte *MB_StreamArrays( int numVertexes, NSUInteger extraBytes, uint32_t *extraOffset )
 {
 	mbArray_t *arrays[4];
-	NSUInteger offsets[4];
+	NSUInteger offsets[4], bytes[4];
 	NSUInteger total;
 	byte *base;
 	uint32_t baseOffset;
@@ -4565,10 +4565,23 @@ static byte *MB_StreamArrays( int numVertexes, NSUInteger extraBytes, uint32_t *
 	for ( ;; ) {
 		total = 0;
 		for ( i = 0; i < 4; i++ ) {
-			if ( arrays[i] && !MB_ArraySnapshotValid( arrays[i] ) ) {
-				offsets[i] = total;
-				total += ( MB_ArrayBytes( arrays[i], numVertexes ) + MB_RING_ALIGN - 1 ) & ~(NSUInteger)( MB_RING_ALIGN - 1 );
+			mbArray_t *a = arrays[i];
+			bytes[i] = 0;
+			if ( !a || MB_ArraySnapshotValid( a ) ) {
+				continue;
 			}
+			// Lightmapped geometry interleaves the two float2 UVs. Include
+			// the final lightmap pair in the first copy and share its stride.
+			if ( i == 3 && bytes[2] && a->type == MB_FLOAT && arrays[2]->type == MB_FLOAT
+				&& a->size == 2 && arrays[2]->size == 2 && a->stride == 16 && arrays[2]->stride == 16
+				&& a->pointer == (const byte *)arrays[2]->pointer + 8 ) {
+				offsets[3] = offsets[2] + 8;
+				bytes[2] += 8;
+				continue;
+			}
+			offsets[i] = total;
+			bytes[i] = MB_ArrayBytes( a, numVertexes );
+			total += ( bytes[i] + MB_RING_ALIGN - 1 ) & ~(NSUInteger)( MB_RING_ALIGN - 1 );
 		}
 		generation = mb_ringGeneration;
 		base = MB_RingAlloc( total + extraBytes, &baseOffset );
@@ -4588,7 +4601,7 @@ static byte *MB_StreamArrays( int numVertexes, NSUInteger extraBytes, uint32_t *
 		if ( MB_ArraySnapshotValid( a ) ) {
 			mb_vsu.offset[i] = a->snapOffset;
 		} else {
-			memcpy( base + offsets[i], a->pointer, MB_ArrayBytes( a, numVertexes ) );
+			if ( bytes[i] ) memcpy( base + offsets[i], a->pointer, bytes[i] );
 			mb_vsu.offset[i] = baseOffset + (uint32_t)offsets[i];
 			if ( mb_locked && a->lockable ) {
 				a->snapValid = qtrue;
@@ -4610,7 +4623,7 @@ static byte *MB_StreamArrays( int numVertexes, NSUInteger extraBytes, uint32_t *
 **
 ** mbDrawElements with the arrays in the static buffer: only the indices are copied.
 */
-static void MB_DrawStaticElements( int mode, int count, const void *indices )
+static void MB_DrawStaticElements( int mode, int count, const void *indices, int baseVertex )
 {
 	const mbArray_t *arrays[4];
 	uint32_t indexOffset;
@@ -4632,11 +4645,29 @@ static void MB_DrawStaticElements( int mode, int count, const void *indices )
 	mb_vsu.posSize = mb_vertexArray.size;
 	mb_vsu.colorFloat = mb_colorArray.type == MB_FLOAT;
 
-	memcpy( MB_RingAlloc( (NSUInteger)count * 4, &indexOffset ), indices, (size_t)count * 4 );
+	const NSUInteger bytes = (NSUInteger)count * sizeof(uint32_t);
+	uint32_t *out = (uint32_t *)MB_RingAlloc( bytes, &indexOffset );
+	if ( baseVertex >= 0 ) {
+		// Expand the original mesh straight into the ring, avoiding a
+		// temporary 32-bit index list and a second pass over it.
+		const short *mesh = indices;
+		for ( i = 0; i < count; i++ ) {
+			out[i] = baseVertex + mesh[i];
+		}
+	} else {
+		memcpy( out, indices, bytes );
+	}
 
 	MB_BindVertices( mb_staticBuffer );
 	[mb_enc drawIndexedPrimitives:MB_PrimitiveType( mode ) indexCount:count indexType:MTLIndexTypeUInt32
 		indexBuffer:mb_ring indexBufferOffset:indexOffset];
+}
+
+void mbDrawStaticMesh( int count, const short *indices, int baseVertex )
+{
+	if ( count > 0 && mb_staticArrays && MB_PrepareDraw() ) {
+		MB_DrawStaticElements( MB_TRIANGLES, count, indices, baseVertex );
+	}
 }
 
 void mbDrawElements( int mode, int count, int type, const void *indices )
@@ -4652,7 +4683,7 @@ void mbDrawElements( int mode, int count, int type, const void *indices )
 		return;
 	}
 	if ( mb_staticArrays ) {
-		MB_DrawStaticElements( mode, count, indices );
+		MB_DrawStaticElements( mode, count, indices, -1 );
 		return;
 	}
 
@@ -4700,13 +4731,14 @@ STATIC VERTEX DATA
 =============================================================
 */
 
-int mbStaticData( const void *data, int bytes )
+void *mbStaticAlloc( size_t bytes, int *offset )
 {
 	// offset 0 stays unused: an array pointer of 0 would read as no array
 	NSUInteger start = ( ( mb_staticUsed ? mb_staticUsed : 16 ) + 15 ) & ~(NSUInteger)15;
 
-	if ( !mb_device || bytes <= 0 ) {
-		return -1;
+	*offset = 0;
+	if ( !mb_device || !bytes || bytes > MB_STATIC_BUFFER_MAX ) {
+		return NULL;
 	}
 	if ( !mb_staticBuffer || start + bytes > mb_staticBuffer.length ) {
 		NSUInteger size = mb_staticBuffer ? mb_staticBuffer.length * 2 : MB_STATIC_BUFFER_SIZE;
@@ -4716,11 +4748,11 @@ int mbStaticData( const void *data, int bytes )
 			size *= 2;
 		}
 		if ( size > MB_STATIC_BUFFER_MAX ) {
-			return -1;
+			return NULL;
 		}
 		buffer = [mb_device newBufferWithLength:size options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
 		if ( !buffer ) {
-			return -1;
+			return NULL;
 		}
 		buffer.label = @"static vertex data";
 		if ( mb_staticBuffer ) {
@@ -4731,9 +4763,20 @@ int mbStaticData( const void *data, int bytes )
 		mb_staticBuffer = buffer;
 	}
 
-	memcpy( (byte *)mb_staticBuffer.contents + start, data, (size_t)bytes );
-	mb_staticUsed = start + (NSUInteger)bytes;
-	return (int)start;
+	mb_staticUsed = start + bytes;
+	*offset = (int)start;
+	return (byte *)mb_staticBuffer.contents + start;
+}
+
+int mbStaticData( const void *data, int bytes )
+{
+	int offset;
+	void *dst = mbStaticAlloc( bytes, &offset );
+	if ( !dst ) {
+		return -1;
+	}
+	memcpy( dst, data, bytes );
+	return offset;
 }
 
 void mbStaticReset( void )

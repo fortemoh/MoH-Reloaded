@@ -172,10 +172,11 @@ static void R_DrawElements( int numIndexes, const glIndex_t *indexes ) {
 
 
 	if ( primitives == 2 ) {
-		mbDrawElements( MB_TRIANGLES, 
-						numIndexes,
-						MB_INDEX_TYPE,
-						indexes );
+		if ( tess.staticIndexes && indexes == tess.indexes ) {
+			mbDrawStaticMesh( numIndexes, tess.staticIndexes, tess.staticJobs[0].staticBase );
+		} else {
+			mbDrawElements( MB_TRIANGLES, numIndexes, MB_INDEX_TYPE, indexes );
+		}
 		return;
 	}
 
@@ -361,6 +362,7 @@ void RB_BeginSurface( shader_t *shader ) {
 	tess.currentStageIteratorFunc = shader->optimalStageIteratorFunc;
 	tess.numSkinJobs = 0;
 	tess.numStaticJobs = 0;
+	tess.staticIndexes = NULL;
 	tess.clear2D = 0;
 }
 
@@ -483,7 +485,7 @@ static void ProjectDlightTexture( void ) {
 	for ( l = 0 ; l < backEnd.refdef.num_dlights ; l++ ) {
 		dlight_t	*dl;
 
-		if ( !( tess.dlightBits & ( 1 << l ) ) ) {
+		if ( !( tess.dlightBits & ( 1u << l ) ) ) {
 			continue;	// this surface definately doesn't have any of this light
 		}
 		texCoords = texCoordsArray[0];
@@ -831,7 +833,7 @@ static void ComputeColors( shaderStage_t *pStage )
 				ri.Printf(PRINT_WARNING, "Vertex color specified for shader '%s', but vertex colors are not valid for this model\n", tess.shader->name);
 			}
 
-			if (backEnd.currentStaticModel->useSpecialLighting)
+			if (backEnd.numStaticLights)
 			{
 				for (i = 0; i < tess.numVertexes; i++)
 				{
@@ -843,15 +845,15 @@ static void ComputeColors( shaderStage_t *pStage )
 					colorout[1] = tess.vertexColors[i][1];
 					colorout[2] = tess.vertexColors[i][2];
 
-					for (j = 0; j < backEnd.currentStaticModel->numdlights; j++)
+					for (j = 0; j < backEnd.numStaticLights; j++)
 					{
 						float ooLightDistSquared;
 						float dot;
 						vec3_t diff;
 						dlight_t* dl;
 
-						dl = &backEnd.refdef.dlights[backEnd.currentStaticModel->dlights[j].index];
-						VectorSubtract(backEnd.currentStaticModel->dlights[j].transformed, tess.xyz[i], diff);
+						dl = &backEnd.refdef.dlights[backEnd.staticLights[j].index];
+						VectorSubtract(backEnd.staticLights[j].transformed, tess.xyz[i], diff);
 
 						dot = DotProduct(diff, tess.normal[i]);
 						if (dot >= 0)
@@ -1072,127 +1074,54 @@ static void ComputeColors( shaderStage_t *pStage )
 		);
 		break;
 	case AGEN_DIST_FADE:
-		{
-			vec3_t eye, org;
-			const qboolean inModel = RB_DistFadeEye(eye);
-			unsigned char alpha;
-
-			for (i = 0; i < tess.numVertexes; i++) {
-				float len;
-
-				if (inModel) {
-					VectorSubtract(tess.xyz[i], eye, org);
-				} else {
-					VectorCopy(backEnd.viewParms.ori.origin, org);
-				}
-				len = (VectorLength(org) - tess.shader->fDistNear) / tess.shader->fDistRange;
-				if (len < 0) {
-					alpha = 0xff;
-				} else if (len > 1) {
-					alpha = 0;
-				} else {
-					alpha = ((1.0 - len) * 255.0);
-				}
-				tess.svars.colors[i][3] = alpha;
-			}
-		}
-		break;
 	case AGEN_ONE_MINUS_DIST_FADE:
 		{
 			vec3_t eye, org;
 			const qboolean inModel = RB_DistFadeEye(eye);
-			unsigned char alpha;
-
 			for (i = 0; i < tess.numVertexes; i++) {
-				float len;
-
 				if (inModel) {
 					VectorSubtract(tess.xyz[i], eye, org);
 				} else {
 					VectorCopy(backEnd.viewParms.ori.origin, org);
 				}
-				len = (VectorLength(org) - tess.shader->fDistNear) / tess.shader->fDistRange;
+				float len = (VectorLength(org) - tess.shader->fDistNear) / tess.shader->fDistRange;
 				if (len < 0) {
-					alpha = 0;
+					len = 0;
 				} else if (len > 1) {
-					alpha = 0xff;
-				} else {
-					alpha = (len * 255.0);
+					len = 1;
 				}
-				tess.svars.colors[i][3] = alpha;
+				// Per-vertex fading inverts before conversion to a byte.
+				tess.svars.colors[i][3] = (pStage->alphaGen == AGEN_DIST_FADE ? 1.0 - len : len) * 255.0;
 			}
 		}
 		break;
-    case AGEN_TIKI_DIST_FADE:
-    case AGEN_ONE_MINUS_TIKI_DIST_FADE:
+	case AGEN_TIKI_DIST_FADE:
+	case AGEN_ONE_MINUS_TIKI_DIST_FADE:
 		{
+			vec3_t org;
 			unsigned char alpha;
-
-			if (backEnd.currentStaticModel)
-			{
-				float lenSqr;
-				float fDistNearSqr;
-				float fDistFarSqr;
-				vec3_t org;
-
+			if (backEnd.currentStaticModel) {
 				VectorSubtract(backEnd.currentStaticModel->origin, backEnd.viewParms.ori.origin, org);
-
-				lenSqr = VectorLengthSquared(org);
-                fDistNearSqr = tess.shader->fDistNear * tess.shader->fDistNear;
-                fDistFarSqr = (tess.shader->fDistNear + tess.shader->fDistRange) * (tess.shader->fDistNear + tess.shader->fDistRange);
-				if (lenSqr <= fDistNearSqr) {
-					alpha = 0;
-				} else if (lenSqr >= fDistFarSqr) {
-					alpha = 0xff;
-				} else {
-					float len;
-
-					len = VectorLength(org);
-					alpha = (((VectorLength(org) - tess.shader->fDistNear) / tess.shader->fDistRange) * 255.0);
-				}
-
-				if (pStage->alphaGen == AGEN_TIKI_DIST_FADE) {
-					alpha = 0xff - alpha;
-				}
-			}
-			else if (backEnd.currentEntity)
-			{
-				float lenSqr;
-				float fDistNearSqr;
-				float fDistFarSqr;
-				vec3_t org;
-
+			} else if (backEnd.currentEntity) {
 				VectorSubtract(backEnd.currentEntity->e.origin, backEnd.viewParms.ori.origin, org);
-
-				lenSqr = VectorLengthSquared(org);
-				fDistNearSqr = tess.shader->fDistNear * tess.shader->fDistNear;
-				fDistFarSqr = (tess.shader->fDistNear + tess.shader->fDistRange) * (tess.shader->fDistNear + tess.shader->fDistRange);
-				if (lenSqr <= fDistNearSqr) {
-					alpha = 0;
-				} else if (lenSqr >= fDistFarSqr) {
-					alpha = 0xff;
-				} else {
-					float len;
-
-                    len = VectorLength(org);
-                    alpha = (((VectorLength(org) - tess.shader->fDistNear) / tess.shader->fDistRange) * 255.0);
-				}
-
-				if (pStage->alphaGen == AGEN_TIKI_DIST_FADE) {
-					alpha = 0xff - alpha;
-				}
-			}
-			else
-			{
-				const char* type;
-				if (pStage->alphaGen == AGEN_TIKI_DIST_FADE) {
-					type = "tikiDistFade";
-				} else {
-					type = "oneMinusTikiDistFade";
-				}
-
+			} else {
+				const char *type = pStage->alphaGen == AGEN_TIKI_DIST_FADE ? "tikiDistFade" : "oneMinusTikiDistFade";
 				ri.Error(ERR_DROP, "ERROR: '%s' shader command used on a non-tiki\n", type);
+				return;
+			}
+
+			const float nearDist = tess.shader->fDistNear;
+			const float farDist = nearDist + tess.shader->fDistRange;
+			const float distanceSquared = VectorLengthSquared(org);
+			if (distanceSquared <= nearDist * nearDist) {
+				alpha = 0;
+			} else if (distanceSquared >= farDist * farDist) {
 				alpha = 0xff;
+			} else {
+				alpha = ((VectorLength(org) - nearDist) / tess.shader->fDistRange) * 255.0;
+			}
+			if (pStage->alphaGen == AGEN_TIKI_DIST_FADE) {
+				alpha = 0xff - alpha;
 			}
 			RB_CalcAlphaFromConstant((unsigned char*)tess.svars.colors, alpha);
 		}
@@ -1370,7 +1299,7 @@ static qboolean RB_StaticColorsAsIs( const shaderStage_t *pStage )
 		return qtrue;
 	case CGEN_LIGHTING_SPHERICAL:
 	case CGEN_STATIC:
-		return r_drawspherelights->integer && !backEnd.currentStaticModel->useSpecialLighting;
+		return r_drawspherelights->integer && !backEnd.numStaticLights;
 	default:
 		return qfalse;
 	}
@@ -1716,24 +1645,18 @@ void RB_StageIteratorVertexLitTextureUnfogged( void )
 	mbUnlockArraysEXT();
 }
 
-//define	REPLACE_MODE
-
 void RB_StageIteratorLightmappedMultitextureUnfogged( void ) {
 	shaderCommands_t *input;
-	const void		*xyz, *colors, *st0, *st1;
+	const void		*xyz, *st0, *st1;
 	int				stride;
 	qboolean		staticFaces;
 
 	input = &tess;
 
-	//
-	// world faces left in the static vertex buffer (RB_SurfaceFace): the arrays are offsets there, the face
-	// records and a 255 per vertex for the constant color
-	//
+	// RB_SurfaceFace leaves world vertices in the static buffer. Use offsets into it.
 	staticFaces = tess.numStaticJobs && mbStaticArrays( qtrue );
 	if ( staticFaces ) {
 		xyz = (const void *)(intptr_t)tr.world->staticFaces;
-		colors = (const void *)(intptr_t)tr.world->staticWhite;
 		st0 = (const void *)(intptr_t)( tr.world->staticFaces + 3 * sizeof( float ) );
 		st1 = (const void *)(intptr_t)( tr.world->staticFaces + 5 * sizeof( float ) );
 		stride = VERTEXSIZE * sizeof( float );
@@ -1742,7 +1665,6 @@ void RB_StageIteratorLightmappedMultitextureUnfogged( void ) {
 			RB_StaticMaterialize();
 		}
 		xyz = input->xyz;
-		colors = tess.constantColor255;
 		st0 = tess.texCoords[0][0];
 		st1 = tess.texCoords[0][1];
 		stride = 16;
@@ -1759,13 +1681,9 @@ void RB_StageIteratorLightmappedMultitextureUnfogged( void ) {
 	R_State( GLS_DEFAULT | (tess.xstages[0]->stateBits & (GLS_ATEST_BITS | GLS_FOG_BITS)));
 	mbVertexPointer( 3, MB_FLOAT, stride, xyz );
 
-#ifdef REPLACE_MODE
+	// The base stage uses opaque white for every vertex.
 	mbDisableClientState( MB_COLOR_ARRAY );
 	mbColor3f( 1, 1, 1 );
-#else
-	mbEnableClientState( MB_COLOR_ARRAY );
-	mbColorPointer( 4, MB_UNSIGNED_BYTE, 0, colors );
-#endif
 
 	//
 	// select base stage
@@ -1811,9 +1729,6 @@ void RB_StageIteratorLightmappedMultitextureUnfogged( void ) {
 	mbDisableClientState( MB_TEXTURE_COORD_ARRAY );
 
 	R_SelectTexture( 0 );
-#ifdef REPLACE_MODE
-	R_TexEnv( MB_MODULATE );
-#endif
 
 	// 
 	// now do any dynamic lighting needed
@@ -1847,10 +1762,6 @@ void RB_EndSurface( void ) {
 		ri.Error (ERR_DROP, "RB_EndSurface() - SHADER_MAX_VERTEXES hit");
 	}
 
-	if (tess.xyz[SHADER_MAX_VERTEXES - 1][0] && r_shadows->integer != 3) {
-		tess.xyz[SHADER_MAX_VERTEXES - 1][0] = 0;
-	}
-
 	// surfaces left to GPU skinning: only the vertex-lit iterator skins them, the rest needs the vertexes here
 	if ( tess.numSkinJobs && ( tess.currentStageIteratorFunc != RB_StageIteratorVertexLitTextureUnfogged
 		|| tess.shader == tr.shadowShader || ( r_developer->integer && ( r_showtris->integer || r_shownormals->integer ) ) ) ) {
@@ -1861,6 +1772,14 @@ void RB_EndSurface( void ) {
 	// faces, the vertex-lit or generic one for static models) if they are the whole batch and nothing else reads the vertexes
 	// (dlights, the debug views, r_primitives 1/3)
 	if ( tess.numStaticJobs ) {
+		// A multi-surface draw needs a common index space.
+		if ( tess.staticIndexes && tess.numStaticJobs > 1 ) {
+			const staticJob_t *first = &tess.staticJobs[0];
+			for ( int i = 0; i < first->numIndexes; i++ ) {
+				tess.indexes[i] = first->staticBase + tess.staticIndexes[i];
+			}
+			tess.staticIndexes = NULL;
+		}
 		void ( *iterator )( void ) = tess.currentStageIteratorFunc;
 		qboolean iteratorOk = tess.staticJobs[0].staticModel
 			? iterator == RB_StageIteratorVertexLitTextureUnfogged || ( iterator == RB_StageIteratorGeneric && RB_StaticGenericShader() )
@@ -1922,6 +1841,6 @@ void RB_EndSurface( void ) {
 	tess.numIndexes = 0;
 	tess.numSkinJobs = 0;
 	tess.numStaticJobs = 0;
-
+	tess.staticIndexes = NULL;
 }
 

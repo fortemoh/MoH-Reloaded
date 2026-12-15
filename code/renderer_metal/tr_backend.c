@@ -699,6 +699,10 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 				backEnd.spareSphere.TessFunction = 0;
 				backEnd.currentStaticModel = &backEnd.refdef.staticModels[entityNum];
 				R_RotateForStaticModel(backEnd.currentStaticModel, &backEnd.viewParms, &backEnd.ori );
+				RB_Static_BuildDLights();
+				if (!backEnd.currentStaticModel->bLightGridCalculated) {
+					RB_Grid_SetupStaticModel();
+				}
 			}
 			else {
 				backEnd.currentStaticModel = NULL;
@@ -755,17 +759,7 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 			tess.dlightMap = 0;
 		}
 
-		if (bStaticModel)
-		{
-			if (r_drawspherelights->integer) {
-				RB_Static_BuildDLights();
-			}
-
-			if (!backEnd.currentStaticModel->bLightGridCalculated) {
-				RB_Grid_SetupStaticModel();
-			}
-		}
-		else if (backEnd.currentEntity->e.tiki)
+		if (!bStaticModel && backEnd.currentEntity->e.tiki)
 		{
 			if (shader->needsLGrid
 				|| shader->needsLSpherical && r_fastentlight->integer

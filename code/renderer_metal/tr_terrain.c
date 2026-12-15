@@ -275,6 +275,7 @@ static terraInt R_AllocateVert(cTerraPatchUnpacked_t *patch)
 
     patch->drawinfo.iVertHead = iVert;
     patch->drawinfo.nVerts++;
+    patch->drawinfo.orderStart = 0;
 
     assert(g_vert.nFree > 0);
     g_vert.nFree--;
@@ -352,6 +353,7 @@ static void R_ReleaseVert(cTerraPatchUnpacked_t *patch, int iVert)
 
     assert(patch->drawinfo.nVerts > 0);
     patch->drawinfo.nVerts--;
+    patch->drawinfo.orderStart = 0;
 
     if (patch->drawinfo.iVertHead == iVert) {
         patch->drawinfo.iVertHead = iNext;
@@ -405,6 +407,7 @@ terraInt R_AllocateTri(cTerraPatchUnpacked_t *patch, qboolean check)
     R_TerrainLiveAppend(patch, iTri);
 
     patch->drawinfo.nTris++;
+    patch->drawinfo.orderStart = 0;
     assert(g_tri.nFree > 0);
     g_tri.nFree--;
 
@@ -437,6 +440,7 @@ static void R_ReleaseTri(cTerraPatchUnpacked_t *patch, terraInt iTri)
 
     assert(patch->drawinfo.nTris > 0);
     patch->drawinfo.nTris--;
+    patch->drawinfo.orderStart = 0;
 
     if (patch->drawinfo.iTriHead == iTri) {
         patch->drawinfo.iTriHead = iNext;
@@ -514,6 +518,7 @@ static void R_DemoteInAncestry(cTerraPatchUnpacked_t *patch, terraInt iTri)
 
     assert(patch->drawinfo.nTris > 0);
     patch->drawinfo.nTris--;
+    patch->drawinfo.orderStart = 0;
 
     if (patch->drawinfo.iTriHead == iTri) {
         patch->drawinfo.iTriHead = iNext;
@@ -574,6 +579,7 @@ static void R_TerrainPatchesInit()
 
     for (i = 0; i < tr.world->numTerraPatches; i++) {
         cTerraPatchUnpacked_t *patch = &tr.world->terraPatches[i];
+        patch->drawinfo.orderStart   = 0;
         patch->drawinfo.iTriHead     = 0;
         patch->drawinfo.iTriTail     = 0;
         patch->drawinfo.iMergeHead   = 0;
@@ -851,6 +857,7 @@ static void R_ForceMerge(terraInt iTri)
     }
 
     patch->drawinfo.nTris++;
+    patch->drawinfo.orderStart = 0;
     if (patch->drawinfo.iMergeHead == iTri) {
         patch->drawinfo.iMergeHead = iNext;
     }
@@ -946,13 +953,6 @@ static void R_PreTessellateTerrain()
         cTerraPatchUnpacked_t *patch = &tr.world->terraPatches[i];
 
         patch->drawinfo.surfaceType = SF_TERRAIN_PATCH;
-        patch->drawinfo.nTris       = 0;
-        patch->drawinfo.nVerts      = 0;
-        patch->drawinfo.iTriHead    = 0;
-        patch->drawinfo.iTriTail    = 0;
-        patch->drawinfo.iVertHead   = 0;
-        patch->drawinfo.iLiveHead   = 0;
-        patch->drawinfo.iLiveTail   = 0;
 
         float sMin, tMin;
 

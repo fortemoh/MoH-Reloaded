@@ -112,10 +112,58 @@ static void checkVertexBindings(void)
 }
 
 
+static void checkStreams(void)
+{
+    byte ring[1024];
+    float positions[3][4] = {0};
+    float uv[3][4] = {{1, 2, 3, 4}, {5, 6, 7, 8}, {9, 10, 11, 12}};
+    float alternate[3][4] = {0};
+    uint32_t indices;
+    mb_ringBase = ring;
+    mb_ringSize = sizeof(ring);
+    mb_ringUsed = 0;
+    mb_texMask = 3;
+    mb_vertexArray.enabled = qtrue;
+    MB_SetPointer(&mb_vertexArray, 3, MB_FLOAT, 16, positions);
+    for (int i = 0; i < 2; ++i) {
+        mb_units[i].texCoords.enabled = qtrue;
+        MB_SetPointer(&mb_units[i].texCoords, 2, MB_FLOAT, 16, uv[0] + i * 2);
+    }
+    for (int lock = 0; lock < 2; ++lock) {
+        mb_ringUsed = 0;
+        if (lock) mbLockArraysEXT(0, 3);
+        MB_StreamArrays(3, 12, &indices);
+        assert(indices == 96 && mb_vsu.offset[2] == 48 && mb_vsu.offset[3] == 56);
+        assert(!memcmp(ring + 48, uv, sizeof(uv)));
+    }
+    MB_StreamArrays(3, 12, &indices);
+    assert(indices == 112 && mb_vsu.offset[3] == 56);
+    MB_SetPointer(&mb_units[1].texCoords, 2, MB_FLOAT, 16, alternate);
+    MB_StreamArrays(3, 12, &indices);
+    assert(indices == 176 && mb_vsu.offset[2] == 48 && mb_vsu.offset[3] == 128);
+    MB_SetPointer(&mb_units[1].texCoords, 2, MB_FLOAT, 16, uv[0] + 2);
+    MB_StreamArrays(3, 12, &indices);
+    assert(indices == 240 && mb_vsu.offset[3] == 192); // only the first UV is cached
+    ++mb_ringGeneration;
+    MB_StreamArrays(3, 12, &indices);
+    assert(indices == 352 && mb_vsu.offset[3] == 312);
+    assert(!memcmp(ring + 304, uv, sizeof(uv)));
+    mbUnlockArraysEXT();
+    MB_SetPointer(&mb_units[1].texCoords, 2, MB_FLOAT, 16, alternate);
+    MB_StreamArrays(3, 12, &indices);
+    assert(indices == 512 && mb_vsu.offset[3] == 464);
+    mb_vertexArray = (mbArray_t){0};
+    mb_units[0].texCoords = mb_units[1].texCoords = (mbArray_t){0};
+    mb_texMask = mb_ringSize = mb_ringUsed = 0;
+    mb_ringBase = NULL;
+    puts("Shared lightmap UVs, independent arrays, locks and ring generations passed");
+}
+
 int main(void)
 {
     @autoreleasepool {
         checkVertexBindings();
+        checkStreams();
         @try {
             MB_NewRingBuffer(4096); // no device, must stop before a zero-length ring can be selected
             assert(0);

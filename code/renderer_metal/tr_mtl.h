@@ -281,6 +281,7 @@ void	mbTexCoordPointer( int size, int type, int stride, const void *pointer );
 void	mbLockArraysEXT( int first, int count );
 void	mbUnlockArraysEXT( void );
 void	mbDrawElements( int mode, int count, int type, const void *indices );
+void	mbDrawStaticMesh( int count, const short *indices, int baseVertex );
 void	mbArrayElement( int i );
 
 //
@@ -290,6 +291,8 @@ void	mbArrayElement( int i );
 // mbDrawElements count vertexes from there, so a draw copies only its indices. mbArrayElement and the immediate
 // mode don't read the static buffer.
 //
+// Fill the returned range before the next static allocation. Only the offset survives buffer growth.
+void        *mbStaticAlloc( size_t bytes, int *offset );
 int			mbStaticData( const void *data, int bytes );	// -> byte offset (> 0, 16-byte aligned), -1 if it doesn't fit
 void		mbStaticReset( void );						// every offset is dropped (the world was freed)
 qboolean	mbStaticArrays( qboolean on );				// qfalse: there is no static data, nothing changed

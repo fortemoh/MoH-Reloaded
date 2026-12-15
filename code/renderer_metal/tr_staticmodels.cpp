@@ -86,15 +86,12 @@ void R_InitStaticModels(void)
         }
 
         ri.FS_CanonicalFilename(szTemp);
-        //const bool exists = ri.TIKI_FindTiki(szTemp) != NULL;
         pSM->tiki = ri.TIKI_RegisterTikiFlags(szTemp, qfalse);
 
         if (!pSM->tiki) {
             ri.Printf(PRINT_WARNING, "^~^~^: Warning: Cannot Load Static Model %s\n", szTemp);
             continue;
         }
-
-        pSM->radius = ri.TIKI_GlobalRadius(pSM->tiki);
 
         //
         // register shaders
@@ -118,22 +115,12 @@ void R_InitStaticModels(void)
         ri.TIKI_GetSkelAnimFrame(pSM->tiki, bones, &radius, &mins, &maxs);
         pSM->cull_radius = radius * pSM->tiki->load_scale * pSM->scale;
 
-        // Suggestion:
-        // It would be cool to have animated static model in the future
-
-        // Removed in 2.0
-        //  This only leads to issues where pStaticXyz is not initialized
-        //  and it can occurs if the TIKI model is registered before the static model
-        //if (exists) {
-        //    continue;
-        //}
-
         for (j = 0; j < pSM->tiki->numMeshes; j++) {
             skelHeaderGame_t  *skelmodel = ri.TIKI_GetSkel(pSM->tiki->mesh[j]);
             skelSurfaceGame_t *surf;
 
             if (!skelmodel) {
-                ri.Printf(PRINT_WARNING, "^~^~^: Warning: Missing mesh in Static Model %s\n", skelmodel->name);
+                ri.Printf(PRINT_WARNING, "^~^~^: Warning: Missing mesh %d in Static Model %s\n", j, pSM->model);
                 continue;
             }
 
@@ -307,43 +294,22 @@ void R_UploadStaticModels(void)
             }
 
             surface = skelmodel->pSurfaces;
-            for (j = 0; j < skelmodel->numSurfaces; j++, ofs += surface->numVerts, surface = surface->pNext) {
+            for (j = 0; j < skelmodel->numSurfaces && pSM->staticVerts; j++, ofs += surface->numVerts, surface = surface->pNext) {
                 for (l = 0; l < surface->numVerts; l++) {
-                    const byte *color = &tr.world->staticModelData[(first + ofs + l) * sizeof(color4ub_t)];
-
-                    if (uses[first + ofs + l] != 1 || color[3] != 0xFF) {
+                    const int index = first + ofs + l;
+                    const byte *color = &tr.world->staticModelData[index * sizeof(color4ub_t)];
+                    if (uses[index] != 1 || color[3] != 0xFF) {
+                        // A rejected model owns no slots used by an accepted one.
                         pSM->staticVerts = qfalse;
+                        break;
                     }
-                }
-            }
-        }
-        if (!pSM->staticVerts) {
-            continue;
-        }
-
-        ofs = 0;
-        for (mesh = 0; mesh < pSM->tiki->numMeshes; mesh++) {
-            skelHeaderGame_t  *skelmodel = ri.TIKI_GetSkel(pSM->tiki->mesh[mesh]);
-            skelSurfaceGame_t *surface;
-
-            if (!skelmodel) {
-                continue;
-            }
-
-            surface = skelmodel->pSurfaces;
-            for (j = 0; j < skelmodel->numSurfaces; j++, ofs += surface->numVerts, surface = surface->pNext) {
-                if (!surface->pStaticXyz) {
-                    continue; // RB_StaticMesh draws nothing
-                }
-                for (l = 0; l < surface->numVerts; l++) {
-                    staticModelVert_t *v = &verts[first + ofs + l];
-
-                    v->xyz[0] = surface->pStaticXyz[l][0];
-                    v->xyz[1] = surface->pStaticXyz[l][1];
-                    v->xyz[2] = surface->pStaticXyz[l][2];
-                    v->st[0]  = surface->pStaticTexCoords[l][0][0];
-                    v->st[1]  = surface->pStaticTexCoords[l][0][1];
-                    memcpy(v->color, &tr.world->staticModelData[(first + ofs + l) * sizeof(color4ub_t)], 4);
+                    if (!surface->pStaticXyz) {
+                        continue;
+                    }
+                    staticModelVert_t *v = &verts[index];
+                    VectorCopy(surface->pStaticXyz[l], v->xyz);
+                    VectorCopy2D(surface->pStaticTexCoords[l][0], v->st);
+                    memcpy(v->color, color, sizeof(v->color));
                 }
             }
         }
@@ -404,7 +370,7 @@ static int R_CullStaticModel(dtiki_t *tiki, float fScale, const vec3_t vLocalOrg
             }
             break;
         default:
-            break;
+            return cull;
         }
 
         MatrixToEulerAngles(tr.ori.axis, vAngles);
@@ -441,7 +407,7 @@ void R_AddStaticModelSurfaces(void)
     float                   tiki_scale;
     vec3_t                  tiki_localorigin;
     vec3_t                  tiki_worldorigin;
-    cStaticModelUnpacked_t *unrotated = NULL;
+    cStaticModelUnpacked_t *lastModel = NULL;
 
     if (!tr.world->numStaticModels) {
         return;
@@ -452,10 +418,6 @@ void R_AddStaticModelSurfaces(void)
     for (i = 0; i < tr.world->numStaticModels; i++) {
         SM = &tr.world->staticModels[i];
 
-        //if( SM->visCount != tr.visCounts[ tr.visIndex ] ) {
-        //	continue;
-        //}
-
         tiki = SM->tiki;
 
         if (!tiki) {
@@ -465,11 +427,11 @@ void R_AddStaticModelSurfaces(void)
         tr.currentEntityNum = i;
         tr.shiftedEntityNum = i << QSORT_ENTITYNUM_SHIFT;
 
-        // the culling reads only the orientation's origin and axes: the model-view matrix
-        // (R_RotateForStaticModel) waits until the model is visible
+        // Culling needs only the origin and axes. The backend builds the
+        // model-view matrix when it draws the surface.
         VectorCopy(SM->origin, tr.ori.origin);
         AxisCopy(SM->axis, tr.ori.axis);
-        unrotated = SM;
+        lastModel = SM;
 
         ofsStaticData = 0;
 
@@ -494,9 +456,6 @@ void R_AddStaticModelSurfaces(void)
         if (iRadiusCull != CULL_OUT
             && (iRadiusCull != CULL_CLIP || R_CullStaticModel(SM->tiki, tiki_scale, tiki_localorigin) != CULL_OUT)) {
             dtikisurface_t *dsurf;
-
-            R_RotateForStaticModel(SM, &tr.viewParms, &tr.ori);
-            unrotated = NULL;
 
             if (tr.viewParms.isPortal) {
                 SM->lodpercentage[1] = R_CalcLod(tiki_worldorigin, SM->cull_radius / SM->scale);
@@ -567,11 +526,12 @@ void R_AddStaticModelSurfaces(void)
                             }
                             break;
                         case AGEN_ONE_MINUS_TIKI_DIST_FADE:
-                            fDist = (shader->fDistNear + shader->fDistRange);
                             VectorSubtract(tiki_worldorigin, tr.viewParms.ori.origin, vDelta);
                             if (VectorLengthSquared(vDelta) <= Square(shader->fDistNear)) {
                                 continue;
                             }
+                            break;
+                        default:
                             break;
                         }
                     }
@@ -607,9 +567,9 @@ void R_AddStaticModelSurfaces(void)
         }
     }
 
-    // the orientation as the last model left it
-    if (unrotated) {
-        R_RotateForStaticModel(unrotated, &tr.viewParms, &tr.ori);
+    // Preserve the final orientation for callers.
+    if (lastModel) {
+        R_RotateForStaticModel(lastModel, &tr.viewParms, &tr.ori);
     }
 
     tr.shiftedIsStatic = 0;
@@ -620,35 +580,23 @@ void R_AddStaticModelSurfaces(void)
 RB_Static_BuildDLights
 ==============
 */
-void RB_Static_BuildDLights()
+void RB_Static_BuildDLights(void)
 {
-    int i;
-
-    backEnd.currentStaticModel->useSpecialLighting = backEnd.refdef.num_dlights > 0;
-    backEnd.currentStaticModel->numdlights         = 0;
-
-    if (!backEnd.currentStaticModel->useSpecialLighting) {
+    const cStaticModelUnpacked_t *sm = backEnd.currentStaticModel;
+    backEnd.numStaticLights = 0;
+    if (!r_drawspherelights->integer) {
         return;
     }
 
-    for (i = 0; i < backEnd.refdef.num_dlights && backEnd.currentStaticModel->numdlights != 32; i++) {
-        vec3_t lightorigin, delta;
-
-        VectorCopy(backEnd.refdef.dlights[i].origin, lightorigin);
-        VectorSubtract(lightorigin, backEnd.currentStaticModel->origin, delta);
-        if (backEnd.refdef.dlights[i].radius * 2.0 >= VectorLength(delta)) {
-            MatrixTransformVectorRight(
-                backEnd.currentStaticModel->axis,
-                delta,
-                backEnd.currentStaticModel->dlights[backEnd.currentStaticModel->numdlights].transformed
-            );
-
-            backEnd.currentStaticModel->dlights[backEnd.currentStaticModel->numdlights++].index = i;
+    for (int i = 0; i < backEnd.refdef.num_dlights && backEnd.numStaticLights < MAX_DLIGHTS; i++) {
+        const dlight_t *light = &backEnd.refdef.dlights[i];
+        vec3_t delta;
+        VectorSubtract(light->origin, sm->origin, delta);
+        if (light->radius * 2.0 >= VectorLength(delta)) {
+            sphere_dlight_t *local = &backEnd.staticLights[backEnd.numStaticLights++];
+            MatrixTransformVectorRight(sm->axis, delta, local->transformed);
+            local->index = i;
         }
-    }
-
-    if (!backEnd.currentStaticModel->numdlights) {
-        backEnd.currentStaticModel->useSpecialLighting = qfalse;
     }
 }
 

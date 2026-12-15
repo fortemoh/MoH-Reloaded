@@ -252,66 +252,45 @@ void RB_SurfaceMarkFragment(srfMarkFragment_t* p) {
 	}
 }
 
-/*
-=============
-RB_SurfaceTriangles
-=============
-*/
-void RB_SurfaceTriangles( srfTriangles_t *srf ) {
-	int			i;
-	drawVert_t	*dv;
-	float		*xyz, *normal, *texCoords;
-	byte		*color;
-	int			dlightBits;
-	qboolean	needsNormal;
-
-	dlightBits = srf->dlightBits[backEnd.smpFrame];
-	tess.dlightBits |= dlightBits;
-
-	RB_CHECKOVERFLOW( srf->numVerts, srf->numIndexes );
-
-	for ( i = 0 ; i < srf->numIndexes ; i += 3 ) {
-		tess.indexes[ tess.numIndexes + i + 0 ] = tess.numVertexes + srf->indexes[ i + 0 ];
-		tess.indexes[ tess.numIndexes + i + 1 ] = tess.numVertexes + srf->indexes[ i + 1 ];
-		tess.indexes[ tess.numIndexes + i + 2 ] = tess.numVertexes + srf->indexes[ i + 2 ];
+static inline void RB_AddSurfaceLights(int bits) {
+	// Unlit views leave the previous mask in the geometry.
+	if (backEnd.refdef.num_dlights && !(tess.shader->surfaceFlags & (SURF_NODLIGHT | SURF_SKY))) {
+		tess.dlightBits |= bits;
 	}
-	tess.numIndexes += srf->numIndexes;
-
-	dv = srf->verts;
-	xyz = tess.xyz[ tess.numVertexes ];
-	normal = tess.normal[ tess.numVertexes ];
-	texCoords = tess.texCoords[ tess.numVertexes ][0];
-	color = tess.vertexColors[ tess.numVertexes ];
-	needsNormal = tess.shader->needsNormal;
-
-	for ( i = 0 ; i < srf->numVerts ; i++, dv++, xyz += 4, normal += 4, texCoords += 4, color += 4 ) {
-		xyz[0] = dv->xyz[0];
-		xyz[1] = dv->xyz[1];
-		xyz[2] = dv->xyz[2];
-
-		if ( needsNormal ) {
-			normal[0] = dv->normal[0];
-			normal[1] = dv->normal[1];
-			normal[2] = dv->normal[2];
-		}
-
-		texCoords[0] = dv->st[0];
-		texCoords[1] = dv->st[1];
-
-		texCoords[2] = dv->lightmap[0];
-		texCoords[3] = dv->lightmap[1];
-
-		*(int *)color = *(int *)dv->color;
-	}
-
-	for ( i = 0 ; i < srf->numVerts ; i++ ) {
-		tess.vertexDlightBits[ tess.numVertexes + i] = dlightBits;
-	}
-
-	tess.numVertexes += srf->numVerts;
 }
 
+static inline qboolean RB_NeedsNormals(void) {
+	// ProjectDlightTexture reads every vertex in the queued batch.
+	return tess.shader->needsNormal || tess.shader->needsLSpherical || backEnd.refdef.num_dlights;
+}
 
+static inline void RB_CopyDrawVertex(int dst, const drawVert_t *v, qboolean needsNormal, const float *offset) {
+	VectorCopy(v->xyz, tess.xyz[dst]);
+	if (needsNormal) {
+		VectorCopy(v->normal, tess.normal[dst]);
+	}
+	VectorCopy2D(v->st, tess.texCoords[dst][0]);
+	VectorCopy2D(v->lightmap, tess.texCoords[dst][1]);
+	if (offset) {
+		tess.texCoords[dst][1][0] += offset[0];
+		tess.texCoords[dst][1][1] += offset[1];
+	}
+	memcpy(tess.vertexColors[dst], v->color, sizeof(v->color));
+}
+
+void RB_SurfaceTriangles(srfTriangles_t *srf) {
+	RB_CHECKOVERFLOW(srf->numVerts, srf->numIndexes);
+	RB_AddSurfaceLights(srf->dlightBits);
+	const qboolean normals = RB_NeedsNormals();
+	for (int i = 0; i < srf->numIndexes; ++i) {
+		tess.indexes[tess.numIndexes + i] = tess.numVertexes + srf->indexes[i];
+	}
+	for (int i = 0; i < srf->numVerts; ++i) {
+		RB_CopyDrawVertex(tess.numVertexes + i, &srf->verts[i], normals, NULL);
+	}
+	tess.numIndexes += srf->numIndexes;
+	tess.numVertexes += srf->numVerts;
+}
 
 /*
 ==============
@@ -377,55 +356,21 @@ RB_SurfaceFaceVertexes
 The face's vertexes in the tess from firstVertex.
 ==============
 */
-static void RB_SurfaceFaceVertexes( srfSurfaceFace_t *surf, int firstVertex, int dlightBits ) {
-	int			i;
-	qboolean	needsNormal;
-	float		*v;
-	float		*normal;
-	int			ndx;
-	int			numPoints;
-
-	numPoints = surf->numPoints;
-
-	needsNormal = qfalse;
-	if (tess.shader->needsNormal || tess.shader->needsLSpherical || tr.refdef.num_dlights) {
-		needsNormal = qtrue;
-	}
-
-	v = surf->points[0];
-
-	ndx = firstVertex;
-
-	if (needsNormal) {
-		normal = surf->plane.normal;
-		for ( i = 0, ndx = firstVertex; i < numPoints; i++, ndx++ ) {
-			VectorCopy( normal, tess.normal[ndx] );
+static void RB_SurfaceFaceVertexes(const srfSurfaceFace_t *surf, int firstVertex) {
+	const qboolean normals = RB_NeedsNormals();
+	for (int i = 0; i < surf->numPoints; ++i) {
+		const float *v = surf->points[i];
+		const int dst = firstVertex + i;
+		VectorCopy(v, tess.xyz[dst]);
+		if (normals) {
+			VectorCopy(surf->plane.normal, tess.normal[dst]);
 		}
-	}
-
-	if (tess.dlightMap)
-	{
-		for (i = 0, v = surf->points[0], ndx = firstVertex; i < numPoints; i++, v += VERTEXSIZE, ndx++) {
-			VectorCopy(v, tess.xyz[ndx]);
-			tess.texCoords[ndx][0][0] = v[3];
-			tess.texCoords[ndx][0][1] = v[4];
-			tess.texCoords[ndx][1][0] = v[5] + surf->lightmapOffset[0];
-			tess.texCoords[ndx][1][1] = v[6] + surf->lightmapOffset[1];
-			*(unsigned int*)&tess.vertexColors[ndx] = *(unsigned int*)&v[7];
-			tess.vertexDlightBits[ndx] = dlightBits;
+		memcpy(tess.texCoords[dst], v + 3, sizeof(tess.texCoords[dst]));
+		if (tess.dlightMap) {
+			tess.texCoords[dst][1][0] += surf->lightmapOffset[0];
+			tess.texCoords[dst][1][1] += surf->lightmapOffset[1];
 		}
-	}
-	else
-	{
-		for (i = 0, v = surf->points[0], ndx = firstVertex; i < numPoints; i++, v += VERTEXSIZE, ndx++) {
-			VectorCopy(v, tess.xyz[ndx]);
-			tess.texCoords[ndx][0][0] = v[3];
-			tess.texCoords[ndx][0][1] = v[4];
-			tess.texCoords[ndx][1][0] = v[5];
-			tess.texCoords[ndx][1][1] = v[6];
-			*(unsigned int*)&tess.vertexColors[ndx] = *(unsigned int*)&v[7];
-			tess.vertexDlightBits[ndx] = dlightBits;
-		}
+		memcpy(tess.vertexColors[dst], v + 7, sizeof(tess.vertexColors[dst]));
 	}
 }
 
@@ -461,15 +406,23 @@ void RB_StaticMaterialize( void ) {
 
 	for ( j = 0, job = tess.staticJobs; j < tess.numStaticJobs; j++, job++ ) {
 		tessIndexes = tess.indexes + job->firstIndex;
-		for ( i = 0; i < job->numIndexes; i++ ) {
-			tessIndexes[i] = tessIndexes[i] - job->staticBase + job->firstVertex;
+		if ( tess.staticIndexes ) {
+			// The deferred first surface starts at CPU vertex zero.
+			for ( i = 0; i < job->numIndexes; i++ ) {
+				tessIndexes[i] = tess.staticIndexes[i];
+			}
+			tess.staticIndexes = NULL;
+		} else {
+			for ( i = 0; i < job->numIndexes; i++ ) {
+				tessIndexes[i] = tessIndexes[i] - job->staticBase + job->firstVertex;
+			}
 		}
 		if ( job->staticModel ) {
 			RB_StaticMeshVertexes( job->surface, job->staticModel, job->firstVertex, job->numVertexes );
 		} else {
 			srfSurfaceFace_t *surf = job->surface;
 
-			RB_SurfaceFaceVertexes( surf, job->firstVertex, surf->dlightBits[backEnd.smpFrame] );
+			RB_SurfaceFaceVertexes( surf, job->firstVertex );
 		}
 	}
 	tess.numStaticJobs = 0;
@@ -484,72 +437,47 @@ nothing else of them), and only while the surfaces left there hold every vertex 
 needs them on the CPU after all gets them from RB_StaticMaterialize.
 ==============
 */
-static qboolean RB_FaceStatic( const srfSurfaceFace_t *surf ) {
-	return r_metalStaticWorld->integer && surf->staticVertex >= 0 && tr.world && tr.world->staticFaces > 0
+static qboolean RB_FaceStatic(const srfSurfaceFace_t *surf) {
+	if (surf->staticVertex < 0 || tess.numStaticJobs >= MAX_STATIC_JOBS || !RB_StaticJobsCover()) {
+		return qfalse;
+	}
+	// The shader and lightmap are constant across a batch.
+	if (tess.numStaticJobs) {
+		return !tess.staticJobs[0].staticModel;
+	}
+	return r_metalStaticWorld->integer && tr.world && tr.world->staticFaces > 0
 		&& tess.currentStageIteratorFunc == RB_StageIteratorLightmappedMultitextureUnfogged && !tess.dlightMap
-		&& ( r_primitives->integer == 0 || r_primitives->integer == 2 )
-		&& !( r_developer->integer && ( r_showtris->integer || r_shownormals->integer ) )
-		&& tess.numStaticJobs < MAX_STATIC_JOBS && RB_StaticJobsCover();
+		&& (r_primitives->integer == 0 || r_primitives->integer == 2)
+		&& !(r_developer->integer && (r_showtris->integer || r_shownormals->integer));
 }
 
-/*
-==============
-RB_SurfaceFace
-==============
-*/
-void RB_SurfaceFace( srfSurfaceFace_t *surf ) {
-	int			i;
-	unsigned	*indices, *tessIndexes;
-	int			Bob;
-	int			dlightBits;
+void RB_SurfaceFace(srfSurfaceFace_t *surf) {
+	RB_CHECKOVERFLOW(surf->numPoints, surf->numIndices);
+	RB_AddSurfaceLights(surf->dlightBits);
 
-	RB_CHECKOVERFLOW( surf->numPoints, surf->numIndices );
-
-	dlightBits = surf->dlightBits[backEnd.smpFrame];
-	tess.dlightBits |= dlightBits;
-
-	if ((tess.shader->surfaceFlags & SURF_NODLIGHT) || (tess.shader->surfaceFlags & SURF_SKY)) {
-		tess.dlightBits = 0;
-	}
-
-	indices = ( unsigned * ) ( ( ( char  * ) surf ) + surf->ofsIndices );
-
-	Bob = tess.numVertexes;
-	tessIndexes = tess.indexes + tess.numIndexes;
-
-	if ( RB_FaceStatic( surf ) ) {
-		// the vertexes stay in the static buffer: the indexes count from the world's first face there, and
-		// the tess vertexes are only reserved
-		staticJob_t	*job = &tess.staticJobs[tess.numStaticJobs++];
-		int			base = surf->staticVertex;
-
-		for ( i = surf->numIndices-1 ; i >= 0  ; i-- ) {
-			tessIndexes[i] = indices[i] + base;
-		}
+	int base = tess.numVertexes;
+	if (RB_FaceStatic(surf)) {
+		base = surf->staticVertex;
+		staticJob_t *job = &tess.staticJobs[tess.numStaticJobs++];
 		job->surface = surf;
 		job->staticModel = NULL;
-		job->firstVertex = Bob;
+		job->firstVertex = tess.numVertexes;
 		job->numVertexes = surf->numPoints;
 		job->firstIndex = tess.numIndexes;
 		job->numIndexes = surf->numIndices;
 		job->staticBase = base;
-
-		tess.numIndexes += surf->numIndices;
-		tess.numVertexes += surf->numPoints;
-		return;
+	} else {
+		RB_SurfaceFaceVertexes(surf, base);
 	}
 
-	for ( i = surf->numIndices-1 ; i >= 0  ; i-- ) {
-		tessIndexes[i] = indices[i] + Bob;
+	const unsigned *indices = (const unsigned *)((const byte *)surf + surf->ofsIndices);
+	unsigned *out = tess.indexes + tess.numIndexes;
+	for (int i = 0; i < surf->numIndices; ++i) {
+		out[i] = indices[i] + base;
 	}
-
 	tess.numIndexes += surf->numIndices;
-
-	RB_SurfaceFaceVertexes( surf, tess.numVertexes, dlightBits );
-
 	tess.numVertexes += surf->numPoints;
 }
-
 
 static float	LodErrorForVolume( vec3_t local, float radius ) {
 	vec3_t		world;
@@ -588,30 +516,11 @@ RB_SurfaceGrid
 Just copy the grid of points and triangulate
 =============
 */
-void RB_SurfaceGrid( srfGridMesh_t *cv ) {
-	int		i, j;
-	float	*xyz;
-	float	*texCoords;
-	float	*normal;
-	unsigned char *color;
-	drawVert_t	*dv;
-	int		rows, irows, vrows;
-	int		used;
-	int		widthTable[MAX_GRID_SIZE];
-	int		heightTable[MAX_GRID_SIZE];
-	float	lodError;
-	int		lodWidth, lodHeight;
-	int		numVertexes;
-	int		dlightBits;
-	int		*vDlightBits;
-	qboolean	needsNormal;
-
-	dlightBits = cv->dlightBits[backEnd.smpFrame];
-	tess.dlightBits |= dlightBits;
-
-	if (tess.shader->surfaceFlags & (SURF_NODLIGHT | SURF_SKY)) {
-		tess.dlightBits = 0;
-	}
+void RB_SurfaceGrid(srfGridMesh_t *cv) {
+	int i;
+	int widthTable[MAX_GRID_SIZE], heightTable[MAX_GRID_SIZE];
+	int lodWidth, lodHeight;
+	float lodError;
 
 	// determine the allowable discrepance
 	lodError = LodErrorForVolume( cv->lodOrigin, cv->lodRadius );
@@ -641,136 +550,45 @@ void RB_SurfaceGrid( srfGridMesh_t *cv ) {
 	lodHeight++;
 
 
-	// very large grids may have more points or indexes than can be fit
-	// in the tess structure, so we may have to issue it in multiple passes
-
-	used = 0;
-	rows = 0;
-	while ( used < lodHeight - 1 ) {
-		// see how many rows of both verts and indexes we can add without overflowing
-		do {
-			vrows = ( SHADER_MAX_VERTEXES - tess.numVertexes ) / lodWidth;
-			irows = ( SHADER_MAX_INDEXES - tess.numIndexes ) / ( lodWidth * 6 );
-
-			// if we don't have enough space for at least one strip, flush the buffer
-			if ( vrows < 2 || irows < 1 ) {
-				RB_EndSurface();
-				RB_BeginSurface(tess.shader);
-			} else {
-				break;
-			}
-		} while ( 1 );
-		
-		rows = irows;
-		if ( vrows < irows + 1 ) {
-			rows = vrows - 1;
-		}
-		if ( used + rows > lodHeight ) {
-			rows = lodHeight - used;
+	// A strip needs two vertex rows and six indices per quad. Keep the final
+	// slot of each array free for the overflow checks in RB_EndSurface.
+	const int stripIndexes = 6 * (lodWidth - 1);
+	const qboolean normals = RB_NeedsNormals();
+	for (int used = 0; used < lodHeight - 1; ) {
+		const int vrows = (SHADER_MAX_VERTEXES - 1 - tess.numVertexes) / lodWidth;
+		const int strips = (SHADER_MAX_INDEXES - 1 - tess.numIndexes) / stripIndexes;
+		if (vrows < 2 || strips < 1) {
+			RB_EndSurface();
+			RB_BeginSurface(tess.shader);
+			continue;
 		}
 
-		numVertexes = tess.numVertexes;
-
-		xyz = tess.xyz[numVertexes];
-		normal = tess.normal[numVertexes];
-		texCoords = tess.texCoords[numVertexes][0];
-		color = ( unsigned char * ) &tess.vertexColors[numVertexes];
-		vDlightBits = &tess.vertexDlightBits[numVertexes];
-		needsNormal = tess.shader->needsNormal || tess.shader->needsLSpherical || tr.refdef.num_dlights;
-
-		if ( tess.dlightMap ) {
-			for ( i = 0 ; i < rows ; i++ ) {
-				for ( j = 0 ; j < lodWidth ; j++ ) {
-					dv = cv->verts + heightTable[ used + i ] * cv->width
-						+ widthTable[ j ];
-
-					xyz[0] = dv->xyz[0];
-					xyz[1] = dv->xyz[1];
-					xyz[2] = dv->xyz[2];
-					texCoords[0] = dv->st[0];
-					texCoords[1] = dv->st[1];
-					texCoords[2] = dv->lightmap[0] + cv->lightmapOffset[0];
-					texCoords[3] = dv->lightmap[1] + cv->lightmapOffset[1];
-					if ( needsNormal ) {
-						normal[0] = dv->normal[0];
-						normal[1] = dv->normal[1];
-						normal[2] = dv->normal[2];
-					}
-					* ( unsigned int * ) color = * ( unsigned int * ) dv->color;
-					*vDlightBits++ = dlightBits;
-					xyz += 4;
-					normal += 4;
-					texCoords += 4;
-					color += 4;
-				}
-			}
-		} else {
-			for ( i = 0 ; i < rows ; i++ ) {
-				for ( j = 0 ; j < lodWidth ; j++ ) {
-					dv = cv->verts + heightTable[ used + i ] * cv->width
-						+ widthTable[ j ];
-
-					xyz[0] = dv->xyz[0];
-					xyz[1] = dv->xyz[1];
-					xyz[2] = dv->xyz[2];
-					texCoords[0] = dv->st[0];
-					texCoords[1] = dv->st[1];
-					texCoords[2] = dv->lightmap[0];
-					texCoords[3] = dv->lightmap[1];
-					if ( needsNormal ) {
-						normal[0] = dv->normal[0];
-						normal[1] = dv->normal[1];
-						normal[2] = dv->normal[2];
-					}
-					* ( unsigned int * ) color = * ( unsigned int * ) dv->color;
-					*vDlightBits++ = dlightBits;
-					xyz += 4;
-					normal += 4;
-					texCoords += 4;
-					color += 4;
-				}
+		int rows = lodHeight - used;
+		if (rows > vrows) rows = vrows;
+		if (rows > strips + 1) rows = strips + 1;
+		RB_AddSurfaceLights(cv->dlightBits);
+		const float *offset = tess.dlightMap ? cv->lightmapOffset : NULL;
+		const int base = tess.numVertexes;
+		for (int row = 0; row < rows; ++row) {
+			const drawVert_t *src = cv->verts + heightTable[used + row] * cv->width;
+			for (int col = 0; col < lodWidth; ++col) {
+				RB_CopyDrawVertex(tess.numVertexes++, &src[widthTable[col]], normals, offset);
 			}
 		}
 
-
-		// add the indexes
-		{
-			int		numIndexes;
-			int		w, h;
-
-			h = rows - 1;
-			w = lodWidth - 1;
-			numIndexes = tess.numIndexes;
-			for (i = 0 ; i < h ; i++) {
-				for (j = 0 ; j < w ; j++) {
-					int		v1, v2, v3, v4;
-			
-					// vertex order to be reckognized as tristrips
-					v1 = numVertexes + i*lodWidth + j + 1;
-					v2 = v1 - 1;
-					v3 = v2 + lodWidth;
-					v4 = v3 + 1;
-
-					tess.indexes[numIndexes] = v2;
-					tess.indexes[numIndexes+1] = v3;
-					tess.indexes[numIndexes+2] = v1;
-					
-					tess.indexes[numIndexes+3] = v1;
-					tess.indexes[numIndexes+4] = v3;
-					tess.indexes[numIndexes+5] = v4;
-					numIndexes += 6;
-				}
+		for (int row = 0; row < rows - 1; ++row) {
+			for (int col = 0; col < lodWidth - 1; ++col) {
+				const int a = base + row * lodWidth + col;
+				const int b = a + lodWidth;
+				glIndex_t *out = tess.indexes + tess.numIndexes;
+				out[0] = a;     out[1] = b; out[2] = a + 1;
+				out[3] = a + 1; out[4] = b; out[5] = b + 1;
+				tess.numIndexes += 6;
 			}
-
-			tess.numIndexes = numIndexes;
 		}
-
-		tess.numVertexes += rows * lodWidth;
-
 		used += rows - 1;
 	}
 }
-
 
 /*
 ===========================================================================
@@ -838,78 +656,78 @@ void RB_SurfaceDisplayList( srfDisplayList_t *surf ) {
 void RB_SurfaceSkip( void *surf ) {
 }
 
-void RB_DrawTerrainTris(srfTerrain_t* p) {
-	int i;
-	terraInt numv;
-	int dlightBits;
+// Store vertex IDs followed by patch-local indices. Splits and merges invalidate
+// the order, but height morphing and dynamic lighting still use live vertex data.
+static const terraInt *RB_TerrainOrder(srfTerrain_t *p) {
+	static terraInt orders[65536];
+	static uint64_t tail = ARRAY_LEN(orders);
 
+	// Absolute offsets let old entries expire as the ring wraps. Keep each
+	// order contiguous, including room for triangles skipped by the draw mask.
+	if (p->orderStart && tail - p->orderStart <= ARRAY_LEN(orders)) {
+		return orders + p->orderStart % ARRAY_LEN(orders);
+	}
+
+	const int size = p->nVerts + 3 * p->nTris;
+	const int remaining = ARRAY_LEN(orders) - tail % ARRAY_LEN(orders);
+	if (size > remaining) {
+		tail += remaining;
+	}
+
+	terraInt *order = orders + tail % ARRAY_LEN(orders);
+	p->orderStart = tail;
+	tail += size;
+
+	int n = 0;
+	for (int i = p->iVertHead; i; i = g_pVert[i].iNext) {
+		g_pVert[i].iVertArray = n;
+		order[n++] = i;
+	}
+	assert(n == p->nVerts);
+	for (int i = p->iTriHead; i; i = g_pTris[i].iNext) {
+		const terraTri_t *tri = &g_pTris[i];
+		if (tri->byConstChecks & 4) {
+			for (int j = 0; j < 3; j++) {
+				order[n++] = g_pVert[tri->iPt[j]].iVertArray;
+			}
+		}
+	}
+	assert(n <= size);
+	p->orderIndexes = n - p->nVerts;
+	return order;
+}
+
+void RB_DrawTerrainTris(srfTerrain_t *p) {
 	RB_CHECKOVERFLOW(p->nVerts, p->nTris * 3);
 
-	dlightBits = p->dlightBits[backEnd.smpFrame];
+	const terraInt *order = RB_TerrainOrder(p);
+	const int base = tess.numVertexes;
+	const int dlightBits = p->dlightBits;
+	const int dlightMap = p->dlightMap;
+	const float lmScale = dlightMap ? (1.0 / LIGHTMAP_SIZE) / p->lmapStep : 0;
 	tess.dlightBits |= dlightBits;
-	if (p->dlightMap[backEnd.smpFrame])
-	{
-		float lmScale = (1.0 / LIGHTMAP_SIZE) / p->lmapStep;
 
-		for (i = p->iVertHead; i; i = g_pVert[i].iNext) {
-			assert(tess.numVertexes < SHADER_MAX_VERTEXES);
-
-			VectorCopy(g_pVert[i].xyz, tess.xyz[tess.numVertexes]);
-			tess.texCoords[tess.numVertexes][0][0] = g_pVert[i].texCoords[0][0];
-			tess.texCoords[tess.numVertexes][0][1] = g_pVert[i].texCoords[0][1];
-			tess.texCoords[tess.numVertexes][1][0] = g_pVert[i].xyz[0] * lmScale + p->lmapX;
-			tess.texCoords[tess.numVertexes][1][1] = g_pVert[i].xyz[1] * lmScale + p->lmapY;
-			tess.normal[tess.numVertexes][0] = 0;
-			tess.normal[tess.numVertexes][1] = 0;
-			tess.normal[tess.numVertexes][2] = 1.0;
-			tess.vertexColors[tess.numVertexes][0] = -1;
-			tess.vertexColors[tess.numVertexes][1] = -1;
-			tess.vertexColors[tess.numVertexes][2] = -1;
-			tess.vertexColors[tess.numVertexes][3] = -1;
-
-			g_pVert[i].iVertArray = tess.numVertexes;
-			tess.numVertexes++;
+	for (int i = 0; i < p->nVerts; i++) {
+		const terrainVert_t *v = &g_pVert[order[i]];
+		const int dst = base + i;
+		VectorCopy(v->xyz, tess.xyz[dst]);
+		VectorSet(tess.normal[dst], 0, 0, 1);
+		memset(tess.vertexColors[dst], 255, sizeof(tess.vertexColors[dst]));
+		if (dlightMap) {
+			VectorCopy2D(v->texCoords[0], tess.texCoords[dst][0]);
+			tess.texCoords[dst][1][0] = v->xyz[0] * lmScale + p->lmapX;
+			tess.texCoords[dst][1][1] = v->xyz[1] * lmScale + p->lmapY;
+		} else {
+			memcpy(tess.texCoords[dst], v->texCoords, sizeof(v->texCoords));
 		}
 	}
-	else
-	{
-		for (i = p->iVertHead; i; i = g_pVert[i].iNext) {
-			assert(tess.numVertexes < SHADER_MAX_VERTEXES);
+	tess.numVertexes += p->nVerts;
 
-			VectorCopy(g_pVert[i].xyz, tess.xyz[tess.numVertexes]);
-			tess.texCoords[tess.numVertexes][0][0] = g_pVert[i].texCoords[0][0];
-			tess.texCoords[tess.numVertexes][0][1] = g_pVert[i].texCoords[0][1];
-			tess.texCoords[tess.numVertexes][1][0] = g_pVert[i].texCoords[1][0];
-			tess.texCoords[tess.numVertexes][1][1] = g_pVert[i].texCoords[1][1];
-			tess.vertexDlightBits[tess.numVertexes] = dlightBits;
-			tess.normal[tess.numVertexes][0] = 0;
-			tess.normal[tess.numVertexes][1] = 0;
-			tess.normal[tess.numVertexes][2] = 1.0;
-			tess.vertexColors[tess.numVertexes][0] = -1;
-			tess.vertexColors[tess.numVertexes][1] = -1;
-			tess.vertexColors[tess.numVertexes][2] = -1;
-			tess.vertexColors[tess.numVertexes][3] = -1;
-
-			g_pVert[i].iVertArray = tess.numVertexes;
-			tess.numVertexes++;
-		}
+	const terraInt *indexes = order + p->nVerts;
+	for (int i = 0; i < p->orderIndexes; i++) {
+		tess.indexes[tess.numIndexes + i] = base + indexes[i];
 	}
-
-	for (i = p->iTriHead; i; i = g_pTris[i].iNext)
-	{
-		assert(tess.numVertexes < SHADER_MAX_INDEXES);
-
-		//
-		// Make sure these can be drawn
-		//
-		if (g_pTris[i].byConstChecks & 4)
-		{
-			tess.indexes[tess.numIndexes] = g_pVert[g_pTris[i].iPt[0]].iVertArray;
-			tess.indexes[tess.numIndexes + 1] = g_pVert[g_pTris[i].iPt[1]].iVertArray;
-			tess.indexes[tess.numIndexes + 2] = g_pVert[g_pTris[i].iPt[2]].iVertArray;
-			tess.numIndexes += 3;
-		}
-	}
+	tess.numIndexes += p->orderIndexes;
 }
 
 void (*rb_surfaceTable[SF_NUM_SURFACE_TYPES])( void *) = {

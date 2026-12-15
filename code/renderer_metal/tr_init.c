@@ -1377,7 +1377,6 @@ void R_Init( void ) {
 	if ( (intptr_t)tess.xyz & 15 ) {
 		ri.Printf(PRINT_ALL,  "WARNING: tess.xyz not 16 byte aligned\n" );
 	}
-	Com_Memset( tess.constantColor255, 255, sizeof( tess.constantColor255 ) );
 
 	tr.worldEntity.e.shaderRGBA[0] = -1;
 	tr.worldEntity.e.shaderRGBA[1] = 0;

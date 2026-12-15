@@ -23,6 +23,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // tr_map.c
 
 #include "tr_local.h"
+#include <stddef.h>
 #include "tr_vis.h"
 
 /*
@@ -160,27 +161,7 @@ R_ColorShiftLightingBytesAlpha
 ===============
 */
 static	void R_ColorShiftLightingBytesAlpha( byte in[4], byte out[4] ) {
-    int		r, g, b;
-
-    // shift the data based on overbright range
-    r = in[0] << tr.overbrightShift;
-    g = in[1] << tr.overbrightShift;
-    b = in[2] << tr.overbrightShift;
-    
-    // normalize by color instead of saturating to white
-    if ( ( r | g | b ) > 255 ) {
-        int		max;
-        
-        max = r > g ? r : g;
-        max = max > b ? max : b;
-        r = r * 255 / max;
-        g = g * 255 / max;
-        b = b * 255 / max;
-    }
-
-    out[0] = r;
-    out[1] = g;
-    out[2] = b;
+    R_ColorShiftLightingBytes(in, out);
     out[3] = in[3];
 }
 
@@ -645,7 +626,7 @@ static void R_SetFaceDlightBounds( srfSurfaceFace_t *cv ) {
 ParseFace
 ===============
 */
-static void ParseFace( dsurface_t *ds, drawVert_t *verts, msurface_t *surf, int *indexes  ) {
+static void ParseFace( dsurface_t *ds, drawVert_t *verts, msurface_t *surf, int *indexes, int *faceVerts ) {
     int			i, j;
     srfSurfaceFace_t	*cv;
     int			numPoints, numIndexes;
@@ -677,13 +658,14 @@ static void ParseFace( dsurface_t *ds, drawVert_t *verts, msurface_t *surf, int 
     numIndexes = LittleLong( ds->numIndexes );
 
     // create the srfSurfaceFace_t
-    sfaceSize = ( int ) &((srfSurfaceFace_t *)0)->points[numPoints];
+    sfaceSize = offsetof(srfSurfaceFace_t, points) + numPoints * sizeof(cv->points[0]);
     ofsIndexes = sfaceSize;
     sfaceSize += sizeof( int ) * numIndexes;
 
     cv = ri.Hunk_Alloc( sfaceSize, h_dontcare );
     cv->surfaceType = SF_FACE;
-    cv->staticVertex = -1;
+    cv->staticVertex = *faceVerts;
+    *faceVerts += numPoints;
     cv->numPoints = numPoints;
     cv->numIndices = numIndexes;
     cv->ofsIndices = ofsIndexes;
@@ -715,8 +697,6 @@ static void ParseFace( dsurface_t *ds, drawVert_t *verts, msurface_t *surf, int 
 
     if (tr.numLightmaps && lightmapNum != -1 && surf->shader->lightmapIndex >= 0)
     {
-        float inv;
-
         cv->lmX = LittleLong(ds->lightmapX);
         cv->lmY = LittleLong(ds->lightmapY);
         cv->lmWidth = LittleLong(ds->lightmapWidth);
@@ -734,16 +714,6 @@ static void ParseFace( dsurface_t *ds, drawVert_t *verts, msurface_t *surf, int 
             cv->lmVecs[0][i] = LittleFloat(ds->lightmapVecs[0][i]);
             cv->lmVecs[1][i] = LittleFloat(ds->lightmapVecs[1][i]);
         }
-
-        inv = VectorNormalize2(cv->lmVecs[0], cv->lmInverseVecs[0]);
-        cv->lmInverseVecs[0][0] *= 1.0 / inv;
-        cv->lmInverseVecs[0][1] *= 1.0 / inv;
-        cv->lmInverseVecs[0][2] *= 1.0 / inv;
-
-        inv = VectorNormalize2(cv->lmVecs[1], cv->lmInverseVecs[1]);
-        cv->lmInverseVecs[1][0] *= 1.0 / inv;
-        cv->lmInverseVecs[1][1] *= 1.0 / inv;
-        cv->lmInverseVecs[1][2] *= 1.0 / inv;
     }
     else
     {
@@ -773,7 +743,6 @@ static void ParseMesh ( dsurface_t *ds, drawVert_t *verts, msurface_t *surf ) {
     lightmapNum = LittleLong( ds->lightmapNum );
 
     // get fog volume
-    surf->fogIndex = LittleLong( ds->fogNum ) + 1;
 
     // get shader value
     surf->shader = ShaderForShaderNum(LittleLong(ds->shaderNum), lightmapNum);
@@ -853,7 +822,6 @@ static void ParseTriSurf( dsurface_t *ds, drawVert_t *verts, msurface_t *surf, i
     int				numVerts, numIndexes;
 
     // get fog volume
-    surf->fogIndex = LittleLong( ds->fogNum ) + 1;
 
     // get shader
     surf->shader = ShaderForShaderNum(LittleLong(ds->shaderNum), LIGHTMAP_BY_VERTEX);
@@ -911,7 +879,6 @@ static void ParseFlare( dsurface_t *ds, drawVert_t *verts, msurface_t *surf, int
     int				i;
 
     // get fog volume
-    surf->fogIndex = LittleLong( ds->fogNum ) + 1;
 
     // get shader
     surf->shader = ShaderForShaderNum(LittleLong(ds->shaderNum), LIGHTMAP_BY_VERTEX);
@@ -1635,13 +1602,14 @@ void R_MovePatchSurfacesToHunk(void) {
 R_LoadSurfaces
 ===============
 */
-static	void R_LoadSurfaces(gamelump_t* surfs, gamelump_t* verts, gamelump_t* indexLump) {
+static int R_LoadSurfaces(gamelump_t* surfs, gamelump_t* verts, gamelump_t* indexLump) {
     dsurface_t	*in;
     msurface_t	*out;
     drawVert_t	*dv;
     int			*indexes;
     int			count;
     int			numFaces, numMeshes, numTriSurfs, numFlares;
+    int faceVerts = 0;
     int			i;
 
     numFaces = 0;
@@ -1678,7 +1646,7 @@ static	void R_LoadSurfaces(gamelump_t* surfs, gamelump_t* verts, gamelump_t* ind
             numTriSurfs++;
             break;
         case MST_PLANAR:
-            ParseFace( in, dv, out, indexes );
+            ParseFace( in, dv, out, indexes, &faceVerts );
             numFaces++;
             break;
         case MST_FLARE:
@@ -1702,6 +1670,7 @@ static	void R_LoadSurfaces(gamelump_t* surfs, gamelump_t* verts, gamelump_t* ind
 
     ri.Printf( PRINT_ALL, "...loaded %d faces, %i meshes, %i trisurfs, %i flares\n", 
         numFaces, numMeshes, numTriSurfs, numFlares );
+    return faceVerts;
 }
 
 
@@ -1751,33 +1720,20 @@ static	void R_LoadSubmodels(gamelump_t* l) {
 
 /*
 =================
-R_SetParent
-=================
-*/
-static	void R_SetParent (mnode_t *node, mnode_t *parent)
-{
-    node->parent = parent;
-    if (node->contents != -1)
-        return;
-    R_SetParent (node->children[0], node);
-    R_SetParent (node->children[1], node);
-}
-
-/*
-=================
-R_SetDlightBounds
+R_SetupNode
 
 Metal: a node's dlight bounds hold those of every lightmapped face (R_SetFaceDlightBounds) and patch
 (its mesh bounds, with the margin) in its leafs: a light outside them reaches no dlight texel of a
 surface below it (R_RecursiveWorldNode's culling), whichever of the surface's leafs are visible.
 =================
 */
-static	void R_SetDlightBounds (mnode_t *node)
+static	void R_SetupNode(mnode_t *node, mnode_t *parent)
 {
     int			i, j;
     msurface_t	*surf;
     vec3_t		mins, maxs;
 
+    node->parent = parent;
     ClearBounds (node->dlightMins, node->dlightMaxs);
 
     if (node->contents != -1) {
@@ -1809,7 +1765,7 @@ static	void R_SetDlightBounds (mnode_t *node)
     }
 
     for (i = 0; i < 2; i++) {
-        R_SetDlightBounds (node->children[i]);
+        R_SetupNode(node->children[i], node);
         if (node->children[i]->dlightMins[0] <= node->children[i]->dlightMaxs[0]) {
             AddPointToBounds (node->children[i]->dlightMins, node->dlightMins, node->dlightMaxs);
             AddPointToBounds (node->children[i]->dlightMaxs, node->dlightMins, node->dlightMaxs);
@@ -1817,25 +1773,24 @@ static	void R_SetDlightBounds (mnode_t *node)
     }
 }
 
-/*
-=================
-R_LoadNodesAndLeafs
-=================
-*/
-static	void R_LoadNodesAndLeafs(gamelump_t* nodeLump, gamelump_t* leafLump) {
+static int R_LeafSize(void) {
+    return map_version > BSP_BETA_VERSION ? sizeof(dleaf_t) : sizeof(dleaf_t_ver17);
+}
+
+static void R_LoadNodesAndLeafs(gamelump_t* nodeLump, gamelump_t* leafLump) {
     int			i, j, p;
     dnode_t* in;
-    dleaf_t* inLeaf;
+    const int leafSize = R_LeafSize();
     mnode_t* out;
     int			numNodes, numLeafs;
 
     in = (void*)nodeLump->buffer;
     if (nodeLump->length % sizeof(dnode_t) ||
-        leafLump->length % sizeof(dleaf_t)) {
+        leafLump->length % leafSize) {
         ri.Error(ERR_DROP, "LoadMap: funny lump size in %s", s_worldData.name);
     }
     numNodes = nodeLump->length / sizeof(dnode_t);
-    numLeafs = leafLump->length / sizeof(dleaf_t);
+    numLeafs = leafLump->length / leafSize;
 
     out = ri.Hunk_Alloc((numNodes + numLeafs) * sizeof(*out), h_dontcare);
 
@@ -1853,6 +1808,9 @@ static	void R_LoadNodesAndLeafs(gamelump_t* nodeLump, gamelump_t* leafLump) {
         }
 
         p = LittleLong(in->planeNum);
+        if ((unsigned)p >= (unsigned)s_worldData.numplanes) {
+            ri.Error(ERR_DROP, "LoadMap: invalid node plane in %s", s_worldData.name);
+        }
         out->plane = s_worldData.planes + p;
 
         out->contents = CONTENTS_NODE;	// differentiate from leafs
@@ -1867,115 +1825,34 @@ static	void R_LoadNodesAndLeafs(gamelump_t* nodeLump, gamelump_t* leafLump) {
         }
     }
 
-    // load leafs
-    inLeaf = (void*)leafLump->buffer;
-    for (i = 0; i < numLeafs; i++, inLeaf++, out++)
+    // The renderer uses the common prefix. Newer BSPs append static model references.
+    _Static_assert(offsetof(dleaf_t, firstStaticModel) == sizeof(dleaf_t_ver17), "BSP leaf layout");
+    for (i = 0; i < numLeafs; i++, out++)
     {
+        dleaf_t_ver17 leaf;
+        memcpy(&leaf, (const byte *)leafLump->buffer + i * leafSize, sizeof(leaf));
         for (j = 0; j < 3; j++)
         {
-            out->mins[j] = LittleLong(inLeaf->mins[j]);
-            out->maxs[j] = LittleLong(inLeaf->maxs[j]);
+            out->mins[j] = LittleLong(leaf.mins[j]);
+            out->maxs[j] = LittleLong(leaf.maxs[j]);
         }
 
-        out->cluster = LittleLong(inLeaf->cluster);
-        out->area = LittleLong(inLeaf->area);
+        out->cluster = LittleLong(leaf.cluster);
+        out->area = LittleLong(leaf.area);
 
         if (out->cluster >= s_worldData.numClusters) {
             s_worldData.numClusters = out->cluster + 1;
         }
 
         out->firstmarksurface = s_worldData.marksurfaces +
-            LittleLong(inLeaf->firstLeafSurface);
-        out->nummarksurfaces = LittleLong(inLeaf->numLeafSurfaces);
+            LittleLong(leaf.firstLeafSurface);
+        out->nummarksurfaces = LittleLong(leaf.numLeafSurfaces);
 
-        out->firstTerraPatch = LittleLong(inLeaf->firstTerraPatch);
-        out->numTerraPatches = LittleLong(inLeaf->numTerraPatches);
-
-        out->firstStaticModel = LittleLong(inLeaf->firstStaticModel);
-        out->numStaticModels = LittleLong(inLeaf->numStaticModels);
+        out->firstTerraPatch = LittleLong(leaf.firstTerraPatch);
+        out->numTerraPatches = LittleLong(leaf.numTerraPatches);
     }
 
-    // chain decendants
-    R_SetParent(s_worldData.nodes, NULL);
-}
-
-/*
-=================
-R_LoadNodesAndLeafsOld
-=================
-*/
-static	void R_LoadNodesAndLeafsOld(gamelump_t* nodeLump, gamelump_t* leafLump) {
-    int			i, j, p;
-    dnode_t* in;
-    dleaf_t_ver17* inLeaf;
-    mnode_t* out;
-    int			numNodes, numLeafs;
-
-    in = nodeLump->buffer;
-    if (nodeLump->length % sizeof(dnode_t) ||
-        leafLump->length % sizeof(dleaf_t)) {
-        ri.Error(ERR_DROP, "LoadMap: funny lump size in %s", s_worldData.name);
-    }
-    numNodes = nodeLump->length / sizeof(dnode_t);
-    numLeafs = leafLump->length / sizeof(dleaf_t);
-
-    out = ri.Hunk_Alloc((numNodes + numLeafs) * sizeof(*out), h_dontcare);
-
-    s_worldData.nodes = out;
-    s_worldData.numnodes = numNodes + numLeafs;
-    s_worldData.numDecisionNodes = numNodes;
-
-    // load nodes
-    for (i = 0; i < numNodes; i++, in++, out++)
-    {
-        for (j = 0; j < 3; j++)
-        {
-            out->mins[j] = LittleLong(in->mins[j]);
-            out->maxs[j] = LittleLong(in->maxs[j]);
-        }
-
-        p = LittleLong(in->planeNum);
-        out->plane = s_worldData.planes + p;
-
-        out->contents = CONTENTS_NODE;	// differentiate from leafs
-
-        for (j = 0; j < 2; j++)
-        {
-            p = LittleLong(in->children[j]);
-            if (p >= 0)
-                out->children[j] = s_worldData.nodes + p;
-            else
-                out->children[j] = s_worldData.nodes + numNodes + (-1 - p);
-        }
-    }
-
-    // load leafs
-    inLeaf = leafLump->buffer;
-    for (i = 0; i < numLeafs; i++, inLeaf++, out++)
-    {
-        for (j = 0; j < 3; j++)
-        {
-            out->mins[j] = LittleLong(inLeaf->mins[j]);
-            out->maxs[j] = LittleLong(inLeaf->maxs[j]);
-        }
-
-        out->cluster = LittleLong(inLeaf->cluster);
-        out->area = LittleLong(inLeaf->area);
-
-        if (out->cluster >= s_worldData.numClusters) {
-            s_worldData.numClusters = out->cluster + 1;
-        }
-
-        out->firstmarksurface = s_worldData.marksurfaces +
-            LittleLong(inLeaf->firstLeafSurface);
-        out->nummarksurfaces = LittleLong(inLeaf->numLeafSurfaces);
-
-        out->firstTerraPatch = LittleLong(inLeaf->firstTerraPatch);
-        out->numTerraPatches = LittleLong(inLeaf->numTerraPatches);
-    }
-
-    // chain decendants
-    R_SetParent(s_worldData.nodes, NULL);
+    R_SetupNode(s_worldData.nodes, NULL);
 }
 
 //=============================================================================
@@ -2051,7 +1928,7 @@ static	void R_LoadPlanes(gamelump_t* l) {
     if (l->length % sizeof(*in))
         ri.Error(ERR_DROP, "LoadMap: funny lump size in %s", s_worldData.name);
     count = l->length / sizeof(*in);
-    out = ri.Hunk_Alloc(count * 2 * sizeof(*out), h_dontcare);
+    out = ri.Hunk_Alloc(count * sizeof(*out), h_dontcare);
 
     s_worldData.planes = out;
     s_worldData.numplanes = count;
@@ -2197,7 +2074,6 @@ R_CopyStaticModel
 ================
 */
 void R_CopyStaticModel(cStaticModel_t* pSM, cStaticModelUnpacked_t* pUnpackedSM) {
-    pUnpackedSM->visCount = 0;
     pUnpackedSM->angles[0] = LittleFloat(pSM->angles[0]);
     pUnpackedSM->angles[1] = LittleFloat(pSM->angles[1]);
     pUnpackedSM->angles[2] = LittleFloat(pSM->angles[2]);
@@ -2206,7 +2082,6 @@ void R_CopyStaticModel(cStaticModel_t* pSM, cStaticModelUnpacked_t* pUnpackedSM)
     pUnpackedSM->origin[2] = LittleFloat(pSM->origin[2]);
     pUnpackedSM->scale = LittleFloat(pSM->scale);
     pUnpackedSM->firstVertexData = LittleLong(pSM->firstVertexData) * sizeof(color4ub_t) / (sizeof(byte) * 3);
-    pUnpackedSM->numVertexData = LittleLong(pSM->numVertexData);
     memcpy(pUnpackedSM->model, pSM->model, sizeof(pUnpackedSM->model));
 }
 
@@ -2241,34 +2116,19 @@ void R_LoadStaticModelDefs(gamelump_t* lump) {
     }
 }
 
-/*
-================
-R_LoadStaticModelIndexes
-================
-*/
-void R_LoadStaticModelIndexes(gamelump_t* lump) {
-    int i;
-    unsigned short* in;
-    cStaticModelUnpacked_t** out;
-
-    if (lump->length % sizeof(short)) {
-        Com_Error(ERR_DROP, "R_LoadStaticModelDefs: funny lump size");
+// Static models are culled directly. Check the BSP index lump without
+// expanding it into a second table of model pointers for each world.
+static void R_ValidateStaticModelIndexes(const gamelump_t *lump) {
+    const unsigned short *indices = lump->buffer;
+    if (lump->length < 0 || lump->length % sizeof(*indices)) {
+        Com_Error(ERR_DROP, "R_ValidateStaticModelIndexes: funny lump size");
     }
 
-    s_worldData.numVisStaticModels = lump->length / sizeof(short);
-    s_worldData.visStaticModels = ri.Hunk_Alloc(s_worldData.numVisStaticModels * sizeof(cStaticModelUnpacked_t*), h_dontcare);
-
-    in = lump->buffer;
-    out = s_worldData.visStaticModels;
-
-    for (i = 0; i < s_worldData.numVisStaticModels; in++, out++, i++) {
-        unsigned short index = LittleUnsignedShort(*in);
+    for (size_t i = 0; i < lump->length / sizeof(*indices); i++) {
+        unsigned short index = LittleUnsignedShort(indices[i]);
         if (index >= s_worldData.numStaticModels) {
-            // Added in OPM
-            Com_Error(ERR_DROP, "R_LoadStaticModelIndexes: bad static model index %d", index);
+            Com_Error(ERR_DROP, "R_ValidateStaticModelIndexes: bad static model index %d", index);
         }
-
-        *out = &s_worldData.staticModels[index];
     }
 }
 
@@ -2334,58 +2194,24 @@ void R_FreeLump(gamelump_t* lump)
 =================
 R_UploadStaticFaces
 
-The world's faces as they are (VERTEXSIZE floats per vertex) in the static vertex buffer, followed by a 255
-color per vertex (the lightmapped iterator's constant color): RB_SurfaceFace leaves their vertexes there.
+Pack the world's faces into the static buffer. RB_SurfaceFace indexes these records directly.
 =================
 */
-static void R_UploadStaticFaces( void ) {
-    srfSurfaceFace_t	*face;
-    byte				*data;
-    int					numVerts, bytes, offset;
-    int					i;
-
-    mbStaticReset();
-    s_worldData.staticFaces = 0;
-    s_worldData.staticWhite = 0;
-    s_worldData.staticModelVerts = 0;
-
-    numVerts = 0;
-    for ( i = 0; i < s_worldData.numsurfaces; i++ ) {
-        if ( *s_worldData.surfaces[i].data == SF_FACE ) {
-            numVerts += ( ( srfSurfaceFace_t * )s_worldData.surfaces[i].data )->numPoints;
-        }
-    }
-    if ( !numVerts ) {
+static void R_UploadStaticFaces(int numVerts) {
+    R_StaticReset();
+    const size_t stride = sizeof(float[VERTEXSIZE]);
+    byte *data = mbStaticAlloc(numVerts * stride, &s_worldData.staticFaces);
+    if (!data) {
         return;
     }
 
-    bytes = numVerts * ( VERTEXSIZE * sizeof( float ) + 4 );
-    data = ri.Hunk_AllocateTempMemory( bytes );
-
-    numVerts = 0;
-    for ( i = 0; i < s_worldData.numsurfaces; i++ ) {
-        if ( *s_worldData.surfaces[i].data == SF_FACE ) {
-            face = ( srfSurfaceFace_t * )s_worldData.surfaces[i].data;
-            face->staticVertex = numVerts;
-            Com_Memcpy( data + numVerts * VERTEXSIZE * sizeof( float ), face->points, face->numPoints * VERTEXSIZE * sizeof( float ) );
-            numVerts += face->numPoints;
+    for (int i = 0; i < s_worldData.numsurfaces; i++) {
+        const surfaceType_t *surface = s_worldData.surfaces[i].data;
+        if (*surface == SF_FACE) {
+            const srfSurfaceFace_t *face = (const srfSurfaceFace_t *)surface;
+            memcpy(data + face->staticVertex * stride, face->points, face->numPoints * stride);
         }
     }
-    Com_Memset( data + numVerts * VERTEXSIZE * sizeof( float ), 255, numVerts * 4 );
-
-    offset = mbStaticData( data, bytes );
-    ri.Hunk_FreeTempMemory( data );
-
-    if ( offset <= 0 ) {
-        for ( i = 0; i < s_worldData.numsurfaces; i++ ) {
-            if ( *s_worldData.surfaces[i].data == SF_FACE ) {
-                ( ( srfSurfaceFace_t * )s_worldData.surfaces[i].data )->staticVertex = -1;
-            }
-        }
-        return;
-    }
-    s_worldData.staticFaces = offset;
-    s_worldData.staticWhite = offset + numVerts * VERTEXSIZE * sizeof( float );
 }
 
 /*
@@ -2398,7 +2224,6 @@ The static vertex data goes with the world (RE_BeginRegistration clears the hunk
 void R_StaticReset( void ) {
     mbStaticReset();
     s_worldData.staticFaces = 0;
-    s_worldData.staticWhite = 0;
     s_worldData.staticModelVerts = 0;
 }
 
@@ -2493,7 +2318,7 @@ void RE_LoadWorldMap( const char *name ) {
     _R(63);
     numDrawIndexes = R_LoadLump(h, Q_GetLumpByVersion(&header, LUMP_DRAWINDEXES), &lump3, sizeof(int));
     _R(64);
-    R_LoadSurfaces(&lump, &lump2, &lump3);
+    const int faceVerts = R_LoadSurfaces(&lump, &lump2, &lump3);
     _R(65);
     R_FreeLump(&lump3);
     _R(66);
@@ -2507,24 +2332,18 @@ void RE_LoadWorldMap( const char *name ) {
     _R(70);
     R_FreeLump(&lump);
     _R(71);
-    numleafs = R_LoadLump(h, Q_GetLumpByVersion(&header, LUMP_LEAFS), &lump2, sizeof(dleaf_t));
+    numleafs = R_LoadLump(h, Q_GetLumpByVersion(&header, LUMP_LEAFS), &lump2, R_LeafSize());
     _R(72);
     numnodes = R_LoadLump(h, Q_GetLumpByVersion(&header, LUMP_NODES), &lump, sizeof(dnode_t));
     _R(73);
-    if (header.version > BSP_BETA_VERSION) {
-        R_LoadNodesAndLeafs(&lump, &lump2);
-    }
-    else {
-        R_LoadNodesAndLeafsOld(&lump, &lump2);
-    }
-    R_SetDlightBounds(s_worldData.nodes);
+    R_LoadNodesAndLeafs(&lump, &lump2);
     _R(74);
     R_FreeLump(&lump);
     _R(75);
     R_FreeLump(&lump2);
     _R(76);
     numFogs = 0;
-    nummodels = R_LoadLump(h, Q_GetLumpByVersion(&header, LUMP_MODELS), &lump, sizeof(bmodel_t));
+    nummodels = R_LoadLump(h, Q_GetLumpByVersion(&header, LUMP_MODELS), &lump, sizeof(dmodel_t));
     _R(77);
     R_LoadSubmodels(&lump);
     _R(78);
@@ -2590,7 +2409,7 @@ void RE_LoadWorldMap( const char *name ) {
         _R(107);
         g_nStaticModelIndices = R_LoadLump(h, Q_GetLumpByVersion(&header, LUMP_STATICMODELINDEXES), &lump, sizeof(byte));
         _R(108);
-        R_LoadStaticModelIndexes(&lump);
+        R_ValidateStaticModelIndexes(&lump);
         _R(109);
         R_FreeLump(&lump);
         _R(110);
@@ -2602,7 +2421,7 @@ void RE_LoadWorldMap( const char *name ) {
         g_nStaticModelIndices = 0;
     }
 
-    R_UploadStaticFaces();
+    R_UploadStaticFaces(faceVerts);
 
     // only set tr.world now that we know the entire level has loaded properly
     tr.world = &s_worldData;
@@ -2649,7 +2468,7 @@ void RE_PrintBSPFileSizes(void)
   ri.Printf(PRINT_ALL, "%6i   fogs                  %7i\n", numFogs, 72 * numFogs);
   ri.Printf(PRINT_ALL, "%6i   planes                %7i\n", numplanes, 16 * numplanes);
   ri.Printf(PRINT_ALL, "%6i   nodes                 %7i\n", numnodes, 36 * numnodes);
-  ri.Printf(PRINT_ALL, "%6i   leafs                 %7i\n", numleafs, numleafs << 6);
+  ri.Printf(PRINT_ALL, "%6i   leafs                 %7i\n", numleafs, numleafs * R_LeafSize());
   ri.Printf(PRINT_ALL, "%6i   leafsurfaces          %7i\n", numleafsurfaces, 4 * numleafsurfaces);
   ri.Printf(PRINT_ALL, "%6i   drawverts             %7i\n", numDrawVerts, 44 * numDrawVerts);
   ri.Printf(PRINT_ALL, "%6i   drawindexes           %7i\n", numDrawIndexes, 4 * numDrawIndexes);

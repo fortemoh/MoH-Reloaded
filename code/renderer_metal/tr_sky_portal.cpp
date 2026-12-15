@@ -48,13 +48,6 @@ void R_Sky_Reset()
         return;
     }
 
-    tr.portalsky.mins[0]  = 8192.0;
-    tr.portalsky.mins[1]  = 8192.0;
-    tr.portalsky.mins[2]  = 8192.0;
-    tr.portalsky.maxs[0]  = -8192.0;
-    tr.portalsky.maxs[1]  = -8192.0;
-    tr.portalsky.maxs[2]  = -8192.0;
-    tr.portalsky.cntNode  = 0;
     tr.portalsky.numSurfs = 0;
 }
 
@@ -79,20 +72,6 @@ void R_Sky_AddSurf(msurface_t *surf)
 
     if (tr.portalsky.numSurfs < 32) {
         tr.portalsky.skySurfs[tr.portalsky.numSurfs++] = surf;
-    }
-
-    if (tr.portalsky.cntNode) {
-        int i;
-
-        for (i = 0; i < 3; i++) {
-            if (tr.portalsky.mins[i] >= tr.portalsky.cntNode->mins[i]) {
-                tr.portalsky.mins[i] = tr.portalsky.cntNode->mins[i];
-            }
-
-            if (tr.portalsky.maxs[i] >= tr.portalsky.cntNode->maxs[i]) {
-                tr.portalsky.maxs[i] = tr.portalsky.cntNode->maxs[i];
-            }
-        }
     }
 }
 
@@ -182,73 +161,4 @@ void R_Sky_Render()
 
     R_RotateForViewer();
     R_SetupFrustum();
-}
-
-/*
-=================
-R_Sky_ChangeFrustum
-
-=================
-*/
-void R_Sky_ChangeFrustum()
-{
-    cplane_t *frust;
-    int       i;
-    vec3_t    bounds[2];
-    vec3_t    origin;
-    cplane_t  abouts[4];
-
-    VectorCopy(tr.portalsky.mins, bounds[0]);
-    VectorCopy(tr.portalsky.maxs, bounds[1]);
-    VectorCopy(tr.viewParms.ori.origin, origin);
-
-    VectorCopy(tr.viewParms.ori.axis[2], abouts[0].normal);
-    VectorNegate(tr.viewParms.ori.axis[2], abouts[1].normal);
-    VectorCopy(tr.viewParms.ori.axis[1], abouts[2].normal);
-    VectorNegate(tr.viewParms.ori.axis[1], abouts[3].normal);
-
-    for (i = 0; i < 4; i++) {
-        cplane_t out;
-        int      i1;
-        float    leastfov = 99999;
-
-        frust = &tr.viewParms.frustum[i];
-
-        abouts[i].dist = DotProduct(tr.viewParms.ori.origin, abouts[i].normal);
-        CrossProduct(frust->normal, abouts[i].normal, out.normal);
-
-        for (i1 = 0; i1 < 8; i1++) {
-            vec3_t point;
-            vec_t  distFromFrustum;
-            float  angle;
-            int    i2;
-
-            for (i2 = 0; i2 < 3; i2++) {
-                point[i2] = bounds[i1 % 3][i2];
-            }
-
-            VectorSubtract(point, origin, point);
-            distFromFrustum = DotProduct(point, frust->normal);
-            if (distFromFrustum <= 0) {
-                break;
-            }
-
-            angle = atan2(DotProduct(point, out.normal), distFromFrustum);
-            if (angle >= 0) {
-                angle = RAD2DEG(angle);
-                if (leastfov > angle) {
-                    leastfov = angle;
-                }
-            }
-        }
-
-        if (leastfov > 0 && leastfov < 180) {
-            RotatePointAroundVector(frust->normal, abouts[i].normal, frust->normal, leastfov);
-            VectorNormalize(frust->normal);
-
-            frust->type = PLANE_NON_AXIAL;
-            frust->dist = DotProduct(origin, frust->normal);
-            SetPlaneSignbits(frust);
-        }
-    }
 }

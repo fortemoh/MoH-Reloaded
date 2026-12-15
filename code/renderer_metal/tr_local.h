@@ -43,11 +43,6 @@ long myftol( float f );
 #endif
 
 
-// everything that is needed by the backend needs
-// to be double buffered to allow it to run in
-// parallel on a dual cpu machine
-#define	SMP_FRAMES		2
-
 // 12 bits
 // see QSORT_SHADERNUM_SHIFT
 #define	MAX_SHADERS				16384
@@ -86,12 +81,8 @@ typedef enum {
 } surfaceType_t;
 
 typedef struct {
-    struct mnode_s* cntNode;
     struct msurface_s* skySurfs[32];
     int numSurfs;
-    vec3_t offset;
-    vec3_t mins;
-    vec3_t maxs;
 } portalsky_t;
 
 typedef struct {
@@ -781,8 +772,8 @@ typedef struct srfGridMesh_s {
 	surfaceType_t	surfaceType;
 
 	// dynamic lighting information
-    int				dlightBits[SMP_FRAMES];
-    int				dlightMap[SMP_FRAMES];
+    int				dlightBits;
+    int				dlightMap;
 
 	// culling information
 	vec3_t			meshBounds[2];
@@ -820,8 +811,8 @@ typedef struct {
 	cplane_t	plane;
 
 	// dynamic lighting information
-    int			dlightBits[SMP_FRAMES];
-    int			dlightMap[SMP_FRAMES];
+    int			dlightBits;
+    int			dlightMap;
     float		lightmapOffset[2];
     int			lmWidth;
     int			lmHeight;
@@ -830,7 +821,6 @@ typedef struct {
     byte*		lmData;
     vec3_t		lmOrigin;
     vec3_t		lmVecs[2];
-    vec3_t		lmInverseVecs[2];
     vec3_t		dlightBounds[2];	// of the positions its dlight texels are computed at, with a margin
 									// (R_SetFaceDlightBounds; empty without a lightmap)
 
@@ -850,12 +840,9 @@ typedef struct {
 	surfaceType_t	surfaceType;
 
 	// dynamic lighting information
-	int				dlightBits[SMP_FRAMES];
+	int				dlightBits;
 
-	// culling information (FIXME: use this!)
 	vec3_t			bounds[2];
-	vec3_t			localOrigin;
-	float			radius;
 
 	// triangle definitions
 	int				numIndexes;
@@ -930,10 +917,12 @@ typedef struct srfTerrain_s {
     terraInt iLiveTail;
     int nVerts;
     int nTris;
+    uint64_t orderStart; // zero when the patch's vertex or triangle list changes
+    int orderIndexes;
     int lmapSize;
-    int dlightBits[2];
+    int dlightBits;
     float lmapStep;
-    int dlightMap[2];
+    int dlightMap;
     byte* lmData;
     float lmapX;
     float lmapY;
@@ -971,7 +960,6 @@ typedef struct srfStaticModel_s {
 } srfStaticModel_t;
 
 typedef struct cStaticModelUnpacked_s {
-    qboolean useSpecialLighting;
     qboolean bLightGridCalculated;
     qboolean bRendered;
     char model[128];
@@ -980,12 +968,7 @@ typedef struct cStaticModelUnpacked_s {
     vec3_t axis[3];
     float scale;
     int firstVertexData;
-    int numVertexData;
-    int visCount;
     dtiki_t* tiki;
-    sphere_dlight_t dlights[MAX_DLIGHTS];
-    int numdlights;
-    float radius;
     float cull_radius;
     int iGridLighting;
     float lodpercentage[2];
@@ -1015,7 +998,6 @@ typedef struct msurface_s {
 	int					viewCount;		// if == tr.viewCount, already added
 	int					frameCount;
 	struct shader_s		*shader;
-	int					fogIndex;
 
 	surfaceType_t		*data;			// any of srf*_t
 } msurface_t;
@@ -1029,28 +1011,24 @@ typedef struct mnode_s {
 	int			visframe;		// node needs to be traversed if current
 	vec3_t		mins, maxs;		// for bounding box culling
 	vec3_t		dlightMins, dlightMaxs;	// the dlight bounds of the lightmapped faces and patches in its
-										// leafs (R_SetDlightBounds), for R_RecursiveWorldNode's dlight culling
+										// leafs (R_SetupNode), for R_RecursiveWorldNode's dlight culling
 	struct mnode_s	*parent;
 
-	// node specific
-	cplane_t	*plane;
-	struct mnode_s	*children[2];	
-
-	// leaf specific
-	int			cluster;
-    int			area;
-    spherel_t**	lights;
-    int			numlights;
-
-	msurface_t	**firstmarksurface;
-    int			nummarksurfaces;
-
-    int			firstTerraPatch;
-    int			numTerraPatches;
-    int			firstStaticModel;
-    int			numStaticModels;
-    void**		pFirstMarkFragment;
-    int			iNumMarkFragment;
+	// Only decision nodes have a split plane. Leaves hold the scene data.
+	union {
+		struct {
+			cplane_t *plane;
+			struct mnode_s *children[2];
+		};
+		struct {
+			int cluster, area;
+			spherel_t **lights;
+			msurface_t **firstmarksurface;
+			void **pFirstMarkFragment;
+			int numlights, nummarksurfaces, iNumMarkFragment;
+			int firstTerraPatch, numTerraPatches;
+		};
+	};
 } mnode_t;
 
 typedef struct {
@@ -1059,8 +1037,6 @@ typedef struct {
 	int			numSurfaces;
     void** pFirstMarkFragment;
     int iNumMarkFragment;
-    int frameCount;
-    qboolean hasLightmap;
 } bmodel_t;
 
 typedef struct {
@@ -1118,9 +1094,6 @@ typedef struct {
     int numStaticModels;
     cStaticModelUnpacked_t* staticModels;
 
-    int numVisStaticModels;
-    cStaticModelUnpacked_t** visStaticModels;
-
 	int			numClusters;
 	int			clusterBytes;
 	const byte	*vis;			// may be passed in by CM_LoadMap to save space
@@ -1129,9 +1102,8 @@ typedef struct {
 	byte		*lighting;
 
 	// the faces' vertexes in the static vertex buffer (mbStaticData offsets, > 0; 0: not there):
-	// VERTEXSIZE floats per vertex, then a 255 color per vertex (R_UploadStaticFaces)
+	// VERTEXSIZE floats per vertex (R_UploadStaticFaces)
 	int			staticFaces;
-	int			staticWhite;
 	// the static models' vertexes there: a staticModelVert_t per static model color (R_UploadStaticModels)
 	int			staticModelVerts;
 } world_t;
@@ -1265,7 +1237,6 @@ typedef struct {
 // all state modified by the back end is seperated
 // from the front end state
 typedef struct {
-	int			smpFrame;
 	trRefdef_t	refdef;
 	viewParms_t	viewParms;
 	orientationr_t	ori;
@@ -1279,6 +1250,8 @@ typedef struct {
     sphereor_t spareSphere;
     sphereor_t hudSphere;
     cStaticModelUnpacked_t* currentStaticModel;
+    sphere_dlight_t staticLights[MAX_DLIGHTS]; // local to the current static model
+    int numStaticLights;
     int dsStreamVert;
 	qboolean in2D;	// if qtrue, drawstretchpic doesn't need to change modes
 	byte color2D[4];
@@ -1315,7 +1288,6 @@ typedef struct {
 	int						viewCount;		// incremented every view (twice a scene if portaled)
 											// and every R_MarkFragments call not kept (tr_marks.c)
 
-	int						smpFrame;		// toggles from 0 to 1 every endFrame
 
 	int						frameSceneNum;	// zeroed at RE_BeginFrame
 
@@ -1660,7 +1632,6 @@ void R_AddDrawSurf(surfaceType_t* surface, shader_t* shader, int dlightMap);
 #define	CULL_OUT	2		// completely outside the clipping planes
 void R_LocalNormalToWorld (const vec3_t local, vec3_t world);
 void R_LocalPointToWorld (const vec3_t local, vec3_t world);
-int R_CullLocalBoxOffset(const vec3_t offset, vec3_t bounds[2]);
 int R_CullLocalBox (vec3_t bounds[2]);
 int R_CullPointAndRadius( vec3_t origin, float radius );
 int R_CullLocalPointAndRadius( vec3_t origin, float radius );
@@ -1911,17 +1882,14 @@ typedef struct shaderCommands_s
 	vec4_t		normal[SHADER_MAX_VERTEXES] Q_ALIGN(16);
 	vec2_t		texCoords[SHADER_MAX_VERTEXES][2] Q_ALIGN(16);
 	color4ub_t	vertexColors[SHADER_MAX_VERTEXES] Q_ALIGN(16);
-	int			vertexDlightBits[SHADER_MAX_VERTEXES] Q_ALIGN(16);
 
 	stageVars_t	svars Q_ALIGN(16);
-
-	color4ub_t	constantColor255[SHADER_MAX_VERTEXES] Q_ALIGN(16);
 
 	shader_t	*shader;
 	float		shaderTime;
 	int			fogNum;
 
-	int			dlightBits;	// or together of all vertexDlightBits
+	int			dlightBits;	// projected lights affecting this batch
 	int			dlightMap;
 
 	int			numIndexes;
@@ -1944,6 +1912,7 @@ typedef struct shaderCommands_s
 	// all faces (the lightmapped iterator) or all static model surfaces (the vertex-lit iterator)
 	int			numStaticJobs;
 	staticJob_t	staticJobs[MAX_STATIC_JOBS];
+	const short *staticIndexes; // native indices of a single full-detail static mesh
 } shaderCommands_t;
 
 extern	shaderCommands_t	tess;
@@ -1989,7 +1958,6 @@ void R_AddBrushModelSurfaces( trRefEntity_t *e );
 void R_GetInlineModelBounds(int iIndex, vec3_t vMins, vec3_t vMaxs);
 int R_SphereInLeafs(const vec3_t p, float r, mnode_t** nodes, int nMaxNodes);
 mnode_t* R_PointInLeaf(const vec3_t p);
-int R_DlightTerrain(cTerraPatchUnpacked_t* surf, int dlightBits);
 int R_CheckDlightTerrain(cTerraPatchUnpacked_t* surf, int dlightBits);
 void R_AddWorldSurfaces( void );
 qboolean R_inPVS( const vec3_t p1, const vec3_t p2 );
@@ -2262,7 +2230,7 @@ void R_StaticReset( void );
 void RB_StaticMesh(staticSurface_t* staticSurf);
 void RB_StaticMeshVertexes(staticSurface_t *staticSurf, cStaticModelUnpacked_t *staticModel, int baseVertex, int render_count);
 void R_UploadStaticModels(void);
-void RB_Static_BuildDLights();
+void RB_Static_BuildDLights(void);
 void R_InfoStaticModels_f(void);
 void R_PrintInfoStaticModels();
 void R_AddSkelSurfaces(trRefEntity_t* ent);

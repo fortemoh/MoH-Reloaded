@@ -345,25 +345,20 @@ int R_RealDlightPatch(srfGridMesh_t *srf, int dlightBits)
     drawVert_t *dv;
 
     if (!srf->lmHeight || !srf->lmWidth) {
-        srf->dlightMap[tr.smpFrame] = 0;
+        srf->dlightMap = 0;
         return 0;
     }
 
     dli.numLights = 0;
 
-    for (i = 0; i < tr.refdef.num_dlights; i++) {
-        if (!(dlightBits & (1 << i))) {
-            continue;
-        }
-
-        dl = &tr.refdef.dlights[i];
+    for (unsigned bits = dlightBits; bits; bits &= bits - 1) {
+        dl = &tr.refdef.dlights[__builtin_ctz(bits)];
         // Metal: the light where the texels are (a brush model's own space; the world's is the scene's)
         origin = dl->transformed;
         if (origin[0] + dl->radius < srf->meshBounds[0][0] || origin[0] - dl->radius > srf->meshBounds[1][0]
             || origin[1] + dl->radius < srf->meshBounds[0][1] || origin[1] - dl->radius > srf->meshBounds[1][1]
             || origin[2] + dl->radius < srf->meshBounds[0][2]
             || origin[2] - dl->radius > srf->meshBounds[1][2]) {
-            dlightBits &= ~(1 << i);
             continue;
         }
 
@@ -375,12 +370,12 @@ int R_RealDlightPatch(srfGridMesh_t *srf, int dlightBits)
     }
 
     if (!dli.numLights) {
-        srf->dlightMap[tr.smpFrame] = 0;
+        srf->dlightMap = 0;
         return 0;
     }
 
     if (!R_AllocLMBlock(srf->lmWidth, srf->lmHeight, &x, &y)) {
-        srf->dlightMap[tr.smpFrame] = 0;
+        srf->dlightMap = 0;
         return 0;
     }
 
@@ -484,7 +479,7 @@ int R_RealDlightPatch(srfGridMesh_t *srf, int dlightBits)
     }
 
     if (!added) {
-        srf->dlightMap[tr.smpFrame] = 0;
+        srf->dlightMap = 0;
         return 0;
     }
 
@@ -492,8 +487,8 @@ int R_RealDlightPatch(srfGridMesh_t *srf, int dlightBits)
         dli.allocated[x + i] = srf->lmHeight + y;
     }
 
-    srf->dlightMap[tr.smpFrame] = dli.dlightMap + 1;
-    return srf->dlightMap[tr.smpFrame];
+    srf->dlightMap = dli.dlightMap + 1;
+    return srf->dlightMap;
 }
 
 /*
@@ -514,18 +509,14 @@ int R_RealDlightFace(srfSurfaceFace_t *srf, int dlightBits)
     float    *origin;
 
     if (!srf->lmHeight || !srf->lmWidth) {
-        srf->dlightMap[tr.smpFrame] = 0;
+        srf->dlightMap = 0;
         return 0;
     }
 
     dli.numLights = 0;
 
-    for (i = 0; i < tr.refdef.num_dlights; i++) {
-        if (!(dlightBits & (1 << i))) {
-            continue;
-        }
-
-        dl = &tr.refdef.dlights[i];
+    for (unsigned bits = dlightBits; bits; bits &= bits - 1) {
+        dl = &tr.refdef.dlights[__builtin_ctz(bits)];
 
         d = DotProduct(dl->transformed, srf->plane.normal) - srf->plane.dist;
 
@@ -538,23 +529,22 @@ int R_RealDlightFace(srfSurfaceFace_t *srf, int dlightBits)
             || dl->transformed[2] - dl->radius > srf->dlightBounds[1][2]
             || dl->transformed[2] + dl->radius < srf->dlightBounds[0][2]) {
             // dlight doesn't reach the plane
-            dlightBits &= ~(1 << i);
-        } else {
-            VectorCopy(dl->transformed, dli.lights[dli.numLights].origin);
-            dli.lights[dli.numLights].dl    = dl;
-            dli.lights[dli.numLights].power = 1.0 / dl->radius;
-            R_SetIncidentLight(&dli.lights[dli.numLights]);
-            dli.numLights++;
+            continue;
         }
+        VectorCopy(dl->transformed, dli.lights[dli.numLights].origin);
+        dli.lights[dli.numLights].dl    = dl;
+        dli.lights[dli.numLights].power = 1.0 / dl->radius;
+        R_SetIncidentLight(&dli.lights[dli.numLights]);
+        dli.numLights++;
     }
 
     if (!dli.numLights) {
-        srf->dlightMap[tr.smpFrame] = 0;
+        srf->dlightMap = 0;
         return 0;
     }
 
     if (!R_AllocLMBlock(srf->lmWidth, srf->lmHeight, &x, &y)) {
-        srf->dlightMap[tr.smpFrame] = 0;
+        srf->dlightMap = 0;
         return 0;
     }
 
@@ -596,7 +586,7 @@ int R_RealDlightFace(srfSurfaceFace_t *srf, int dlightBits)
     }
 
     if (!added) {
-        srf->dlightMap[tr.smpFrame] = 0;
+        srf->dlightMap = 0;
         return 0;
     }
 
@@ -604,8 +594,8 @@ int R_RealDlightFace(srfSurfaceFace_t *srf, int dlightBits)
         dli.allocated[x + i] = srf->lmHeight + y;
     }
 
-    srf->dlightMap[tr.smpFrame] = dli.dlightMap + 1;
-    return srf->dlightMap[tr.smpFrame];
+    srf->dlightMap = dli.dlightMap + 1;
+    return srf->dlightMap;
 }
 
 /*
@@ -686,12 +676,12 @@ int R_RealDlightTerrain(cTerraPatchUnpacked_t *srf, int dlightBits)
     }
 
     if (!dli.numLights) {
-        srf->drawinfo.dlightMap[tr.smpFrame] = 0;
+        srf->drawinfo.dlightMap = 0;
         return 0;
     }
 
     if (!R_AllocLMBlock(srf->drawinfo.lmapSize, srf->drawinfo.lmapSize, &x, &y)) {
-        srf->drawinfo.dlightMap[tr.smpFrame] = 0;
+        srf->drawinfo.dlightMap = 0;
         return 0;
     }
 
@@ -851,7 +841,7 @@ int R_RealDlightTerrain(cTerraPatchUnpacked_t *srf, int dlightBits)
     }
 
     if (!added) {
-        srf->drawinfo.dlightMap[tr.smpFrame] = 0;
+        srf->drawinfo.dlightMap = 0;
         return 0;
     }
 
@@ -863,8 +853,8 @@ int R_RealDlightTerrain(cTerraPatchUnpacked_t *srf, int dlightBits)
     srf->drawinfo.lmapX -= (srf->x0 * lmScale - (0.5 / LIGHTMAP_SIZE));
     srf->drawinfo.lmapY -= (srf->y0 * lmScale - (0.5 / LIGHTMAP_SIZE));
 
-    srf->drawinfo.dlightMap[tr.smpFrame] = dli.dlightMap + 1;
-    return srf->drawinfo.dlightMap[tr.smpFrame];
+    srf->drawinfo.dlightMap = dli.dlightMap + 1;
+    return srf->drawinfo.dlightMap;
 }
 
 /*
@@ -927,7 +917,7 @@ int R_DlightBmodel(bmodel_t *bmodel)
         }
 
         // we need to check this light
-        mask |= 1 << i;
+        mask |= 1u << i;
     }
 
     tr.currentEntity->needDlights = (mask != 0);
@@ -937,11 +927,11 @@ int R_DlightBmodel(bmodel_t *bmodel)
         surf = bmodel->firstSurface + i;
 
         if (*surf->data == SF_FACE) {
-            ((srfSurfaceFace_t *)surf->data)->dlightBits[tr.smpFrame] = mask;
+            ((srfSurfaceFace_t *)surf->data)->dlightBits = mask;
         } else if (*surf->data == SF_GRID) {
-            ((srfGridMesh_t *)surf->data)->dlightBits[tr.smpFrame] = mask;
+            ((srfGridMesh_t *)surf->data)->dlightBits = mask;
         } else if (*surf->data == SF_TRIANGLES) {
-            ((srfTriangles_t *)surf->data)->dlightBits[tr.smpFrame] = mask;
+            ((srfTriangles_t *)surf->data)->dlightBits = mask;
         }
     }
 
@@ -1287,7 +1277,7 @@ void R_GetLightingGridValueFast(const vec3_t vPos, vec3_t vLight)
         fDist[i] = 0.5 - fV[i];
         if (fDist[i] < 0) {
             fDist[i] = -fDist[i];
-            iToggle |= 1 << i;
+            iToggle |= 1u << i;
         }
     }
 

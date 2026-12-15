@@ -30,9 +30,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 qboolean   g_bInfoworldtris = qfalse;
 static int entityNumIndexes[MAX_ENTITIES];
-static int staticModelNumIndexes[4095];
-
-static int R_CullSkelModel(dtiki_t *tiki, refEntity_t *e, skelAnimFrame_t *newFrame, float fScale, float *vLocalOrg);
+static int staticModelNumIndexes[1 << (QSORT_STATICMODEL_SHIFT - QSORT_ENTITYNUM_SHIFT)];
 
 /*
 ** R_GetModelByHandle
@@ -831,31 +829,17 @@ void R_AddSkelSurfaces(trRefEntity_t *ent)
     }
 
     newFrame = (skelAnimFrame_t *)ri.Hunk_AllocateTempMemory(
-        sizeof(skelAnimFrame_t) + ri.TIKI_GetNumChannels(tiki) * sizeof(SkelMat4)
+        sizeof(skelAnimFrame_t) + num_tags * sizeof(SkelMat4)
     );
     R_GetFrame(&ent->e, newFrame);
 
-    if (lod_tool->integer || iRadiusCull != CULL_CLIP
-        || R_CullSkelModel(tiki, &ent->e, newFrame, tiki_scale, tiki_localorigin) != CULL_OUT) {
-        //
-        // copy bones position and axis
-        //
-        for (i = 0; i < num_tags; i++) {
-            VectorCopy(newFrame->bones[i][3], outbones->offset);
-            outbones->matrix[0][0] = newFrame->bones[i][0][0];
-            outbones->matrix[0][1] = newFrame->bones[i][0][1];
-            outbones->matrix[0][2] = newFrame->bones[i][0][2];
-            outbones->matrix[0][3] = 0;
-            outbones->matrix[1][0] = newFrame->bones[i][1][0];
-            outbones->matrix[1][1] = newFrame->bones[i][1][1];
-            outbones->matrix[1][2] = newFrame->bones[i][1][2];
-            outbones->matrix[1][3] = 0;
-            outbones->matrix[2][0] = newFrame->bones[i][2][0];
-            outbones->matrix[2][1] = newFrame->bones[i][2][1];
-            outbones->matrix[2][2] = newFrame->bones[i][2][2];
-            outbones->matrix[2][3] = 0;
-            outbones++;
+    for (i = 0; i < num_tags; i++) {
+        VectorCopy(newFrame->bones[i][3], outbones->offset);
+        for (int j = 0; j < 3; j++) {
+            VectorCopy(newFrame->bones[i][j], outbones->matrix[j]);
+            outbones->matrix[j][3] = 0;
         }
+        outbones++;
     }
 
     ri.Hunk_FreeTempMemory(newFrame);
@@ -1762,6 +1746,59 @@ int RB_SkinBegin(void)
     return draw.numLights >= 0 ? 2 : 1;
 }
 
+// Collapse indices are ordered from most to least important. Keep all
+// vertices through the cutoff, or skip the surface below one triangle.
+static int R_LodVertexCount(const skelSurfaceGame_t *sf, int cutoff)
+{
+    if (sf->numVerts <= 3) {
+        return sf->numVerts;
+    }
+    if (sf->pCollapseIndex[2] < cutoff) {
+        return 0;
+    }
+    int lo = 3, hi = sf->numVerts;
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (sf->pCollapseIndex[mid] < cutoff) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    return lo;
+}
+
+static int RB_MeshVertexCount(const skelSurfaceGame_t *sf, skelHeaderGame_t *model, const dtiki_t *tiki,
+                              int mesh, float lod, int renderfx)
+{
+    if (!model->pLOD || sf->numVerts <= 3) {
+        return sf->numVerts;
+    }
+    const bool tool = lod_tool->integer && mesh == lod_mesh->integer && !strcmp(tiki->a->name, lod_tikiname->string);
+    return R_LodVertexCount(sf, tool ? GetToolLodCutoff(model, lod) : GetLodCutoff(model, lod, renderfx));
+}
+
+// Both static and animated models use the same triangle order. Cache
+// exhaustion resets the pool inside R_CollapsedIndexes and retries there.
+static int RB_AppendMeshIndexes(const skelSurfaceGame_t *sf, int count, int base)
+{
+    int n = sf->numTriangles * 3;
+    const skelIndex_t *indexes = sf->pTriangles;
+    if (count != sf->numVerts && n) {
+        indexes = R_CollapsedIndexes(sf, count, &n);
+        if (!indexes) {
+            ri.Error(ERR_DROP, "Invalid LOD surface (%d vertices, %d triangles)", sf->numVerts, sf->numTriangles);
+            return 0;
+        }
+    }
+    glIndex_t *out = tess.indexes + tess.numIndexes;
+    for (int i = 0; i < n; i++) {
+        out[i] = base + indexes[i];
+    }
+    tess.numIndexes += n;
+    return n;
+}
+
 /*
 =============
 RB_SkelMesh
@@ -1769,21 +1806,12 @@ RB_SkelMesh
 */
 void RB_SkelMesh(skelSurfaceGame_t *sf)
 {
-    unsigned int       baseIndex, baseVertex;
-    unsigned int       render_count;
-    unsigned int       indexes;
-    skelIndex_t       *triangles;
-    skelIndex_t       *collapse_map;
     dtiki_t           *tiki;
     int                mesh;
     int                surf;
-    int                i;
     skelHeaderGame_t  *skelmodel;
     skelSurfaceGame_t *psurface;
     qboolean           bFound;
-    const skelIndex_t *collapsed;
-    int                j;
-    short              collapse[TIKI_MAX_VERTEXES];
 
     if (!r_drawentitypoly->integer) {
         return;
@@ -1798,6 +1826,9 @@ void RB_SkelMesh(skelSurfaceGame_t *sf)
     for (mesh = 0; mesh < tiki->numMeshes; mesh++) {
         skelmodel = ri.TIKI_GetSkel(tiki->mesh[mesh]);
 
+        if (!skelmodel) {
+            continue;
+        }
         // a model's surfaces are one block right before its bones (TIKI_CacheFileSkel): a range test
         // instead of following the surfaces' list, which jumps over each surface's vertexes
         if (skelmodel->pBones) {
@@ -1824,189 +1855,36 @@ void RB_SkelMesh(skelSurfaceGame_t *sf)
         }
     }
 
-    assert(bFound);
-
-    //
-    // Process LOD
-    //
-    if (skelmodel->pLOD) {
-        const float lod_val  = backEnd.currentEntity->lodpercentage[0];
-        const int   renderfx = backEnd.currentEntity->e.renderfx;
-
-        if (sf->numVerts > 3) {
-            skelIndex_t *collapseIndex;
-            int          mid, low, high;
-            int          lod_cutoff;
-
-            if (lod_tool->integer && !strcmp(backEnd.currentEntity->e.tiki->a->name, lod_tikiname->string)
-                && mesh == lod_mesh->integer) {
-                lod_cutoff = GetToolLodCutoff(skelmodel, lod_val);
-            } else {
-                lod_cutoff = GetLodCutoff(skelmodel, lod_val, renderfx);
-            }
-
-            collapseIndex = sf->pCollapseIndex;
-            if (collapseIndex[2] < lod_cutoff) {
-                return;
-            }
-
-            low = mid = 3;
-            high      = sf->numVerts;
-            while (high >= low) {
-                mid = (low + high) >> 1;
-                if (collapseIndex[mid] < lod_cutoff) {
-                    high = mid - 1;
-                    if (collapseIndex[mid - 1] >= lod_cutoff) {
-                        break;
-                    }
-                } else {
-                    mid++;
-                    low = mid;
-                    if (high == mid || collapseIndex[mid] < lod_cutoff) {
-                        break;
-                    }
-                }
-            }
-
-            render_count = mid;
-        } else {
-            render_count = sf->numVerts;
-        }
-
-        if (!render_count) {
-            return;
-        }
-    } else {
-        render_count = sf->numVerts;
+    if (!bFound) {
+        return;
     }
 
-    indexes = sf->numTriangles * 3;
-    RB_CHECKOVERFLOW(render_count, indexes);
+    const int render_count = RB_MeshVertexCount(sf, skelmodel, tiki, mesh,
+                                                backEnd.currentEntity->lodpercentage[0], backEnd.currentEntity->e.renderfx);
+    if (!render_count) {
+        return;
+    }
+
+    RB_CHECKOVERFLOW(render_count, sf->numTriangles * 3);
     if (tess.numSkinJobs == MB_SKIN_MAX_JOBS) {
         // one draw skins at most MB_SKIN_MAX_JOBS surfaces on the GPU
         RB_EndSurface();
         RB_BeginSurface(tess.shader);
     }
 
-    collapse_map = sf->pCollapse;
-    triangles    = sf->pTriangles;
-    baseIndex    = tess.numIndexes;
-    baseVertex   = tess.numVertexes;
+    const int baseVertex = tess.numVertexes;
     tess.numVertexes += render_count;
-
-    if (render_count == sf->numVerts) {
-        for (i = 0; i < indexes; i++) {
-            tess.indexes[baseIndex + i] = baseVertex + triangles[i];
-        }
-
+    const int indexes = RB_AppendMeshIndexes(sf, render_count, baseVertex);
+    if (g_bInfoworldtris) {
         entityNumIndexes[backEnd.currentEntity - backEnd.refdef.entities] += indexes;
-        tess.numIndexes += indexes;
-    } else if ((collapsed = R_CollapsedIndexes(sf, render_count, &i))) {
-        for (j = 0; j < i; j++) {
-            tess.indexes[baseIndex + j] = baseVertex + collapsed[j];
-        }
-
-        entityNumIndexes[backEnd.currentEntity - backEnd.refdef.entities] += indexes;
-        tess.numIndexes += i;
-    } else {
-        assert(sf->numVerts < TIKI_MAX_VERTEXES);
-
-        for (i = 0; i < render_count; i++) {
-            collapse[i] = i;
-        }
-
-        for (i = render_count; i < sf->numVerts; i++) {
-            collapse[i] = collapse[collapse_map[i]];
-        }
-
-        for (i = 0; i < indexes; i += 3) {
-            // read once: the index stores could alias the model's triangle list, which forced reloads after each store
-            const int c0 = collapse[triangles[i]];
-            const int c1 = collapse[triangles[i + 1]];
-            const int c2 = collapse[triangles[i + 2]];
-
-            assert(c0 < sf->numVerts);
-            assert(c1 < sf->numVerts);
-            assert(c2 < sf->numVerts);
-
-            if (c0 == c1 || c1 == c2 || c2 == c0) {
-                break;
-            }
-
-            tess.indexes[baseIndex + i]     = baseVertex + c0;
-            tess.indexes[baseIndex + i + 1] = baseVertex + c1;
-            tess.indexes[baseIndex + i + 2] = baseVertex + c2;
-        }
-
-        entityNumIndexes[backEnd.currentEntity - backEnd.refdef.entities] += indexes;
-        tess.numIndexes += i;
     }
 
     if (RB_SkinDefer(sf, skelmodel, mesh, baseVertex, render_count)) {
         return;
     }
     RB_SkelMeshVertexes(sf, skelmodel, mesh, backEnd.currentEntity, baseVertex, render_count);
-
-#if 0
-	if( backEnd.currentEntity->e.staticModelIndex ) {
-		mstaticModel_t *sm;
-		color4ub_t *out;
-		color3ub_t *in;
-		int cdofs;
-		skdSurface_t *sf2;
-
-		sm = &tr.world->staticModels[ backEnd.currentEntity->e.staticModelIndex - 1 ];
-
-		tess.useStaticModelVertexColors = qtrue;
-
-		cdofs = 0;
-		sf2 = tiki->surfs;
-		while( sf2 != sf ) {
-			cdofs += sf2->numVerts;
-			sf2 = ( skdSurface_t* )( ( ( byte* )sf2 ) + sf2->ofsEnd );
-		}
-
-		in = &tr.world->smColors[ sm->firstVert + cdofs ];
-		out = tess.vertexColors + baseVertex;
-		for( i = 0; i < sf->numVerts; i++, in++, out++ ) {
-#    if 1
-			( *out )[ 0 ] = ( *in )[ 0 ];
-			( *out )[ 1 ] = ( *in )[ 1 ];
-			( *out )[ 2 ] = ( *in )[ 2 ];
-			( *out )[ 3 ] = 255;
-#    elif 0
-			( ( int* )out ) = tr.identityLightByte;
-#    else		
-			// su44: set it to something special so
-			// I can debug vertex colors rendering
-			( *out )[ 0 ] = 255;
-			( *out )[ 1 ] = 0;
-			( *out )[ 2 ] = 0;
-			( *out )[ 3 ] = 255;
-#    endif
-		}
-	} //else
-#endif
-    //{
-    //	// an attemp to fix bizarre vertex colors bug
-    //	color4ub_t *col;
-    //
-    //	col = &tess.vertexColors[baseVertex];
-    //	for(i = 0; i < sf->numVerts; i++,col++) {
-    //		(*col)[0] = 255;
-    //		(*col)[1] = 255;
-    //		(*col)[2] = 255;
-    //		(*col)[3] = 255;
-    //	}
-    //}
-    //tess.numVertexes += sf->numVerts;
 }
 
-/*
-=============
-RB_StaticMesh
-=============
-*/
 /*
 =============
 RB_StaticMeshBase
@@ -2035,140 +1913,44 @@ static int RB_StaticMeshBase(const staticSurface_t *staticSurf)
 
 void RB_StaticMesh(staticSurface_t *staticSurf)
 {
-    int                i, j;
-    dtiki_t           *tiki;
-    skelSurfaceGame_t *surf;
-    int                meshNum;
-    skelHeaderGame_t  *skelmodel;
-    int                render_count;
-    skelIndex_t       *collapse_map;
-    skelIndex_t       *triangles;
-    int                indexes;
-    int                baseIndex, baseVertex;
-    int                staticBase, indexBase;
-    const skelIndex_t *collapsed;
-    short              collapse[1000];
-
     if (!r_drawstaticmodelpoly->integer) {
         return;
     }
 
     assert(backEnd.currentStaticModel);
-    tiki = backEnd.currentStaticModel->tiki;
-    surf = staticSurf->surface;
-
-    assert(surf->pStaticXyz);
+    const cStaticModelUnpacked_t *sm = backEnd.currentStaticModel;
+    skelSurfaceGame_t *surf = staticSurf->surface;
     if (!surf->pStaticXyz) {
         return;
     }
 
-    meshNum   = staticSurf->meshNum;
-    skelmodel = ri.TIKI_GetSkel(tiki->mesh[meshNum]);
-
-    //
-    // Process LOD
-    //
-    if (skelmodel->pLOD && r_staticlod->integer) {
-        const float lod_val = backEnd.currentStaticModel->lodpercentage[0];
-
-        if (surf->numVerts > 3) {
-            skelIndex_t *collapseIndex;
-            int          mid, low, high;
-            int          lod_cutoff;
-
-            if (lod_tool->integer && !strcmp(backEnd.currentStaticModel->tiki->a->name, lod_tikiname->string)
-                && meshNum == lod_mesh->integer) {
-                lod_cutoff = GetToolLodCutoff(skelmodel, lod_val);
-            } else {
-                lod_cutoff = GetLodCutoff(skelmodel, lod_val, 0);
-            }
-
-            collapseIndex = surf->pCollapseIndex;
-            if (collapseIndex[2] < lod_cutoff) {
-                return;
-            }
-
-            low = mid = 3;
-            high      = surf->numVerts;
-            while (high >= low) {
-                mid = (low + high) >> 1;
-                if (collapseIndex[mid] < lod_cutoff) {
-                    high = mid - 1;
-                    if (collapseIndex[mid - 1] >= lod_cutoff) {
-                        break;
-                    }
-                } else {
-                    mid++;
-                    low = mid;
-                    if (high == mid || collapseIndex[mid] < lod_cutoff) {
-                        break;
-                    }
-                }
-            }
-
-            render_count = mid;
-        } else {
-            render_count = surf->numVerts;
-        }
-
-        if (!render_count) {
-            return;
-        }
-    } else {
-        render_count = surf->numVerts;
+    int render_count = surf->numVerts;
+    if (r_staticlod->integer) {
+        const int mesh = staticSurf->meshNum;
+        skelHeaderGame_t *model = ri.TIKI_GetSkel(sm->tiki->mesh[mesh]);
+        render_count = RB_MeshVertexCount(surf, model, sm->tiki, mesh, sm->lodpercentage[0], 0);
+    }
+    if (!render_count) {
+        return;
     }
 
-    indexes = surf->numTriangles * 3;
-    RB_CHECKOVERFLOW(render_count, surf->numTriangles);
-
-    collapse_map = surf->pCollapse;
-    triangles    = surf->pTriangles;
-    baseIndex    = tess.numIndexes;
-    baseVertex   = tess.numVertexes;
-
-    // GPU-resident: the vertexes stay in the static buffer, the indexes count from the surface's first vertex
-    // there, and the tess vertexes are only reserved (RB_StaticMaterialize fills them in if needed after all)
-    staticBase = RB_StaticMeshBase(staticSurf);
-    indexBase  = staticBase >= 0 ? staticBase : baseVertex;
-
+    RB_CHECKOVERFLOW(render_count, surf->numTriangles * 3);
+    const int baseIndex = tess.numIndexes;
+    const int baseVertex = tess.numVertexes;
+    const int staticBase = RB_StaticMeshBase(staticSurf);
     tess.numVertexes += render_count;
-
-    if (render_count == surf->numVerts) {
-        for (j = 0; j < indexes; j++) {
-            tess.indexes[baseIndex + j] = indexBase + triangles[j];
-        }
-
-        staticModelNumIndexes[backEnd.currentStaticModel - backEnd.refdef.staticModels] += indexes;
-        tess.numIndexes += indexes;
-    } else if ((collapsed = R_CollapsedIndexes(surf, render_count, &j))) {
-        for (i = 0; i < j; i++) {
-            tess.indexes[baseIndex + i] = indexBase + collapsed[i];
-        }
-
-        staticModelNumIndexes[backEnd.currentStaticModel - backEnd.refdef.staticModels] += j;
-        tess.numIndexes += j;
+    // A single full-detail surface can use the mesh's original 16-bit
+    // indices. Reserve their space for rebasing if the batch grows.
+    int indexes;
+    if (staticBase >= 0 && !baseVertex && !baseIndex && render_count == surf->numVerts) {
+        tess.staticIndexes = surf->pTriangles;
+        indexes = surf->numTriangles * 3;
+        tess.numIndexes = indexes;
     } else {
-        for (i = 0; i < render_count; i++) {
-            collapse[i] = i;
-        }
-        for (i = render_count; i < surf->numVerts; i++) {
-            collapse[i] = collapse[collapse_map[i]];
-        }
-
-        for (j = 0; j < indexes; j += 3) {
-            if (collapse[triangles[j]] == collapse[triangles[j + 1]]
-                || collapse[triangles[j + 1]] == collapse[triangles[j + 2]]
-                || collapse[triangles[j + 2]] == collapse[triangles[j]]) {
-                break;
-            }
-
-            tess.indexes[baseIndex + j]     = indexBase + collapse[triangles[j]];
-            tess.indexes[baseIndex + j + 1] = indexBase + collapse[triangles[j + 1]];
-            tess.indexes[baseIndex + j + 2] = indexBase + collapse[triangles[j + 2]];
-        }
-
-        staticModelNumIndexes[backEnd.currentStaticModel - backEnd.refdef.staticModels] += j;
-        tess.numIndexes += j;
+        indexes = RB_AppendMeshIndexes(surf, render_count, staticBase >= 0 ? staticBase : baseVertex);
+    }
+    if (g_bInfoworldtris) {
+        staticModelNumIndexes[sm - backEnd.refdef.staticModels] += indexes;
     }
 
     if (staticBase >= 0) {
@@ -2179,7 +1961,7 @@ void RB_StaticMesh(staticSurface_t *staticSurf)
         job->firstVertex = baseVertex;
         job->numVertexes = render_count;
         job->firstIndex  = baseIndex;
-        job->numIndexes  = tess.numIndexes - baseIndex;
+        job->numIndexes  = indexes;
         job->staticBase  = staticBase;
     } else {
         RB_StaticMeshVertexes(staticSurf, backEnd.currentStaticModel, baseVertex, render_count);
@@ -2198,38 +1980,18 @@ The surface's first render_count vertexes in the tess from baseVertex.
 void RB_StaticMeshVertexes(staticSurface_t *staticSurf, cStaticModelUnpacked_t *staticModel, int baseVertex, int render_count)
 {
     skelSurfaceGame_t *surf = staticSurf->surface;
-    int                i, j;
 
-    for (j = 0; j < render_count; j++) {
-        Vector4Copy(surf->pStaticXyz[j], tess.xyz[baseVertex + j]);
-        Vector4Copy(surf->pStaticNormal[j], tess.normal[baseVertex + j]);
-        tess.texCoords[baseVertex + j][0][0] = surf->pStaticTexCoords[j][0][0];
-        tess.texCoords[baseVertex + j][0][1] = surf->pStaticTexCoords[j][0][1];
-        tess.texCoords[baseVertex + j][1][0] = surf->pStaticTexCoords[j][1][0];
-        tess.texCoords[baseVertex + j][1][1] = surf->pStaticTexCoords[j][1][1];
-    }
+    memcpy(tess.xyz + baseVertex, surf->pStaticXyz, render_count * sizeof(tess.xyz[0]));
+    memcpy(tess.normal + baseVertex, surf->pStaticNormal, render_count * sizeof(tess.normal[0]));
+    memcpy(tess.texCoords + baseVertex, surf->pStaticTexCoords, render_count * sizeof(tess.texCoords[0]));
 
+    const size_t bytes = render_count * sizeof(color4ub_t);
     if (backEndData->staticModelData) {
-        const size_t offset =
-            staticModel->firstVertexData + staticSurf->ofsStaticData * sizeof(color4ub_t);
-        assert(offset < tr.world->numStaticModelData * sizeof(color4ub_t));
-        assert(offset + render_count * sizeof(color4ub_t) <= tr.world->numStaticModelData * sizeof(color4ub_t));
-
-        const color4ub_t *in = (const color4ub_t *)&backEndData->staticModelData[offset];
-
-        for (i = 0; i < render_count; i++) {
-            tess.vertexColors[baseVertex + i][0] = in[i][0];
-            tess.vertexColors[baseVertex + i][1] = in[i][1];
-            tess.vertexColors[baseVertex + i][2] = in[i][2];
-            tess.vertexColors[baseVertex + i][3] = in[i][3];
-        }
+        const size_t offset = staticModel->firstVertexData + staticSurf->ofsStaticData * sizeof(color4ub_t);
+        assert(offset + bytes <= tr.world->numStaticModelData * sizeof(color4ub_t));
+        memcpy(tess.vertexColors + baseVertex, backEndData->staticModelData + offset, bytes);
     } else {
-        for (i = 0; i < render_count; i++) {
-            tess.vertexColors[baseVertex + i][0] = 0xFF;
-            tess.vertexColors[baseVertex + i][1] = 0xFF;
-            tess.vertexColors[baseVertex + i][2] = 0xFF;
-            tess.vertexColors[baseVertex + i][3] = 0xFF;
-        }
+        memset(tess.vertexColors + baseVertex, 255, bytes);
     }
 }
 
@@ -2240,16 +2002,9 @@ R_InfoWorldTris_f
 */
 void R_InfoWorldTris_f(void)
 {
-    int i;
-
     g_bInfoworldtris = qtrue;
-
-    for (i = 0; i < ARRAY_LEN(entityNumIndexes); i++) {
-        entityNumIndexes[i] = 0;
-    }
-    for (i = 0; i < ARRAY_LEN(staticModelNumIndexes); i++) {
-        staticModelNumIndexes[i] = 0;
-    }
+    memset(entityNumIndexes, 0, sizeof(entityNumIndexes));
+    memset(staticModelNumIndexes, 0, sizeof(staticModelNumIndexes));
 }
 
 /*
@@ -2283,7 +2038,7 @@ void R_PrintInfoWorldtris(void)
 
     totalNumTris = 0;
 
-    for (i = 0; i < ARRAY_LEN(entityNumIndexes); i++) {
+    for (i = 0; i < ARRAY_LEN(staticModelNumIndexes); i++) {
         numTris = staticModelNumIndexes[i] / 3;
         if (!numTris) {
             continue;
@@ -2459,157 +2214,36 @@ float R_CalcLod(const vec3_t origin, float radius)
 }
 
 /*
-=============
-R_CullTIKI
-=============
-*/
-static int R_CullSkelModel(dtiki_t *tiki, refEntity_t *e, skelAnimFrame_t *newFrame, float fScale, float *vLocalOrg)
-{
-    vec3_t bounds[2];
-    vec3_t delta;
-    int    i;
-    int    cull;
-
-    // FIXME: not working properly
-    return CULL_IN;
-
-    if (tr.currentEntity->e.renderfx & RF_FRAMELERP) {
-        VectorSubtract(e->origin, e->oldorigin, delta);
-    } else {
-        VectorClear(delta);
-    }
-
-    for (i = 0; i < 3; i++) {
-        bounds[0][i] = newFrame->bounds[0][i] * fScale + vLocalOrg[i];
-        bounds[1][i] = newFrame->bounds[1][i] * fScale + vLocalOrg[i];
-
-        if (delta[i] > 0) {
-            bounds[1][i] += delta[i];
-        } else {
-            bounds[0][i] += delta[i];
-        }
-    }
-
-    cull = R_CullLocalBox(bounds);
-
-    if (r_showcull->integer & 1) {
-        float  fR, fG, fB;
-        vec3_t vAngles;
-
-        switch (cull) {
-        case CULL_IN:
-            fR = 0;
-            fG = 1;
-            fB = 0;
-            break;
-        case CULL_CLIP:
-            fR = 1;
-            fG = 1;
-            fB = 0;
-            break;
-        case CULL_OUT:
-            fR = 1;
-            fG = 0.2f;
-            fB = 0.2f;
-
-            for (i = 0; i < 3; i++) {
-                bounds[0][i] -= 16;
-                bounds[1][i] += 16;
-            }
-            break;
-        }
-
-        MatrixToEulerAngles(tr.ori.axis, vAngles);
-        R_DebugRotatedBBox(tr.ori.origin, vAngles, bounds[0], bounds[1], fR, fG, fB, 0.5);
-    }
-
-    switch (cull) {
-    case CULL_IN:
-        tr.pc.c_box_cull_md3_in++;
-        return CULL_IN;
-    case CULL_CLIP:
-        tr.pc.c_box_cull_md3_clip++;
-        return CULL_CLIP;
-    case CULL_OUT:
-    default:
-        tr.pc.c_box_cull_md3_out++;
-        return CULL_OUT;
-    }
-}
-
-/*
 ==================
 R_CountTikiLodTris
 
-Computes the number of triangles to be rendered for the given TIKI model
-based on the given LoD percentage, and passes it back with render_tris.
-The total number of triangles in the TIKI model are passed back with total_tris.
-Currently only used for debugging purposes.
-
-FIXME: Shares some code with RB_StaticMesh, common parts could be extracted.
-According to debug symbols, this was originally in tiki_mesh.cpp
+Debug counts use the same LOD threshold and first degenerate triangle as the draw.
 ==================
 */
 void R_CountTikiLodTris(dtiki_t *tiki, float lodpercentage, int *render_tris, int *total_tris)
 {
     *render_tris = 0;
     *total_tris  = 0;
-    int numtris = 0, totaltris = 0;
-
     for (int i = 0; i < tiki->numMeshes; i++) {
-        skelHeaderGame_t  *skelmodel = ri.TIKI_GetSkel(tiki->mesh[i]);
-        skelSurfaceGame_t *surface   = skelmodel->pSurfaces;
-
-        for (int j = 0; j < skelmodel->numSurfaces; j++) {
-            int render_count = 0;
-            if (skelmodel->pLOD) {
-                int          lod_cutoff    = GetLodCutoff(skelmodel, lodpercentage, 0);
-                skelIndex_t *collapseIndex = surface->pCollapseIndex;
-                render_count               = surface->numVerts;
-
-                // Determine the number of vertices to be rendered based on the LOD cutoff
-                while (render_count > 0 && collapseIndex[render_count - 1] < lod_cutoff) {
-                    render_count--;
-                }
-            } else {
-                // The surf mesh doesn't have a LOD model, so all vertices will be rendered
-                render_count = surface->numVerts;
-            }
-
-            skelIndex_t *triangles    = surface->pTriangles;
-            int          indexes      = surface->numTriangles * 3; // 3 vertex/index for each tri
-            skelIndex_t *collapse_map = surface->pCollapse;
-            totaltris += surface->numTriangles;
-            skelIndex_t collapse[4096] {};
-
-            // Initialize array for collapsed indices
-            int k;
-            for (k = 0; k < render_count; ++k) {
-                collapse[k] = k;
-            }
-
-            // Map remaining vertices to their collapsed indices using the collapse map
-            for (k = render_count; k < surface->numVerts; ++k) {
-                collapse[k] = collapse[collapse_map[k]];
-            }
-
-            // Check the first two collapsed indices of each triangle
-            for (k = 0; k < indexes; k += 3) {
-                if (collapse[triangles[k]] == collapse[triangles[k + 1]]) {
-                    // The collapsed indices of the two vertices are the same:
-                    // this, and any subsequent tris do not need to be rendered
-                    // because the collapsed vertices (for this surface) coincide from here.
-                    break;
+        skelHeaderGame_t *model = ri.TIKI_GetSkel(tiki->mesh[i]);
+        if (!model) {
+            continue;
+        }
+        const int cutoff = model->pLOD && r_staticlod->integer ? GetLodCutoff(model, lodpercentage, 0) : 0;
+        skelSurfaceGame_t *sf = model->pSurfaces;
+        for (int j = 0; j < model->numSurfaces; j++, sf = sf->pNext) {
+            *total_tris += sf->numTriangles;
+            const int count = model->pLOD && r_staticlod->integer ? R_LodVertexCount(sf, cutoff) : sf->numVerts;
+            if (count == sf->numVerts) {
+                *render_tris += sf->numTriangles;
+            } else if (count) {
+                int n;
+                if (R_CollapsedIndexes(sf, count, &n)) {
+                    *render_tris += n / 3;
                 }
             }
-
-            surface = surface->pNext;
-            numtris += k / 3;
         }
     }
-
-    *render_tris = numtris;
-    *total_tris  = totaltris;
 }
 
 /*

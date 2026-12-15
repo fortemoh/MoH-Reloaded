@@ -25,25 +25,6 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 /*
 =================
-R_CullTriSurf
-
-Returns true if the grid is completely culled away.
-Also sets the clipped hint bit in tess
-=================
-*/
-static qboolean	R_CullTriSurf( srfTriangles_t *cv ) {
-	int 	boxCull;
-
-	boxCull = R_CullLocalBox( cv->bounds );
-
-	if ( boxCull == CULL_OUT ) {
-		return qtrue;
-	}
-	return qfalse;
-}
-
-/*
-=================
 R_CullGrid
 
 Returns true if the grid is completely culled away.
@@ -67,8 +48,6 @@ static qboolean	R_CullGrid( srfGridMesh_t *cv ) {
 	} else {
 		sphereCull = R_CullPointAndRadius( cv->localOrigin, cv->meshRadius );
 	}
-	boxCull = CULL_OUT;
-	
 	// check for trivial reject
 	if ( sphereCull == CULL_OUT )
 	{
@@ -128,7 +107,7 @@ static qboolean	R_CullSurface( surfaceType_t *surface, shader_t *shader ) {
 	}
 
 	if ( *surface == SF_TRIANGLES ) {
-		return R_CullTriSurf( (srfTriangles_t *)surface );
+		return R_CullLocalBox( ((srfTriangles_t *)surface)->bounds ) == CULL_OUT;
 	}
 
 	if ( *surface != SF_FACE ) {
@@ -173,15 +152,13 @@ static int R_FastDlightFace( srfSurfaceFace_t *face, int dlightBits ) {
 	int			i;
 	dlight_t	*dl;
 
-	for ( i = 0 ; i < tr.refdef.num_dlights ; i++ ) {
-		if ( ! ( dlightBits & ( 1 << i ) ) ) {
-			continue;
-		}
+	for ( unsigned bits = dlightBits; bits; bits &= bits - 1 ) {
+		i = __builtin_ctz( bits );
 		dl = &tr.refdef.dlights[i];
 		d = DotProduct( dl->transformed, face->plane.normal ) - face->plane.dist;
 		if ( d < -dl->radius || d > dl->radius ) {
 			// dlight doesn't reach the plane
-			dlightBits &= ~( 1 << i );
+			dlightBits &= ~( 1u << i );
 		}
 	}
 
@@ -189,40 +166,39 @@ static int R_FastDlightFace( srfSurfaceFace_t *face, int dlightBits ) {
 		tr.pc.c_dlightSurfacesCulled++;
 	}
 
-	face->dlightBits[ tr.smpFrame ] = dlightBits;
+	face->dlightBits = dlightBits;
 	return dlightBits;
 }
 
-/*
-======================
-R_FastDlightGrid
-======================
-*/
-static int R_FastDlightGrid( srfGridMesh_t *grid, int dlightBits ) {
-	int			i;
-	dlight_t	*dl;
+static int R_LightsInBounds( const vec3_t mins, const vec3_t maxs, int dlightBits ) {
+	unsigned int	bits;
+	int				i;
+	dlight_t		*dl;
 
-	for ( i = 0 ; i < tr.refdef.num_dlights ; i++ ) {
-		if ( ! ( dlightBits & ( 1 << i ) ) ) {
-			continue;
-		}
+	for ( bits = dlightBits; bits; bits &= bits - 1 ) {
+		i = __builtin_ctz( bits );
 		dl = &tr.refdef.dlights[i];
-		if ( dl->origin[0] - dl->radius > grid->meshBounds[1][0]
-			|| dl->origin[0] + dl->radius < grid->meshBounds[0][0]
-			|| dl->origin[1] - dl->radius > grid->meshBounds[1][1]
-			|| dl->origin[1] + dl->radius < grid->meshBounds[0][1]
-			|| dl->origin[2] - dl->radius > grid->meshBounds[1][2]
-			|| dl->origin[2] + dl->radius < grid->meshBounds[0][2] ) {
-			// dlight doesn't reach the bounds
-			dlightBits &= ~( 1 << i );
+		if ( dl->transformed[0] - dl->radius > maxs[0]
+			|| dl->transformed[0] + dl->radius < mins[0]
+			|| dl->transformed[1] - dl->radius > maxs[1]
+			|| dl->transformed[1] + dl->radius < mins[1]
+			|| dl->transformed[2] - dl->radius > maxs[2]
+			|| dl->transformed[2] + dl->radius < mins[2] ) {
+			dlightBits &= ~( 1u << i );
 		}
 	}
+
+	return dlightBits;
+}
+
+static int R_FastDlightGrid( srfGridMesh_t *grid, int dlightBits ) {
+	dlightBits = R_LightsInBounds( grid->meshBounds[0], grid->meshBounds[1], dlightBits );
 
 	if ( !dlightBits ) {
 		tr.pc.c_dlightSurfacesCulled++;
 	}
 
-	grid->dlightBits[ tr.smpFrame ] = dlightBits;
+	grid->dlightBits = dlightBits;
 	return dlightBits;
 }
 
@@ -248,7 +224,7 @@ static int R_FastDlightTerrain(cTerraPatchUnpacked_t* srf, int dlightBits) {
             || srf->z0 - origin[2] < -srf->zmax - dl->radius
             ) {
             // dlight doesn't reach the bounds
-            dlightBits &= ~(1 << i);
+            dlightBits &= ~(1u << i);
         }
     }
 
@@ -256,199 +232,61 @@ static int R_FastDlightTerrain(cTerraPatchUnpacked_t* srf, int dlightBits) {
         tr.pc.c_dlightSurfacesCulled++;
     }
 
-    srf->drawinfo.dlightBits[tr.smpFrame] = dlightBits;
+    srf->drawinfo.dlightBits = dlightBits;
     return dlightBits;
 }
 
-/*
-======================
-R_DlightTrisurf
-======================
-*/
-static int R_DlightTrisurf( srfTriangles_t *surf, int dlightBits ) {
-	// FIXME: more dlight culling to trisurfs...
-	surf->dlightBits[ tr.smpFrame ] = dlightBits;
-	return dlightBits;
-#if 0
-	int			i;
-	dlight_t	*dl;
-
-	for ( i = 0 ; i < tr.refdef.num_dlights ; i++ ) {
-		if ( ! ( dlightBits & ( 1 << i ) ) ) {
-			continue;
-		}
-		dl = &tr.refdef.dlights[i];
-		if ( dl->origin[0] - dl->radius > grid->meshBounds[1][0]
-			|| dl->origin[0] + dl->radius < grid->meshBounds[0][0]
-			|| dl->origin[1] - dl->radius > grid->meshBounds[1][1]
-			|| dl->origin[1] + dl->radius < grid->meshBounds[0][1]
-			|| dl->origin[2] - dl->radius > grid->meshBounds[1][2]
-			|| dl->origin[2] + dl->radius < grid->meshBounds[0][2] ) {
-			// dlight doesn't reach the bounds
-			dlightBits &= ~( 1 << i );
-		}
+// Only lightmapped faces and grids have a reusable lightmap. Projected
+// lighting uses the surface mask instead. An unlit view reads neither.
+static int R_CheckDlightSurface(msurface_t *surf, int bits)
+{
+	if (!bits) {
+		return 0;
 	}
-
-	if ( !dlightBits ) {
-		tr.pc.c_dlightSurfacesCulled++;
-	}
-
-	grid->dlightBits[ tr.smpFrame ] = dlightBits;
-	return dlightBits;
-#endif
-}
-
-/*
-====================
-R_DlightSurface
-
-The given surface is going to be drawn, and it touches a leaf
-that is touched by one or more dlights, so try to throw out
-more dlights if possible.
-====================
-*/
-static int R_DlightSurface( msurface_t *surf, int dlightBits ) {
-	int dlightMap;
-
-	dlightMap = 0;
-
-	if ( *surf->data == SF_FACE ) {
+	const qboolean first = surf->frameCount != tr.frameCount;
+	surf->frameCount = tr.frameCount;
+	if (*surf->data == SF_FACE) {
+		srfSurfaceFace_t *face = (srfSurfaceFace_t *)surf->data;
 		if (!r_fastdlights->integer) {
-			if (surf->shader->lightmapIndex >= 0) {
-				dlightMap = R_RealDlightFace((srfSurfaceFace_t*)surf->data, dlightBits);
-			} else {
-				((srfSurfaceFace_t*)surf->data)->dlightMap[tr.smpFrame] = 0;
-				dlightMap = 0;
-			}
-			return dlightMap;
-        } else {
-			dlightBits = R_FastDlightFace((srfSurfaceFace_t*)surf->data, dlightBits);
+			if (surf->shader->lightmapIndex < 0) return 0;
+			return first ? R_RealDlightFace(face, bits) : face->dlightMap;
 		}
-	} else if ( *surf->data == SF_GRID ) {
+		bits = R_FastDlightFace(face, bits);
+	} else if (*surf->data == SF_GRID) {
+		srfGridMesh_t *grid = (srfGridMesh_t *)surf->data;
 		if (!r_fastdlights->integer) {
-			if (surf->shader->lightmapIndex >= 0) {
-				dlightMap = R_RealDlightPatch((srfGridMesh_t*)surf->data, dlightBits);
-			} else {
-				((srfGridMesh_t*)surf->data)->dlightMap[tr.smpFrame] = 0.f;
-				dlightMap = 0;
-            }
-            return dlightMap;
-        } else {
-            dlightBits = R_FastDlightGrid((srfGridMesh_t*)surf->data, dlightBits);
+			if (surf->shader->lightmapIndex < 0) return 0;
+			return first ? R_RealDlightPatch(grid, bits) : grid->dlightMap;
 		}
+		bits = R_FastDlightGrid(grid, bits);
 	} else {
-		return dlightMap;
+		return 0;
 	}
-
-	if (dlightBits) {
+	if (bits) {
 		tr.pc.c_dlightSurfaces++;
 		return 1;
 	}
-
-	return dlightMap;
-}
-
-/*
-======================
-R_DlightTerrain
-======================
-*/
-int R_DlightTerrain(cTerraPatchUnpacked_t* surf, int dlightBits)
-{
-	int dlightMap;
-
-    dlightMap = 0;
-
-    if (r_fastdlights->integer)
-    {
-        if (R_FastDlightTerrain(surf, dlightBits)) {
-            ++tr.pc.c_dlightSurfaces;
-			dlightMap = 1;
-        }
-    } else if (surf->shader->lightmapIndex < 0) {
-        surf->drawinfo.dlightMap[tr.smpFrame] = 0;
-    } else {
-		dlightMap = R_RealDlightTerrain(surf, dlightBits);
-    }
-
-    return dlightMap;
-}
-
-/*
-======================
-R_CheckDlightSurface
-
-Metal: sceneBits are the scene's lights, dlightBits the ones left after R_RecursiveWorldNode's culling
-(for a brush model both are its lights). A surface none of them reaches gets no dlight map, as MOHAA's
-tests of all the scene's lights would find.
-======================
-*/
-static int R_CheckDlightSurface(msurface_t* surf, int sceneBits, int dlightBits)
-{
-    if (sceneBits && surf->frameCount != tr.frameCount)
-    {
-        surf->frameCount = tr.frameCount;
-        if (!dlightBits) {
-            if (*surf->data == SF_FACE) {
-                ((srfSurfaceFace_t*)surf->data)->dlightMap[tr.smpFrame] = 0;
-            } else if (*surf->data == SF_GRID) {
-                ((srfGridMesh_t*)surf->data)->dlightMap[tr.smpFrame] = 0;
-            }
-            return 0;
-        }
-        return R_DlightSurface(surf, dlightBits);
-    }
-
-	if (sceneBits)
-	{
-		//
-		// Added in 2.0
-		//  Return the existing dlight map
-		if (*surf->data == SF_FACE)
-		{
-			return ((srfSurfaceFace_t*)surf->data)->dlightMap[tr.smpFrame];
-		}
-		else if (*surf->data == SF_GRID)
-		{
-			return ((srfGridMesh_t*)surf->data)->dlightMap[tr.smpFrame];
-		}
-	}
-	else
-	{
-		if (*surf->data == SF_FACE)
-		{
-			((srfSurfaceFace_t*)surf->data)->dlightMap[tr.smpFrame] = 0;
-			((srfSurfaceFace_t*)surf->data)->dlightBits[tr.smpFrame] = 0;
-		}
-		else if (*surf->data == SF_GRID)
-		{
-			((srfGridMesh_t*)surf->data)->dlightMap[tr.smpFrame] = 0;
-			((srfGridMesh_t*)surf->data)->dlightBits[tr.smpFrame] = 0;
-		}
-	}
-
-    return 0;
-}
-
-/*
-======================
-R_CheckDlightTerrain
-======================
-*/
-int R_CheckDlightTerrain(cTerraPatchUnpacked_t* surf, int dlightBits)
-{
-	if (surf->frameCount == tr.frameCount) {
-		return surf->drawinfo.dlightMap[tr.smpFrame];
-	}
-
-	surf->frameCount = tr.frameCount;
-	if (dlightBits) {
-		return R_DlightTerrain(surf, dlightBits);
-	}
-
-	surf->drawinfo.dlightMap[tr.smpFrame] = 0;
-	surf->drawinfo.dlightBits[tr.smpFrame] = 0;
 	return 0;
+}
+
+int R_CheckDlightTerrain(cTerraPatchUnpacked_t *surf, int bits)
+{
+	srfTerrain_t *patch = &surf->drawinfo;
+	if (surf->frameCount == tr.frameCount) {
+		return patch->dlightBits ? 1 : patch->dlightMap;
+	}
+	surf->frameCount = tr.frameCount;
+	patch->dlightBits = 0;
+	patch->dlightMap = 0;
+	if (!bits) {
+		return 0;
+	}
+	if (r_fastdlights->integer) {
+		if (!R_FastDlightTerrain(surf, bits)) return 0;
+		tr.pc.c_dlightSurfaces++;
+		return 1;
+	}
+	return surf->shader->lightmapIndex < 0 ? 0 : R_RealDlightTerrain(surf, bits);
 }
 
 /*
@@ -456,28 +294,21 @@ int R_CheckDlightTerrain(cTerraPatchUnpacked_t* surf, int dlightBits)
 R_AddWorldSurface
 ======================
 */
-static void R_AddWorldSurface( msurface_t *surf, int sceneBits, int dlightBits ) {
-	//if ( surf->viewCount == tr.viewCount ) {
-	//	return;		// already in this view
-	//}
-
+static void R_AddWorldSurface( msurface_t *surf, int dlightBits ) {
 	surf->viewCount = tr.viewCount;
-	// FIXME: bmodel fog?
-
-	// try to cull before dlighting or adding
 	if ( R_CullSurface( surf->data, surf->shader ) ) {
 		return;
 	}
 
 	// check for dlighting
-	dlightBits = R_CheckDlightSurface(surf, sceneBits, dlightBits);
+	const int dlightMap = R_CheckDlightSurface(surf, dlightBits);
 	if (surf->shader && surf->shader->isPortalSky) {
 		// Sky portal
 		R_Sky_AddSurf(surf);
 		return;
 	}
 
-	R_AddDrawSurf( surf->data, surf->shader, dlightBits );
+	R_AddDrawSurf( surf->data, surf->shader, dlightMap );
 }
 
 /*
@@ -513,7 +344,7 @@ void R_AddBrushModelSurfaces ( trRefEntity_t *ent ) {
 	dlightBits = R_DlightBmodel( bmodel );
 
 	for ( i = 0 ; i < bmodel->numSurfaces ; i++ ) {
-		R_AddWorldSurface( bmodel->firstSurface + i, dlightBits, dlightBits );
+		R_AddWorldSurface( bmodel->firstSurface + i, dlightBits );
 	}
 }
 
@@ -538,39 +369,6 @@ void R_GetInlineModelBounds(int iIndex, vec3_t vMins, vec3_t vMaxs)
 
 /*
 ================
-R_DlightNode
-
-Metal: the lights of dlightBits whose radius reaches the node's dlight bounds (R_SetDlightBounds). The
-others light no dlight texel of a surface below it, so R_RealDlightFace and R_RealDlightPatch need not
-test them; a surface in several leafs gets the same lights from each.
-================
-*/
-static int R_DlightNode( const mnode_t *node, int dlightBits ) {
-	unsigned int	bits;
-	int				i;
-	dlight_t		*dl;
-
-	for ( bits = dlightBits; bits; bits &= bits - 1 ) {
-		i = __builtin_ctz( bits );
-		dl = &tr.refdef.dlights[i];
-		if ( dl->transformed[0] - dl->radius > node->dlightMaxs[0]
-			|| dl->transformed[0] + dl->radius < node->dlightMins[0]
-			|| dl->transformed[1] - dl->radius > node->dlightMaxs[1]
-			|| dl->transformed[1] + dl->radius < node->dlightMins[1]
-			|| dl->transformed[2] - dl->radius > node->dlightMaxs[2]
-			|| dl->transformed[2] + dl->radius < node->dlightMins[2] ) {
-			dlightBits &= ~( 1u << i );
-		}
-	}
-
-	return dlightBits;
-}
-
-static int r_sceneDlightBits;	// the scene's lights, for R_CheckDlightSurface
-static qboolean r_cullDlights;	// MOHAA's dlight maps (not r_fastdlights): R_DlightNode culls
-
-/*
-================
 R_RecursiveWorldNode
 ================
 */
@@ -582,68 +380,17 @@ static void R_RecursiveWorldNode( mnode_t *node, int planeBits, int dlightBits )
 			return;
 		}
 
-		// if the bounding volume is outside the frustum, nothing
-		// inside can be visible OPTIMIZE: don't do this all the way to leafs?
-
-		if ( !r_nocull->integer ) {
-			int		r;
-
-			if (planeBits & 1) {
-				r = BoxOnPlaneSide(node->mins, node->maxs, &tr.viewParms.frustum[0]);
-				if (r == 2) {
-					return;						// culled
-				}
-				if (r == 1) {
-					planeBits &= ~1;			// all descendants will also be in front
-				}
-			}
-
-			if (planeBits & 2) {
-				r = BoxOnPlaneSide(node->mins, node->maxs, &tr.viewParms.frustum[1]);
-				if (r == 2) {
-					return;						// culled
-				}
-				if (r == 1) {
-					planeBits &= ~2;			// all descendants will also be in front
-				}
-			}
-
-			if (planeBits & 4) {
-				r = BoxOnPlaneSide(node->mins, node->maxs, &tr.viewParms.frustum[2]);
-				if (r == 2) {
-					return;						// culled
-				}
-				if (r == 1) {
-					planeBits &= ~4;			// all descendants will also be in front
-				}
-			}
-
-			if (planeBits & 8) {
-				r = BoxOnPlaneSide(node->mins, node->maxs, &tr.viewParms.frustum[3]);
-				if (r == 2) {
-					return;						// culled
-				}
-				if (r == 1) {
-					planeBits &= ~8;			// all descendants will also be in front
-				}
-			}
-
-			// Changed in 2.0
-			//  Allow culling only if the view is a portal sky
-			if ((planeBits & 16) && (tr.viewParms.farplane_cull < FARPLANE_CULL_PORTALSKY || tr.viewParms.isPortalSky)) {
-				r = BoxOnPlaneSide(node->mins, node->maxs, &tr.viewParms.frustum[4]);
-				if (r == 2) {
-					return;						// culled
-				}
-				if (r == 1) {
-					planeBits &= ~16;			// all descendants will also be in front
-				}
-			}
-
+		// Clear planes that contain this box for both children.
+		for (unsigned active = planeBits; active; active &= active - 1) {
+			const int i = __builtin_ctz(active);
+			const int side = BoxOnPlaneSide(node->mins, node->maxs, &tr.viewParms.frustum[i]);
+			if (side == 2) return;
+			if (side == 1) planeBits &= ~(1u << i);
 		}
 
-		if ( dlightBits && r_cullDlights ) {
-			dlightBits = R_DlightNode( node, dlightBits );
+		if ( dlightBits && !r_fastdlights->integer ) {
+			// Node bounds cover the lightmap texels of all descendant surfaces.
+			dlightBits = R_LightsInBounds( node->dlightMins, node->dlightMaxs, dlightBits );
 		}
 
 		if ( node->contents != -1 ) {
@@ -664,28 +411,11 @@ static void R_RecursiveWorldNode( mnode_t *node, int planeBits, int dlightBits )
 
 		tr.pc.c_leafs++;
 
-		// add to z buffer bounds
-		if ( node->mins[0] < tr.viewParms.visBounds[0][0] ) {
-			tr.viewParms.visBounds[0][0] = node->mins[0];
+		// Enlarge the visible bounds with this leaf.
+		for (int i = 0; i < 3; ++i) {
+			if (node->mins[i] < tr.viewParms.visBounds[0][i]) tr.viewParms.visBounds[0][i] = node->mins[i];
+			if (node->maxs[i] > tr.viewParms.visBounds[1][i]) tr.viewParms.visBounds[1][i] = node->maxs[i];
 		}
-		if ( node->mins[1] < tr.viewParms.visBounds[0][1] ) {
-			tr.viewParms.visBounds[0][1] = node->mins[1];
-		}
-		if ( node->mins[2] < tr.viewParms.visBounds[0][2] ) {
-			tr.viewParms.visBounds[0][2] = node->mins[2];
-		}
-
-		if ( node->maxs[0] > tr.viewParms.visBounds[1][0] ) {
-			tr.viewParms.visBounds[1][0] = node->maxs[0];
-		}
-		if ( node->maxs[1] > tr.viewParms.visBounds[1][1] ) {
-			tr.viewParms.visBounds[1][1] = node->maxs[1];
-		}
-		if ( node->maxs[2] > tr.viewParms.visBounds[1][2] ) {
-			tr.viewParms.visBounds[1][2] = node->maxs[2];
-		}
-
-		tr.portalsky.cntNode = node;
 
 		if (r_drawbrushes->integer) {
 			// add the individual surfaces
@@ -696,7 +426,7 @@ static void R_RecursiveWorldNode( mnode_t *node, int planeBits, int dlightBits )
 				// spans multiple leafs
 				surf = *mark;
 				if (surf->viewCount != tr.viewCount) {
-					R_AddWorldSurface(surf, r_sceneDlightBits, dlightBits);
+					R_AddWorldSurface(surf, dlightBits);
 				}
 				mark++;
 			}
@@ -716,16 +446,7 @@ static void R_RecursiveWorldNode( mnode_t *node, int planeBits, int dlightBits )
 				R_AddPermanentMarkFragmentSurfaces(node->pFirstMarkFragment, node->iNumMarkFragment);
 			}
 		}
-
-		if (r_drawstaticmodels->integer) {
-			int i;
-
-			for (i = 0; i < node->numStaticModels; i++) {
-				tr.world->visStaticModels[node->firstStaticModel + i]->visCount = tr.visCount;
-			}
-		}
 	}
-
 }
 
 int R_SphereInLeafs(const vec3_t p, float r, mnode_t** nodes, int nMaxNodes) {
@@ -939,9 +660,10 @@ static void R_MarkLeaves (void) {
 
 	// if r_showcluster was just turned on, remark everything 
 	if ( tr.viewCluster == cluster && !tr.refdef.areamaskModified 
-		&& !r_showcluster->modified && !fatChanged ) {
+		&& !r_showcluster->modified && !r_novis->modified && !fatChanged ) {
 		return;
 	}
+	r_novis->modified = qfalse;
 	numLastFat = numFat;
 	memcpy( lastFat, fat, numFat * sizeof( fat[0] ) );
 
@@ -979,7 +701,9 @@ static void R_MarkLeaves (void) {
 		vis = fatVis;
 	}
 	
-	for (i=0,leaf=tr.world->nodes ; i<tr.world->numnodes ; i++, leaf++) {
+	// Only leaves have clusters. The parent walk marks the decision nodes.
+	i = tr.world->numDecisionNodes;
+	for (leaf = tr.world->nodes + i; i < tr.world->numnodes; i++, leaf++) {
 		cluster = leaf->cluster;
 		if ( cluster < 0 || cluster >= tr.world->numClusters ) {
 			continue;
@@ -1039,9 +763,11 @@ void R_AddWorldSurfaces (void) {
 	}
 	R_TransformDlights(tr.refdef.num_dlights, tr.refdef.dlights, &tr.viewParms.world);
 	// Metal: with 32 lights, all 32 (1 << 32 is 1 << 0 on arm64: none)
-	r_sceneDlightBits = (int)((1ull << tr.refdef.num_dlights) - 1);
-	r_cullDlights = !r_fastdlights->integer;
-	R_RecursiveWorldNode(tr.world->nodes, tr.viewParms.fog.extrafrustums ? 31 : 15, r_sceneDlightBits);
+	const int lights = (int)((1ull << tr.refdef.num_dlights) - 1);
+	const qboolean farPlane = tr.viewParms.fog.extrafrustums
+		&& (tr.viewParms.farplane_cull < FARPLANE_CULL_PORTALSKY || tr.viewParms.isPortalSky);
+	const int planes = r_nocull->integer ? 0 : (farPlane ? 31 : 15);
+	R_RecursiveWorldNode(tr.world->nodes, planes, lights);
 
 	if (r_drawterrain->integer && tr.refdef.render_terrain && !tr.viewParms.isPortalSky) {
 		R_AddTerrainSurfaces();
