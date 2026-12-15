@@ -28,7 +28,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 extern "C" {
 #endif
 
-#define	REF_API_VERSION		22	// 15: RegisterImage2D, 16: 2D lists, 17: DrawPolygon2D, 18: RegisterTexture2D, 19: refdef_t viewmodel_fov_x/_y (vulkan's 17-21), 20: no SavePerformanceCounters, SetPerformanceCounters (vulkan's 23), 21: RegisterMask2D, 22: late pass timings in LatencyPoll
+#define	REF_API_VERSION		23	// 15: RegisterImage2D, 16: 2D lists, 17: DrawPolygon2D, 18: RegisterTexture2D, 19: refdef_t viewmodel_fov_x/_y (vulkan's 17-21), 20: no SavePerformanceCounters, SetPerformanceCounters (vulkan's 23), 21: RegisterMask2D, 22: late pass timings in LatencyPoll, 23: ViewInput
 
 typedef struct dtiki_s dtiki_t;
 typedef struct skelAnimFrame_s skelAnimFrame_t;
@@ -274,6 +274,9 @@ typedef struct {
     // texels for height z, for the draws after it
     qhandle_t (*RegisterRadar2D)(const char *name, const radar2D_t *radar, float z);
     void (*Radar2DHeight)(qhandle_t shader, float z);
+
+    // New mouse motion for a frame that will render. Optional.
+    void (*ViewInput)(void);
 } refexport_t;
 
 //

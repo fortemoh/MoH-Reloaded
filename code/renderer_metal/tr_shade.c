@@ -367,7 +367,6 @@ static void DrawMultitextured( shaderCommands_t *input, int stage ) {
 	// lightmap/secondary pass
 	//
 	R_SelectTexture( 1 );
-	mbEnable( MB_TEXTURE_2D );
 
 	if ( r_lightmap->integer && pStage->bundle[1].isLightmap ) {
 		R_TexEnv( MB_REPLACE );
@@ -385,10 +384,6 @@ static void DrawMultitextured( shaderCommands_t *input, int stage ) {
 
 	R_DrawElements( input->numIndexes, input->indexes );
 
-	mbDisable(MB_TEXTURE_2D);
-	//
-	// disable texturing on TEXTURE1, then select TEXTURE0
-	//
 	mbSecondaryTexCoords( NULL, 0 );
 
 	R_SelectTexture( 0 );
@@ -1498,7 +1493,6 @@ void RB_StageIteratorLightmappedMultitextureUnfogged( void ) {
 	// configure second stage
 	//
 	R_SelectTexture( 1 );
-	mbEnable( MB_TEXTURE_2D );
 	if ( r_lightmap->integer ) {
 		R_TexEnv( MB_REPLACE );
 	} else {
@@ -1516,10 +1510,6 @@ void RB_StageIteratorLightmappedMultitextureUnfogged( void ) {
 		mbStaticArrays( qfalse );
 	}
 
-	//
-	// disable texturing on TEXTURE1, then select TEXTURE0
-	//
-	mbDisable( MB_TEXTURE_2D );
 	mbSecondaryTexCoords( NULL, 0 );
 
 	R_SelectTexture( 0 );

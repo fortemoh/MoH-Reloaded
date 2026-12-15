@@ -1733,6 +1733,7 @@ refexport_t *GetRefAPI ( int apiVersion, refimport_t *rimp ) {
 	re.LatencyTag = mbLatencyTag;
 	re.LatencyPoll = mbLatencyPoll;
 	re.WakeGPU = mbWakeGPU;
+	re.ViewInput = mbViewInput;
 
 	return &re;
 }

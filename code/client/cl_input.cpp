@@ -654,6 +654,9 @@ void CL_MouseMove( usercmd_t *cmd ) {
     if (mx == 0.0f && my == 0.0f)
         return;
 
+    if ( com_renderFrame && re.ViewInput ) {
+        re.ViewInput();
+    }
     CL_LatencyMouseMove();
 
 	if (cl_mouseAccel->value != 0.0f)

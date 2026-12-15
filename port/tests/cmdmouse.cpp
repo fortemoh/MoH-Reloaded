@@ -4,6 +4,9 @@
 #include "../../code/client/cl_input.cpp"
 #include <cassert>
 
+refexport_t re;
+qboolean com_renderFrame;
+static int viewInputs;
 clientActive_t cl;
 clientStatic_t cls;
 clientGameExport_t *cge;
@@ -98,5 +101,17 @@ int main()
     check(CL_CreateCmd(), 0, 0, true);
     check(CL_CreateCmd(), 0, 0, false);
     assert(cl.viewangles[YAW] == -2 && cl.viewangles[PITCH] == 3);
+    // A command-only tick and an idle view must leave the pending frame alone.
+    re.ViewInput = [] { ++viewInputs; };
+    com_renderFrame = qfalse;
+    sample(2, 3);
+    com_renderFrame = qtrue;
+    sample(0, 0);
+    assert(viewInputs == 0);
+    sample(1, 0);
+    assert(viewInputs == 1);
+    re.ViewInput = nullptr;
+    sample(0, 1);
+    assert(viewInputs == 1);
     puts("mouse command transitions, preview, pause, gamestate and view passed");
 }

@@ -76,7 +76,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 qboolean	mbMultitexture;
 
-#define MB_MAX_FRAMES		3
+#define MB_MAX_FRAMES		4
 #define MB_RING_SIZE		( 8 * 1024 * 1024 )		// per frame slot to start with; grows if a frame needs more
 #define MB_RING_ALIGN		16
 #define MB_MAX_UNITS		2
@@ -102,6 +102,7 @@ static id<MTLTexture>				mb_sceneColor;		// offscreen RGBA8, what the front end 
 static id<MTLTexture>				mb_sceneDepth;		// Depth32Float_Stencil8
 // The event is the fast path. Keep the actual submissions for timeout recovery and teardown.
 static id<MTLCommandBuffer>			mb_submitted[MB_MAX_FRAMES];
+static qboolean						mb_hadDrawable[MB_MAX_FRAMES];
 static id<MTLCommandBuffer>			mb_submittedUploads[MB_MAX_FRAMES];
 static id<MTLSharedEvent>			mb_frameEvent;		// the GPU signals each frame's serial when its work is done
 
@@ -114,6 +115,9 @@ static _Atomic qboolean				mb_acquireQuit;
 static dispatch_semaphore_t			mb_acquireRequest;	// signaled when mb_readyDrawable was taken
 static os_unfair_lock				mb_readyLock = OS_UNFAIR_LOCK_INIT;
 static id<CAMetalDrawable>			mb_readyDrawable;	// guarded by mb_readyLock
+static uint64_t						mb_readySince;		// guarded by mb_readyLock, zero once deferred
+static qboolean						mb_viewMoved;		// new mouse view this render frame
+static uint64_t						mb_viewEnd;			// last changed view since a direct drawable, render thread only
 
 // what the final pass reads (tr_mtl_final.metal's MbFinal, the same layout): the gamma ramp, .rgb per input value, and
 // the picture's grade, r_contrast and r_vibrance (1 none), set as each frame ends
@@ -126,7 +130,8 @@ typedef struct {
 // late presents (vsync off): a frame that found no drawable ready leaves its final pass to the drawable thread, which
 // encodes and presents it as soon as a drawable comes back, unless the next frame ends first (guarded by mb_readyLock)
 static qboolean						mb_latePresent;		// r_metalLatePresent
-static id<MTLCommandBuffer>			mb_lateCmd;			// enqueued right after the frame's command buffer; nil = none
+static id<MTLCommandBuffer>			mb_lateCmd;			// unqueued until a drawable is claimed
+static id<MTLCommandBuffer>			mb_spareLateCmd;	// render thread only, never enqueued or encoded
 static id<MTLTexture>				mb_lateScene;
 static mbFinal_t					mb_lateFinal;
 static int							mb_lateStats;		// r_metalPresentStats when the frame was posted
@@ -924,7 +929,7 @@ static id<MTLComputeCommandEncoder> MB_UploadCompute( void )
 	return mb_uploadCompute;
 }
 
-// the upload command buffer runs before everything the frame encodes (it is committed first)
+// Claim or cancel the previous scene’s late pass before submitting this frame.
 static void MB_CommitUploads( void )
 {
 	MB_CancelLatePresent();
@@ -1089,6 +1094,32 @@ static void MB_WaitFrame( uint64_t serial )
 	MB_WaitSubmission( mb_submitted[slot] );
 	if ( mb_frameEvent.signaledValue < serial ) {
 		mb_frameEvent.signaledValue = serial;
+	}
+}
+
+// On short frames all four slots fit within one drawable
+// turnaround. Above that, reserve the fourth for a drawable pass.
+// Limit queued work to roughly one drawable turnaround when frames slow
+// down, always keeping two slots available to overlap CPU and GPU work.
+// Ring ownership stays fixed. Retire missed signals oldest first even
+// when the limit drops by more than one frame.
+static void MB_WaitNextSlot( uint64_t serial )
+{
+	int limit = mb_framesInFlight;
+
+	if ( limit == 4 ) {
+		if ( mb_frameInterval > mb_lateMargin / 2 ) {
+			limit = 2;
+		} else if ( mb_frameInterval > mb_lateMargin / 3
+			|| ( serial >= 3 && ( !mb_frameInterval || mb_frameInterval > mb_lateMargin / 4 )
+				&& !mb_hadDrawable[( serial - 2 ) % 4] ) ) {
+			limit = 3;
+		}
+	}
+	for ( int depth = mb_framesInFlight; depth >= limit; --depth ) {
+		if ( serial >= (uint64_t)depth ) {
+			MB_WaitFrame( serial + 1 - depth );
+		}
 	}
 }
 
@@ -2183,6 +2214,22 @@ static void MB_PresentLate( id<MTLCommandBuffer> cmd, id<CAMetalDrawable> drawab
 	mb_statLate++;
 }
 
+// Four frames fit in half a drawable turnaround. At this rate the next
+// scene can carry fresher input before the display needs the image.
+static qboolean MB_FastPresent( void )
+{
+	return mb_latePresent && mb_framesInFlight == 4 && mb_frameInterval
+		&& mb_frameInterval <= mb_lateMargin / 8;
+}
+
+// Even when the current scene has no new movement, a previous mouse
+// update may still need its first drawable. Give it the next opportunity
+// for a quarter of the usual drawable turnaround.
+static qboolean MB_RecentView( void )
+{
+	return mb_viewEnd && mb_frameEnd - mb_viewEnd < mb_lateMargin / 4;
+}
+
 /*
 ** MB_PostLatePresent
 **
@@ -2193,20 +2240,37 @@ static qboolean MB_PostLatePresent( uint64_t latency )
 {
 	id<MTLCommandBuffer> cmd;
 	id<CAMetalDrawable> drawable;
+	uint64_t window;
 
-	// A late present is worth it only if it can be on screen, and its drawable back, before the next frame ends:
-	// direct to display that takes ~1.7 ms from its commit, plus ~0.25 ms. At 250 fps that leaves 2 ms; at 500 fps
-	// and above none, and the next frame keeps the drawable.
-	if ( !mb_latePresent || mb_frameInterval <= mb_lateMargin ) {
+	if ( !mb_latePresent || ( MB_FastPresent() && !MB_RecentView() ) ) {
 		return qfalse;
 	}
+	if ( mb_frameInterval > mb_lateMargin ) {
+		// Leave time for the drawable to return before the next slow frame.
+		window = mb_frameInterval - mb_lateMargin;
+	} else {
+		// A short frame can miss a drawable by less than one scene interval.
+		// Only offer a recently skipped scene when the previous one also missed.
+		if ( mb_framesInFlight != 4 || !mb_frameInterval || mb_frameInterval > mb_lateMargin / 3
+			|| mb_hadDrawable[( mb_frameSerial - 1 ) % 4] ) {
+			return qfalse;
+		}
+		// Give recent movement a brief chance to catch the returning
+		// drawable. A newer mouse sample cancels the offer immediately.
+		window = MB_FastPresent() ? mb_frameInterval / 3 : mb_frameInterval;
+	}
 
-	cmd = [mb_queue commandBuffer];
+	// Most short-frame offers expire. Reuse a cancelled, untouched buffer
+	// instead of submitting an empty command for every missed drawable.
+	cmd = mb_spareLateCmd;
+	mb_spareLateCmd = nil;
+	if ( !cmd ) {
+		cmd = [mb_queue commandBuffer];
+		cmd.label = @"late present";
+	}
 	if ( !cmd ) {
 		return qfalse;		// keep any new drawable for the next frame
 	}
-	cmd.label = @"late present";
-	[cmd enqueue];		// its place in the queue: after this frame, before anything later
 
 	os_unfair_lock_lock( &mb_readyLock );
 	drawable = mb_readyDrawable;
@@ -2217,12 +2281,13 @@ static qboolean MB_PostLatePresent( uint64_t latency )
 		mb_lateFinal = mb_final;
 		mb_lateLatency = latency;
 		mb_lateStats = r_metalPresentStats->integer;
-		mb_lateDeadline = mb_frameEnd + mb_frameInterval - mb_lateMargin;
+		mb_lateDeadline = mb_frameEnd + window;
 	}
 	os_unfair_lock_unlock( &mb_readyLock );
 
 	if ( drawable ) {
-		// it came while the frame was being committed
+		// It came while the frame was being committed. We still own the queue.
+		[cmd enqueue];
 		dispatch_semaphore_signal( mb_acquireRequest );
 		MB_PresentLate( cmd, drawable, mb_sceneColor, &mb_final, latency, r_metalPresentStats->integer );
 	}
@@ -2253,10 +2318,21 @@ static void MB_CancelLatePresent( void )
 	os_unfair_lock_unlock( &mb_readyLock );
 
 	if ( cmd ) {
-		[cmd commit];	// empty: the queue moves on
+		mb_spareLateCmd = cmd;
 		if ( latency ) {
 			MB_LatencyNotPresented( latency );
 		}
+	}
+}
+
+// A new view is on its way. Leave the next drawable for that view
+// if the worker has not yet claimed the previous fast frame.
+// Slow frames may still need their late pass during a long wait.
+void mbViewInput( void )
+{
+	mb_viewMoved = qtrue;
+	if ( mb_lateDeadline && mb_frameInterval <= mb_lateMargin / 3 ) {
+		MB_CancelLatePresent();
 	}
 }
 
@@ -2303,6 +2379,9 @@ static void *MB_AcquireThread( void *arg )
 				lateCmd = nil;		// too late: the next frame takes the drawable (and cancels the late present)
 			}
 			if ( lateCmd ) {
+				// The render thread cancels under this same lock before it
+				// submits uploads or another scene. Reserve our place first.
+				[lateCmd enqueue];
 				lateScene = mb_lateScene;
 				lateFinal = mb_lateFinal;
 				lateLatency = mb_lateLatency;
@@ -2311,6 +2390,7 @@ static void *MB_AcquireThread( void *arg )
 				mb_lateScene = nil;
 			} else {
 				mb_readyDrawable = drawable;
+				mb_readySince = mach_absolute_time();
 			}
 			os_unfair_lock_unlock( &mb_readyLock );
 
@@ -2341,7 +2421,8 @@ static qboolean MB_StartDrawableAcquisition( void )
 		mb_lateMargin = 2000000ull * tb.denom / tb.numer;	// 2 ms
 		mb_wakeIdle = 1000000ull * tb.denom / tb.numer;	// 1 ms
 	}
-	mb_frameEnd = mb_frameInterval = 0;
+	mb_frameEnd = mb_frameInterval = mb_viewEnd = 0;
+	mb_viewMoved = qfalse;
 	if ( mb_vsync ) {
 		return qtrue;
 	}
@@ -2379,6 +2460,7 @@ static void MB_StopDrawableAcquisition( void )
 	mb_readyDrawable = nil;
 	mb_nextDrawable = nil;
 	MB_CancelLatePresent();
+	mb_spareLateCmd = nil;
 }
 
 /*
@@ -2404,12 +2486,24 @@ static id<CAMetalDrawable> MB_TakeDrawable( void )
 		return drawable;
 	}
 
+	if ( mb_viewMoved ) {
+		mb_viewEnd = mb_frameEnd;
+	}
 	os_unfair_lock_lock( &mb_readyLock );
+	// Leave a just-returned drawable for one more input sample at most.
+	// Never defer a fresh mouse view, or hold the lock across frames.
+	if ( mb_readyDrawable && mb_readySince && MB_FastPresent() && !MB_RecentView()
+		&& mach_absolute_time() - mb_readySince < mb_frameInterval / 3 ) {
+		mb_readySince = 0;
+		os_unfair_lock_unlock( &mb_readyLock );
+		return nil;
+	}
 	drawable = mb_readyDrawable;
 	mb_readyDrawable = nil;
 	os_unfair_lock_unlock( &mb_readyLock );
 
 	if ( drawable ) {
+		mb_viewEnd = 0;
 		dispatch_semaphore_signal( mb_acquireRequest );	// fetch the next one
 	}
 	return drawable;
@@ -2503,7 +2597,8 @@ qboolean mbInit( void *metalLayer )
 
 	// Frames in flight: mbEndFrame waits, right after committing a frame, until the GPU has finished the frame
 	// whose ring slot the next one reuses (never between input sampling and encoding).
-	mb_framesInFlight = Com_Clamp( 1, 3, r_metalFramesInFlight->integer );
+	mb_framesInFlight = Com_Clamp( 1, mb_layer.displaySyncEnabled ? 3 : MB_MAX_FRAMES, r_metalFramesInFlight->integer );
+	memset( mb_hadDrawable, 0, sizeof( mb_hadDrawable ) );
 	if ( !MB_InitFrameEvent() ) {
 		mbShutdown();
 		return qfalse;
@@ -2887,13 +2982,8 @@ void mbEndFrame( void )
 		// final pass into the drawable, if one is ready; the grade as it is now (a late present keeps a copy)
 		mb_final.contrast = Com_Clamp( 0.5f, 2.0f, r_contrast->value );
 		mb_final.vibrance = Com_Clamp( 0.0f, 2.0f, r_vibrance->value );
-		drawable = MB_TakeDrawable();
-		mb_statFrames++;
-		if ( !drawable ) {
-			mb_statSkipped++;
-		}
-		if ( mb_latePresent ) {
-			// the frame interval (smoothed), for late presents
+		if ( mb_latePresent || mb_framesInFlight == 4 ) {
+			// Smoothed interval for late presentation and the four-slot queue.
 			uint64_t now = mach_absolute_time();
 
 			if ( mb_frameEnd ) {
@@ -2902,6 +2992,13 @@ void mbEndFrame( void )
 				mb_frameInterval = mb_frameInterval ? (uint64_t)( (int64_t)mb_frameInterval + delta / 8 ) : now - mb_frameEnd;
 			}
 			mb_frameEnd = now;
+		}
+		drawable = MB_TakeDrawable();
+		mb_viewMoved = qfalse;
+		mb_hadDrawable[mb_frameSlot] = drawable != nil;
+		mb_statFrames++;
+		if ( !drawable ) {
+			mb_statSkipped++;
 		}
 		if ( drawable ) {
 			MB_EncodeFinal( mb_cmd, drawable, mb_sceneColor, &mb_final, latency, r_metalPresentStats->integer );
@@ -2946,9 +3043,7 @@ void mbEndFrame( void )
 		uint64_t t0 = mach_absolute_time();
 		uint64_t t1;
 
-		if ( serial + 1 > (uint64_t)mb_framesInFlight ) {
-			MB_WaitFrame( serial + 1 - mb_framesInFlight );
-		}
+		MB_WaitNextSlot( serial );
 		t1 = mach_absolute_time();
 		mb_statSlotWait += t1 - t0;
 
@@ -2995,8 +3090,7 @@ void mbWakeGPU( void )
 		return;
 	}
 
-	// An expired late pass still holds a place in this queue. Release it
-	// before the wake blit so the GPU can start while we build the frame.
+	// Drop a stale offer before the wake blit. A live offer has no queue slot yet.
 	if ( mb_lateDeadline && now > mb_lateDeadline ) {
 		MB_CancelLatePresent();
 	}
@@ -4448,6 +4542,7 @@ void mbBatchArrays( const void *xyz, int stride, const void *colors, int colorSt
 
 void mbSecondaryTexCoords( const void *st, int stride )
 {
+	mb_units[1].enabled = st != NULL;
 	mb_units[1].texCoords = (mbArray_t){ st, stride ? stride : 8 };
 }
 

@@ -97,6 +97,49 @@ struct Loop {
 
 int main() {
     poll::test();
+    // An isolated hitch should not hold an uncapped client for an extra
+    // frame after the work returns to normal. Keep the next command on time.
+    for (int cost : {120, 170, 250, 375}) {
+        cap.integer = 0;
+        command = 1008000;
+        clockUs = command - 3 * cost;
+        Loop loop{clockUs, clockUs, 950, true};
+        loop.tick(false, cost);
+        assert(clockUs == command - 2 * cost);
+        assert(loop.frameGuardUs >= cost && loop.frameGuardUs <= cost + cost / 8);
+        loop.tick(false, cost);
+        if (clockUs < 1008000) loop.tick(false, cost);
+        assert(clockUs == 1008000 && command == 1018000);
+    }
+    puts("Uncapped command alignment after a single slow frame passed");
+
+    // With one draw left, share the spare time across the two intervals.
+    // The command must still come on its original tick, including odd slack.
+    for (int cost : {120, 170, 350, 650, 1000}) {
+        for (int slack = 0; slack <= cost; ++slack) {
+            cap.integer = 0;
+            const long long due = command = 1008000;
+            clockUs = due - 2 * cost - slack;
+            Loop loop{clockUs, clockUs, cost, true};
+            loop.tick(false, cost);
+            const int share = slack < cost ? slack / 2 : 0;
+            assert(loop.com_renderFrame && clockUs == due - cost - slack + share);
+            loop.tick(false, cost);
+            if (slack == cost) loop.tick(false, cost);
+            assert(clockUs == due && command == due + 10000);
+        }
+    }
+    // A changed workload must not push back sampling before the next draw.
+    for (int prior : {0, 150, 550}) {
+        cap.integer = 0;
+        command = 1008000;
+        clockUs = command - 950;
+        Loop loop{clockUs, clockUs, prior, true};
+        loop.tick(false, 350);
+        assert(clockUs == command - 600);
+    }
+    puts("Uncapped waits, guard thresholds and command deadlines passed");
+
     for (int fps : {125, 50, 25}) {
         cap.integer = fps;
         Loop loop{1000000, 1000000, 0, true};

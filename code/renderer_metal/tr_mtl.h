@@ -190,6 +190,7 @@ qboolean	mbLatencyPoll( struct refLatency_s *times );
 
 // re.WakeGPU: a frame starts (right after the engine's frame limiter); wakes the GPU if it has been idle
 void		mbWakeGPU( void );
+void		mbViewInput( void );
 
 extern qboolean	mbMultitexture;				// ARB_multitexture equivalent (r_ext_multitexture)
 

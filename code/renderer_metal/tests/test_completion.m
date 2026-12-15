@@ -186,6 +186,7 @@ static void checkStreams(void)
     mb_vsu.colorFloat = 1;
     mbBatchArrays(positions, 16, NULL, 0, uv, 16);
     mbSecondaryTexCoords(uv[0] + 2, 16);
+    assert(mb_units[1].enabled);
     indices = MB_StreamArrays(3, 3, list, qtrue);
     assert(!memcmp(ring + indices, list, 12));
     assert(mb_vsu.posSize == 3 && !mb_vsu.colorFloat && !mb_vsu.stride[1]);
@@ -223,6 +224,7 @@ static void checkStreams(void)
 
     // Projected lights reuse one scratch pointer even when the triangles differ.
     mbSecondaryTexCoords(NULL, 0);
+    assert(!mb_units[1].enabled);
     mbStageArrays(colors, 0, uv, 0);
     unsigned int scratch[3] = {1, 2, 0};
     uint32_t light = MB_StreamArrays(3, 3, scratch, qfalse);
@@ -287,12 +289,49 @@ static void checkStreams(void)
     puts("Shared batch positions and indices, fresh lighting, colors and UVs, ring growth and static arrays passed");
 }
 
+static void checkSlotWaits(void)
+{
+    TestCommand *cmd = [TestCommand new];
+    cmd.state = MTLCommandBufferStatusCompleted;
+    // Exercise all slot limits, including the short-frame boundary and a direct 4 to 2.
+    static const int intervals[] = {0, 250, 499, 500, 501, 600, 666, 667, 1000, 1001, 2000, 0, 1100};
+    static const int limits[] = {4, 4, 4, 4, 4, 4, 4, 3, 3, 2, 2, 4, 2};
+    mb_lateMargin = 2000;
+    for (int n = 1; n <= 4; ++n) {
+        mb_framesInFlight = n;
+        TestEvent *event = [TestEvent new];
+        mb_frameEvent = (id)event;
+        uint64_t expected = 0;
+        for (uint64_t serial = 1; serial <= 40; ++serial) {
+            int slot = serial % n;
+            mb_submitted[slot] = (id)cmd;
+            unsigned sample = (serial - 1) % ARRAY_LEN(intervals);
+            mb_frameInterval = intervals[sample];
+            mb_hadDrawable[slot] = (serial % 3 == 1);
+            MB_WaitNextSlot(serial);
+            unsigned limit = n == 4 ? limits[sample] : n;
+            if (limit == 4 && serial >= 3 && serial % 3 != 0 && (!intervals[sample] || intervals[sample] > 500))
+                limit = 3;
+            if (serial >= limit && serial + 1 - limit > expected)
+                expected = serial + 1 - limit;
+            assert(event.signaledValue == expected);
+            assert((uint64_t)event.waits == expected); // no skipped failures
+        }
+        for (int i = 0; i < n; ++i)
+            mb_submitted[i] = nil;
+    }
+    mb_frameInterval = mb_lateMargin = 0;
+    mb_frameEvent = nil;
+    puts("Ring reuse and ordered signal recovery at depths one through four passed");
+}
+
 int main(void)
 {
     @autoreleasepool {
         checkVertexBindings();
         checkRaster();
         checkStreams();
+        checkSlotWaits();
         @try {
             MB_NewRingBuffer(4096); // no device, must stop before a zero-length ring can be selected
             assert(0);

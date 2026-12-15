@@ -2402,12 +2402,28 @@ void Com_Frame( void ) {
     renderUs = deadlineUs;
     if (cmdUs)
     {
+        const long long previousGuardUs = frameGuardUs;
+        const long long remainingUs = cmdUs - (deadlineUs > nowUs ? deadlineUs : nowUs);
         us = frameStartUs ? nowUs - frameStartUs : 0;
         frameGuardUs -= frameGuardUs / 16;
         if (frameGuardUs < us)
             frameGuardUs = us < 1000 ? us : 1000;
-        if (cmdUs - (deadlineUs > nowUs ? deadlineUs : nowUs) < frameGuardUs)
+        // Uncapped frames follow each other immediately. A single slow frame
+        // should not extend the pre-command wait for many frames afterwards.
+        if (!periodUs && us > 0 && frameGuardUs > us + us / 8)
+            frameGuardUs = us + us / 8;
+        if (remainingUs < frameGuardUs)
             deadlineUs = cmdUs;
+        else if (!periodUs && deadlineUs <= nowUs && previousGuardUs > 0
+            && remainingUs < 2 * frameGuardUs
+            && us >= previousGuardUs - previousGuardUs / 8
+            && us <= previousGuardUs + previousGuardUs / 8)
+        {
+            // One steady uncapped frame fits before the next command.
+            // Split the spare time between the two gaps, keeping the full
+            // guard for the draw and the original command deadline.
+            deadlineUs = nowUs + (remainingUs - frameGuardUs) / 2;
+        }
     }
 
     // The wait polls its last millisecond, a focused client the second half
