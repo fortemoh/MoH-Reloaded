@@ -4,7 +4,12 @@
 #include <assert.h>
 
 static void logWarning(int level, const char *fmt, ...) {}
-refimport_t ri = {.Printf = logWarning};
+static Q_NO_RETURN void allocationFailed(int level, const char *fmt, ...)
+{
+    assert(level == ERR_FATAL && strstr(fmt, "frame ring"));
+    @throw [NSException exceptionWithName:@"NoRing" reason:nil userInfo:nil];
+}
+refimport_t ri = {.Printf = logWarning, .Error = allocationFailed};
 
 @interface TestCommand : NSObject
 @property MTLCommandBufferStatus state;
@@ -59,9 +64,64 @@ static void queueCopy(TestCommand *cmd)
     };
 }
 
+// The encoder keeps index 1 until a different draw or a clear replaces it.
+@interface TestEncoder : NSObject
+@property int uniforms, temporal;
+@end
+@implementation TestEncoder
+- (void)setVertexBuffer:(id)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index {}
+- (void)setVertexBytes:(const void *)bytes length:(NSUInteger)length atIndex:(NSUInteger)index {
+    if (index == 1) {
+        assert(length == sizeof(mb_vsu) && !memcmp(bytes, &mb_vsu, length));
+        self.uniforms++;
+    } else {
+        assert(index == 3 && length == sizeof(mb_tvsu));
+        self.temporal++;
+    }
+}
+@end
+
+static void checkVertexBindings(void)
+{
+    TestEncoder *encoder = [TestEncoder new];
+    id<MTLBuffer> ring = (id)[NSObject new];
+    mb_enc = (id)encoder;
+    mb_staticBuffer = (id)[NSObject new];
+    MB_InvalidateEncoderState();
+    MB_BindVertices(mb_staticBuffer);
+    mb_temporalPass = qtrue;
+    MB_BindVertices(mb_staticBuffer);
+    assert(encoder.uniforms == 1 && encoder.temporal == 1);
+    mb_vsu.mvp[0] = 1;
+    MB_BindVertices(mb_staticBuffer);
+    mb_vsu.offset[2] = 16;
+    MB_BindVertices(mb_staticBuffer);
+    assert(encoder.uniforms == 3 && encoder.temporal == 1);
+    MB_BindVertices(ring);
+    MB_BindVertices(ring);
+    MB_BindVertices(mb_staticBuffer);
+    assert(encoder.uniforms == 6);
+    MB_InvalidateEncoderState();
+    MB_BindVertices(mb_staticBuffer);
+    assert(encoder.uniforms == 7 && encoder.temporal == 2);
+    mb_encStreams = nil;
+    mb_staticBuffer = nil;
+    mb_enc = nil;
+    mb_temporalPass = qfalse;
+    puts("Static, ring, temporal and new encoder bindings passed");
+}
+
+
 int main(void)
 {
     @autoreleasepool {
+        checkVertexBindings();
+        @try {
+            MB_NewRingBuffer(4096); // no device, must stop before a zero-length ring can be selected
+            assert(0);
+        } @catch (NSException *error) {
+            assert([error.name isEqualToString:@"NoRing"]);
+        }
         assert(!MB_InitFrameEvent()); // no device, allocation fails
         TestEvent *event = [TestEvent new];
         mb_frameEvent = (id)event;

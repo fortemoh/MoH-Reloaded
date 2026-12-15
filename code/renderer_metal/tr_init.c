@@ -86,8 +86,6 @@ cvar_t	*r_ext_max_anisotropy;
 cvar_t	*r_forceClampToEdge;
 cvar_t	*r_reset_tc_array;
 
-cvar_t	*r_ignoreGLErrors;
-cvar_t	*r_logFile;
 
 cvar_t	*r_colorbits;
 cvar_t	*r_primitives;
@@ -95,7 +93,6 @@ cvar_t	*r_largemap;
 cvar_t	*r_textureDetails;
 cvar_t	*r_texturebits;
 
-cvar_t	*r_drawBuffer;
 cvar_t	*r_lightmap;
 cvar_t	*r_vertexLight;
 cvar_t	*r_shadows;
@@ -120,7 +117,6 @@ cvar_t	*r_showsky;
 cvar_t	*r_shownormals;
 cvar_t	*r_showhbox;
 cvar_t	*r_showstaticbboxes;
-cvar_t	*r_finish;
 cvar_t	*r_clear;
 cvar_t	*r_swapInterval;
 cvar_t	*r_textureMode;
@@ -214,7 +210,6 @@ cvar_t* r_static_shadermultiplier3;
 cvar_t* r_numdebuglines;
 
 
-cvar_t* r_stipplelines;
 cvar_t* r_light_lines;
 cvar_t* r_light_sun_line;
 cvar_t* r_light_nolight;
@@ -303,50 +298,6 @@ static void InitBackend( void )
 	// set default state
 	R_SetDefaultState();
 }
-
-/*
-==================
-R_CheckErrors
-==================
-*/
-void R_CheckErrors( void ) {
-	int		err;
-	char	s[64];
-
-	err = mbGetError();
-	if ( err == MB_NO_ERROR ) {
-		return;
-	}
-	if ( r_ignoreGLErrors->integer ) {
-		return;
-	}
-	switch( err ) {
-		case MB_INVALID_ENUM:
-			strcpy( s, "MB_INVALID_ENUM" );
-			break;
-		case MB_INVALID_VALUE:
-			strcpy( s, "MB_INVALID_VALUE" );
-			break;
-		case MB_INVALID_OPERATION:
-			strcpy( s, "MB_INVALID_OPERATION" );
-			break;
-		case MB_STACK_OVERFLOW:
-			strcpy( s, "MB_STACK_OVERFLOW" );
-			break;
-		case MB_STACK_UNDERFLOW:
-			strcpy( s, "MB_STACK_UNDERFLOW" );
-			break;
-		case MB_OUT_OF_MEMORY:
-			strcpy( s, "MB_OUT_OF_MEMORY" );
-			break;
-		default:
-			Com_sprintf( s, sizeof(s), "%i", err);
-			break;
-	}
-
-	ri.Error( ERR_FATAL, "R_CheckErrors: %s", s );
-}
-
 
 /*
 ** R_GetModeInfo
@@ -900,7 +851,6 @@ void R_SetDefaultState( void )
 	R_TextureMode( r_textureMode->string );
 	R_TexEnv( MB_MODULATE );
 
-	mbShadeModel( MB_SMOOTH );
 	mbDepthFunc( MB_LEQUAL );
 
 	// the vertex array is always enabled, but the color and texture
@@ -918,8 +868,6 @@ void R_SetDefaultState( void )
 	mbEnable( MB_SCISSOR_TEST );
 	mbDisable( MB_CULL_FACE );
 	mbDisable( MB_BLEND );
-
-	mbFogi(MB_FOG_MODE, MB_LINEAR);
 
 	glState.fFogColor[0] = 0.0;
 	glState.fFogColor[1] = 0.0;
@@ -1066,9 +1014,6 @@ void BuildGfxInfo(char* dest, size_t destsize) {
 	if ( glConfig.smpActive ) {
 		PrintAndAppendString( dest, destsize, "Using dual processor acceleration\n" );
 	}
-	if ( r_finish->integer ) {
-		PrintAndAppendString( dest, destsize, "Forcing glFinish\n" );
-	}
 }
 
 /*
@@ -1209,12 +1154,12 @@ void R_Register( void )
 	// on and a cheat by default, as in the Vulkan renderer: no seeing through a wall the view leans into
 	r_depthClamp = ri.Cvar_Get( "r_depthClamp", "2", CVAR_CHEAT );
 	ri.Cvar_CheckRange( r_depthClamp, 0, 2, qtrue );
-	r_ignoreGLErrors = ri.Cvar_Get( "r_ignoreGLErrors", "1", CVAR_ARCHIVE );
+	ri.Cvar_Get( "r_ignoreGLErrors", "1", CVAR_ARCHIVE );
 	r_fastsky = ri.Cvar_Get( "r_fastsky", "0", 0 );
 	r_fastdlights = ri.Cvar_Get("r_fastdlights", "0", CVAR_ARCHIVE | CVAR_LATCH);
 	r_drawSun = ri.Cvar_Get( "r_drawSun", "0", CVAR_ARCHIVE );
 	r_dlightBacks = ri.Cvar_Get( "r_dlightBacks", "1", CVAR_ARCHIVE );
-	r_finish = ri.Cvar_Get ("r_finish", "0", CVAR_ARCHIVE);
+	ri.Cvar_Get ("r_finish", "0", CVAR_ARCHIVE);
 	r_textureMode = ri.Cvar_Get( "r_textureMode", "gl_linear_mipmap_linear", CVAR_ARCHIVE );
 	r_swapInterval = ri.Cvar_Get( "r_swapInterval", "0", CVAR_ARCHIVE | CVAR_LATCH );
 	r_gamma = ri.Cvar_Get( "r_gamma", "1", CVAR_ARCHIVE );
@@ -1307,7 +1252,7 @@ void R_Register( void )
 	r_showcluster = ri.Cvar_Get ("r_showcluster", "0", CVAR_CHEAT);
 	r_speeds = ri.Cvar_Get ("r_speeds", "0", CVAR_CHEAT);
 	r_verbose = ri.Cvar_Get( "r_verbose", "0", CVAR_CHEAT );
-	r_logFile = ri.Cvar_Get( "r_logFile", "0", CVAR_CHEAT );
+	ri.Cvar_Get( "r_logFile", "0", CVAR_CHEAT );
 	r_debugSurface = ri.Cvar_Get ("r_debugSurface", "0", CVAR_CHEAT);
 	r_nobind = ri.Cvar_Get ("r_nobind", "0", CVAR_CHEAT);
 	r_showtris = ri.Cvar_Get ("r_showtris", "0", CVAR_CHEAT);
@@ -1318,7 +1263,7 @@ void R_Register( void )
 	r_clear = ri.Cvar_Get ("r_clear", "0", CVAR_CHEAT);
 	r_offsetFactor = ri.Cvar_Get( "r_offsetfactor", "-1", CVAR_CHEAT );
 	r_offsetUnits = ri.Cvar_Get( "r_offsetunits", "-2", CVAR_CHEAT );
-	r_drawBuffer = ri.Cvar_Get( "r_drawBuffer", "GL_BACK", CVAR_CHEAT );
+	ri.Cvar_Get( "r_drawBuffer", "GL_BACK", CVAR_CHEAT );
 	r_lockpvs = ri.Cvar_Get ("r_lockpvs", "0", CVAR_CHEAT);
 	r_noportals = ri.Cvar_Get ("r_noportals", "0", CVAR_CHEAT);
 	r_entlightmap = ri.Cvar_Get("r_entlightmap", "0", CVAR_CHEAT);
@@ -1342,7 +1287,7 @@ void R_Register( void )
 	r_maxpolyverts = ri.Cvar_Get( "r_maxpolyverts", va("%d", MAX_POLYVERTS), 0);
 	r_maxtermarks = ri.Cvar_Get("r_maxtermarks", va("%d", MAX_TERMARKS), 0);
 
-	r_stipplelines = ri.Cvar_Get("r_stipplelines", "1", CVAR_ARCHIVE);
+	ri.Cvar_Get("r_stipplelines", "1", CVAR_ARCHIVE);
 	r_light_lines = ri.Cvar_Get("r_light_lines", "0", CVAR_CHEAT);
 	r_light_sun_line = ri.Cvar_Get("r_light_sun_line", "0", CVAR_CHEAT);
 	r_light_nolight = ri.Cvar_Get("r_light_nolight", "0", CVAR_CHEAT | CVAR_ARCHIVE);
@@ -1411,30 +1356,12 @@ void R_Register( void )
 	ri.Cmd_AddCommand( "ter_crater", R_TerrainCrater_f );
 }
 
-void R_InitExtensions() {
-	// FIXME: mbTextureEnvCombineExists
-#if 0
-	glState.cntTexEnvExt = 0;
-	glState.cntnvblendmode = 0;
-
-	mbTexEnvf(MB_TEXTURE_ENV, MB_COMBINE_RGB, 34165.0);
-	mbTexEnvf(MB_TEXTURE_ENV, MB_COMBINE_ALPHA, 8448.0);
-	mbTexEnvf(MB_TEXTURE_ENV, MB_SOURCE0_RGB, 0x47057700);
-	mbTexEnvf(MB_TEXTURE_ENV, MB_OPERAND0_RGB, 0x44400000);
-	mbTexEnvf(MB_TEXTURE_ENV, MB_SOURCE1_RGB, 5890.0);
-	mbTexEnvf(MB_TEXTURE_ENV, MB_OPERAND1_RGB, 0x44400000);
-	mbTexEnvf(MB_TEXTURE_ENV, MB_SOURCE2_RGB, 0x47057700);
-	mbTexEnvf(MB_TEXTURE_ENV, MB_OPERAND2_RGB, 770.0);
-#endif
-}
-
 /*
 ===============
 R_Init
 ===============
 */
-void R_Init( void ) {	
-	int	err;
+void R_Init( void ) {
 	int i;
 	byte *ptr;
 
@@ -1520,8 +1447,6 @@ void R_Init( void ) {
 
 	InitBackend();
 
-	R_InitExtensions();
-
 	R_InitImages();
 
 	R_StartupShaders();
@@ -1532,10 +1457,6 @@ void R_Init( void ) {
 
 	tr.pFontDebugStrings = R_LoadFont("verdana-14");
 	g_bInfoworldtris = qfalse;
-
-	err = mbGetError();
-	if ( err != MB_NO_ERROR )
-		ri.Printf (PRINT_ALL, "glGetError() = 0x%x\n", err);
 
 	ri.Printf( PRINT_ALL, "----- finished R_Init -----\n" );
 }

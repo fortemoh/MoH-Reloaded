@@ -823,16 +823,6 @@ void MTLimp_Minimize( void )
 	[mac_window miniaturize:nil];
 }
 
-
-/*
-===============
-MTLimp_LogComment
-===============
-*/
-void MTLimp_LogComment( char *comment )
-{
-}
-
 /*
 =================
 MTLimp_SetGamma
@@ -1036,6 +1026,7 @@ MTLimp_SetMode
 */
 static int MTLimp_SetMode(int mode, qboolean fullscreen, qboolean noborder)
 {
+	static qboolean windowOrderQueried;
 	CGDirectDisplayID displays[ 16 ];
 	int numDisplays = MTLimp_GetDisplays( displays, ARRAY_LEN( displays ) );
 	CGDisplayModeRef desktopMode;
@@ -1262,9 +1253,9 @@ static int MTLimp_SetMode(int mode, qboolean fullscreen, qboolean noborder)
 	}
 
 	mac_layer.opaque = YES;
-	// Fullscreen goes direct to display, and there vsync with 2 drawables ran the game at half the refresh rate
-	// (125 fps at 240 Hz: every frame waited ~7 ms for a drawable). 3 keep the full rate at the same latency.
-	// Without vsync 2 are better: with 3, more presented frames are never shown and latency goes up.
+	// With fullscreen vsync, two drawables limited a 240 Hz test to 125 fps.
+	// With vsync off, a third can reduce skipped frames at a high cap, but
+	// uncapped runs can submit more frames than the display shows.
 	if( r_metalDrawables->integer == 2 || r_metalDrawables->integer == 3 )
 		mac_layer.maximumDrawableCount = r_metalDrawables->integer;
 	else
@@ -1288,27 +1279,21 @@ static int MTLimp_SetMode(int mode, qboolean fullscreen, qboolean noborder)
 	ri.Printf( PRINT_ALL, "Using %d color bits, %d depth, %d stencil display, %dx%d pixels.\n",
 			glConfig.colorBits, glConfig.depthBits, glConfig.stencilBits, glConfig.vidWidth, glConfig.vidHeight );
 
-	switch( mac_windowMode )
-	{
-	case MAC_EXCLUSIVE:
+	if( mac_windowMode == MAC_EXCLUSIVE )
 		mac_exclusiveActive = qtrue;
+	if( mac_windowMode == MAC_EXCLUSIVE || mac_windowMode == MAC_DESKTOPWINDOW )
 		NSApp.presentationOptions = NSApplicationPresentationHideDock | NSApplicationPresentationHideMenuBar;
-		[mac_window makeKeyAndOrderFront:nil];
-		break;
 
-	case MAC_DESKTOPWINDOW:
-		NSApp.presentationOptions = NSApplicationPresentationHideDock | NSApplicationPresentationHideMenuBar;
-		[mac_window makeKeyAndOrderFront:nil];
-		break;
-
-	case MAC_SPACE:
-		[mac_window makeKeyAndOrderFront:nil];
+	[mac_window makeKeyAndOrderFront:nil];
+	if( mac_windowMode == MAC_SPACE )
 		[mac_window toggleFullScreen:nil];
-		break;
 
-	default:
-		[mac_window makeKeyAndOrderFront:nil];
-		break;
+	// With a titled window, AppKit can first query window order while saving
+	// application state, blocking the input pump for ~10 ms. Do it at setup.
+	if( ( style & NSWindowStyleMaskTitled ) && !windowOrderQueried )
+	{
+		(void)[NSWindow windowNumbersWithOptions:0];
+		windowOrderQueried = qtrue;
 	}
 
 	MTLimp_DetectAvailableModes();

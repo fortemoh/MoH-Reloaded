@@ -1700,9 +1700,6 @@ R_DrawDebugLines
 void R_DrawDebugLines(void) {
 	debugline_t* line;
 	int i;
-	float width;
-	int factor;
-	unsigned short pattern;
 
 	if (!ri.DebugLines || !ri.numDebugLines) {
 		return;
@@ -1731,33 +1728,11 @@ void R_DrawDebugLines(void) {
     mbDisableClientState(MB_COLOR_ARRAY);
     mbDisableClientState(MB_TEXTURE_COORD_ARRAY);
 
-    width = 1.0;
-    factor = 4;
-    pattern = -1;
-
-    if (r_stipplelines->integer)
-    {
-        mbEnable(MB_LINE_STIPPLE);
-        mbLineStipple(4, -1);
-        mbLineWidth(1.0f);
-    }
-
+	// Metal draws debug lines solid and one pixel wide. Keep them in one batch.
 	mbBegin(MB_LINES);
 
 	for (i = 0; i < *ri.numDebugLines; i++) {
 		line = &(*ri.DebugLines)[i];
-
-		if (r_stipplelines->integer) {
-			if (line->width != width || line->factor != factor || line->pattern != pattern) {
-				mbEnd();
-				mbLineStipple(line->factor, line->pattern);
-                mbLineWidth(line->width);
-                mbBegin(MB_LINES);
-                factor = line->factor;
-                width = line->width;
-                pattern = line->pattern;
-			}
-		}
 
 		mbColor4f(line->color[0], line->color[1], line->color[2], line->alpha);
         mbVertex3fv(line->start);
@@ -1765,13 +1740,6 @@ void R_DrawDebugLines(void) {
 	}
 
     mbEnd();
-
-    if (r_stipplelines->integer)
-    {
-        mbDisable(MB_LINE_STIPPLE);
-        mbLineStipple(1, -1);
-        mbLineWidth(1.0);
-    }
 
     mbDepthRange(0.0, 1.0);
 }

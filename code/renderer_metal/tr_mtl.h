@@ -47,7 +47,6 @@ extern "C" {
 //
 #define MB_FALSE						0
 #define MB_TRUE							1
-#define MB_NO_ERROR						0
 
 // primitives
 #define MB_POINTS						0x0000
@@ -88,15 +87,12 @@ extern "C" {
 #define MB_ONE_MINUS_DST_COLOR			0x0307
 #define MB_SRC_ALPHA_SATURATE			0x0308
 
-// faces, draw buffers
-#define MB_BACK_LEFT					0x0402
-#define MB_BACK_RIGHT					0x0403
+// faces
 #define MB_FRONT						0x0404
 #define MB_BACK							0x0405
 #define MB_FRONT_AND_BACK				0x0408
 
 // mbEnable/mbDisable caps
-#define MB_LINE_STIPPLE					0x0B24
 #define MB_CULL_FACE					0x0B44
 #define MB_FOG							0x0B60
 #define MB_DEPTH_TEST					0x0B71
@@ -130,18 +126,15 @@ extern "C" {
 #define MB_ALPHA8						0x803C
 #define MB_RGBA8						0x8058
 #define MB_BGR							0x80E0
-#define MB_BGR_EXT						0x80E0
 #define MB_RGB4_S3TC					0x83A1
 #define MB_COMPRESSED_RGB_S3TC_DXT1_EXT		0x83F0
 #define MB_COMPRESSED_RGBA_S3TC_DXT1_EXT	0x83F1
 #define MB_COMPRESSED_RGBA_S3TC_DXT3_EXT	0x83F2
 #define MB_COMPRESSED_RGBA_S3TC_DXT5_EXT	0x83F3
 
-// polygon and shade modes
+// polygon modes
 #define MB_LINE							0x1B01
 #define MB_FILL							0x1B02
-#define MB_FLAT							0x1D00
-#define MB_SMOOTH						0x1D01
 
 // stencil ops
 #define MB_KEEP							0x1E00
@@ -163,12 +156,6 @@ extern "C" {
 #define MB_MODELVIEW					0x1700
 #define MB_PROJECTION					0x1701
 
-// texture units
-#define MB_TEXTURE0						0x84C0
-#define MB_TEXTURE1						0x84C1
-#define MB_TEXTURE0_ARB					MB_TEXTURE0
-#define MB_TEXTURE1_ARB					MB_TEXTURE1
-
 // texture parameters (mbTexParameterf/i on the texture bound to the active unit)
 #define MB_TEXTURE_MAG_FILTER			0x2800
 #define MB_TEXTURE_MIN_FILTER			0x2801
@@ -188,16 +175,7 @@ extern "C" {
 // fog (linear distance fog only)
 #define MB_FOG_START					0x0B63
 #define MB_FOG_END						0x0B64
-#define MB_FOG_MODE						0x0B65
 #define MB_FOG_COLOR					0x0B66
-
-// error codes (R_CheckErrors); the backend reports none
-#define MB_INVALID_ENUM					0x0500
-#define MB_INVALID_VALUE				0x0501
-#define MB_INVALID_OPERATION			0x0502
-#define MB_STACK_OVERFLOW				0x0503
-#define MB_STACK_UNDERFLOW				0x0504
-#define MB_OUT_OF_MEMORY				0x0505
 
 //
 // device, window and frame (called by sdl/sdl_mtlimp.m)
@@ -250,16 +228,11 @@ void	mbColorMask( qboolean red, qboolean green, qboolean blue, qboolean alpha );
 void	mbStencilFunc( int func, int ref, unsigned int mask );
 void	mbStencilOp( int fail, int zfail, int zpass );
 void	mbStencilMask( unsigned int mask );
-void	mbShadeModel( int mode );
-void	mbLineWidth( float width );
-void	mbLineStipple( int factor, unsigned short pattern );
 void	mbFogf( int pname, float param );
 void	mbFogfv( int pname, const float *params );
-void	mbFogi( int pname, int param );
 void	mbClipPlane( int plane, const double *equation );	// eye space, transformed by the current modelview
 void	mbViewport( int x, int y, int width, int height );	// GL window coordinates (origin bottom-left)
 void	mbScissor( int x, int y, int width, int height );
-void	mbDrawBuffer( int mode );
 
 //
 // clears
@@ -284,8 +257,7 @@ void	mbTranslatef( float x, float y, float z );
 // textures. Names are indices into the backend's texture table and are never reused while a frame
 // that may still reference them is in flight.
 //
-void	mbActiveTextureARB( int texture );
-void	mbClientActiveTextureARB( int texture );
+void	mbSelectTexture( int unit );
 void	mbGenTextures( int n, unsigned int *textures );
 void	mbDeleteTextures( int n, const unsigned int *textures );
 void	mbBindTexture( int target, unsigned int texture );
@@ -375,7 +347,7 @@ void	mbVertex3f( float x, float y, float z );
 void	mbVertex3fv( const float *v );
 void	mbTexCoord2f( float s, float t );
 void	mbTexCoord2fv( const float *v );
-void	mbMultiTexCoord2fARB( int target, float s, float t );
+void	mbMultiTexCoord2f( int unit, float s, float t );
 void	mbColor3f( float red, float green, float blue );
 void	mbColor4f( float red, float green, float blue, float alpha );
 void	mbColor4ubv( const byte *v );
@@ -383,9 +355,6 @@ void	mbColor4ubv( const byte *v );
 //
 // synchronization and readback
 //
-void	mbFinish( void );						// doesn't wait (see tr_mtl.m): queueing is bounded by r_metalFramesInFlight
-void	mbDrawPixels( int width, int height, int format, int type, const void *pixels );
-void	mbPixelZoom( float xfactor, float yfactor );
 
 // Readback without waiting: the copy is recorded at this point of the frame (what has been drawn so far) and
 // done() gets the pixels once the GPU has finished the frame, from a later mbEndFrame (after that frame's
@@ -487,8 +456,6 @@ void		mbTemporalAo( const mbTemporalAo_t *ao );
 // before the 2D (or at the frame's end): the anti-aliasing, the depth of field and the motion blur, then the frame goes
 // on in a new pass, depth and stencil cleared
 void		mbTemporalEndScene( const mbTemporalEffects_t *effects );
-
-static ID_INLINE int mbGetError( void ) { return MB_NO_ERROR; }
 
 #ifdef __cplusplus
 }

@@ -593,89 +593,6 @@ void Draw_TrianglePic(const vec2_t vPoints[3], const vec2_t vTexCoords[3], qhand
 
 /*
 ================
-RE_DrawBackground_TexSubImage
-================
-*/
-void RE_DrawBackground_TexSubImage(int cols, int rows, int bgr, byte* data) {
-	int	format;
-	int		w, h;
-
-	w = glConfig.vidWidth;
-	h = glConfig.vidHeight;
-
-	R_IssuePendingRenderCommands();
-	mbFinish();
-
-	if (bgr) {
-		format = MB_BGR_EXT;
-	}
-	else {
-		format = MB_RGB;
-	}
-
-	R_Bind(tr.scratchImage);
-
-	if (cols == tr.scratchImage->width && rows == tr.scratchImage->height && format == tr.scratchImage->internalFormat)
-	{
-		mbTexSubImage2D(MB_TEXTURE_2D, 0, 0, 0, cols, rows, format, MB_UNSIGNED_BYTE, data);
-	}
-	else
-	{
-		tr.scratchImage->uploadWidth = cols;
-		tr.scratchImage->uploadHeight = rows;
-		tr.scratchImage->internalFormat = format;
-		mbTexImage2D( 0, MB_RGB, cols, rows, format, data, qfalse );
-		mbTexParameterf(MB_TEXTURE_2D, MB_TEXTURE_MIN_FILTER, MB_LINEAR);
-		mbTexParameterf(MB_TEXTURE_2D, MB_TEXTURE_MAG_FILTER, MB_LINEAR);
-	}
-
-	mbDisable(MB_CULL_FACE);
-	mbDisable(MB_DEPTH_TEST);
-	mbEnable(MB_TEXTURE_2D);
-
-	mbBegin(MB_QUADS);
-
-	mbTexCoord2f(0.5 / (float)cols, ((float)rows - 0.5) / rows);
-	mbVertex2f(0, 0);
-
-	mbTexCoord2f(((float)cols - 0.5) / cols, ((float)rows - 0.5) / rows);
-	mbVertex2f(w, 0);
-
-	mbTexCoord2f(((float)cols - 0.5) / cols, 0.5 / (float)rows);
-	mbVertex2f(w, h);
-
-	mbTexCoord2f(0.5 / (float)rows, 0.5 / (float)rows);
-	mbVertex2f(0, h);
-
-	mbEnd();
-}
-
-/*
-================
-RE_DrawBackground_DrawPixels
-================
-*/
-void RE_DrawBackground_DrawPixels(int cols, int rows, int bgr, byte* data) {
-	R_IssuePendingRenderCommands();
-
-	R_State(0);
-	mbDisable(MB_TEXTURE_2D);
-
-	mbPixelZoom(glConfig.vidWidth / rows, glConfig.vidHeight / cols);
-
-	if (bgr) {
-		mbDrawPixels(cols, rows, MB_BGR, MB_UNSIGNED_BYTE, data);
-	} else {
-		mbDrawPixels(cols, rows, MB_RGB, MB_UNSIGNED_BYTE, data);
-	}
-
-	mbPixelZoom(1.0, 1.0);
-
-	mbEnable(MB_TEXTURE_2D);
-}
-
-/*
-================
 AddBox
 ================
 */
@@ -931,12 +848,6 @@ void DrawLineLoop(const vec2_t* points, int count, int stipple_factor, int stipp
 	R_IssuePendingRenderCommands();
 
 	mbDisable(MB_TEXTURE_2D);
-
-	if (stipple_factor) {
-		mbEnable(MB_LINE_STIPPLE);
-		mbLineStipple(stipple_factor, stipple_mask);
-	}
-
 	mbBegin(MB_LINE_LOOP);
 
 	for (i = 0; i < count; i++) {
@@ -946,10 +857,6 @@ void DrawLineLoop(const vec2_t* points, int count, int stipple_factor, int stipp
 	mbEnd();
 
 	mbEnable(MB_TEXTURE_2D);
-
-	if (stipple_factor) {
-		mbDisable(MB_LINE_STIPPLE);
-	}
 }
 
 /*

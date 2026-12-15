@@ -40,8 +40,8 @@ This is just for conformance testing, it should never be the fastest
 static void R_ArrayElementDiscrete( int index ) {
 	mbColor4ubv( tess.svars.colors[ index ] );
 	if ( glState.currenttmu ) {
-		mbMultiTexCoord2fARB( 0, tess.svars.texcoords[ 0 ][ index ][0], tess.svars.texcoords[ 0 ][ index ][1] );
-		mbMultiTexCoord2fARB( 1, tess.svars.texcoords[ 1 ][ index ][0], tess.svars.texcoords[ 1 ][ index ][1] );
+		mbMultiTexCoord2f( 0, tess.svars.texcoords[ 0 ][ index ][0], tess.svars.texcoords[ 0 ][ index ][1] );
+		mbMultiTexCoord2f( 1, tess.svars.texcoords[ 1 ][ index ][0], tess.svars.texcoords[ 1 ][ index ][1] );
 	} else {
 		mbTexCoord2fv( tess.svars.texcoords[ 0 ][ index ] );
 	}
@@ -261,12 +261,10 @@ static void DrawTris (shaderCommands_t *input, int flags) {
 		mbVertexPointer(3, MB_FLOAT, 16, input->xyz);	// padded for SIMD
 
 		mbLockArraysEXT(0, input->numVertexes);
-		MTLimp_LogComment("glLockArraysEXT\n");
 
 		R_DrawElements(input->numIndexes, input->indexes);
 
 		mbUnlockArraysEXT();
-		MTLimp_LogComment("glUnlockArraysEXT\n");
 		mbDepthRange(0, 1);
 	}
 
@@ -396,41 +394,6 @@ static void DrawMultitextured( shaderCommands_t *input, int stage ) {
 	mbTexCoordPointer( 2, MB_FLOAT, 0, input->svars.texcoords[0] );
 	R_BindAnimatedImage( &pStage->bundle[0] );
 
-/*
-    //
-	// Removed in 2.0
-    //
-	if (pStage->stateBits & GLS_MULTITEXTURE_ENV)
-	{
-		glState.cntnvblendmode = pStage->multitextureEnv;
-		glState.cntTexEnvExt = GLS_MULTITEXTURE_ENV;
-
-		if (pStage->multitextureEnv == MB_ADD)
-		{
-			mbTexEnvf(MB_TEXTURE_ENV, MB_COMBINE_RGB, MB_ADD);
-			mbTexEnvf(MB_TEXTURE_ENV, MB_SOURCE0_RGB, MB_TEXTURE0);
-			mbTexEnvf(MB_TEXTURE_ENV, MB_OPERAND0_RGB, MB_SRC_COLOR);
-			mbTexEnvf(MB_TEXTURE_ENV, MB_SOURCE1_RGB, 0);
-			mbTexEnvf(MB_TEXTURE_ENV, MB_OPERAND1_RGB, MB_ONE_MINUS_SRC_COLOR);
-			mbTexEnvf(MB_TEXTURE_ENV, MB_SOURCE2_RGB, MB_TEXTURE1);
-			mbTexEnvf(MB_TEXTURE_ENV, MB_OPERAND2_RGB, MB_SRC_COLOR);
-			mbTexEnvf(MB_TEXTURE_ENV, MB_SOURCE3_RGB, 0);
-			mbTexEnvf(MB_TEXTURE_ENV, MB_OPERAND3_RGB, MB_ONE_MINUS_SRC_COLOR);
-		}
-		else if (pStage->multitextureEnv == MB_MODULATE)
-		{
-			mbTexEnvf(MB_TEXTURE_ENV, MB_COMBINE_RGB, MB_MODULATE);
-			mbTexEnvf(MB_TEXTURE_ENV, MB_SOURCE0_RGB, MB_TEXTURE0);
-			mbTexEnvf(MB_TEXTURE_ENV, MB_OPERAND0_RGB, MB_SRC_COLOR);
-			mbTexEnvf(MB_TEXTURE_ENV, MB_SOURCE1_RGB, MB_TEXTURE1);
-			mbTexEnvf(MB_TEXTURE_ENV, MB_OPERAND1_RGB, MB_SRC_COLOR);
-		}
-		else
-		{
-			ri.Printf(3, "Unknown MT mode for: %s\n", input->shader);
-		}
-	}
-*/
 
 	//
 	// lightmap/secondary pass
@@ -441,22 +404,6 @@ static void DrawMultitextured( shaderCommands_t *input, int stage ) {
 
 	if ( r_lightmap->integer && pStage->bundle[1].isLightmap ) {
 		R_TexEnv( MB_REPLACE );
-/*
-    //
-	// Removed in 2.0
-    //
-	} else if (pStage->stateBits & GLS_MULTITEXTURE_ENV) {
-		glState.cntTexEnvExt = GLS_MULTITEXTURE_ENV;
-
-		R_TexEnv(MB_COMBINE);
-		mbTexEnvf(MB_TEXTURE_ENV, MB_COMBINE_RGB, MB_INTERPOLATE);
-		mbTexEnvf(MB_TEXTURE_ENV, MB_SOURCE0_RGB, MB_PRIMARY_COLOR);
-		mbTexEnvf(MB_TEXTURE_ENV, MB_OPERAND0_RGB, MB_SRC_COLOR);
-		mbTexEnvf(MB_TEXTURE_ENV, MB_SOURCE1_RGB, MB_PREVIOUS);
-		mbTexEnvf(MB_TEXTURE_ENV, MB_OPERAND1_RGB, MB_SRC_COLOR);
-		mbTexEnvf(MB_TEXTURE_ENV, MB_SOURCE2_RGB, MB_SRC_ALPHA);
-		mbTexEnvf(MB_TEXTURE_ENV, MB_OPERAND2_RGB, MB_SRC_ALPHA);
-*/
 	} else {
 		R_TexEnv( pStage->multitextureEnv );
 	}
@@ -1570,16 +1517,6 @@ void RB_StageIteratorGeneric( void )
 	RB_DeformTessGeometry();
 
 	//
-	// log this call
-	//
-	if ( r_logFile->integer ) 
-	{
-		// don't just call LogComment, or we will get
-		// a call to va() every frame!
-		MTLimp_LogComment( va("--- RB_StageIteratorGeneric( %s ) ---\n", tess.shader->name) );
-	}
-
-	//
 	// set face culling appropriately
 	//
 	R_Cull( input->shader->cullType );
@@ -1619,7 +1556,6 @@ void RB_StageIteratorGeneric( void )
 	//
 	mbVertexPointer (3, MB_FLOAT, stride, xyz);	// padded for SIMD
 	mbLockArraysEXT(0, input->numVertexes);
-	MTLimp_LogComment( "glLockArraysEXT\n" );
 
 	//
 	// enable color and texcoord arrays after the lock if necessary
@@ -1650,7 +1586,6 @@ void RB_StageIteratorGeneric( void )
 	// unlock arrays
 	//
 	mbUnlockArraysEXT();
-	MTLimp_LogComment( "glUnlockArraysEXT\n" );
 
 	//
 	// reset polygon offset
@@ -1739,16 +1674,6 @@ void RB_StageIteratorVertexLitTextureUnfogged( void )
 	}
 
 	//
-	// log this call
-	//
-	if ( r_logFile->integer ) 
-	{
-		// don't just call LogComment, or we will get
-		// a call to va() every frame!
-		MTLimp_LogComment( va("--- RB_StageIteratorVertexLitTexturedUnfogged( %s ) ---\n", tess.shader->name) );
-	}
-
-	//
 	// set face culling appropriately
 	//
 	R_Cull( input->shader->cullType );
@@ -1764,7 +1689,6 @@ void RB_StageIteratorVertexLitTextureUnfogged( void )
 	mbVertexPointer (3, MB_FLOAT, stride, xyz);
 
 	mbLockArraysEXT(0, input->numVertexes);
-	MTLimp_LogComment( "glLockArraysEXT\n" );
 
 	//
 	// call special shade routine
@@ -1790,7 +1714,6 @@ void RB_StageIteratorVertexLitTextureUnfogged( void )
 	// unlock arrays
 	//
 	mbUnlockArraysEXT();
-	MTLimp_LogComment( "glUnlockArraysEXT\n" );
 }
 
 //define	REPLACE_MODE
@@ -1826,15 +1749,6 @@ void RB_StageIteratorLightmappedMultitextureUnfogged( void ) {
 	}
 
 	//
-	// log this call
-	//
-	if ( r_logFile->integer ) {
-		// don't just call LogComment, or we will get
-		// a call to va() every frame!
-		MTLimp_LogComment( va("--- RB_StageIteratorLightmappedMultitexture( %s ) ---\n", tess.shader->name) );
-	}
-
-	//
 	// set face culling appropriately
 	//
 	R_Cull( input->shader->cullType );
@@ -1848,7 +1762,6 @@ void RB_StageIteratorLightmappedMultitextureUnfogged( void ) {
 #ifdef REPLACE_MODE
 	mbDisableClientState( MB_COLOR_ARRAY );
 	mbColor3f( 1, 1, 1 );
-	mbShadeModel( MB_FLAT );
 #else
 	mbEnableClientState( MB_COLOR_ARRAY );
 	mbColorPointer( 4, MB_UNSIGNED_BYTE, 0, colors );
@@ -1885,7 +1798,6 @@ void RB_StageIteratorLightmappedMultitextureUnfogged( void ) {
 	// lock arrays
 	//
 	mbLockArraysEXT(0, input->numVertexes);
-	MTLimp_LogComment( "glLockArraysEXT\n" );
 
 	R_DrawElements( input->numIndexes, input->indexes );
 	if ( staticFaces ) {
@@ -1901,7 +1813,6 @@ void RB_StageIteratorLightmappedMultitextureUnfogged( void ) {
 	R_SelectTexture( 0 );
 #ifdef REPLACE_MODE
 	R_TexEnv( MB_MODULATE );
-	mbShadeModel( MB_SMOOTH );
 #endif
 
 	// 
@@ -1915,7 +1826,6 @@ void RB_StageIteratorLightmappedMultitextureUnfogged( void ) {
 	// unlock arrays
 	//
 	mbUnlockArraysEXT();
-	MTLimp_LogComment( "glUnlockArraysEXT\n" );
 }
 
 /*
@@ -2013,6 +1923,5 @@ void RB_EndSurface( void ) {
 	tess.numSkinJobs = 0;
 	tess.numStaticJobs = 0;
 
-	MTLimp_LogComment( "----------\n" );
 }
 

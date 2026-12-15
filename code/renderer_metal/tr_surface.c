@@ -789,7 +789,6 @@ Draws x/y/z lines from the origin for orientation debugging
 */
 void RB_SurfaceAxis( void ) {
 	R_Bind( tr.whiteImage );
-	mbLineWidth( 3 );
 	mbBegin( MB_LINES );
 	mbColor3f( 1,0,0 );
 	mbVertex3f( 0,0,0 );
@@ -801,7 +800,6 @@ void RB_SurfaceAxis( void ) {
 	mbVertex3f( 0,0,0 );
 	mbVertex3f( 0,0,16 );
 	mbEnd();
-	mbLineWidth( 1 );
 }
 
 //===========================================================================

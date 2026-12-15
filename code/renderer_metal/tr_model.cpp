@@ -623,7 +623,6 @@ void RB_DrawSkeletor(trRefEntity_t *ent)
         orientation_t parent_or;
         int           iParentBone;
 
-        mbLineWidth(3);
         mbBegin(MB_LINES);
 
         for (i = 0; i < ri.TIKI_GetNumChannels(tiki); i++) { // draw a skeleton
@@ -665,13 +664,11 @@ void RB_DrawSkeletor(trRefEntity_t *ent)
 			glVertex3fv( ori.origin );*/
         }
         mbEnd();
-        mbLineWidth(1);
     } else if (r_showSkeleton->integer == 2) { // draw skeleton with bones
         orientation_t ori;
         orientation_t parent_or;
         int           iParentBone;
 
-        mbLineWidth(3);
         mbBegin(MB_LINES);
         for (i = 0; i < ri.TIKI_GetNumChannels(tiki); i++) {
             iParentBone = ri.SKEL_GetBoneParent(skeletor, i);
@@ -708,7 +705,6 @@ void RB_DrawSkeletor(trRefEntity_t *ent)
         }
 
         mbEnd();
-        mbLineWidth(1);
     }
 }
 

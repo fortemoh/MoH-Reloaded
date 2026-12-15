@@ -148,14 +148,17 @@ static cvar_t	*r_metalWakeGPU;
 static cvar_t	*r_contrast;
 static cvar_t	*r_vibrance;
 
-// r_metalPresentStats: drawables actually shown on screen (presentedTime > 0) vs. presented
-static _Atomic int	mb_statPresented, mb_statShown;
+// The acquisition thread can finish a late pass after r_metalPresentStats changes.
+static _Atomic int	mb_statTracked;	// presentations with a stats handler
 static int			mb_statFrames, mb_statSkipped;			// frames, frames without a ready drawable
 static _Atomic int	mb_statLate;							// of those, presented late by the drawable thread
 static uint64_t		mb_statDrawableWait, mb_statSlotWait;	// main thread mach ticks in nextDrawable / the frame slot wait
 static uint64_t		mb_statDraws, mb_statPasses, mb_statClearQuads, mb_statOrphans, mb_statRingBytes;
-static _Atomic uint64_t	mb_statGPUTime, mb_statGPULatency, mb_statCompletion;	// ns: frame command buffer GPU start..end, commit..GPU start, commit..completed handler
-static _Atomic int		mb_statGPUFrames;
+// Retire the generation under mb_latencyLock before reading or resetting callback totals.
+static uint64_t		mb_statsGeneration;
+static int			mb_statShown;
+static uint64_t		mb_statGPUTime, mb_statGPULatency, mb_statCompletion;	// ns: frame command buffer GPU start..end, commit..GPU start, commit..completed handler
+static int				mb_statGPUFrames;
 static int				mb_statWakes;			// mbWakeGPU's command buffers
 static int			mb_statPipelines, mb_statRingGrowths;
 static uint64_t		mb_statPipelineTime, mb_statPipelineMax;		// mach ticks creating pipelines (total, slowest)
@@ -507,7 +510,7 @@ static double		mb_clearDepth;
 static int			mb_clearStencil;
 
 static mbUnit_t		mb_units[MB_MAX_UNITS];
-static int			mb_activeUnit, mb_clientUnit;
+static int			mb_activeUnit;
 static mbArray_t	mb_vertexArray, mb_colorArray;
 static qboolean		mb_locked;
 static int			mb_lockFirst, mb_lockCount;
@@ -555,10 +558,11 @@ static qboolean		mb_vsuClipPlaneOn, mb_vsuTransformValid;
 static uint32_t		mb_encPipelineKey;
 static void			*mb_encDepthStencil;
 static qboolean		mb_encDepthClamp;					// MTLDepthClipModeClamp (a new encoder clips)
+static mbVSUniforms_t	mb_encStaticVSU;
 static mbFSUniforms_t	mb_encFSU;
 static qboolean		mb_encFSUValid;
 static void			*mb_encTexture[MB_MAX_UNITS], *mb_encSampler[MB_MAX_UNITS];
-static __unsafe_unretained id<MTLBuffer>	mb_encRing;
+static __unsafe_unretained id<MTLBuffer>	mb_encStreams;
 static uint32_t		mb_texMask;							// units sampled by the current draw
 static uint32_t		mb_texFlags;						// MB_FS_RGB* of the current draw
 
@@ -831,6 +835,9 @@ static id<MTLBuffer> MB_NewRingBuffer( NSUInteger size )
 	id<MTLBuffer> buffer = [mb_device newBufferWithLength:size
 		options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
 
+	if ( !buffer ) {
+		ri.Error( ERR_FATAL, "Metal: cannot allocate %llu bytes for the frame ring", (unsigned long long)size );
+	}
 	buffer.label = @"frame ring";
 	return buffer;
 }
@@ -853,10 +860,7 @@ static byte *MB_RingAlloc( NSUInteger size, uint32_t *offset )
 		}
 		MB_Retire( mb_ring );
 		mb_ringBuffers[mb_frameSlot] = MB_NewRingBuffer( newSize );
-		mb_ring = mb_ringBuffers[mb_frameSlot];
-		mb_ringBase = mb_ring.contents;
-		mb_ringSize = newSize;
-		mb_ringGeneration++;
+		MB_SelectRing( mb_frameSlot );
 		mb_statRingGrowths++;
 		start = 0;
 	}
@@ -942,7 +946,7 @@ static void MB_InvalidateEncoderState( void )
 	mb_encDepthStencil = NULL;
 	mb_encDepthClamp = qfalse;
 	mb_encFSUValid = qfalse;
-	mb_encRing = nil;
+	mb_encStreams = nil;
 	mb_encSkin = nil;
 	mb_tvsuDirty = qtrue;
 	for ( i = 0; i < MB_MAX_UNITS; i++ ) {
@@ -2093,7 +2097,7 @@ static void MB_ResetState( void )
 	for ( i = 0; i < MB_MAX_UNITS; i++ ) {
 		mb_units[i].env = MB_ENV_MODULATE;
 	}
-	mb_activeUnit = mb_clientUnit = 0;
+	mb_activeUnit = 0;
 	memset( &mb_vertexArray, 0, sizeof( mb_vertexArray ) );
 	memset( &mb_colorArray, 0, sizeof( mb_colorArray ) );
 	mb_locked = qfalse;
@@ -2137,16 +2141,24 @@ static void MB_EncodeFinal( id<MTLCommandBuffer> cmd, id<CAMetalDrawable> drawab
 	[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 	[enc endEncoding];
 	if ( stats ) {
-		mb_statPresented++;
-		[drawable addPresentedHandler:^( id<MTLDrawable> shown ) {
-			if ( shown.presentedTime > 0.0 ) {
-				mb_statShown++;
-			}
-		}];
+		mb_statTracked++;
 	}
-	if ( latency ) {
+	if ( stats || latency ) {
+		uint64_t generation = mb_statsGeneration;
+
 		[drawable addPresentedHandler:^( id<MTLDrawable> shown ) {
-			MB_LatencyTime( latency, MB_LAT_PRESENT, shown.presentedTime, shown.drawableID );
+			CFTimeInterval time = shown.presentedTime;
+
+			if ( stats && time > 0.0 ) {
+				os_unfair_lock_lock( &mb_latencyLock );
+				if ( generation == mb_statsGeneration ) {
+					mb_statShown++;
+				}
+				os_unfair_lock_unlock( &mb_latencyLock );
+			}
+			if ( latency ) {
+				MB_LatencyTime( latency, MB_LAT_PRESENT, time, shown.drawableID );
+			}
 		}];
 	}
 }
@@ -2191,6 +2203,9 @@ static qboolean MB_PostLatePresent( uint64_t latency )
 	}
 
 	cmd = [mb_queue commandBuffer];
+	if ( !cmd ) {
+		return qfalse;		// keep any new drawable for the next frame
+	}
 	cmd.label = @"late present";
 	[cmd enqueue];		// its place in the queue: after this frame, before anything later
 
@@ -2225,7 +2240,13 @@ static void MB_CancelLatePresent( void )
 	id<MTLCommandBuffer> cmd;
 	uint64_t latency;
 
+	// Only the render thread writes the deadline. The acquisition thread
+	// may already have claimed the command, so take it under the lock.
+	if ( !mb_lateDeadline ) {
+		return;
+	}
 	os_unfair_lock_lock( &mb_readyLock );
+	mb_lateDeadline = 0;
 	cmd = mb_lateCmd;
 	latency = mb_lateLatency;
 	mb_lateCmd = nil;
@@ -2247,8 +2268,8 @@ static void MB_CancelLatePresent( void )
 */
 static void *MB_AcquireThread( void *arg )
 {
-	CAMetalLayer *layer = (__bridge_transfer CAMetalLayer *)arg;
-	qboolean fetch = qfalse;	// a late present used the last drawable: fetch the next one at once
+	CAMetalLayer *layer = mb_layer;	// the render thread joins us before releasing the layer
+	qboolean fetch = qfalse;	// fetch again without waiting for a new request
 
 	pthread_setname_np( "openmohaa drawables" );
 
@@ -2265,8 +2286,9 @@ static void *MB_AcquireThread( void *arg )
 			id<CAMetalDrawable> drawable = [layer nextDrawable];
 
 			if ( !drawable ) {
-				// timed out (hidden window): try again
-				dispatch_semaphore_signal( mb_acquireRequest );
+				// A layer can fail immediately as well as time out. Retry without spinning.
+				[NSThread sleepForTimeInterval:0.001];
+				fetch = qtrue;
 				continue;
 			}
 
@@ -2330,7 +2352,7 @@ static qboolean MB_StartDrawableAcquisition( void )
 
 	pthread_attr_init( &attr );
 	pthread_attr_set_qos_class_np( &attr, QOS_CLASS_USER_INTERACTIVE, 0 );
-	err = pthread_create( &mb_acquireThread, &attr, MB_AcquireThread, (__bridge_retained void *)mb_layer );
+	err = pthread_create( &mb_acquireThread, &attr, MB_AcquireThread, NULL );
 	pthread_attr_destroy( &attr );
 	if ( err ) {
 		ri.Printf( PRINT_ALL, "mbInit: can't start the drawable thread (%d)\n", err );
@@ -2373,7 +2395,9 @@ static id<CAMetalDrawable> MB_TakeDrawable( void )
 	if ( mb_vsync ) {
 		drawable = mb_nextDrawable;
 		mb_nextDrawable = nil;
-		if ( !drawable ) {
+		// Only the first frame lacks a prefetch. If a later one timed out,
+		// retry after submission instead of blocking twice on the same frame.
+		if ( !mb_statFrames ) {
 			t0 = mach_absolute_time();
 			drawable = [mb_layer nextDrawable];
 			mb_statDrawableWait += mach_absolute_time() - t0;
@@ -2388,8 +2412,6 @@ static id<CAMetalDrawable> MB_TakeDrawable( void )
 
 	if ( drawable ) {
 		dispatch_semaphore_signal( mb_acquireRequest );	// fetch the next one
-	} else {
-		mb_statSkipped++;
 	}
 	return drawable;
 }
@@ -2525,6 +2547,7 @@ void mbShutdown( void )
 	// drop the latency records of this window's frames (their presented handlers may never run)
 	os_unfair_lock_lock( &mb_latencyLock );
 	mb_latencyTail = mb_latencyHead;
+	mb_statsGeneration++;	// late callbacks from this layer can no longer change the totals
 	os_unfair_lock_unlock( &mb_latencyLock );
 	mb_latencyTagged = qfalse;
 
@@ -2533,8 +2556,9 @@ void mbShutdown( void )
 
 		mach_timebase_info( &tb );
 		ri.Printf( PRINT_ALL, "Metal: %d frames, %d presented (%d with no drawable ready at the end of the frame, %d of them "
-			"presented late), %d shown; per frame: %.3f ms waiting for a drawable, %.3f ms waiting for a frame slot\n",
-			mb_statFrames, (int)mb_statPresented, mb_statSkipped, (int)mb_statLate, (int)mb_statShown,
+			"presented late), %d tracked, %d timestamped so far; per frame: %.3f ms waiting for a drawable, %.3f ms waiting for a frame slot\n",
+			mb_statFrames, mb_statFrames - mb_statSkipped + mb_statLate, mb_statSkipped, (int)mb_statLate,
+			(int)mb_statTracked, mb_statShown,
 			(double)mb_statDrawableWait * tb.numer / tb.denom / 1e6 / mb_statFrames,
 			(double)mb_statSlotWait * tb.numer / tb.denom / 1e6 / mb_statFrames );
 		ri.Printf( PRINT_ALL, "Metal: per frame %.1f draws, %.2f passes, %.2f clear quads, %.1f KB ring; "
@@ -2559,7 +2583,7 @@ void mbShutdown( void )
 	}
 	mb_statFrames = mb_statSkipped = 0;
 	mb_statLate = 0;
-	mb_statPresented = mb_statShown = 0;
+	mb_statTracked = mb_statShown = 0;
 	mb_statDrawableWait = mb_statSlotWait = 0;
 	mb_statDraws = mb_statPasses = mb_statClearQuads = mb_statOrphans = mb_statRingBytes = 0;
 	mb_statGPUTime = mb_statGPULatency = mb_statCompletion = 0;
@@ -2598,7 +2622,7 @@ void mbShutdown( void )
 	mb_ring = nil;
 	mb_ringBase = NULL;
 	mb_ringSize = mb_ringUsed = 0;
-	mb_encRing = nil;
+	mb_encStreams = nil;
 
 	mb_sceneColor = nil;
 	mb_sceneDepth = nil;
@@ -2793,6 +2817,7 @@ qboolean mbLatencyPoll( refLatency_t *times )
 // immediately before the scene commit. A late handoff can submit another buffer.
 static long long MB_CommitTimedScene( uint64_t latency, qboolean stats )
 {
+	uint64_t generation = mb_statsGeneration;
 	__block CFTimeInterval committed;
 
 	[mb_cmd addCompletedHandler:^( id<MTLCommandBuffer> buffer ) {
@@ -2802,10 +2827,16 @@ static long long MB_CommitTimedScene( uint64_t latency, qboolean stats )
 			CFTimeInterval start = buffer.GPUStartTime;
 
 			if ( end >= start && start >= committed ) {
-				mb_statGPUTime += (uint64_t)( ( end - start ) * 1e9 );
-				mb_statGPULatency += (uint64_t)( ( start - committed ) * 1e9 );
-				mb_statCompletion += (uint64_t)( ( CACurrentMediaTime() - committed ) * 1e9 );
-				mb_statGPUFrames++;
+				CFTimeInterval now = CACurrentMediaTime();
+
+				os_unfair_lock_lock( &mb_latencyLock );
+				if ( generation == mb_statsGeneration ) {
+					mb_statGPUTime += (uint64_t)( ( end - start ) * 1e9 );
+					mb_statGPULatency += (uint64_t)( ( start - committed ) * 1e9 );
+					mb_statCompletion += (uint64_t)( ( now - committed ) * 1e9 );
+					mb_statGPUFrames++;
+				}
+				os_unfair_lock_unlock( &mb_latencyLock );
 			}
 		}
 		if ( latency ) {
@@ -2857,8 +2888,11 @@ void mbEndFrame( void )
 		// final pass into the drawable, if one is ready; the grade as it is now (a late present keeps a copy)
 		mb_final.contrast = Com_Clamp( 0.5f, 2.0f, r_contrast->value );
 		mb_final.vibrance = Com_Clamp( 0.0f, 2.0f, r_vibrance->value );
-		mb_statFrames++;
 		drawable = MB_TakeDrawable();
+		mb_statFrames++;
+		if ( !drawable ) {
+			mb_statSkipped++;
+		}
 		if ( mb_latePresent ) {
 			// the frame interval (smoothed), for late presents
 			uint64_t now = mach_absolute_time();
@@ -2929,12 +2963,12 @@ void mbEndFrame( void )
 
 	// Hand finished readbacks to their callbacks before the next frame's input sampling.
 	{
-		uint64_t completed = mb_frameEvent.signaledValue;
-
 		mb_frameSerial++;
 		mb_depthValid = qfalse;		// a new frame starts with depth/stencil cleared, even after a readback
 		MB_SelectRing( (int)( mb_frameSerial % mb_framesInFlight ) );
-		MB_ReleaseRetired( completed );
+		if ( mb_numRetired ) {
+			MB_ReleaseRetired( mb_frameEvent.signaledValue );
+		}
 		MB_ProcessReadbacks( qfalse );
 	}
 }
@@ -2962,21 +2996,14 @@ void mbWakeGPU( void )
 		return;
 	}
 
+	// An expired late pass still holds a place in this queue. Release it
+	// before the wake blit so the GPU can start while we build the frame.
+	if ( mb_lateDeadline && now > mb_lateDeadline ) {
+		MB_CancelLatePresent();
+	}
 	MB_WakeCommit();
 	mb_lastSubmit = now;
 	mb_statWakes++;
-}
-
-/*
-** mbFinish
-**
-** Doesn't wait. GL1 calls glFinish to keep the CPU from running ahead of the GPU (r_finish, every 2D-only
-** frame) and before re-uploading cinematic frames; here frames in flight are bounded by r_metalFramesInFlight
-** (the wait at the end of the frame) and textures still in use are replaced instead of overwritten, so a wait
-** would only add latency between input sampling and present. Readbacks wait for themselves.
-*/
-void mbFinish( void )
-{
 }
 
 /*
@@ -3051,7 +3078,6 @@ static void MB_SetCap( int cap, qboolean on )
 		mb_units[mb_activeUnit].enabled = on;	// resolved per draw
 		break;
 	default:
-		// MB_LINE_STIPPLE: lines are drawn solid (debug and editor lines only)
 		break;
 	}
 }
@@ -3190,13 +3216,6 @@ void mbStencilMask( unsigned int mask )
 	}
 }
 
-// smooth shading only (GL1's flat shading is in a disabled REPLACE_MODE path)
-void mbShadeModel( int mode ) {}
-
-// Metal draws 1-pixel lines without stipple; only debug views and the editor use other widths
-void mbLineWidth( float width ) {}
-void mbLineStipple( int factor, unsigned short pattern ) {}
-
 void mbFogf( int pname, float param )
 {
 	float *value;
@@ -3228,9 +3247,6 @@ void mbFogfv( int pname, const float *params )
 		mbFogf( pname, params[0] );
 	}
 }
-
-// linear fog is the only mode
-void mbFogi( int pname, int param ) {}
 
 void mbClipPlane( int plane, const double *equation )
 {
@@ -3270,9 +3286,6 @@ void mbScissor( int x, int y, int width, int height )
 		mb_dirty |= MB_DIRTY_SCISSOR;
 	}
 }
-
-// always the back buffer (no stereo, no front-buffer drawing)
-void mbDrawBuffer( int mode ) {}
 
 /*
 =============================================================
@@ -3635,15 +3648,22 @@ static qboolean MB_PrepareDraw( void )
 // stream offsets point into (the ring, or the static buffer)
 static void MB_BindVertices( id<MTLBuffer> streams )
 {
-	if ( mb_encRing != streams ) {
+	// Static world draws often share the entire vertex layout and transform.
+	// Ring offsets change on every allocation, so leave those draws uncached.
+	if ( streams != mb_staticBuffer || mb_encStreams != streams || memcmp( &mb_encStaticVSU, &mb_vsu, sizeof( mb_vsu ) ) ) {
+		[mb_enc setVertexBytes:&mb_vsu length:sizeof( mb_vsu ) atIndex:1];
+		if ( streams == mb_staticBuffer ) {
+			mb_encStaticVSU = mb_vsu;
+		}
+	}
+	if ( mb_encStreams != streams ) {
 		[mb_enc setVertexBuffer:streams offset:0 atIndex:0];
-		mb_encRing = streams;
+		mb_encStreams = streams;
 	}
 	if ( mb_skinDraw && mb_encSkin != mb_skinBuffer ) {
 		[mb_enc setVertexBuffer:mb_skinBuffer offset:0 atIndex:2];
 		mb_encSkin = mb_skinBuffer;
 	}
-	[mb_enc setVertexBytes:&mb_vsu length:sizeof( mb_vsu ) atIndex:1];
 	if ( mb_temporalPass && mb_tvsuDirty ) {
 		[mb_enc setVertexBytes:&mb_tvsu length:sizeof( mb_tvsu ) atIndex:3];
 		mb_tvsuDirty = qfalse;
@@ -3701,7 +3721,6 @@ static void MB_ClearQuad( unsigned int mask )
 	void *pipeline, *state;
 	float depth = (float)mb_clearDepth;
 	float color[4];
-	int saved[4];
 
 	if ( !MB_BeginPass() ) {
 		return;
@@ -3732,13 +3751,7 @@ static void MB_ClearQuad( unsigned int mask )
 	}
 	state = MB_DepthStencilState( dsKey );
 
-	// the full target as the viewport, depth range [0, 1]
-	memcpy( saved, mb_viewport, sizeof( saved ) );
-	mb_viewport[0] = mb_viewport[1] = 0;
-	mb_viewport[2] = mb_width;
-	mb_viewport[3] = mb_height;
-	MB_ApplyViewport( 0.0, 1.0 );
-	memcpy( mb_viewport, saved, sizeof( saved ) );
+	[mb_enc setViewport:(MTLViewport){ 0, 0, mb_width, mb_height, 0, 1 }];
 
 	color[0] = mb_clearColor[0];
 	color[1] = mb_clearColor[1];
@@ -3755,6 +3768,7 @@ static void MB_ClearQuad( unsigned int mask )
 	[mb_enc setFragmentBytes:color length:sizeof( color ) atIndex:0];
 	[mb_enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 	mb_statClearQuads++;
+	mb_encStreams = nil; // depth replaced the vertex uniforms at index 1
 
 	// the draw state must be set again
 	mb_encPipelineKey = 0xffffffff;
@@ -3859,11 +3873,10 @@ static qboolean MB_SameTexture( id<MTLTexture> a, id<MTLTexture> b )
 ** The name's texture is still read by a frame in flight (or by this frame): give the name a new texture
 ** (reused from the pool when one is free). copy: the new texture starts with the old contents (GPU copy).
 */
-static void MB_ReplaceTexture( mbTexture_t *t, qboolean copy )
+static void MB_ReplaceTexture( mbTexture_t *t, qboolean copy, uint64_t completed )
 {
 	id<MTLTexture> old = (__bridge_transfer id<MTLTexture>)t->texture;
 	id<MTLTexture> fresh = nil;
-	uint64_t completed = mb_frameEvent.signaledValue;
 	int i;
 
 	for ( i = 0; i < mb_numPooled; i++ ) {
@@ -3906,11 +3919,11 @@ static void MB_ReplaceTexture( mbTexture_t *t, qboolean copy )
 static void MB_WriteTexture( mbTexture_t *t, int level, int x, int y, int width, int height,
 	const void *bytes, NSUInteger bytesPerRow, NSUInteger byteCount, qboolean fullImage )
 {
-	uint64_t completed = mb_frameEvent.signaledValue;
+	uint64_t completed = t->usedSerial || t->blitSerial ? mb_frameEvent.signaledValue : 0;
 	id<MTLTexture> texture;
 
 	if ( t->usedSerial > completed ) {
-		MB_ReplaceTexture( t, !fullImage );
+		MB_ReplaceTexture( t, !fullImage, completed );
 	}
 	texture = MB_OBJ( t->texture );
 
@@ -4282,18 +4295,9 @@ void mbDeleteTextures( int n, const unsigned int *textures )
 	}
 }
 
-void mbActiveTextureARB( int texture )
+void mbSelectTexture( int unit )
 {
-	int unit = texture >= MB_TEXTURE0 ? texture - MB_TEXTURE0 : texture;
-
-	mb_activeUnit = unit < 0 ? 0 : ( unit >= MB_MAX_UNITS ? MB_MAX_UNITS - 1 : unit );
-}
-
-void mbClientActiveTextureARB( int texture )
-{
-	int unit = texture >= MB_TEXTURE0 ? texture - MB_TEXTURE0 : texture;
-
-	mb_clientUnit = unit < 0 ? 0 : ( unit >= MB_MAX_UNITS ? MB_MAX_UNITS - 1 : unit );
+	mb_activeUnit = unit;
 }
 
 void mbBindTexture( int target, unsigned int texture )
@@ -4439,7 +4443,7 @@ static mbArray_t *MB_Array( int array )
 	switch ( array ) {
 	case MB_VERTEX_ARRAY:			return &mb_vertexArray;
 	case MB_COLOR_ARRAY:			return &mb_colorArray;
-	case MB_TEXTURE_COORD_ARRAY:	return &mb_units[mb_clientUnit].texCoords;
+	case MB_TEXTURE_COORD_ARRAY:	return &mb_units[mb_activeUnit].texCoords;
 	default:						return NULL;
 	}
 }
@@ -4492,7 +4496,7 @@ void mbColorPointer( int size, int type, int stride, const void *pointer )
 
 void mbTexCoordPointer( int size, int type, int stride, const void *pointer )
 {
-	MB_SetPointer( &mb_units[mb_clientUnit].texCoords, size, type, stride, pointer );
+	MB_SetPointer( &mb_units[mb_activeUnit].texCoords, size, type, stride, pointer );
 }
 
 void mbLockArraysEXT( int first, int count )
@@ -5102,8 +5106,8 @@ void mbVertex3fv( const float *v )
 
 void mbTexCoord2f( float s, float t )
 {
-	mb_vsu.texCoord[mb_clientUnit * 2 + 0] = s;
-	mb_vsu.texCoord[mb_clientUnit * 2 + 1] = t;
+	mb_vsu.texCoord[mb_activeUnit * 2 + 0] = s;
+	mb_vsu.texCoord[mb_activeUnit * 2 + 1] = t;
 }
 
 void mbTexCoord2fv( const float *v )
@@ -5111,14 +5115,10 @@ void mbTexCoord2fv( const float *v )
 	mbTexCoord2f( v[0], v[1] );
 }
 
-void mbMultiTexCoord2fARB( int target, float s, float t )
+void mbMultiTexCoord2f( int unit, float s, float t )
 {
-	int unit = target >= MB_TEXTURE0 ? target - MB_TEXTURE0 : target;	// GL1's r_primitives 3 passes 0/1
-
-	if ( unit >= 0 && unit < MB_MAX_UNITS ) {
-		mb_vsu.texCoord[unit * 2 + 0] = s;
-		mb_vsu.texCoord[unit * 2 + 1] = t;
-	}
+	mb_vsu.texCoord[unit * 2 + 0] = s;
+	mb_vsu.texCoord[unit * 2 + 1] = t;
 }
 
 void mbColor3f( float red, float green, float blue )
@@ -5320,10 +5320,6 @@ void mbFlushReadbacks( void )
 	MB_EndPass( qtrue );
 	MB_DrainCommands();
 }
-
-// RE_DrawBackground_DrawPixels only, and GL1 leaves the DrawBackground export NULL
-void mbDrawPixels( int width, int height, int format, int type, const void *pixels ) {}
-void mbPixelZoom( float xfactor, float yfactor ) {}
 
 /*
 =============================================================

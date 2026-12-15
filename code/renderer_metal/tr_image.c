@@ -114,14 +114,6 @@ void R_TextureMode( const char *string ) {
 		}
 	}
 
-	// hack to prevent trilinear from being set on voodoo,
-	// because their driver freaks...
-	if ( i == 5 && glConfig.hardwareType == GLHW_3DFX_2D3D ) {
-		ri.Printf( PRINT_ALL, "Refusing to set trilinear on a voodoo.\n" );
-		i = 3;
-	}
-
-
 	if ( i == 6 ) {
 		ri.Printf (PRINT_ALL, "bad filter name\n");
 		return;
@@ -702,8 +694,6 @@ done:
 		mbTexParameterf(MB_TEXTURE_2D, MB_TEXTURE_MAG_FILTER, MB_LINEAR );
 	}
 
-	R_CheckErrors();
-
 	//if ( scaledBuffer != 0 )
 	//	ri.Hunk_FreeTempMemory( scaledBuffer );
 	if ( resampledBuffer != 0 )
@@ -807,7 +797,6 @@ static void UploadCompressed(
 		}
 
 		mbCompressedTexImage2D(MB_TEXTURE_2D, i - iStartImage, glCompressMode, scaled_width, scaled_height, 0, size, offset);
-		R_CheckErrors();
 
 		if (i < iMipmapsAvailable && w > 1 && h > 1) {
 			offset += size;
@@ -826,7 +815,6 @@ static void UploadCompressed(
 		mbTexParameterf(MB_TEXTURE_2D, MB_TEXTURE_MAG_FILTER, MB_LINEAR);
 	}
 
-	R_CheckErrors();
 }
 
 /*

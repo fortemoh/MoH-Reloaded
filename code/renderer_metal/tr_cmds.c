@@ -315,13 +315,9 @@ for each RE_EndFrame
 ====================
 */
 void RE_BeginFrame( stereoFrame_t stereoFrame ) {
-	drawBufferCommand_t	*cmd = NULL;
-	colorMaskCommand_t *colcmd = NULL;
-
 	if ( !tr.registered ) {
 		return;
 	}
-	glState.finishCalled = qfalse;
 	R_2DListsBeginFrame();
 
 	tr.frameCount++;
@@ -385,100 +381,44 @@ void RE_BeginFrame( stereoFrame_t stereoFrame ) {
 		R_SetColorMappings();
 	}
 
-	// check for errors
-	if ( !r_ignoreGLErrors->integer )
-	{
-		int	err;
-
-		R_IssuePendingRenderCommands();
-		if ((err = mbGetError()) != MB_NO_ERROR)
-			ri.Error(ERR_FATAL, "RE_BeginFrame() - glGetError() failed (0x%x)!", err);
+	// Metal has one scene target. Anaglyph stereo selects its channels per eye.
+	if ( r_anaglyphMode->modified ) {
+		mbColorMask( MB_TRUE, MB_TRUE, MB_TRUE, MB_TRUE );
+		if ( r_anaglyphMode->integer ) {
+			mbClearColor( 0, 0, 0, 1 );
+			mbClear( MB_COLOR_BUFFER_BIT );
+		}
+		r_anaglyphMode->modified = qfalse;
 	}
 
-	if (glConfig.stereoEnabled) {
-		if( !(cmd = R_GetCommandBuffer(sizeof(*cmd))) )
+	if ( r_clear->integer && stereoFrame != STEREO_RIGHT ) {
+		debugClearCommand_t *cmd = R_GetCommandBuffer( sizeof( *cmd ) );
+		if ( !cmd ) {
 			return;
-			
-		cmd->commandId = RC_DRAW_BUFFER;
-		
-		if ( stereoFrame == STEREO_LEFT ) {
-			cmd->buffer = (int)MB_BACK_LEFT;
-		} else if ( stereoFrame == STEREO_RIGHT ) {
-			cmd->buffer = (int)MB_BACK_RIGHT;
-		} else {
+		}
+		cmd->commandId = RC_DEBUG_CLEAR;
+	}
+	if ( r_anaglyphMode->integer ) {
+		colorMaskCommand_t *mask;
+		if ( stereoFrame == STEREO_RIGHT ) {
+			clearDepthCommand_t *depth = R_GetCommandBuffer( sizeof( *depth ) );
+			if ( !depth ) {
+				return;
+			}
+			depth->commandId = RC_CLEARDEPTH;
+		} else if ( stereoFrame != STEREO_LEFT ) {
 			ri.Error( ERR_FATAL, "RE_BeginFrame: Stereo is enabled, but stereoFrame was %i", stereoFrame );
 		}
+		mask = R_GetCommandBuffer( sizeof( *mask ) );
+		if ( !mask ) {
+			return;
+		}
+		R_SetColorMode( mask->rgba, stereoFrame, r_anaglyphMode->integer );
+		mask->commandId = RC_COLORMASK;
+	} else if ( stereoFrame != STEREO_CENTER ) {
+		ri.Error( ERR_FATAL, "RE_BeginFrame: Stereo is disabled, but stereoFrame was %i", stereoFrame );
 	}
-	else
-	{
-		if(r_anaglyphMode->integer)
-		{
-			if(r_anaglyphMode->modified)
-			{
-				// clear both, front and backbuffer.
-				mbColorMask(MB_TRUE, MB_TRUE, MB_TRUE, MB_TRUE);
-				mbClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-				
-				mbDrawBuffer(MB_FRONT);
-				mbClear(MB_COLOR_BUFFER_BIT);
-				mbDrawBuffer(MB_BACK);
-				mbClear(MB_COLOR_BUFFER_BIT);
-				
-				r_anaglyphMode->modified = qfalse;
-			}
-			
-			if(stereoFrame == STEREO_LEFT)
-			{
-				if( !(cmd = R_GetCommandBuffer(sizeof(*cmd))) )
-					return;
-				
-				if( !(colcmd = R_GetCommandBuffer(sizeof(*colcmd))) )
-					return;
-			}
-			else if(stereoFrame == STEREO_RIGHT)
-			{
-				clearDepthCommand_t *cldcmd;
-				
-				if( !(cldcmd = R_GetCommandBuffer(sizeof(*cldcmd))) )
-					return;
 
-				cldcmd->commandId = RC_CLEARDEPTH;
-
-				if( !(colcmd = R_GetCommandBuffer(sizeof(*colcmd))) )
-					return;
-			}
-			else
-				ri.Error( ERR_FATAL, "RE_BeginFrame: Stereo is enabled, but stereoFrame was %i", stereoFrame );
-
-			R_SetColorMode(colcmd->rgba, stereoFrame, r_anaglyphMode->integer);
-			colcmd->commandId = RC_COLORMASK;
-		}
-		else
-		{
-			if(stereoFrame != STEREO_CENTER)
-				ri.Error( ERR_FATAL, "RE_BeginFrame: Stereo is disabled, but stereoFrame was %i", stereoFrame );
-
-			if( !(cmd = R_GetCommandBuffer(sizeof(*cmd))) )
-				return;
-		}
-
-		if(cmd)
-		{
-			cmd->commandId = RC_DRAW_BUFFER;
-
-			if(r_anaglyphMode->modified)
-			{
-				mbColorMask(MB_TRUE, MB_TRUE, MB_TRUE, MB_TRUE);
-				r_anaglyphMode->modified = qfalse;
-			}
-
-			if (!Q_stricmp(r_drawBuffer->string, "GL_FRONT"))
-				cmd->buffer = (int)MB_FRONT;
-			else
-				cmd->buffer = (int)MB_BACK;
-		}
-	}
-	
 	tr.refdef.stereoFrame = stereoFrame;
 }
 

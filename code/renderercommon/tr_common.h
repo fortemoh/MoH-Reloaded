@@ -73,7 +73,6 @@ typedef struct image_s {
     int			wrapClampModeX;
     int			wrapClampModeY;
 	int			r_sequence;
-	int			UseCount;
 } image_t;
 
 // any change in the LIGHTMAP_* defines here MUST be reflected in
@@ -109,7 +108,6 @@ extern cvar_t *r_mode;				// video mode
 extern cvar_t *r_noborder;
 extern cvar_t *r_fullscreen;
 extern cvar_t *r_ignorehwgamma;		// overrides hardware gamma capabilities
-extern cvar_t *r_drawBuffer;
 extern cvar_t *r_swapInterval;
 
 extern cvar_t *r_ext_compressed_textures;		// these control use of specific extensions
@@ -165,7 +163,6 @@ void		MTLimp_Init( qboolean fixedFunction );
 void		MTLimp_Shutdown( void );
 void		MTLimp_EndFrame( void );
 
-void		MTLimp_LogComment( char *comment );
 void		MTLimp_Minimize(void);
 
 void		MTLimp_SetGamma( unsigned char red[256],

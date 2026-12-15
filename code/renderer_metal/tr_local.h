@@ -201,32 +201,6 @@ typedef struct {
 	float		modelMatrix[16];
 } orientationr_t;
 
-/*
-typedef struct image_s {
-	char		imgName[MAX_QPATH];		// game path, including extension
-	int			width, height;				// source image
-	int			uploadWidth, uploadHeight;	// after power of two and picmip but not including clamp to MAX_TEXTURE_SIZE
-	unsigned int		texnum;					// gl texture binding
-
-	int			frameUsed;			// for texture usage in frame statistics
-	int			bytesUsed;
-
-	int			internalFormat;
-	int			TMU;				// only needed for voodoo2
-	int			numMipmaps;
-
-	qboolean	dynamicallyUpdated;
-	qboolean	allowPicmip;
-	qboolean	force32bit;
-    int			wrapClampModeX;
-    int			wrapClampModeY;
-	int			r_sequence;
-	int			UseCount;
-
-	struct image_s*	next;
-} image_t;
-*/
-
 //===============================================================================
 
 // shader_t.depthClamp
@@ -1269,12 +1243,9 @@ typedef struct {
 typedef struct {
 	int			currenttextures[2];
 	int			currenttmu;
-	qboolean	finishCalled;
 	int			texEnv[2];
 	int			faceCulling;
 	qboolean	faceCullingMirror;	// faceCulling's, turned around (R_Cull)
-	int			cntTexEnvExt;
-	int			cntnvblendmode;
 	long unsigned int glStateBits;
 	long unsigned int externalSetState;
 	vec4_t fFogColor;
@@ -1537,8 +1508,6 @@ extern	cvar_t	*r_lerpmodels;
 extern	cvar_t	*r_roundImagesDown;
 extern	cvar_t	*r_colorMipLevels;				// development aid to see texture mip usage
 extern	cvar_t	*r_picmip;						// controls picmip values
-extern	cvar_t	*r_finish;
-extern	cvar_t	*r_drawBuffer;
 extern	cvar_t	*r_swapInterval;
 extern	cvar_t	*r_textureMode;
 extern	cvar_t	*r_offsetFactor;
@@ -1548,7 +1517,6 @@ extern	cvar_t	*r_fullbright;					// avoid lightmap pass
 extern	cvar_t	*r_lightmap;					// render lightmaps only
 extern	cvar_t	*r_vertexLight;					// vertex lighting mode for better performance
 
-extern	cvar_t	*r_logFile;						// number of frames to emit GL logs
 extern	cvar_t	*r_showtris;					// enables wireframe rendering of the world
 extern	cvar_t	*r_showsky;						// forces sky in front of all surfaces
 extern	cvar_t	*r_shownormals;					// draws wireframe normals
@@ -1577,7 +1545,6 @@ extern	cvar_t	*r_skipBackEnd;
 
 extern	cvar_t	*r_anaglyphMode;
 
-extern	cvar_t	*r_ignoreGLErrors;
 
 extern	cvar_t	*r_overBrightBits;
 extern	cvar_t	*r_mapOverBrightBits;
@@ -1638,7 +1605,6 @@ extern	cvar_t* r_static_shadermultiplier3;
 
 extern  cvar_t* r_numdebuglines;
 
-extern	cvar_t* r_stipplelines;
 extern	cvar_t* r_light_lines;
 extern	cvar_t* r_light_sun_line;
 extern	cvar_t* r_light_nolight;
@@ -1714,7 +1680,6 @@ void	R_Bind( image_t *image );
 void	R_SetDefaultState (void);
 void	R_SelectTexture( int unit );
 void	R_TextureMode( const char *string );
-void	R_CheckErrors( void );
 void	R_State( unsigned long stateVector );
 void	R_PrecacheState( unsigned long stateBits, int numUnits, qboolean skin );
 void	R_TexEnv( int env );
@@ -1894,7 +1859,6 @@ void		MTLimp_Init( qboolean fixedFunction );
 void		MTLimp_Shutdown( void );
 void		MTLimp_EndFrame( void );
 
-void		MTLimp_LogComment( char *comment );
 
 // NOTE TTimo linux works with float gamma value, not the gamma table
 //   the params won't be used, getting the r_gamma cvar directly
@@ -2439,8 +2403,7 @@ typedef struct {
 
 typedef struct {
 	int		commandId;
-	int		buffer;
-} drawBufferCommand_t;
+} debugClearCommand_t;
 
 typedef struct {
 	int		commandId;
@@ -2504,7 +2467,7 @@ typedef enum {
 	RC_STRETCH_PIC,
 	RC_DRAW_SURFS,
 	RC_SPRITE_SURFS,
-	RC_DRAW_BUFFER,
+	RC_DEBUG_CLEAR,
 	RC_SWAP_BUFFERS,
 	RC_SCREENSHOT,
 	RC_COLORMASK,

@@ -26,10 +26,9 @@ allowed = [
 	(r"^code/thirdparty/jpeg-[^/]*/jmorecfg\.h$", r"QGLOBAL_H|qglobal\.h"),
 	# shader script keywords (blendFunc GL_ONE GL_ZERO ... in the retail .shader files)
 	(r"^code/renderer_metal/tr_shader\.c$", r"\"GL_[A-Z_]+\"|substituting GL_ONE"),
-	# cvar values kept for old configs: r_textureMode GL_LINEAR_MIPMAP_NEAREST ..., r_drawBuffer GL_BACK/GL_FRONT
+	# cvar values kept for old configs: r_textureMode GL_LINEAR_MIPMAP_NEAREST ..., r_drawBuffer GL_BACK
 	(r"^code/renderer_metal/tr_image\.c$", r"\{\"GL_[A-Z_]+\", MB_"),
 	(r"^code/renderer_metal/tr_init\.c$", r"\"gl_linear_mipmap_linear\"|\"GL_BACK\""),
-	(r"^code/renderer_metal/tr_cmds\.c$", r"\"GL_FRONT\""),
 	# the same r_textureMode values, written by the Filtering setting of the Reloaded Options page
 	(r"^code/client/cl_uimain\.cpp$", r"\"GL_(NEAREST|LINEAR_MIPMAP_(NEAREST|LINEAR))\""),
 	# false positives: the "sgl" font header type, the glue flag of the game, a UI event of the LAN game list

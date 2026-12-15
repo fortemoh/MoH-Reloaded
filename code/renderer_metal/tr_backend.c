@@ -56,7 +56,6 @@ void R_Bind( image_t *image ) {
 		texnum = tr.defaultImage->texnum;
 	} else {
 		texnum = image->texnum;
-		image->UseCount++;
 	}
 
 	if ( r_nobind->integer && tr.dlightImage ) {		// performance evaluation option
@@ -82,54 +81,13 @@ void R_SelectTexture( int unit )
 		return;
 	}
 
-	if ( unit == 0 )
-	{
-		mbActiveTextureARB( MB_TEXTURE0_ARB );
-		MTLimp_LogComment( "mbActiveTextureARB( MB_TEXTURE0_ARB )\n" );
-		mbClientActiveTextureARB( MB_TEXTURE0_ARB );
-		MTLimp_LogComment( "mbClientActiveTextureARB( MB_TEXTURE0_ARB )\n" );
-	}
-	else if ( unit == 1 )
-	{
-		mbActiveTextureARB( MB_TEXTURE1_ARB );
-		MTLimp_LogComment( "mbActiveTextureARB( MB_TEXTURE1_ARB )\n" );
-		mbClientActiveTextureARB( MB_TEXTURE1_ARB );
-		MTLimp_LogComment( "mbClientActiveTextureARB( MB_TEXTURE1_ARB )\n" );
-	} else {
+	if ( unit != 0 && unit != 1 ) {
 		ri.Error( ERR_DROP, "R_SelectTexture: unit = %i", unit );
+		return;
 	}
-
+	mbSelectTexture( unit );
 	glState.currenttmu = unit;
 }
-
-
-/*
-** R_BindMultitexture
-*/
-void R_BindMultitexture( image_t *image0, unsigned int env0, image_t *image1, unsigned int env1 ) {
-	int		texnum0, texnum1;
-
-	texnum0 = image0->texnum;
-	texnum1 = image1->texnum;
-
-	if ( r_nobind->integer && tr.dlightImage ) {		// performance evaluation option
-		texnum0 = texnum1 = tr.dlightImage->texnum;
-	}
-
-	if ( glState.currenttextures[1] != texnum1 ) {
-		R_SelectTexture( 1 );
-		image1->frameUsed = tr.frameCount;
-		glState.currenttextures[1] = texnum1;
-		mbBindTexture( MB_TEXTURE_2D, texnum1 );
-	}
-	if ( glState.currenttextures[0] != texnum0 ) {
-		R_SelectTexture( 0 );
-		image0->frameUsed = tr.frameCount;
-		glState.currenttextures[0] = texnum0;
-		mbBindTexture( MB_TEXTURE_2D, texnum0 );
-	}
-}
-
 
 /*
 ** R_Cull
@@ -208,6 +166,25 @@ void R_TexEnv( int env )
 	}
 }
 
+// Drawing and precaching must select the same factors for each enabled blend mode.
+// Zero in either field is invalid once blending is requested.
+static qboolean R_BlendFactors( unsigned long stateBits, int *srcFactor, int *dstFactor )
+{
+	static const int srcFactors[] = { 0, MB_ZERO, MB_ONE, MB_DST_COLOR, MB_ONE_MINUS_DST_COLOR, MB_SRC_ALPHA,
+		MB_ONE_MINUS_SRC_ALPHA, MB_DST_ALPHA, MB_ONE_MINUS_DST_ALPHA, MB_SRC_ALPHA_SATURATE };
+	static const int dstFactors[] = { 0, MB_ZERO, MB_ONE, MB_SRC_COLOR, MB_ONE_MINUS_SRC_COLOR, MB_SRC_ALPHA,
+		MB_ONE_MINUS_SRC_ALPHA, MB_DST_ALPHA, MB_ONE_MINUS_DST_ALPHA };
+	unsigned int src = stateBits & GLS_SRCBLEND_BITS;
+	unsigned int dst = ( stateBits & GLS_DSTBLEND_BITS ) >> 4;
+
+	if ( !src || src >= ARRAY_LEN( srcFactors ) || !dst || dst >= ARRAY_LEN( dstFactors ) ) {
+		return qfalse;
+	}
+	*srcFactor = srcFactors[src];
+	*dstFactor = dstFactors[dst];
+	return qtrue;
+}
+
 /*
 ** R_State
 **
@@ -247,73 +224,10 @@ void R_State( unsigned long stateBits )
 
 		if ( stateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) )
 		{
-			switch ( stateBits & GLS_SRCBLEND_BITS )
-			{
-			case GLS_SRCBLEND_ZERO:
-				srcFactor = MB_ZERO;
-				break;
-			case GLS_SRCBLEND_ONE:
-				srcFactor = MB_ONE;
-				break;
-			case GLS_SRCBLEND_DST_COLOR:
-				srcFactor = MB_DST_COLOR;
-				break;
-			case GLS_SRCBLEND_ONE_MINUS_DST_COLOR:
-				srcFactor = MB_ONE_MINUS_DST_COLOR;
-				break;
-			case GLS_SRCBLEND_SRC_ALPHA:
-				srcFactor = MB_SRC_ALPHA;
-				break;
-			case GLS_SRCBLEND_ONE_MINUS_SRC_ALPHA:
-				srcFactor = MB_ONE_MINUS_SRC_ALPHA;
-				break;
-			case GLS_SRCBLEND_DST_ALPHA:
-				srcFactor = MB_DST_ALPHA;
-				break;
-			case GLS_SRCBLEND_ONE_MINUS_DST_ALPHA:
-				srcFactor = MB_ONE_MINUS_DST_ALPHA;
-				break;
-			case GLS_SRCBLEND_ALPHA_SATURATE:
-				srcFactor = MB_SRC_ALPHA_SATURATE;
-				break;
-			default:
-				srcFactor = MB_ONE;		// to get warning to shut up
-				ri.Error( ERR_DROP, "R_State: invalid src blend state bits\n" );
-				break;
+			if ( !R_BlendFactors( stateBits, &srcFactor, &dstFactor ) ) {
+				ri.Error( ERR_DROP, "R_State: invalid blend state bits 0x%lx", stateBits );
+				return;
 			}
-
-			switch ( stateBits & GLS_DSTBLEND_BITS )
-			{
-			case GLS_DSTBLEND_ZERO:
-				dstFactor = MB_ZERO;
-				break;
-			case GLS_DSTBLEND_ONE:
-				dstFactor = MB_ONE;
-				break;
-			case GLS_DSTBLEND_SRC_COLOR:
-				dstFactor = MB_SRC_COLOR;
-				break;
-			case GLS_DSTBLEND_ONE_MINUS_SRC_COLOR:
-				dstFactor = MB_ONE_MINUS_SRC_COLOR;
-				break;
-			case GLS_DSTBLEND_SRC_ALPHA:
-				dstFactor = MB_SRC_ALPHA;
-				break;
-			case GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA:
-				dstFactor = MB_ONE_MINUS_SRC_ALPHA;
-				break;
-			case GLS_DSTBLEND_DST_ALPHA:
-				dstFactor = MB_DST_ALPHA;
-				break;
-			case GLS_DSTBLEND_ONE_MINUS_DST_ALPHA:
-				dstFactor = MB_ONE_MINUS_DST_ALPHA;
-				break;
-			default:
-				dstFactor = MB_ONE;		// to get warning to shut up
-				ri.Error( ERR_DROP, "R_State: invalid dst blend state bits\n" );
-				break;
-			}
-
 			mbEnable( MB_BLEND );
 			mbBlendFunc( srcFactor, dstFactor );
 		}
@@ -376,10 +290,8 @@ void R_State( unsigned long stateBits )
 		}
 		else if (stateBits & GLS_MULTITEXTURE)
 		{
-			// MB_COMBINE is the combiner setup GL1 made here: rgb = mix(texture, primary, primary alpha),
+			// MB_COMBINE implements the GL1 combiner, rgb = mix(texture, primary, primary alpha),
 			// alpha = texture * previous (see tr_mtl.h)
-			glState.cntTexEnvExt = GLS_MULTITEXTURE;
-
 			R_TexEnv(MB_COMBINE);
 		}
 		else
@@ -432,110 +344,48 @@ void R_State( unsigned long stateBits )
 		}
 	}
 
-	if (diff & GLS_CLAMP_EDGE)
-	{
-		float clampValue;
+	if ( diff & GLS_CLAMP_EDGE ) {
+		int current = glState.currenttmu;
+		int clamp = haveClampToEdge ? MB_CLAMP_TO_EDGE : MB_CLAMP;
+		int wrap = ( stateBits & GLS_CLAMP_EDGE ) ? clamp : MB_REPEAT;
 
-		if (haveClampToEdge)
-		{
-			if (stateBits & GLS_CLAMP_EDGE) {
-				clampValue = MB_CLAMP_TO_EDGE;
-			}
-			else {
-				clampValue = MB_REPEAT;
-			}
-		}
-		else
-		{
-			if (stateBits & GLS_CLAMP_EDGE) {
-				clampValue = MB_CLAMP;
-			}
-			else {
-				clampValue = MB_REPEAT;
-			}
-		}
-
-		if (mbMultitexture)
-		{
-			int currenttmu = glState.currenttmu;
-
-			R_SelectTexture(0);
-			mbTexParameterf(MB_TEXTURE_2D, MB_TEXTURE_WRAP_S, clampValue);
-			mbTexParameterf(MB_TEXTURE_2D, MB_TEXTURE_WRAP_T, clampValue);
-
-			R_SelectTexture(1);
-			mbTexParameterf(MB_TEXTURE_2D, MB_TEXTURE_WRAP_S, clampValue);
-			mbTexParameterf(MB_TEXTURE_2D, MB_TEXTURE_WRAP_T, clampValue);
-
-			R_SelectTexture(currenttmu);
-		}
-		else
-		{
-			R_SelectTexture(0);
-			mbTexParameterf(MB_TEXTURE_2D, MB_TEXTURE_WRAP_S, clampValue);
-			mbTexParameterf(MB_TEXTURE_2D, MB_TEXTURE_WRAP_T, clampValue);
+		R_SelectTexture( 0 );
+		mbTexParameterf( MB_TEXTURE_2D, MB_TEXTURE_WRAP_S, wrap );
+		mbTexParameterf( MB_TEXTURE_2D, MB_TEXTURE_WRAP_T, wrap );
+		if ( mbMultitexture ) {
+			R_SelectTexture( 1 );
+			mbTexParameterf( MB_TEXTURE_2D, MB_TEXTURE_WRAP_S, wrap );
+			mbTexParameterf( MB_TEXTURE_2D, MB_TEXTURE_WRAP_T, wrap );
+			R_SelectTexture( current );
 		}
 	}
-	
-	if (diff & GLS_FOG)
-	{
-		if (glState.externalSetState & GLS_FOG)
-		{
-			mbEnable(MB_FOG);
 
-			if (stateBits & GLS_FOG_BLACK)
-			{
-				vec4_t fBlackFogColor = { 0, 0, 0, 1 };
-				mbFogfv(MB_FOG_COLOR, fBlackFogColor);
-			}
-			else if (stateBits & GLS_FOG_WHITE)
-			{
-				vec4_t fWhiteFogColor = { 1, 1, 1, 1 };
-				mbFogfv(MB_FOG_COLOR, fWhiteFogColor);
-			}
-			else
-			{
-				//
-				// Use the global fog
-				mbFogfv(MB_FOG_COLOR, glState.fFogColor);
-			}
+	// A change in global fog takes precedence over the per-stage enable bit.
+	if ( diff & GLS_FOG ) {
+		if ( glState.externalSetState & GLS_FOG ) {
+			mbEnable( MB_FOG );
+		} else {
+			mbDisable( MB_FOG );
 		}
-		else
-		{
-			mbDisable(MB_FOG);
+	} else if ( ( glState.externalSetState & GLS_FOG ) && ( diff & GLS_FOG_ENABLED ) ) {
+		if ( stateBits & GLS_FOG_ENABLED ) {
+			mbEnable( MB_FOG );
+		} else {
+			mbDisable( MB_FOG );
 		}
 	}
-	else if (glState.externalSetState & GLS_FOG)
-	{
-		if (diff & GLS_FOG_ENABLED)
-		{
-			if (stateBits & GLS_FOG_ENABLED) {
-				mbEnable(MB_FOG);
-			}
-			else {
-				mbDisable(MB_FOG);
-			}
-		}
 
-		if (diff & GLS_FOG_COLOR)
-		{
-			if (stateBits & GLS_FOG_BLACK)
-			{
-				vec4_t fBlackFogColor = { 0, 0, 0, 1 };
-				mbFogfv(MB_FOG_COLOR, fBlackFogColor);
-			}
-			else if (stateBits & GLS_FOG_WHITE)
-			{
-				vec4_t fWhiteFogColor = { 1, 1, 1, 1 };
-				mbFogfv(MB_FOG_COLOR, fWhiteFogColor);
-			}
-			else
-            {
-                //
-                // Use the global fog
-                mbFogfv(MB_FOG_COLOR, glState.fFogColor);
-            }
+	if ( ( glState.externalSetState & GLS_FOG ) && ( diff & ( GLS_FOG | GLS_FOG_COLOR ) ) ) {
+		static const vec4_t black = { 0, 0, 0, 1 };
+		static const vec4_t white = { 1, 1, 1, 1 };
+		const float *color = glState.fFogColor;
+
+		if ( stateBits & GLS_FOG_BLACK ) {
+			color = black;
+		} else if ( stateBits & GLS_FOG_WHITE ) {
+			color = white;
 		}
+		mbFogfv( MB_FOG_COLOR, color );
 	}
 
 	glState.glStateBits = stateBits | glState.externalSetState;
@@ -549,20 +399,13 @@ void R_State( unsigned long stateBits )
 */
 void R_PrecacheState( unsigned long stateBits, int numUnits, qboolean skin )
 {
-	// R_State's blend factors by GLS_SRCBLEND_* and GLS_DSTBLEND_* >> 4 (0: not a factor)
-	static const int srcFactors[16] = { 0, MB_ZERO, MB_ONE, MB_DST_COLOR, MB_ONE_MINUS_DST_COLOR, MB_SRC_ALPHA,
-		MB_ONE_MINUS_SRC_ALPHA, MB_DST_ALPHA, MB_ONE_MINUS_DST_ALPHA, MB_SRC_ALPHA_SATURATE };
-	static const int dstFactors[16] = { 0, MB_ZERO, MB_ONE, MB_SRC_COLOR, MB_ONE_MINUS_SRC_COLOR, MB_SRC_ALPHA,
-		MB_ONE_MINUS_SRC_ALPHA, MB_DST_ALPHA, MB_ONE_MINUS_DST_ALPHA };
-	int src = stateBits & GLS_SRCBLEND_BITS;
-	int dst = ( stateBits & GLS_DSTBLEND_BITS ) >> 4;
-	qboolean blend = ( src || dst ) ? qtrue : qfalse;
+	int src = 0, dst = 0;
+	qboolean blend = ( stateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) ? qtrue : qfalse;
 
-	if ( blend && ( src > 9 || dst > 8 || !src || !dst ) ) {
-		return;		// R_State drops the level for it
+	if ( blend && !R_BlendFactors( stateBits, &src, &dst ) ) {
+		return;		// R_State rejects invalid factors when drawing
 	}
-	mbPrecachePipeline( numUnits, ( stateBits & GLS_ATEST_BITS ) ? qtrue : qfalse, blend,
-		srcFactors[src], dstFactors[dst], skin );
+	mbPrecachePipeline( numUnits, ( stateBits & GLS_ATEST_BITS ) ? qtrue : qfalse, blend, src, dst, skin );
 }
 
 
@@ -688,15 +531,6 @@ to actually render the visible surfaces for this view
 */
 void RB_BeginDrawingView (void) {
 	int clearBits = 0;
-
-	// sync with gl if needed
-	if ( r_finish->integer == 1 && !glState.finishCalled ) {
-		mbFinish ();
-		glState.finishCalled = qtrue;
-	}
-	if ( r_finish->integer == 0 ) {
-		glState.finishCalled = qtrue;
-	}
 
 	// we will need to change the projection matrix before drawing
 	// 2D images again
@@ -1124,9 +958,6 @@ void RE_StretchRaw (int x, int y, int w, int h, int cols, int rows, int componen
 	}
 	R_IssuePendingRenderCommands();
 
-	// we definately want to sync every frame for the cinematics
-	mbFinish();
-
 	start = end = 0;
 	if ( r_speeds->integer ) {
 		start = ri.Milliseconds();
@@ -1376,28 +1207,6 @@ const void* RB_SpriteSurfs(const void* data) {
 
 
 /*
-=============
-RB_DrawBuffer
-
-=============
-*/
-const void	*RB_DrawBuffer( const void *data ) {
-	const drawBufferCommand_t	*cmd;
-
-	cmd = (const drawBufferCommand_t *)data;
-
-	mbDrawBuffer( cmd->buffer );
-
-	// clear screen for debugging
-	if ( r_clear->integer ) {
-		mbClearColor( 1, 0, 0.5, 1 );
-		mbClear( MB_COLOR_BUFFER_BIT | MB_DEPTH_BUFFER_BIT );
-	}
-
-	return (const void *)(cmd + 1);
-}
-
-/*
 ===============
 RB_ShowImages
 
@@ -1418,8 +1227,6 @@ void RB_ShowImages( qboolean quiet ) {
 	}
 
 	mbClear( MB_COLOR_BUFFER_BIT );
-
-	mbFinish();
 
 	start = ri.Milliseconds();
 
@@ -1449,8 +1256,6 @@ void RB_ShowImages( qboolean quiet ) {
 		mbVertex2f( x, y + h );
 		mbEnd();
 	}
-
-	mbFinish();
 
 	end = ri.Milliseconds();
 
@@ -1546,13 +1351,6 @@ const void	*RB_SwapBuffers( const void *data ) {
 		mbReadPixelsAsync( 0, 0, glConfig.vidWidth, glConfig.vidHeight, MB_STENCIL_INDEX, RB_SumOverdraw, NULL );
 	}
 
-
-	if ( !glState.finishCalled ) {
-		mbFinish();
-	}
-
-	MTLimp_LogComment( "***************** RB_SwapBuffers *****************\n\n\n" );
-
 	RB_TemporalEndScene();
 	MTLimp_EndFrame();
 	RB_TemporalFrame();
@@ -1591,8 +1389,10 @@ void RB_ExecuteRenderCommands( const void *data ) {
 		case RC_SPRITE_SURFS:
 			data = RB_SpriteSurfs( data );
 			break;
-		case RC_DRAW_BUFFER:
-			data = RB_DrawBuffer( data );
+		case RC_DEBUG_CLEAR:
+			mbClearColor( 1, 0, 0.5, 1 );
+			mbClear( MB_COLOR_BUFFER_BIT | MB_DEPTH_BUFFER_BIT );
+			data = (const debugClearCommand_t *)data + 1;
 			break;
 		case RC_SWAP_BUFFERS:
 			data = RB_SwapBuffers( data );
