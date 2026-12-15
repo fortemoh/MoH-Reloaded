@@ -45,30 +45,27 @@ void R_SetFogColor(const vec4_t fColor) {
 	}
 }
 
-/*
-** R_Bind
-*/
-void R_Bind( image_t *image ) {
-	int texnum;
-
-	if ( !image ) {
-		ri.Printf( PRINT_WARNING, "R_Bind: NULL image\n" );
-		texnum = tr.defaultImage->texnum;
-	} else {
-		texnum = image->texnum;
-	}
-
-	if ( r_nobind->integer && tr.dlightImage ) {		// performance evaluation option
-		texnum = tr.dlightImage->texnum;
-	}
-
+static void R_BindTexture( image_t *image, int texnum ) {
 	if ( glState.currenttextures[glState.currenttmu] != texnum ) {
-		if (image) {
+		if ( image ) {
 			image->frameUsed = tr.frameCount;
 		}
 		glState.currenttextures[glState.currenttmu] = texnum;
-		mbBindTexture (MB_TEXTURE_2D, texnum);
+		mbBindTexture( MB_TEXTURE_2D, texnum );
 	}
+}
+
+// The draw override must never redirect an upload into the dynamic light image.
+void R_BindForUpload( image_t *image ) {
+	R_BindTexture( image, image->texnum );
+}
+
+void R_Bind( image_t *image ) {
+	if ( !image ) {
+		ri.Printf( PRINT_WARNING, "R_Bind: NULL image\n" );
+	}
+	image_t *texture = r_nobind->integer && tr.dlightImage ? tr.dlightImage : image;
+	R_BindTexture( image, texture ? texture->texnum : tr.defaultImage->texnum );
 }
 
 /*
@@ -932,7 +929,7 @@ void RE_StretchRaw (int x, int y, int w, int h, int cols, int rows, int componen
 		ri.Error (ERR_DROP, "Draw_StretchRaw: size not a power of 2: %i by %i", cols, rows);
 	}
 
-	R_Bind( tr.scratchImage );
+	R_BindForUpload( tr.scratchImage );
 
 	// if the scratchImage isn't in the format we want, specify it as a new texture
 	if ( cols != tr.scratchImage->width || rows != tr.scratchImage->height ) {
@@ -954,6 +951,7 @@ void RE_StretchRaw (int x, int y, int w, int h, int cols, int rows, int componen
 		ri.Printf( PRINT_ALL, "mbTexSubImage2D %i, %i: %i msec\n", cols, rows, end - start );
 	}
 
+	R_Bind( tr.scratchImage );
 	RB_SetGL2D();
 
 	mbColor3f( tr.identityLight, tr.identityLight, tr.identityLight );
@@ -972,7 +970,7 @@ void RE_StretchRaw (int x, int y, int w, int h, int cols, int rows, int componen
 
 void RE_UploadCinematic (int w, int h, int cols, int rows, const byte *data, int client, qboolean dirty) {
 
-	R_Bind( &tr.scratchImage[client] );
+	R_BindForUpload( &tr.scratchImage[client] );
 
 	// if the scratchImage isn't in the format we want, specify it as a new texture
 	if ( cols != tr.scratchImage[client].width || rows != tr.scratchImage[client].height ) {

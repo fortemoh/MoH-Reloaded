@@ -3,6 +3,35 @@
 #include <assert.h>
 
 trGlobals_t tr;
+glstate_t glState;
+refimport_t ri;
+cvar_t *r_nobind;
+static int binds;
+void mbBindTexture(int target, unsigned int name)
+{
+    assert(target == MB_TEXTURE_2D && name == glState.currenttextures[glState.currenttmu]);
+    ++binds;
+}
+
+static void checkUploadBinding(void)
+{
+    static image_t light = {.texnum = 1}, image = {.texnum = 2};
+    static cvar_t override = {.integer = 1};
+    r_nobind = &override;
+    tr.dlightImage = &light;
+    R_Bind(&image);
+    assert(glState.currenttextures[0] == 1);
+    R_BindForUpload(&image);
+    assert(glState.currenttextures[0] == 2);
+    R_BindForUpload(&image);
+    R_Bind(&image);
+    assert(glState.currenttextures[0] == 1 && binds == 3);
+    override.integer = 0;
+    R_Bind(&image);
+    assert(glState.currenttextures[0] == 2 && binds == 4);
+    puts("Draw overrides and direct texture uploads passed");
+}
+
 static shader_t *active;
 static int queued, drawn, batches, worldLoads;
 static int matrixMode = MB_MODELVIEW;
@@ -73,6 +102,7 @@ void RB_EndSurface(void)
 
 int main(void)
 {
+    checkUploadBinding();
     static shader_t merged, ordinary, animated;
     merged.entityMergable = animated.entityMergable = qtrue;
     animated.flags = SHADER_ENTITY_TIME;

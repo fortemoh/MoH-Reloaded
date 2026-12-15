@@ -1638,6 +1638,7 @@ void R_SetupFrustum(void);
 */
 void	R_SetFogColor(const vec4_t fColor);
 void	R_Bind( image_t *image );
+void	R_BindForUpload( image_t *image );
 void	R_SetDefaultState (void);
 void	R_SelectTexture( int unit );
 void	R_TextureMode( const char *string );
@@ -1959,6 +1960,14 @@ LIGHTS
 
 ============================================================
 */
+
+// Match R_DlightSample4's signed NEON shift, including subtractive lights.
+// R_SetColorMappings bounds the count before either shift is evaluated.
+static inline int R_ShiftLightingChannel(int value)
+{
+    int shift = tr.overbrightShift;
+    return shift < 0 ? value >> -shift : (int)((unsigned)value << shift);
+}
 
 int R_DlightBmodel( bmodel_t *bmodel );
 void R_ClearLightGridCache(void);

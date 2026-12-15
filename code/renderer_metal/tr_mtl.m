@@ -85,7 +85,6 @@ qboolean	mbMultitexture;
 #define MB_NAME_REUSE_MIN	1024					// freed texture names wait in a queue this long before reuse
 #define MB_PIPELINE_SLOTS	1024					// power of two
 #define MB_DS_SLOTS			128
-#define MB_SAMPLER_SLOTS	256
 
 // stream a value that ARC keeps in a void * (retained) back as an object
 #define MB_OBJ( p )			( (__bridge id)( p ) )
@@ -619,7 +618,8 @@ typedef struct {
 
 static mbCacheSlot32_t	mb_pipelines[MB_PIPELINE_SLOTS];
 static mbCacheSlot64_t	mb_depthStencils[MB_DS_SLOTS];
-static mbCacheSlot32_t	mb_samplers[MB_SAMPLER_SLOTS];
+// Texture records borrow these states. Keep them across cache growth and vid_restart.
+static NSMutableDictionary<NSNumber *, id<MTLSamplerState>> *mb_samplers;
 
 static const MTLBlendFactor mb_blendFactors[] = {
 	MTLBlendFactorZero,
@@ -1868,15 +1868,16 @@ static int MB_FilterIndex( int filter )
 
 static void *MB_Sampler( uint32_t key )
 {
-	uint32_t i = ( key * 2654435761u ) & ( MB_SAMPLER_SLOTS - 1 );
+	NSNumber *cacheKey = @( key );
+	id<MTLSamplerState> state = mb_samplers[cacheKey];
 	MTLSamplerDescriptor *desc;
 	int min;
 
-	while ( mb_samplers[i].key ) {
-		if ( mb_samplers[i].key == key + 1 ) {
-			return mb_samplers[i].object;
-		}
-		i = ( i + 1 ) & ( MB_SAMPLER_SLOTS - 1 );
+	if ( state ) {
+		return (__bridge void *)state;
+	}
+	if ( !mb_samplers ) {
+		mb_samplers = [NSMutableDictionary new];
 	}
 
 	@autoreleasepool {
@@ -1890,10 +1891,10 @@ static void *MB_Sampler( uint32_t key )
 		desc.maxAnisotropy = ( ( key >> 6 ) & 31 ) ? ( ( key >> 6 ) & 31 ) : 1;
 		desc.lodMinClamp = 0.0f;
 		desc.lodMaxClamp = (float)( ( key >> 11 ) & 31 );
-		mb_samplers[i].object = (__bridge_retained void *)[mb_device newSamplerStateWithDescriptor:desc];
+		state = [mb_device newSamplerStateWithDescriptor:desc];
 	}
-	mb_samplers[i].key = key + 1;
-	return mb_samplers[i].object;
+	mb_samplers[cacheKey] = state;
+	return (__bridge void *)state;
 }
 
 static void MB_UpdateSampler( mbTexture_t *t )
@@ -4415,7 +4416,7 @@ void mbCompressedTexImage2D( int target, int level, int internalformat, int widt
 	if ( (NSUInteger)imageSize < bytes ) {
 		return;
 	}
-	// UploadCompressed supplies the whole chain, including the repeated final block of retail DDS files.
+	// Reserve the chain up front. Only contiguous uploaded levels are exposed to the sampler.
 	t = MB_DefineLevel( level, storage, rgbOnly, width, height, qtrue );
 	if ( !t ) {
 		return;

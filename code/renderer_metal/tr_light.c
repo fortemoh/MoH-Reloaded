@@ -121,9 +121,9 @@ static ID_INLINE qboolean R_DlightSample(const byte *src, const vec3_t vec, byte
     }
 
     if (tr.overbrightShift) {
-        r <<= tr.overbrightShift & 0xFF;
-        g <<= tr.overbrightShift & 0xFF;
-        b <<= tr.overbrightShift & 0xFF;
+        r = R_ShiftLightingChannel(r);
+        g = R_ShiftLightingChannel(g);
+        b = R_ShiftLightingChannel(b);
     }
 
     if (r > 0xFF || g > 0xFF || b > 0xFF) {
@@ -154,7 +154,7 @@ Metal: four texels of a face's row at once, the same bytes as R_DlightSample's: 
 up one by one as before (vec moves on by four steps), then each light's terms lane by lane in the same
 order and rounding (the squared distance as fma(z, z, fma(x, x, y * y)), the float square root, the
 double (1 - add)^2 * 375, fma(t, color, (float)r) truncated) and the normalization's factor from the
-table, or the double division for a sum past it. For an overbrightShift of 0 to 31 (as a shift by it).
+table, or the double division for a sum past it. Negative shifts scale down with an arithmetic right shift.
 ===============
 */
 static ID_INLINE qboolean R_DlightSample4(const byte *src, qboolean load16, vec3_t vec, const vec3_t step, byte *dst)
@@ -563,14 +563,10 @@ int R_RealDlightFace(srfSurfaceFace_t *srf, int dlightBits)
     VectorCopy(srf->lmOrigin, vec);
 
     for (i = 0; i < srf->lmHeight; i++) {
-        j = 0;
-        if (tr.overbrightShift >= 0 && tr.overbrightShift < 32) {
-            // Metal: four at a time
-            for (; j + 4 <= srf->lmWidth; j += 4) {
-                added |= R_DlightSample4(src, j + 6 <= srf->lmWidth, vec, vecStepS, dst);
-                src += 12;
-                dst += 16;
-            }
+        for (j = 0; j + 4 <= srf->lmWidth; j += 4) {
+            added |= R_DlightSample4(src, j + 6 <= srf->lmWidth, vec, vecStepS, dst);
+            src += 12;
+            dst += 16;
         }
         for (; j < srf->lmWidth; j++) {
             added |= R_DlightSample(src, vec, dst);
@@ -1600,7 +1596,7 @@ void R_UploadDlights()
             ri.Error(ERR_DROP, "R_UploadDlights: bad allocated height");
         }
 
-        R_Bind(tr.dlightImages[dli.dlightMap]);
+        R_BindForUpload(tr.dlightImages[dli.dlightMap]);
         mbTexSubImage2D(MB_TEXTURE_2D, 0, 0, 0, LIGHTMAP_SIZE, h, MB_RGBA, MB_UNSIGNED_BYTE, dli.lightmap_buffer);
 
         tr.pc.c_dlightMaps++;

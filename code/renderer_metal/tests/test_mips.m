@@ -14,6 +14,41 @@ static void logMetal(int level, const char *fmt, ...)
 refimport_t ri = {.Printf = logMetal};
 static byte pixels[4096];
 
+static void checkSamplerCache(void)
+{
+    // Two mip filters, four wrap pairs, five anisotropy settings and eight LOD clamps.
+    // Keep only borrowed pointers across the pool drain, just as the texture records do.
+    enum { count = 2 * 4 * 5 * 8 };
+    void *saved[count];
+    for (int pass = 0; pass < 2; ++pass) {
+        @autoreleasepool {
+            int index = 0;
+            for (int mode = 0; mode < 8; ++mode) {
+                mbTexture_t t = {
+                    .minFilter = (mode & 1) ? MB_LINEAR_MIPMAP_LINEAR : MB_LINEAR_MIPMAP_NEAREST,
+                    .magFilter = MB_LINEAR,
+                    .wrapS = (mode & 2) ? MB_CLAMP_TO_EDGE : MB_REPEAT,
+                    .wrapT = (mode & 4) ? MB_CLAMP_TO_EDGE : MB_REPEAT,
+                };
+                for (int aniso = 1; aniso <= 16; aniso *= 2) {
+                    t.anisotropy = aniso;
+                    for (int levels = 1; levels <= 8; ++levels) {
+                        t.definedLevels = levels;
+                        t.samplerDirty = qtrue;
+                        MB_UpdateSampler(&t);
+                        assert(t.sampler && !t.samplerDirty);
+                        if (pass) assert(t.sampler == saved[index]);
+                        else saved[index] = t.sampler;
+                        ++index;
+                    }
+                }
+            }
+            assert(index == count && mb_samplers.count == count);
+        }
+    }
+    puts("Metal sampler cache: 320 keys and repeat lookups passed");
+}
+
 static void checkPipelines(void)
 {
     // Use the actual embedded library and an offscreen layer. Neither startup nor TAA needs a query shader.
@@ -82,6 +117,7 @@ int main(void)
     @autoreleasepool {
         mb_device = MTLCreateSystemDefaultDevice();
         assert(mb_device);
+        checkSamplerCache();
         checkPipelines();
         mb_queue = [mb_device newCommandQueue];
         mb_frameEvent = [mb_device newSharedEvent];

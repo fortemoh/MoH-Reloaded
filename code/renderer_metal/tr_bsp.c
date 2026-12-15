@@ -134,9 +134,9 @@ static	void R_ColorShiftLightingBytes( byte in[3], byte out[3] ) {
     int		r, g, b;
 
     // shift the data based on overbright range
-    r = in[0] << tr.overbrightShift;
-    g = in[1] << tr.overbrightShift;
-    b = in[2] << tr.overbrightShift;
+    r = R_ShiftLightingChannel(in[0]);
+    g = R_ShiftLightingChannel(in[1]);
+    b = R_ShiftLightingChannel(in[2]);
     
     // normalize by color instead of saturating to white
     if ( ( r | g | b ) > 255 ) {
