@@ -37,6 +37,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// A join link (`mohreloaded://…`, Info.plist's CFBundleURLTypes) was opened. It's passed on as it was written:
+    /// URL's host and path would decode a `%3B`. At a cold start macOS may hand it over before there's a model.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let link = urls.first?.absoluteString else { return }
+        MainActor.assumeIsolated {
+            if let model = LauncherModel.current {
+                model.openLink(link)
+            } else {
+                LauncherModel.pendingLink = link
+            }
+        }
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

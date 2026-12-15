@@ -182,7 +182,8 @@ public struct CvarEdits: Equatable {
 
 /// One value on the game's command line. The game joins its arguments into one line, quoting the ones with a space,
 /// and splits that line into commands at each `+` and `;` outside quotes: a value is cleaned of quotes and control
-/// characters, and quoted when it has none of its own (no space) but could be split or cut (`+`, `;`, `//`).
+/// characters, and quoted when it has none of its own (no space) but could be split or cut (`+`, `;`, `//`) or read
+/// as an option (a `-` first: the game stops reading at `--uri`, and macOS takes one for an app default's name).
 public func engineArg(_ value: String) -> String {
     var v = ""
     for scalar in value.unicodeScalars {
@@ -192,8 +193,12 @@ public func engineArg(_ value: String) -> String {
             v.unicodeScalars.append(scalar)
         }
     }
-    if v.contains(" ") { return v } // the game puts it in quotes itself
-    if v.isEmpty || v.contains("+") || v.contains(";") || v.contains("//") || v.contains("/*") {
+    // Scalar by scalar, as the game reads its line: a search by characters misses a space or a `+` with a combining
+    // character after it, and quotes added here around such a space would end inside the game's own.
+    let s = v.unicodeScalars
+    if s.contains(" ") { return v } // the game puts it in quotes itself
+    if s.isEmpty || s.first == "-" || s.contains("+") || s.contains(";")
+        || zip(s, s.dropFirst()).contains(where: { $0.0 == "/" && ($0.1 == "/" || $0.1 == "*") }) {
         return "\"" + v + "\""
     }
     return v
@@ -234,9 +239,107 @@ public func trimmed(_ s: String) -> String {
 public func sameAddress(_ a: String, _ b: String) -> Bool {
     func key(_ s: String) -> String {
         let k = trimmed(s).lowercased()
-        return k.contains(":") ? k : k + ":12203" // the game's default port
+        // the game's default port; an IPv6 address in brackets has colons without one
+        return k.contains(":") && !k.hasSuffix("]") ? k : k + ":12203"
     }
     return key(a) == key(b)
+}
+
+/// What a join link asks for
+public struct Link: Equatable {
+    /// as the link has it: a host name or an address, with a port or without
+    public var server: String
+    public var game: Game
+    /// empty: the link has none
+    public var password: String
+}
+
+/// A join link, `mohreloaded:[//]<server>/<game>[/<password>][/]`, by the join page's rules (its `parseLink` is the
+/// reference). Nil for anything else, without a reason: the join page gives it. Anyone can post a link, so nothing
+/// is repaired, and a link gives a server, a game and a join password, never more. Read byte by byte: a combining
+/// character hides a `/` from a search by characters.
+public func parseLink(_ text: String) -> Link? {
+    let scheme = Array("mohreloaded:".utf8)
+    var rest = ArraySlice(text.utf8)
+    guard rest.count >= scheme.count, zip(rest, scheme).allSatisfy({ lowercase($0.0) == $0.1 }) else { return nil }
+    rest = rest.dropFirst(scheme.count)
+    if rest.starts(with: "//".utf8) { rest = rest.dropFirst(2) }
+    // in a password they are %3F and %23
+    guard !rest.contains(UInt8(ascii: "?")), !rest.contains(UInt8(ascii: "#")) else { return nil }
+    var parts = rest.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false)
+    if parts.count > 1, parts[parts.count - 1].isEmpty { parts.removeLast() } // one `/` at the end
+    guard parts.count == 2 || parts.count == 3, isLinkServer(parts[0]),
+          let k = ["aa", "sh", "bt"].firstIndex(where: { $0.utf8.elementsEqual(parts[1].map(lowercase)) }),
+          let game = Game(rawValue: k) else { return nil }
+    var password = ""
+    if parts.count == 3 {
+        guard let decoded = linkPassword(parts[2]) else { return nil }
+        password = decoded
+    }
+    return Link(server: String(decoding: parts[0], as: UTF8.self), game: game, password: password)
+}
+
+// ASCII's own, as a link's server, game and `%` codes are written
+private func isDigit(_ c: UInt8) -> Bool { c >= UInt8(ascii: "0") && c <= UInt8(ascii: "9") }
+private func lowercase(_ c: UInt8) -> UInt8 { c >= UInt8(ascii: "A") && c <= UInt8(ascii: "Z") ? c | 0x20 : c }
+private func isLetter(_ c: UInt8) -> Bool { lowercase(c) >= UInt8(ascii: "a") && lowercase(c) <= UInt8(ascii: "z") }
+private func hexValue(_ c: UInt8) -> UInt8? {
+    if isDigit(c) { return c - UInt8(ascii: "0") }
+    let l = lowercase(c)
+    return l >= UInt8(ascii: "a") && l <= UInt8(ascii: "f") ? l - UInt8(ascii: "a") + 10 : nil
+}
+
+/// A link's server: a host name or an IPv4 address, or an IPv6 address in brackets, then `:` and a port (1 to 65535)
+/// or nothing. At most 255 characters, and only what those are written with.
+private func isLinkServer(_ server: ArraySlice<UInt8>) -> Bool {
+    let colon = UInt8(ascii: ":"), dot = UInt8(ascii: ".")
+    guard server.count <= 255 else { return false }
+    var host = server
+    var port: ArraySlice<UInt8>?
+    if server.first == UInt8(ascii: "[") {
+        guard let close = server.firstIndex(of: UInt8(ascii: "]")) else { return false }
+        host = server[(server.startIndex + 1)..<close]
+        let after = server[(close + 1)...]
+        guard host.allSatisfy({ hexValue($0) != nil || $0 == colon || $0 == dot }),
+              after.isEmpty || after.first == colon else { return false }
+        if !after.isEmpty { port = after.dropFirst() }
+    } else {
+        guard server.allSatisfy({ isDigit($0) || isLetter($0) || $0 == dot || $0 == UInt8(ascii: "-") || $0 == colon })
+        else { return false }
+        if let k = server.firstIndex(of: colon) {
+            host = server[..<k]
+            port = server[(k + 1)...]
+        }
+    }
+    guard !host.isEmpty else { return false }
+    guard let port else { return true }
+    // five digits at most: a second `:` fails here too
+    guard (1...5).contains(port.count), port.allSatisfy(isDigit) else { return false }
+    return (1...65535).contains(port.reduce(0) { $0 * 10 + Int($1 - UInt8(ascii: "0")) })
+}
+
+/// A link's password, its `%` codes decoded once (`+` stays `+`): 1 to 64 bytes of UTF-8, without what the game's
+/// command line splits at or `engineArg` would take out (`\`, `;`, `"`, control characters)
+private func linkPassword(_ raw: ArraySlice<UInt8>) -> String? {
+    var bytes: [UInt8] = []
+    var i = raw.startIndex
+    while i < raw.endIndex {
+        var c = raw[i]
+        if c == UInt8(ascii: "%") {
+            guard i + 2 < raw.endIndex, let high = hexValue(raw[i + 1]), let low = hexValue(raw[i + 2]) else {
+                return nil
+            }
+            c = high << 4 | low
+            i += 2
+        }
+        bytes.append(c)
+        i += 1
+    }
+    // decoding repairs what isn't UTF-8: the bytes differ then
+    let password = String(decoding: bytes, as: UTF8.self)
+    guard (1...64).contains(bytes.count), password.utf8.elementsEqual(bytes),
+          !bytes.contains(where: { $0 < 0x20 || $0 == 0x7f || "\\;\"".utf8.contains($0) }) else { return nil }
+    return password
 }
 
 /// The game's window modes on the Metal port, as r_fullscreen, r_noborder and r_borderlessWindow pick them

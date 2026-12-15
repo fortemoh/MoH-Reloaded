@@ -64,7 +64,9 @@ final class LauncherModel: ObservableObject {
     @Published var updateProgress = 0.0
     @Published var updateCanCancel = true
     /// An update runs, or an earlier one is still being put right: the game can't start
-    @Published var updateBusy = true
+    @Published var updateBusy = true {
+        didSet { if !updateBusy { openPendingLink() } }
+    }
     var updaterOff = false
     var updating = false
     var recovering = false
@@ -81,6 +83,11 @@ final class LauncherModel: ObservableObject {
     var updateLock: UpdateLock?
     /// For the app delegate: one model per process
     static weak var current: LauncherModel?
+    /// A join link that has to wait: macOS may hand one over before there's a model, and the launcher looks at its
+    /// folder first, as at every start (openLink)
+    static var pendingLink: String?
+    /// Opened for a link, and quitting now that its game runs: nothing is saved on the way out
+    private var linkQuit = false
 
     /// The game folder chosen with the folder dialog, for this session: it's kept nowhere outside the game folder
     private var chosen: URL?
@@ -408,32 +415,12 @@ final class LauncherModel: ObservableObject {
     // MARK: Starting the game
 
     func start(connect: Bool) {
-        guard !running, !starting, !updateBusy || updaterOff else { return }
-        // a second launcher, while the first one is moving the files
-        if let own = updateFolder(launcherBundle: Bundle.main.bundleURL), case .busy = UpdateLock.take(folder: own) {
-            alertMessage = UpdateError.busy.message
-            return
-        }
-        findGame()
-        guard let folder else {
-            askForFolder = true
-            return
-        }
-        guard let appURL = gameAppURL else {
-            alertMessage = "\(UpdateNames.game) isn't beside the launcher or in \(folder.path): keep MoHAA Launcher with the files of the download it came in."
-            return
-        }
+        guard !running, !starting, !updateBusy || updaterOff,
+              let (folder, appURL) = gameToStart(ifRunning: "The game is already running. Quit it to start it from here with these settings.")
+        else { return }
         storeFields()
         let slot = settings.slots[game.rawValue]
         if connect && slot.address.isEmpty { return }
-
-        // one game at a time: one started some other way can't take these settings
-        let bundleID = Bundle(url: appURL)?.bundleIdentifier ?? "io.github.pstngh.openmohaa-metal"
-        if let other = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first {
-            other.activate()
-            alertMessage = "The game is already running. Quit it to start it from here with these settings."
-            return
-        }
 
         // the settings kept outside the game folder before, carried over once; then what the config holds now, so
         // that only the changes made here are passed
@@ -441,12 +428,6 @@ final class LauncherModel: ObservableObject {
         reloadConfig()
         var launch = Launch()
         launch.game = game
-        // everything the game writes (configs, saves, screenshots, demos, logs) goes into the game folder
-        launch.homepath = folder.path
-        // the game finds its data beside itself; elsewhere it's told where
-        if appURL.deletingLastPathComponent().standardizedFileURL != folder.standardizedFileURL {
-            launch.basepath = folder.path
-        }
         let changes = edits.changes
         for change in changes {
             if change.0 == "name" {
@@ -462,7 +443,49 @@ final class LauncherModel: ObservableObject {
             launch.rcon = slot.rcon
         }
         save()
+        run(launch, at: appURL, in: folder) {
+            self.edits.applied()
+            // the settings are saved above; the game keeps running on its own
+            if self.settings.closeOnStart { NSApp.terminate(nil) }
+        }
+    }
 
+    /// What every start needs: no other launcher moving the files, the game folder, the game, and no game running
+    /// yet (`ifRunning` is what to say about one). Nil without one of them: the window says which.
+    private func gameToStart(ifRunning message: String) -> (folder: URL, app: URL)? {
+        // a second launcher, while the first one is moving the files
+        if let own = updateFolder(launcherBundle: Bundle.main.bundleURL), case .busy = UpdateLock.take(folder: own) {
+            alertMessage = UpdateError.busy.message
+            return nil
+        }
+        findGame()
+        guard let folder else {
+            askForFolder = true
+            return nil
+        }
+        guard let appURL = gameAppURL else {
+            alertMessage = "\(UpdateNames.game) isn't beside the launcher or in \(folder.path): keep MoHAA Launcher with the files of the download it came in."
+            return nil
+        }
+        // one game at a time: one started some other way can't take these settings
+        let bundleID = Bundle(url: appURL)?.bundleIdentifier ?? "io.github.pstngh.openmohaa-metal"
+        if let other = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first {
+            other.activate()
+            alertMessage = message
+            return nil
+        }
+        return (folder, appURL)
+    }
+
+    /// Starts `launch`'s game from the game folder; `started` runs once it's running
+    private func run(_ launch: Launch, at appURL: URL, in folder: URL, then started: @escaping @MainActor () -> Void) {
+        var launch = launch
+        // everything the game writes (configs, saves, screenshots, demos, logs) goes into the game folder
+        launch.homepath = folder.path
+        // the game finds its data beside itself; elsewhere it's told where
+        if appURL.deletingLastPathComponent().standardizedFileURL != folder.standardizedFileURL {
+            launch.basepath = folder.path
+        }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.arguments = buildArgs(launch)
         configuration.activates = true
@@ -476,12 +499,71 @@ final class LauncherModel: ObservableObject {
                     self.alertMessage = "The game didn't start: \(message)"
                 } else {
                     self.gameApp = app
-                    self.edits.applied()
-                    // the settings are saved above; the game keeps running on its own
-                    if self.settings.closeOnStart { NSApp.terminate(nil) }
+                    started()
                 }
             }
         }
+    }
+
+    // MARK: Join links
+
+    /// The launcher's own start isn't over: it hasn't looked at its folder yet (startUpdater)
+    private var startingUp: Bool { updateBusy && !updaterOff && !updating && !recoveryPending }
+
+    /// A join link was opened (`mohreloaded://<server>/<game>[/<password>]`): its game starts on its server, as
+    /// Connect starts the selected one. What the link gives goes to the game and nowhere else: not through the fields
+    /// or the settings, which a later save would keep, and nothing is saved. `waited`: the launcher was opened for the
+    /// link, and quits once the game runs; one that was open already stays as it is.
+    func openLink(_ text: String, waited: Bool = false) {
+        guard !startingUp else {
+            LauncherModel.pendingLink = text
+            return
+        }
+        guard let link = parseLink(text) else {
+            alertMessage = "This link can't be used." // the join page says why
+            return
+        }
+        // a start or an update under way: the window shows it
+        guard !starting, !updateBusy || updaterOff else { return }
+        let runs = "MoH Reloaded is already running. Quit it, then open the link again."
+        guard !running else {
+            gameApp?.activate()
+            alertMessage = runs
+            return
+        }
+        guard let (folder, appURL) = gameToStart(ifRunning: runs) else { return }
+        guard available(link.game) else {
+            alertMessage = "\(link.game.title) isn't in \(folder.path): it has no \(link.game.dataDir)/ folder."
+            return
+        }
+
+        importConfigs(into: folder)
+        // what Connect passes unasked, the minimum resolution, from the link's game's own config: the window's
+        // settings, and what's changed there but not started with yet, stay as they are
+        var config = CvarEdits(defaults: LauncherModel.cvarDefaults)
+        let path = findConfig(homes: [folder, LauncherModel.supportFolder], game: link.game)
+        config.load(path.flatMap(readConfig) ?? [:])
+        raiseSmallResolution(&config)
+        var launch = Launch()
+        launch.game = link.game
+        launch.cvars = config.changes
+        launch.address = link.server
+        // the passwords used on that server before, if it's in the game's list; the link's own is for this join only
+        let saved = settings.slots[link.game.rawValue].servers.first { sameAddress($0.address, link.server) }
+        launch.password = link.password.isEmpty ? saved?.password ?? "" : link.password
+        launch.rcon = saved?.rcon ?? ""
+        run(launch, at: appURL, in: folder) {
+            guard waited else { return }
+            self.linkQuit = true
+            NSApp.terminate(nil)
+        }
+    }
+
+    /// The link that waited for the launcher's start, once that is over (from updateBusy and the tick)
+    private func openPendingLink() {
+        guard !startingUp, let text = LauncherModel.pendingLink else { return }
+        LauncherModel.pendingLink = nil
+        openLink(text, waited: true)
     }
 
     /// An app quit: if it was the game, read the config it saved
@@ -493,6 +575,7 @@ final class LauncherModel: ObservableObject {
 
     /// The game folder found again (its own settings if it changed), or its config read again if it changed
     func tick() {
+        openPendingLink()
         updaterTick()
         if running { return }
         gameApp = nil
@@ -505,6 +588,7 @@ final class LauncherModel: ObservableObject {
 
     /// mohlauncher.json in the game folder, and nowhere else (with no game folder, nowhere)
     func save() {
+        guard !linkQuit else { return }
         storeFields()
         guard let folder, settings.loadState != .recovery else { return }
         do {

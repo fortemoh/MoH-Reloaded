@@ -64,6 +64,21 @@ m_filter) are described in the README:
 https://github.com/fortemoh/MoH-Reloaded/blob/metal/README.md#settings-that-matter-here
 
 
+Join links
+----------
+
+A join link opens MoHAA Launcher, which starts the right game on the link's server. After the # come the
+server, the game (aa, sh or bt) and, if the server needs one, its password:
+
+  https://join.mohreloaded.com/#ffa.mohreloaded.com/aa          Allied Assault on ffa.mohreloaded.com
+  https://join.mohreloaded.com/#151.80.234.90:12204/sh          Spearhead
+  https://join.mohreloaded.com/#151.80.234.90:12204/sh/k3Xp9q   Spearhead, with the password k3Xp9q
+
+A link's password is used for that one join and never saved. Links work when mohlauncher.app is in the
+game folder with mohreloaded.app beside it (step 4) and has been started once. MoHAA Launcher writes
+nothing for them: macOS records the link type from the app itself, and forgets it when you delete the app.
+
+
 Licenses and source
 -------------------
 

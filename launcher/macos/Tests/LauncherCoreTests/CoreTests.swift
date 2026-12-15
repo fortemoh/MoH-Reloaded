@@ -151,6 +151,13 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(engineArg(""), "\"\"")
         XCTAssertEqual(engineArg("tab\there"), "tab here")
         XCTAssertEqual(engineArg("ünïcode"), "ünïcode")
+        // nothing the game or macOS reads as an option
+        XCTAssertEqual(engineArg("--uri"), "\"--uri\"")
+        XCTAssertEqual(engineArg("-1"), "\"-1\"")
+        XCTAssertEqual(engineArg("a-b"), "a-b")
+        // a combining character hides neither a space (the game adds the quotes then) nor a `+`
+        XCTAssertEqual(engineArg("a \u{301}+b"), "a \u{301}+b")
+        XCTAssertEqual(engineArg("a+\u{301}b"), "\"a+\u{301}b\"")
 
         var l = Launch()
         l.game = .spearhead
@@ -174,6 +181,7 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(trimmed("  1.2.3.4:12203 \t"), "1.2.3.4:12203")
         XCTAssertTrue(sameAddress("Host.Example", "host.example:12203"))
         XCTAssertFalse(sameAddress("host:12204", "host"))
+        XCTAssertTrue(sameAddress("[2001:db8::1]", "[2001:db8::1]:12203"))
 
         XCTAssertEqual(DisplayMode(fullscreen: "1", noborder: "1", borderlessWindow: "0"), .space)
         XCTAssertEqual(DisplayMode(fullscreen: "1", noborder: "0", borderlessWindow: "1"), .exclusive)
@@ -244,6 +252,70 @@ final class CoreTests: XCTestCase {
         XCTAssertTrue(scalingMatters(Resolution(1280, 720), desktop: screen))
         XCTAssertFalse(scalingMatters(Resolution(1920, 1080), desktop: screen))
         XCTAssertTrue(scalingMatters(Resolution(1920, 1080), desktop: Resolution(0, 0)))
+    }
+
+    /// The join links' test vectors: the contract between the join page's parser, this one and the Windows and Linux
+    /// launcher's
+    func testLinks() {
+        let a64 = String(repeating: "a", count: 64)
+        let valid: [(String, Game, String, String)] = [
+            ("mohreloaded://ffa.mohreloaded.com/aa", .alliedAssault, "ffa.mohreloaded.com", ""),
+            ("mohreloaded://ffa.mohreloaded.com/aa/", .alliedAssault, "ffa.mohreloaded.com", ""),
+            ("mohreloaded:ffa.mohreloaded.com/aa", .alliedAssault, "ffa.mohreloaded.com", ""),
+            ("MOHRELOADED://151.80.234.90:12203/SH", .spearhead, "151.80.234.90:12203", ""),
+            ("mohreloaded://151.80.234.90:12204/sh/k3Xp9q", .spearhead, "151.80.234.90:12204", "k3Xp9q"),
+            ("mohreloaded://151.80.234.90:12204/sh/k3Xp9q/", .spearhead, "151.80.234.90:12204", "k3Xp9q"),
+            ("mohreloaded://host/bt/p%40ss%2Fw0rd", .breakthrough, "host", "p@ss/w0rd"),
+            ("mohreloaded://host/aa/a+b%20c", .alliedAssault, "host", "a+b c"),
+            ("mohreloaded://host/sh/%3Fa%23b", .spearhead, "host", "?a#b"),
+            ("mohreloaded://host/aa/%C3%BC", .alliedAssault, "host", "ü"),
+            ("mohreloaded://host/aa/--uri", .alliedAssault, "host", "--uri"),
+            ("mohreloaded://host/aa/" + a64, .alliedAssault, "host", a64),
+            ("mohreloaded://[2001:db8::1]:12203/aa", .alliedAssault, "[2001:db8::1]:12203", ""),
+            ("mohreloaded://[2001:db8::1]/aa", .alliedAssault, "[2001:db8::1]", ""),
+            // not one of the vectors: a `/` ends a part even with a combining character after it
+            ("mohreloaded://host/aa/\u{301}pw", .alliedAssault, "host", "\u{301}pw"),
+        ]
+        for (text, game, server, password) in valid {
+            XCTAssertEqual(parseLink(text), Link(server: server, game: game, password: password), text)
+        }
+        let invalid: [String] = [
+            "mohreloaded://ffa.mohreloaded.com", // no game
+            "mohreloaded://ffa.mohreloaded.com/",
+            "mohreloaded://host//pw",
+            "mohreloaded://host/xx", // unknown game
+            "mohreloaded://host/sh//", // empty password
+            "mohreloaded://host/sh/pw/extra", // too many parts
+            "mohreloaded:///aa", // no server
+            "mohreloaded://:12203/aa",
+            "mohreloaded://ho st/aa", // character in the server
+            "mohreloaded://host;quit/aa",
+            "mohreloaded://host%3Bquit/aa",
+            "mohreloaded://2001:db8::1/aa", // IPv6 needs brackets
+            "mohreloaded://[2001:db8::1/aa",
+            "mohreloaded://host:99999/aa", // port
+            "mohreloaded://host:0/aa",
+            "mohreloaded://host:/aa",
+            "mohreloaded://host:12203:1/aa",
+            "mohreloaded://host/sh/pw?utm_source=discord", // raw ? and #
+            "mohreloaded://host/sh/pw#x",
+            "mohreloaded://host/aa/pw%3Bquit", // ; " \ and a control character in the password
+            "mohreloaded://host/aa/x%22%20+exec%20y",
+            "mohreloaded://host/aa/pw%5C",
+            "mohreloaded://host/aa/pw%0A",
+            "mohreloaded://host/aa/pw%zz", // bad % escape
+            "mohreloaded://host/aa/pw%2",
+            "mohreloaded://host/aa/%FF", // not UTF-8
+            "mohreloaded://host/aa/" + a64 + "a", // password too long
+            "mohreloaded://" + String(repeating: "a", count: 256) + "/aa", // server too long
+            "http://host/aa", // not a mohreloaded link
+            "mohrel://host/aa",
+            "mohreloadedx://host/aa",
+            "",
+        ]
+        for text in invalid {
+            XCTAssertNil(parseLink(text), text)
+        }
     }
 
     func testSettingsAndServers() throws {
