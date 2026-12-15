@@ -128,6 +128,7 @@ static qboolean						mb_latePresent;		// r_metalLatePresent
 static id<MTLCommandBuffer>			mb_lateCmd;			// enqueued right after the frame's command buffer; nil = none
 static id<MTLTexture>				mb_lateScene;
 static mbFinal_t					mb_lateFinal;
+static int							mb_lateStats;		// r_metalPresentStats when the frame was posted
 static uint64_t						mb_lateLatency;		// the frame's cl_latencyStats record
 static uint64_t						mb_lateDeadline;	// mach time: commit it by then, or leave the drawable to the next frame
 static uint64_t						mb_frameEnd, mb_frameInterval;	// mach time: the last frame's end, the smoothed frame interval
@@ -2079,7 +2080,7 @@ static void MB_LatencyNotPresented( uint64_t seq );
 ** Encoded into the frame's command buffer, or into a late present's on the drawable thread.
 */
 static void MB_EncodeFinal( id<MTLCommandBuffer> cmd, id<CAMetalDrawable> drawable, id<MTLTexture> scene,
-	const mbFinal_t *fin, uint64_t latency )
+	const mbFinal_t *fin, uint64_t latency, int stats )
 {
 	MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
 	id<MTLRenderCommandEncoder> enc;
@@ -2093,7 +2094,7 @@ static void MB_EncodeFinal( id<MTLCommandBuffer> cmd, id<CAMetalDrawable> drawab
 	[enc setFragmentBytes:fin length:sizeof( *fin ) atIndex:0];
 	[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 	[enc endEncoding];
-	if ( r_metalPresentStats->integer ) {
+	if ( stats ) {
 		mb_statPresented++;
 		[drawable addPresentedHandler:^( id<MTLDrawable> shown ) {
 			if ( shown.presentedTime > 0.0 ) {
@@ -2115,9 +2116,9 @@ static void MB_EncodeFinal( id<MTLCommandBuffer> cmd, id<CAMetalDrawable> drawab
 ** the frame's own, before anything the next frame commits).
 */
 static void MB_PresentLate( id<MTLCommandBuffer> cmd, id<CAMetalDrawable> drawable, id<MTLTexture> scene,
-	const mbFinal_t *fin, uint64_t latency )
+	const mbFinal_t *fin, uint64_t latency, int stats )
 {
-	MB_EncodeFinal( cmd, drawable, scene, fin, latency );
+	MB_EncodeFinal( cmd, drawable, scene, fin, latency, stats );
 	[cmd presentDrawable:drawable];
 	[cmd commit];
 	mb_statLate++;
@@ -2153,6 +2154,7 @@ static qboolean MB_PostLatePresent( uint64_t latency )
 		mb_lateScene = mb_sceneColor;
 		mb_lateFinal = mb_final;
 		mb_lateLatency = latency;
+		mb_lateStats = r_metalPresentStats->integer;
 		mb_lateDeadline = mb_frameEnd + mb_frameInterval - mb_lateMargin;
 	}
 	os_unfair_lock_unlock( &mb_readyLock );
@@ -2160,7 +2162,7 @@ static qboolean MB_PostLatePresent( uint64_t latency )
 	if ( drawable ) {
 		// it came while the frame was being committed
 		dispatch_semaphore_signal( mb_acquireRequest );
-		MB_PresentLate( cmd, drawable, mb_sceneColor, &mb_final, latency );
+		MB_PresentLate( cmd, drawable, mb_sceneColor, &mb_final, latency, r_metalPresentStats->integer );
 	}
 	return qtrue;
 }
@@ -2174,10 +2176,6 @@ static void MB_CancelLatePresent( void )
 {
 	id<MTLCommandBuffer> cmd;
 	uint64_t latency;
-
-	if ( !mb_lateCmd ) {
-		return;		// read unlocked: only this thread sets it
-	}
 
 	os_unfair_lock_lock( &mb_readyLock );
 	cmd = mb_lateCmd;
@@ -2228,6 +2226,7 @@ static void *MB_AcquireThread( void *arg )
 			id<MTLTexture> lateScene = nil;
 			mbFinal_t lateFinal;
 			uint64_t lateLatency = 0;
+			int lateStats = 0;
 
 			os_unfair_lock_lock( &mb_readyLock );
 			lateCmd = mb_lateCmd;
@@ -2238,6 +2237,7 @@ static void *MB_AcquireThread( void *arg )
 				lateScene = mb_lateScene;
 				lateFinal = mb_lateFinal;
 				lateLatency = mb_lateLatency;
+				lateStats = mb_lateStats;
 				mb_lateCmd = nil;
 				mb_lateScene = nil;
 			} else {
@@ -2246,7 +2246,7 @@ static void *MB_AcquireThread( void *arg )
 			os_unfair_lock_unlock( &mb_readyLock );
 
 			if ( lateCmd ) {
-				MB_PresentLate( lateCmd, drawable, lateScene, &lateFinal, lateLatency );
+				MB_PresentLate( lateCmd, drawable, lateScene, &lateFinal, lateLatency, lateStats );
 				fetch = qtrue;
 			}
 		}
@@ -2783,7 +2783,7 @@ void mbEndFrame( void )
 			mb_frameEnd = now;
 		}
 		if ( drawable ) {
-			MB_EncodeFinal( mb_cmd, drawable, mb_sceneColor, &mb_final, latency );
+			MB_EncodeFinal( mb_cmd, drawable, mb_sceneColor, &mb_final, latency, r_metalPresentStats->integer );
 		}
 
 		// Frame completion is read from this event, not from a completed handler: handlers arrived ~1.3 ms after
