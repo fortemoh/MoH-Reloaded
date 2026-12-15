@@ -1917,8 +1917,11 @@ static void SV_UserMove( client_t *cl, msg_t *msg, qboolean delta ) {
 		oldcmd = cmd;
 	}
 
-	// save time for ping calculation
-	cl->frames[ cl->messageAcknowledge & PACKET_MASK ].messageAcked = svs.time;
+	// save time for ping calculation, unless that message has left the
+	// history and its slot belongs to a newer one
+	if ( cl->netchan.outgoingSequence - cl->messageAcknowledge <= PACKET_BACKUP ) {
+		cl->frames[ cl->messageAcknowledge & PACKET_MASK ].messageAcked = svs.time;
+	}
 
 	// TTimo
 	// catch the no-cp-yet situation before SV_ClientEnterWorld
