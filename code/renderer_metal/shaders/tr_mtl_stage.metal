@@ -249,7 +249,8 @@ static MbSkinVertex MB_Skin( uint vid, device const uchar *ring, device const ui
 	// RB_SkelMesh: the normal goes with the first weight's bone (SkelVertGetNormal)
 	bone = job.boneMap == MB_SKIN_NONE ? w[0] : skin[job.boneMap + w[0]];
 	b = bones[bone];
-	{
+	// Only the lighting loops consume the transformed normal.
+	if ( numLights > 0 ) {
 		float3 n = float3( as_type<float>( rec[0] ), as_type<float>( rec[1] ), as_type<float>( rec[2] ) );
 
 		normal = fma( float3( n.z ), b.m[2].xyz, fma( float3( n.x ), b.m[0].xyz, n.y * b.m[1].xyz ) );
@@ -461,26 +462,29 @@ static bool MB_AlphaPasses( uint func, float a, float ref )
 	}
 }
 
-fragment float4 mb_stage_fs( MbStageIn in [[stage_in]],
-	constant MbFSUniforms &u [[buffer(0)]],
-	texture2d<float> tex0 [[texture(0), function_constant(mb_tex0)]],
-	texture2d<float> tex1 [[texture(1), function_constant(mb_tex1)]],
-	sampler smp0 [[sampler(0), function_constant(mb_tex0)]],
-	sampler smp1 [[sampler(1), function_constant(mb_tex1)]] )
+// Both scene passes use the same fixed-function texture, fog and alpha operations.
+// Sample the two textures independently before combining them in unit order.
+static float4 MB_Shade( float4 color, float eyeZ, constant MbFSUniforms &u, float4 tex0, float4 tex1 )
 {
-	float4 primary = saturate( in.color );
+	float4 primary = saturate( color );
 	float4 c = primary;
 
-	if ( mb_tex0 ) {
-		c = MB_TexEnv( u.env0, tex0.sample( smp0, in.tc0 ), c, primary, ( u.flags & MB_FS_RGB0 ) != 0u );
-	}
-	if ( mb_tex1 ) {
-		c = MB_TexEnv( u.env1, tex1.sample( smp1, in.tc1 ), c, primary, ( u.flags & MB_FS_RGB1 ) != 0u );
+	// Both modes are uniform across the draw. Overlapping translucent layers
+	// can shade the same pixel many times, so skip both general combiners here.
+	if ( mb_tex0 && mb_tex1 && u.env0 == MB_ENV_MODULATE && u.env1 == MB_ENV_MODULATE ) {
+		c = primary * tex0 * tex1;
+	} else {
+		if ( mb_tex0 ) {
+			c = MB_TexEnv( u.env0, tex0, c, primary, ( u.flags & MB_FS_RGB0 ) != 0u );
+		}
+		if ( mb_tex1 ) {
+			c = MB_TexEnv( u.env1, tex1, c, primary, ( u.flags & MB_FS_RGB1 ) != 0u );
+		}
 	}
 
 	if ( u.flags & MB_FS_FOG ) {
 		// GL linear fog on the eye-space depth, applied before the alpha test and blending
-		float f = saturate( ( u.fogEnd - abs( in.eyeZ ) ) * u.fogScale );
+		float f = saturate( ( u.fogEnd - abs( eyeZ ) ) * u.fogScale );
 		c.rgb = mix( u.fogColor.rgb, c.rgb, f );
 	}
 
@@ -491,6 +495,18 @@ fragment float4 mb_stage_fs( MbStageIn in [[stage_in]],
 	}
 
 	return c;
+}
+
+fragment float4 mb_stage_fs( MbStageIn in [[stage_in]],
+	constant MbFSUniforms &u [[buffer(0)]],
+	texture2d<float> tex0 [[texture(0), function_constant(mb_tex0)]],
+	texture2d<float> tex1 [[texture(1), function_constant(mb_tex1)]],
+	sampler smp0 [[sampler(0), function_constant(mb_tex0)]],
+	sampler smp1 [[sampler(1), function_constant(mb_tex1)]] )
+{
+	return MB_Shade( in.color, in.eyeZ, u,
+		mb_tex0 ? tex0.sample( smp0, in.tc0 ) : float4( 1.0f ),
+		mb_tex1 ? tex1.sample( smp1, in.tc1 ) : float4( 1.0f ) );
 }
 
 //
@@ -642,33 +658,15 @@ fragment MbStageTemporalFragment mb_stage_temporal_fs( MbStageTemporalIn in [[st
 	sampler smp1 [[sampler(1), function_constant(mb_tex1)]] )
 {
 	MbStageTemporalFragment out;
-	float4 primary = saturate( in.color );
-	float4 c = primary;
 	float2 cur, prev;
 
-	if ( mb_tex0 ) {
-		c = MB_TexEnv( u.env0, tex0.sample( smp0, in.tc0 ), c, primary, ( u.flags & MB_FS_RGB0 ) != 0u );
-	}
-	if ( mb_tex1 ) {
-		c = MB_TexEnv( u.env1, tex1.sample( smp1, in.tc1 ), c, primary, ( u.flags & MB_FS_RGB1 ) != 0u );
-	}
-
-	if ( u.flags & MB_FS_FOG ) {
-		// GL linear fog on the eye-space depth, applied before the alpha test and blending
-		float f = saturate( ( u.fogEnd - abs( in.eyeZ ) ) * u.fogScale );
-		c.rgb = mix( u.fogColor.rgb, c.rgb, f );
-	}
-
-	if ( mb_alphaTest ) {
-		if ( !MB_AlphaPasses( u.alphaFunc, c.a, u.alphaRef ) ) {
-			discard_fragment();
-		}
-	}
+	out.color = MB_Shade( in.color, in.eyeZ, u,
+		mb_tex0 ? tex0.sample( smp0, in.tc0 ) : float4( 1.0f ),
+		mb_tex1 ? tex1.sample( smp1, in.tc1 ) : float4( 1.0f ) );
 
 	// behind the last frame's eye: no motion of its own (the effects then see only this frame there)
 	cur = in.curClip.xy / in.curClip.z;
 	prev = in.prevClip.z > 1e-4f ? in.prevClip.xy / in.prevClip.z : cur;
-	out.color = c;
 	out.velocity = ( cur - prev ) * float2( 0.5f, -0.5f );
 	return out;
 }
