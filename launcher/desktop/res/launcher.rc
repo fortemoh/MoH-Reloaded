@@ -1,4 +1,4 @@
-// MoHAA Launcher's Windows resources: the game's gold star (the vulkan branch's misc/windows/openmohaa.ico) and
+// MoHAA Launcher's Windows resources: the game's gold star (the vulkan branch's misc/windows/mohreloaded.ico) and
 // the version. The icon comes first by name, so Explorer shows it.
 #include <winver.h>
 

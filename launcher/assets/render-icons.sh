@@ -5,7 +5,7 @@
 #   mohaa-spearhead.svg and mohaa-breakthrough.svg: Allied Assault's without its black disc, transparent as the app
 #   icon is)
 #   app-icon.svg: the launcher's icon, the game's gold star (moh-icons icons/mohaa-transparent.svg)
-# The Windows icons (misc/windows/openmohaa.ico, launcher/desktop/res/launcher.ico) and the window icon
+# The Windows icons (misc/windows/mohreloaded.ico, launcher/desktop/res/launcher.ico) and the window icon
 # (code/sdl/sdl_icon.h) are app-icon.svg drawn at each of their sizes.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
