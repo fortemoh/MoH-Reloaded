@@ -401,25 +401,6 @@ void CG_InitializeObjectives()
     cg.ObjectivesDesiredAlpha = 0.0;
 }
 
-void CG_DrawInstantMessageMenu()
-{
-    const bool               ta     = cg_protocol >= PROTOCOL_MOHTA_MIN;
-    const int                g      = cg.iInstaMessageMenu - 1;
-    const char *const *const groups = ta ? pInstantMsgGroupsEng : pInstantMsgGroupsEng_ver6;
-
-    if (!cg.iInstaMessageMenu) {
-        return;
-    }
-
-    // Changed: the client's list (the Competitive HUD's) with the protocol's
-    // groups and lines (1.11's, or 2.0's and later's)
-    if (g < 0) {
-        cgi.UI_DrawInstaMessage(NULL, groups, CG_InstaMessageGroups());
-    } else {
-        cgi.UI_DrawInstaMessage(groups[g], ta ? pInstantMsgEng[g] : pInstantMsgEng_ver6[g], ARRAY_LEN(pInstantMsgEng[0]));
-    }
-}
-
 // The crosshair: its boxes in whole pixels, laid out again on a resolution change and when a setting changes
 #define CROSSHAIR_PIECES 5  // four arms and the center dot
 #define CROSSHAIR_BOXES  64 // the pieces and their outline strips as boxes that don't overlap

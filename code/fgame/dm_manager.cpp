@@ -375,7 +375,6 @@ PlayerStart *DM_Team::GetRandomSpawnpointWithMetric(
     spawnsort_t  points[1024];
     PlayerStart *spot     = NULL;
     int          numSpots = 0;
-    int          iPoint   = 0;
 
     for (int i = 1; i <= m_spawnpoints.NumObjects(); i++) {
         spot = m_spawnpoints.ObjectAt(i);
@@ -406,13 +405,13 @@ PlayerStart *DM_Team::GetRandomSpawnpointWithMetric(
 
     numSpots = 0;
 
-    for (int i = 1; i <= m_spawnpoints.NumObjects(); i++) {
+    for (int i = 1; i <= m_spawnpoints.NumObjects() && numSpots < ARRAY_LEN(points); i++) {
         spot = m_spawnpoints.ObjectAt(i);
         if (spot->m_bForbidSpawns) {
             continue;
         }
 
-        for (int j = 0; j < ARRAY_LEN(offset); j++) {
+        for (int j = 0; j < ARRAY_LEN(offset) && numSpots < ARRAY_LEN(points); j++) {
             const Vector vNewSpawn = spot->origin + offset[j];
 
             if (G_SightTrace(
@@ -440,10 +439,6 @@ PlayerStart *DM_Team::GetRandomSpawnpointWithMetric(
                     points[numSpots].spawnpoint->m_bDeleteOnSpawn = true;
                     points[numSpots].fMetric                      = MetricFunction(vNewSpawn, this, player);
                     numSpots++;
-
-                    if (numSpots >= ARRAY_LEN(points)) {
-                        break;
-                    }
                 }
             }
         }

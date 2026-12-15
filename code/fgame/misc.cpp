@@ -2999,7 +2999,7 @@ void FuncLadder::AdjustPositionOnLadder(Entity *pUser)
     vDelta    = pUser->origin - origin;
     vDelta[2] = 0;
 
-    fHeight = ((int)(pUser->origin[2] + 8.0f) & ~15);
+    fHeight = G_LadderRungHeight(pUser->origin[2]);
 
     if (vDelta.length() == 16.0f && pUser->origin[2] == fHeight) {
         return;

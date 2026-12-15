@@ -76,6 +76,7 @@ static struct {
 #endif
     qboolean connected;
     qboolean ready;       // READY received: activities may be sent
+    int      nextPath;    // Unix socket search cursor, zero between scans
     int      retryTime;   // when to try to reach Discord again
     int      checkTime;   // when to look at the game state again
     int      sendTime;    // when the next activity may be sent
@@ -160,7 +161,7 @@ static int Discord_Pid(void)
 static qboolean Discord_TryPath(const char *path)
 {
     struct sockaddr_un addr;
-    int                fd;
+    int                fd, flags;
 
     if (strlen(path) >= sizeof(addr.sun_path)) {
         return qfalse;
@@ -175,12 +176,13 @@ static qboolean Discord_TryPath(const char *path)
     addr.sun_family = AF_UNIX;
     Q_strncpyz(addr.sun_path, path, sizeof(addr.sun_path));
 
-    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+    flags = fcntl(fd, F_GETFL);
+    if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0
+        || connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
         close(fd);
         return qfalse;
     }
 
-    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
 #ifdef SO_NOSIGPIPE
     {
         int on = 1;
@@ -194,35 +196,48 @@ static qboolean Discord_TryPath(const char *path)
 
 static qboolean Discord_Open(void)
 {
-    // Discord puts its socket in the runtime or temp folder; the Flatpak and
-    // Snap builds, and Vesktop's Flatpak, put it in a folder of their own.
     static const char *const envs[] = {"XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"};
     static const char *const subdirs[] = {
-        "", "app/com.discordapp.Discord/", "snap.discord/", ".flatpak/dev.vencord.Vesktop/xdg-run/"
+        "",
+#ifdef __linux__
+        "app/com.discordapp.Discord/", "snap.discord/", ".flatpak/dev.vencord.Vesktop/xdg-run/"
+#endif
     };
-    const char *dirs[ARRAY_LEN(envs) + 1];
-    int         numDirs = 0;
-    int         d, s, i;
+    char dirs[ARRAY_LEN(envs) + 1][sizeof(((struct sockaddr_un *)0)->sun_path)];
+    int  count = 0, i, j;
 
-    for (i = 0; i < (int)ARRAY_LEN(envs); i++) {
-        const char *dir = getenv(envs[i]);
-        if (dir && *dir) {
-            dirs[numDirs++] = dir;
+    // Normalize trailing slashes so a shared temp directory is probed only once.
+    for (i = 0; i <= (int)ARRAY_LEN(envs); i++) {
+        const char *dir = i == ARRAY_LEN(envs) ? "/tmp" : getenv(envs[i]);
+        size_t len = dir ? strlen(dir) : 0;
+        if (!len || len >= sizeof(dirs[0])) {
+            continue;
+        }
+        while (len && dir[len - 1] == '/') {
+            len--;
+        }
+        memcpy(dirs[count], dir, len);
+        dirs[count][len] = 0;
+        for (j = 0; j < count && strcmp(dirs[j], dirs[count]); j++) {
+        }
+        if (j == count) {
+            count++;
         }
     }
-    dirs[numDirs++] = "/tmp";
 
-    for (d = 0; d < numDirs; d++) {
-        for (s = 0; s < (int)ARRAY_LEN(subdirs); s++) {
-            for (i = 0; i < 10; i++) {
-                const char *dir = dirs[d];
-                const char *sep = dir[strlen(dir) - 1] == '/' ? "" : "/";
-
-                if (Discord_TryPath(va("%s%s%sdiscord-ipc-%d", dir, sep, subdirs[s], i))) {
-                    return qtrue;
-                }
-            }
+    // Spread a failed scan over frames. Only a complete scan starts the retry timer.
+    const int paths = count * ARRAY_LEN(subdirs) * 10;
+    for (i = 0; i < 4 && discord.nextPath < paths; i++) {
+        const int index = discord.nextPath++;
+        const char *dir = dirs[index / 10 / ARRAY_LEN(subdirs)];
+        const char *sub = subdirs[index / 10 % ARRAY_LEN(subdirs)];
+        if (Discord_TryPath(va("%s/%sdiscord-ipc-%d", dir, sub, index % 10))) {
+            discord.nextPath = 0;
+            return qtrue;
         }
+    }
+    if (discord.nextPath >= paths) {
+        discord.nextPath = 0;
     }
     return qfalse;
 }
@@ -265,6 +280,7 @@ static void Discord_Disconnect(void)
         Discord_CloseHandle();
         Com_DPrintf("Discord: disconnected\n");
     }
+    discord.nextPath  = 0;
     discord.connected = qfalse;
     discord.ready     = qfalse;
     discord.recvLen   = 0;
@@ -515,8 +531,10 @@ void CL_Discord_Frame(void)
         if (now - discord.retryTime < 0) {
             return;
         }
-        discord.retryTime = now + DISCORD_RETRY_MSEC;
         Discord_Connect();
+        if (!discord.nextPath) {
+            discord.retryTime = now + DISCORD_RETRY_MSEC;
+        }
     }
 
     Discord_Receive();

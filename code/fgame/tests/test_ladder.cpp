@@ -40,6 +40,8 @@ int main()
     CHECK(G_LadderRungHeight(103.9f) == 96.f);
     CHECK(G_LadderRungHeight(104.f) == 112.f);
     CHECK(G_LadderRungHeight(128.f) == 128.f);
+    CHECK(G_LadderRungHeight(-8.99f) == 0.f); // truncate before rounding down
+    CHECK(G_LadderRungHeight(-9.f) == -16.f);
     CHECK(G_LadderRungHeight(-20.f) == -16.f); // (int)-12 & ~15
 
     if (failures) {

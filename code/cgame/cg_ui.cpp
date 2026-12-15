@@ -160,9 +160,34 @@ void CG_HudPrint_f(void)
 }
 
 // the quick messages' groups: 1.11's five, Spearhead's five, Breakthrough's six (Liberation's)
-int CG_InstaMessageGroups(void)
+static int CG_InstaMessageGroups(void)
 {
     return cg_protocol >= PROTOCOL_MOHTA_MIN && cg_target_game >= TG_MOHTT ? 6 : 5;
+}
+
+// Display and key selection use the same one-based page, including the
+// short groups. The client hides both NULL entries and empty strings.
+static const char *const *CG_InstaMessageLines(int group)
+{
+    if (group < 1 || group > CG_InstaMessageGroups()) {
+        return NULL;
+    }
+    return cg_protocol >= PROTOCOL_MOHTA_MIN ? pInstantMsgEng[group - 1] : pInstantMsgEng_ver6[group - 1];
+}
+
+void CG_DrawInstantMessageMenu(void)
+{
+    const int group = cg.iInstaMessageMenu;
+    if (!group) {
+        return;
+    }
+
+    const char *const *groups = cg_protocol >= PROTOCOL_MOHTA_MIN ? pInstantMsgGroupsEng : pInstantMsgGroupsEng_ver6;
+    if (group < 0) {
+        cgi.UI_DrawInstaMessage(NULL, groups, CG_InstaMessageGroups());
+    } else if (const char *const *lines = CG_InstaMessageLines(group)) {
+        cgi.UI_DrawInstaMessage(groups[group - 1], lines, ARRAY_LEN(pInstantMsgEng[0]));
+    }
 }
 
 qboolean CG_CheckCaptureKey(int key, qboolean down, unsigned int time)
@@ -193,8 +218,12 @@ qboolean CG_CheckCaptureKey(int key, qboolean down, unsigned int time)
             cg.iInstaMessageMenu = key - '0';
         }
     } else if (cg.iInstaMessageMenu > 0) {
-        cgi.SendClientCommand(va("dmmessage 0 *%i%i\n", cg.iInstaMessageMenu, key - '0'));
-        cg.iInstaMessageMenu = 0;
+        const char *const *lines = CG_InstaMessageLines(cg.iInstaMessageMenu);
+        const char        *line  = lines ? lines[key - '1'] : NULL;
+        if (line && *line) {
+            cgi.SendClientCommand(va("dmmessage 0 *%i%i\n", cg.iInstaMessageMenu, key - '0'));
+            cg.iInstaMessageMenu = 0;
+        }
     }
 
     return qtrue;

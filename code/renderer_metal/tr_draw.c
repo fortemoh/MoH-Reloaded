@@ -502,95 +502,28 @@ void Draw_StretchPic2(float x, float y, float w, float h, float s1, float t1, fl
 }
 
 
-/*
-================
-Draw_TilePic
-================
-*/
-void Draw_TilePic(float x, float y, float w, float h, qhandle_t hShader) {
+// Offsets move the quad, but the repeating texture stays anchored at x,y.
+// Keep the original operation even for a recorded zero offset.
+static void Draw_Tile(r2dOp_t op, float x, float y, float w, float h, qhandle_t hShader, int offsetX, int offsetY) {
 	if (r2dl.recording) {
-		r2dCommand_t *c = R_2DRecord(R2D_TILE_PIC, 0);
-
-		c->f[0] = x; c->f[1] = y; c->f[2] = w; c->f[3] = h;
-		c->i[0] = hShader;
-		return;
-	}
-
-	shader_t* shader;
-	float		picw, pich;
-
-	R_IssuePendingRenderCommands();
-
-	if (hShader) {
-		shader = R_GetShaderByHandle(hShader);
-	}
-	else {
-		shader = tr.defaultShader;
-	}
-
-	if (w <= 0) {
-		w = shader->unfoggedStages[0]->bundle[0].image[0]->width;
-		h = shader->unfoggedStages[0]->bundle[0].image[0]->height;
-	}
-
-	picw = shader->unfoggedStages[0]->bundle[0].image[0]->uploadWidth;
-	pich = shader->unfoggedStages[0]->bundle[0].image[0]->uploadHeight;
-
-	// draw the pic
-	RB_Color4f(backEnd.color2D[0], backEnd.color2D[1], backEnd.color2D[2], backEnd.color2D[3]);
-
-	RB_StreamBegin(shader);
-
-	RB_Texcoord2f(x / picw, y / pich);
-	RB_Vertex2f(x, y);
-
-	RB_Texcoord2f((x + w) / picw, y / pich);
-	RB_Vertex2f(x + w, y);
-
-	RB_Texcoord2f(x / picw, (y + h) / pich);
-	RB_Vertex2f(x, y + h);
-
-	RB_Texcoord2f((x + w) / picw, (y + h) / pich);
-	RB_Vertex2f(x + w, y + h);
-
-	RB_StreamEnd();
-}
-
-/*
-================
-Draw_TilePicOffset
-================
-*/
-void Draw_TilePicOffset(float x, float y, float w, float h, qhandle_t hShader, int offsetX, int offsetY) {
-	if (r2dl.recording) {
-		r2dCommand_t *c = R_2DRecord(R2D_TILE_PIC_OFFSET, 0);
+		r2dCommand_t *c = R_2DRecord(op, 0);
 
 		c->f[0] = x; c->f[1] = y; c->f[2] = w; c->f[3] = h;
 		c->i[0] = hShader; c->i[1] = offsetX; c->i[2] = offsetY;
 		return;
 	}
 
-	shader_t* shader;
-	float		picw, pich;
-
 	R_IssuePendingRenderCommands();
 
-	if (hShader) {
-		shader = R_GetShaderByHandle(hShader);
-	}
-	else {
-		shader = tr.defaultShader;
-	}
+	shader_t *shader = hShader ? R_GetShaderByHandle(hShader) : tr.defaultShader;
+	const image_t *image = shader->unfoggedStages[0]->bundle[0].image[0];
+	const float picw = image->uploadWidth, pich = image->uploadHeight;
 
 	if (w <= 0) {
-		w = shader->unfoggedStages[0]->bundle[0].image[0]->width;
-		h = shader->unfoggedStages[0]->bundle[0].image[0]->height;
+		w = image->width;
+		h = image->height;
 	}
 
-	picw = shader->unfoggedStages[0]->bundle[0].image[0]->uploadWidth;
-	pich = shader->unfoggedStages[0]->bundle[0].image[0]->uploadHeight;
-
-	// draw the pic
 	RB_Color4f(backEnd.color2D[0], backEnd.color2D[1], backEnd.color2D[2], backEnd.color2D[3]);
 
 	RB_StreamBegin(shader);
@@ -608,6 +541,14 @@ void Draw_TilePicOffset(float x, float y, float w, float h, qhandle_t hShader, i
 	RB_Vertex2f(x + offsetX + w, y + offsetY + h);
 
 	RB_StreamEnd();
+}
+
+void Draw_TilePic(float x, float y, float w, float h, qhandle_t hShader) {
+	Draw_Tile(R2D_TILE_PIC, x, y, w, h, hShader, 0, 0);
+}
+
+void Draw_TilePicOffset(float x, float y, float w, float h, qhandle_t hShader, int offsetX, int offsetY) {
+	Draw_Tile(R2D_TILE_PIC_OFFSET, x, y, w, h, hShader, offsetX, offsetY);
 }
 
 /*
