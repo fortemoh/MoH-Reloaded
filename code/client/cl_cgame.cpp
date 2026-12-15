@@ -573,6 +573,7 @@ void CL_ShutdownCGame( void ) {
 
 	if( re.FreeModels ) {
 		re.FreeModels();
+		++cl_menuModelGeneration;
 	}
 
 	Z_FreeTags( TAG_CGAME );

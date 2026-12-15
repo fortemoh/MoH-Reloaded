@@ -1305,6 +1305,31 @@ static bool Comp_NeedleSeen(const compMates_t& m)
     return false;
 }
 
+// Apply all inputs before deriving pixel sizes. A font and scale change together need only one bake.
+static bool Comp_HudSettings(void)
+{
+    static int read = -1;
+    cvar_t *cv = Comp_Cvar("cg_hud_scale");
+    bool changed = Comp_HudFont();
+
+    if (cv->modificationCount != read) {
+        const char *v = cv->string;
+        char *end;
+        float scale = strtof(v, &end);
+
+        read  = cv->modificationCount;
+        scale = end == v || scale != scale ? 1.0f : Com_Clamp(0.25f, 2.0f, scale);
+        if (UI_SetDesignScale(scale)) {
+            menuManager.RealignMenus();
+            changed = true;
+        }
+    }
+    Comp_RadarSize();
+    return changed;
+}
+
+static void Comp_Bake(qboolean ahead);
+
 void UI_CompHud_Frame(void)
 {
     const playerState_t *ps       = &cl.snap.ps;
@@ -1342,30 +1367,9 @@ void UI_CompHud_Frame(void)
     if (!cl.snap.valid) {
         return;
     }
-    // cg_hud_font: the small text's faces baked again in it
-    if (Comp_HudFont()) {
-        UI_CompHud_PreBake(qfalse);
+    if (Comp_HudSettings() && uii.IsRendererLoaded()) {
+        Comp_Bake(qfalse);
     }
-    // cg_hud_scale: the menus at the new size, their faces and shapes baked again
-    {
-        static int  read = -1;
-        cvar_t     *cv = Comp_Cvar("cg_hud_scale");
-
-        if (cv->modificationCount != read) {
-            const char *v = cv->string;
-            char       *end;
-            float       scale = strtof(v, &end);
-
-            read  = cv->modificationCount;
-            scale = end == v || scale != scale ? 1.0f : Com_Clamp(0.25f, 2.0f, scale);
-            if (UI_SetDesignScale(scale)) {
-                menuManager.RealignMenus();
-                UI_CompHud_PreBake(qfalse);
-            }
-        }
-    }
-    // cg_hud_radar_size: the radar's size, the messages under it
-    Comp_RadarSize();
     // cg_hud_accent: the shades again (what reads them is drawn and baked
     // again), the health's color with them
     {
@@ -2771,6 +2775,8 @@ static struct {
     std::vector<int>       head; // a column's first floor, -1 none
     std::vector<rmNode_t>  nodes;
     std::vector<rmSolid_t> solids;          // the brush entities stood on
+    std::vector<rmSolid_t> ladders;         // remaining ladders in the initial walk
+    bool                   walking;
     std::vector<rmDown_t>  down;            // each column's last trace down (asked again: its answer)
     std::vector<int>       queue, queueCell; // the floors still to walk out from
     size_t                 queued;
@@ -2927,7 +2933,7 @@ static void RM_Seed(float x, float y, float top, float bottom)
 }
 
 // out from the floors queued: onto what a jump reaches, and down from any height
-static void RM_Step(size_t most)
+static size_t RM_Step(size_t most)
 {
     for (; rm.queued < rm.queue.size() && most; rm.queued++, most--) {
         const int   c = rm.queueCell[rm.queued], cx = c % rm.cw, cy = c / rm.cw;
@@ -2957,6 +2963,7 @@ static void RM_Step(size_t most)
         rm.queueCell.clear();
         rm.queued = 0;
     }
+    return most;
 }
 
 // the walk has a floor beside ladder s (within 2 cells of it, from a jump
@@ -2978,15 +2985,21 @@ static qboolean RM_Reached(const rmSolid_t& s)
     return qfalse;
 }
 
-static void RM_Walk(void)
+static void RM_BeginWalk(const char *map)
 {
     const char            *p;
     vec3_t                 mins, maxs;
-    const int              start = Sys_Milliseconds();
-    std::vector<rmSolid_t> ladders;
+    auto&                  ladders = rm.ladders;
     std::vector<float>     starts; // info_player_start's places, x y z each
     int                    spawns = 0;
 
+    Q_strncpyz(rm.map, map, sizeof(rm.map));
+    rm.shader    = 0;
+    rm.stamp     = -1;
+    rm.onGpu     = qfalse;
+    rm.gpuFailed = qfalse;
+    rm.walking   = true;
+    ladders.clear();
     CM_ModelBounds(CM_InlineModel(0), mins, maxs);
     rm.x0 = mins[0];
     rm.y0 = mins[1];
@@ -3056,12 +3069,19 @@ static void RM_Walk(void)
     for (size_t i = 0; !spawns && i < starts.size(); i += 3) {
         RM_Seed(starts[i], starts[i + 1], starts[i + 2] + 40.0f, starts[i + 2] - 200.0f);
     }
-    // out from them, then from the tops of the ladders reached (the floors
-    // beside their tops; one seeded unreached led into Flughafen's room),
-    // again while a round reaches one more
-    RM_Step((size_t)-1);
-    for (size_t left = (size_t)-1; left != ladders.size(); RM_Step((size_t)-1)) {
-        left = ladders.size();
+}
+
+// Walk the spawn floors, then seed the tops of reached ladders until no more are reachable.
+// During play all passes share a single frame's budget. The map load can finish them at once.
+static void RM_ContinueWalk(size_t budget)
+{
+    auto& ladders = rm.ladders;
+    while (rm.walking) {
+        budget = RM_Step(budget);
+        if (!rm.queue.empty()) {
+            return;
+        }
+        const size_t left = ladders.size();
         for (size_t i = 0; i < ladders.size();) {
             const rmSolid_t s = ladders[i];
 
@@ -3077,9 +3097,9 @@ static void RM_Walk(void)
             ladders[i] = ladders.back();
             ladders.pop_back();
         }
+        rm.walking = left != ladders.size();
     }
     rm.walked = (int)rm.nodes.size();
-    Com_DPrintf("Radar: %d floors (%d brush entities) in %d ms\n", (int)rm.nodes.size(), (int)rm.solids.size(), Sys_Milliseconds() - start);
 }
 
 // where a player stands that the walk didn't reach: walked out from too
@@ -3388,7 +3408,7 @@ static void RM_GiveFloors(void)
     rm.gpuFailed     = !rm.shader; // (the UI's own picture next)
 }
 
-void UI_CompHud_Shutdown(void)
+static void RM_DiscardPicture(void)
 {
     if (rm.worker.joinable()) {
         rm.worker.join();
@@ -3397,6 +3417,11 @@ void UI_CompHud_Shutdown(void)
         RM_Release(rm.floors.memory);
         rm.floors.memory = NULL;
     }
+}
+
+void UI_CompHud_Shutdown(void)
+{
+    RM_DiscardPicture();
     // (no picture's texels made after the UI)
     UI_BakeRelease();
 }
@@ -3531,6 +3556,14 @@ own, made while the rest loads, so the bake at the load's end finds them made
 */
 void UI_CompHud_PreBake(qboolean ahead)
 {
+    if (uii.IsRendererLoaded()) {
+        Comp_HudSettings();
+        Comp_Bake(ahead);
+    }
+}
+
+static void Comp_Bake(qboolean ahead)
+{
     const float s = UI_DesignScale(1920.0f, 1080.0f), k = 248.0f / 220.0f;
     const int   start = Sys_Milliseconds();
     UIWidget   *icons[2] = {NULL, NULL};
@@ -3538,14 +3571,7 @@ void UI_CompHud_PreBake(qboolean ahead)
     int         d;
     size_t      i;
 
-    if (!uii.IsRendererLoaded()) {
-        return;
-    }
     UI_BakeAhead(ahead);
-    // (the small text in its font)
-    Comp_HudFont();
-    // (the radar at its size: its layers baked at it)
-    Comp_RadarSize();
     for (i = 0; i < UI_COMPHUD_MENUS; i++) {
         Menu *m = menuManager.FindMenu(ui_compHudMenus[i]);
 
@@ -3622,22 +3648,21 @@ void UI_CompHud_MapLoaded(void)
 
     UI_CompHud_PreBake(qfalse);
     UI_BakeRelease();
-    if (!Comp_Int("cg_hud_radar") || !strcmp(map, rm.map)) {
+    if (!strcmp(map, rm.map)) {
         return;
     }
-    if (rm.worker.joinable()) {
-        rm.worker.join();
+    RM_DiscardPicture();
+    rm.giveAtEnd = qfalse;
+    rm.walking = false;
+    rm.map[0] = 0;
+    if (!Comp_Int("cg_hud_radar")) {
+        return;
     }
-    if (rm.floors.memory) {
-        RM_Release(rm.floors.memory); // (the last map's)
-        rm.floors.memory = NULL;
-    }
-    Q_strncpyz(rm.map, map, sizeof(rm.map));
-    RM_Walk();
-    rm.stamp     = -1;
-    rm.onGpu     = qfalse;
-    rm.gpuFailed = qfalse;
+    const int start = Sys_Milliseconds();
+    RM_BeginWalk(map);
+    RM_ContinueWalk((size_t)-1);
     rm.giveAtEnd = qtrue;
+    Com_DPrintf("Radar: %d floors (%d brush entities) in %d ms\n", rm.walked, (int)rm.solids.size(), Sys_Milliseconds() - start);
 }
 
 /*
@@ -3789,7 +3814,7 @@ narrower than the circle; the player kept within 0.85 of the range
 static void RM_View(const vec3_t eye, float range, vec3_t view)
 {
     VectorCopy(eye, view);
-    if (Comp_Int("cg_hud_radar_centered") || rm.cxMax < rm.cxMin) {
+    if (rm.walking || Comp_Int("cg_hud_radar_centered") || rm.cxMax < rm.cxMin) {
         return;
     }
     for (int a = 0; a < 2; a++) {
@@ -3821,6 +3846,18 @@ void UIHudRadar::Draw(void)
     }
     cge->CG_EyeAngles(&angles);
     cge->CG_EyePosition(&eye);
+    // Enabled after loading. Keep collision traces on the main thread and continue next draw.
+    if (strcmp(map, rm.map)) {
+        if (rm.worker.joinable() && !rm.done) {
+            return;
+        }
+        RM_DiscardPicture();
+        RM_BeginWalk(map);
+    }
+    const bool initialWalk = rm.walking;
+    if (initialWalk) {
+        RM_ContinueWalk(RM_PER_STEP);
+    }
     RM_View(eye, range, view);
     sn = sinf(DEG2RAD(angles[YAW]));
     cn = cosf(DEG2RAD(angles[YAW]));
@@ -3834,10 +3871,7 @@ void UIHudRadar::Draw(void)
 
     // the map: walked once a map (at its load: UI_CompHud_MapLoaded), drawn
     // again a storey away or after a restart
-    if (strcmp(map, rm.map)) {
-        UI_CompHud_MapLoaded();
-    }
-    if (!rm.nodes.empty()) {
+    if (!rm.walking && !rm.nodes.empty()) {
         // (tested as kept, or it is made again each time)
         const int      texels = RM_Texels(m_frame.size.width);
         float          focusZ;
@@ -3847,7 +3881,7 @@ void UIHudRadar::Draw(void)
         rm.width = m_frame.size.width;
         // (the walk changes only while no picture is being made of it)
         RM_PictureDone();
-        if (!rm.worker.joinable()) {
+        if (!initialWalk && !rm.worker.joinable()) {
             RM_SeedPlayers(eye);
             RM_Step(RM_PER_STEP);
         }

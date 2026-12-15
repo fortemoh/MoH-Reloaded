@@ -1834,11 +1834,8 @@ void RB_SkelMesh(skelSurfaceGame_t *sf)
     // Process LOD
     //
     if (skelmodel->pLOD) {
-        float lod_val;
-        int   renderfx;
-
-        lod_val  = backEnd.currentEntity->lodpercentage[0];
-        renderfx = backEnd.currentEntity->e.renderfx;
+        const float lod_val  = backEnd.currentEntity->lodpercentage[0];
+        const int   renderfx = backEnd.currentEntity->e.renderfx;
 
         if (sf->numVerts > 3) {
             skelIndex_t *collapseIndex;
@@ -1847,9 +1844,9 @@ void RB_SkelMesh(skelSurfaceGame_t *sf)
 
             if (lod_tool->integer && !strcmp(backEnd.currentEntity->e.tiki->a->name, lod_tikiname->string)
                 && mesh == lod_mesh->integer) {
-                lod_cutoff = GetToolLodCutoff(skelmodel, backEnd.currentEntity->lodpercentage[0]);
+                lod_cutoff = GetToolLodCutoff(skelmodel, lod_val);
             } else {
-                lod_cutoff = GetLodCutoff(skelmodel, backEnd.currentEntity->lodpercentage[0], renderfx);
+                lod_cutoff = GetLodCutoff(skelmodel, lod_val, renderfx);
             }
 
             collapseIndex = sf->pCollapseIndex;
@@ -2076,9 +2073,7 @@ void RB_StaticMesh(staticSurface_t *staticSurf)
     // Process LOD
     //
     if (skelmodel->pLOD && r_staticlod->integer) {
-        float lod_val;
-
-        lod_val = backEnd.currentStaticModel->lodpercentage[0];
+        const float lod_val = backEnd.currentStaticModel->lodpercentage[0];
 
         if (surf->numVerts > 3) {
             skelIndex_t *collapseIndex;
@@ -2087,9 +2082,9 @@ void RB_StaticMesh(staticSurface_t *staticSurf)
 
             if (lod_tool->integer && !strcmp(backEnd.currentStaticModel->tiki->a->name, lod_tikiname->string)
                 && meshNum == lod_mesh->integer) {
-                lod_cutoff = GetToolLodCutoff(skelmodel, backEnd.currentStaticModel->lodpercentage[0]);
+                lod_cutoff = GetToolLodCutoff(skelmodel, lod_val);
             } else {
-                lod_cutoff = GetLodCutoff(skelmodel, backEnd.currentStaticModel->lodpercentage[0], 0);
+                lod_cutoff = GetLodCutoff(skelmodel, lod_val, 0);
             }
 
             collapseIndex = surf->pCollapseIndex;

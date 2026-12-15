@@ -22,6 +22,9 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #pragma once
 
+// Handles are recycled both when the renderer starts and when a cgame releases its models.
+extern unsigned cl_menuModelGeneration;
+
 void CL_Draw3DModel(
     float     x,
     float     y,
@@ -32,8 +35,7 @@ void CL_Draw3DModel(
     vec3_t    rotateoffset,
     vec3_t    offset,
     vec3_t    angle,
-    vec3_t    color,
-    str       anim,
+    const char *anim,
     bool      keepAspect, // Added: the field of view as wide as the frame (30 degrees down)
     bool      studioLight // Added: lit by a light of its own, not the map's where the player is (RDF_STUDIOLIGHT)
 );

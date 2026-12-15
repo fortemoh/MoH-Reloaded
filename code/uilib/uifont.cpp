@@ -101,8 +101,9 @@ void UIFont::Print(float x, float y, const char *text, size_t maxlen, const floa
     uii.Rend_SetColor(color);
     // Added: a baked face across at its page's scale, a texel a pixel (its
     // start where the virtual screen puts it; the renderer rounds it)
-    if (virtualScreen && UI_BakedFontScale(m_font) > 0.0f) {
-        const float page  = UI_BakedFontScale(m_font) * m_fit;
+    const float scale = virtualScreen ? UI_BakedFontScale(m_font) : 0.0f;
+    if (scale > 0.0f) {
+        const float page  = scale * m_fit;
         const float vs[2] = {page, virtualScreen[1] * m_fit};
 
         uii.Rend_DrawString(m_font, text, x * virtualScreen[0] / page, y / m_fit, maxlen, vs);

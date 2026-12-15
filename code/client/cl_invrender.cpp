@@ -23,6 +23,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "cl_ui.h"
 #include "../corepp/tiki.h"
 
+unsigned cl_menuModelGeneration;
+
 void CL_Draw3DModel(
     float     x,
     float     y,
@@ -33,8 +35,7 @@ void CL_Draw3DModel(
     vec3_t    rotateoffset,
     vec3_t    offset,
     vec3_t    angle,
-    vec3_t    color,
-    str       anim,
+    const char *anim,
     bool      keepAspect,
     bool      studioLight
 )
@@ -78,8 +79,8 @@ void CL_Draw3DModel(
         return;
     }
 
-    if (anim.length()) {
-        static qboolean bInited = false;
+    if (*anim) {
+        static unsigned generation = ~0u;
         static int      hModel[8];
         static int      iUpdateTime[8];
         static int      iIndex[8];
@@ -88,13 +89,13 @@ void CL_Draw3DModel(
         int             i;
         int             iCurrNum;
 
-        if (!bInited) {
+        if (generation != cl_menuModelGeneration) {
             for (i = 0; i < ARRAY_LEN(hModel); i++) {
                 iUpdateTime[i] = 0;
                 iIndex[i]      = -1;
                 hModel[i]      = -1;
             }
-            bInited = true;
+            generation = cl_menuModelGeneration;
         }
 
         for (i = 0; i < ARRAY_LEN(hModel); i++) {
@@ -164,10 +165,7 @@ void CL_Draw3DModel(
         ent.actionWeight        = 1.f;
     }
 
-    ent.shaderRGBA[0] = color[0] * 255;
-    ent.shaderRGBA[1] = color[1] * 255;
-    ent.shaderRGBA[2] = color[2] * 255;
-    ent.shaderRGBA[3] = color[3] * 255;
+    memset(ent.shaderRGBA, 255, sizeof(ent.shaderRGBA));
 
     if (cge) {
         vec3_t vViewAngles;

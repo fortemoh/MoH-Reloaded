@@ -76,18 +76,16 @@ static cvar_t *con_scrollback;
 cvar_t        *ui_debugload;
 
 static char          server_mapname[64];
-static Menu         *scoreboard_menu;
-// Added: the scoreboard is up (the Reloaded scoreboard)
 static qboolean      scoreboard_up;
 // Added: its cursor is on (UI_ScoreboardKey); the setting that allows it
 static qboolean      scoreboard_cursor;
 static cvar_t       *cl_scoreboardcursor;
 static void          UI_ScoreboardCursorOff(void);
+static Menu         *UI_ActiveScoreboard(void);
 
 static const float maxWidthRes  = 1920;
 static const float maxHeightRes = 1080;
 
-static str               scoreboard_menuname;
 static str               ui_sCurrentLoadingMenu;
 
 const UColor UWhiteChatMessageColor(0.75, 0.75, 0.75);
@@ -927,15 +925,8 @@ void UI_Update(void)
         UI_ScoreboardCursorOff();
     }
 
-    //
-    // show the scoreboard
-    //
-    if (scoreboard_menu) {
-        if (UI_ScoreboardShown()) {
-            scoreboard_menu->ForceShow();
-        } else {
-            scoreboard_menu->ForceHide();
-        }
+    if (Menu *menu = UI_ActiveScoreboard()) {
+        menu->ForceShow();
     }
 
     uWinMan.UpdateViews();
@@ -1857,7 +1848,7 @@ const char *TranslateWidgetName(const char *widget)
 {
     widgettrans_s *trans = &s_widgettrans[0];
 
-    for (int i = 0; trans->src != NULL; i++, trans++) {
+    for (; trans->src != NULL; trans++) {
         if (!strcmp(trans->src, widget)) {
             return trans->dst;
         }
@@ -2033,6 +2024,7 @@ void CL_BeginRegistration(void)
 {
     // init console stuff
     re.BeginRegistration(&cls.glconfig);
+    ++cl_menuModelGeneration;
     uWinMan.CleanupShadersFromList();
     // Added: the baked pictures' shaders are looked up again
     UI_BakeForget();
@@ -2365,57 +2357,47 @@ void UI_HideMouse_f(void)
 
 static str loadName;
 
-/*
-====================
-UI_ShowScoreboard_f
-====================
-*/
-void UI_ShowScoreboard_f(const char *pszMenuName)
+// Loading a layout can rebuild the menus even without a full UI restart.
+static Menu *UI_ActiveScoreboard(void)
 {
-    CL_RequestScores();
-    if (pszMenuName) {
-        if (scoreboard_menuname.length() && str::icmp(scoreboard_menuname, pszMenuName) && scoreboard_menu) {
-            scoreboard_menu->ForceHide();
-        }
-
-        scoreboard_menuname = pszMenuName;
+    if (!scoreboard_up) {
+        return NULL;
     }
 
-    if (UI_MenuActive()) {
-        if (scoreboard_menuname.length()) {
-            scoreboard_menu = menuManager.FindMenu(scoreboard_menuname);
+    static int   generation = -1;
+    static Menu *menu;
+    if (generation != menuManager.Generation()) {
+        menu       = menuManager.FindMenuNamed("reloaded_scoreboard");
+        generation = menuManager.Generation();
+    }
+    return menu;
+}
 
-            if (scoreboard_menu) {
-                scoreboard_menu->ForceHide();
-            }
+void UI_ShowScoreboard_f(const char *pszMenuName)
+{
+    static qboolean reloaded;
+
+    CL_RequestScores();
+    if (pszMenuName) {
+        reloaded = UI_Menus_Scoreboard(pszMenuName);
+    }
+    if (!reloaded || UI_MenuActive()) {
+        UI_HideScoreboard_f();
+        return;
+    }
+
+    scoreboard_up = qtrue;
+    if (Menu *menu = UI_ActiveScoreboard()) {
+        if (UIWidget *widget = menu->GetContainerWidget()) {
+            widget->BringToFrontPropogated();
         }
-
-        scoreboard_up = qfalse;
-    } else {
-        if (scoreboard_menuname.length()) {
-            scoreboard_menu = menuManager.FindMenu(scoreboard_menuname);
-
-            if (scoreboard_menu) {
-                UIWidget *widget = scoreboard_menu->GetContainerWidget();
-                if (widget) {
-                    widget->BringToFrontPropogated();
-                }
-                scoreboard_menu->ForceShow();
-            }
-        }
-
-        scoreboard_up = qtrue;
+        menu->ForceShow();
     }
 }
 
-/*
-====================
-UI_ScoreboardShown
-====================
-*/
 qboolean UI_ScoreboardShown(void)
 {
-    return UI_Menus_Scoreboard(scoreboard_menuname.c_str()) && scoreboard_up && scoreboard_menu ? qtrue : qfalse;
+    return UI_ActiveScoreboard() != NULL ? qtrue : qfalse;
 }
 
 /*
@@ -2482,15 +2464,11 @@ UI_HideScoreboard_f
 */
 void UI_HideScoreboard_f(void)
 {
+    if (Menu *menu = UI_ActiveScoreboard()) {
+        menu->ForceHide();
+    }
     scoreboard_up = qfalse;
     UI_ScoreboardCursorOff();
-
-    if (scoreboard_menuname.length()) {
-        // Fixed in 2.30 (scoreboard_menu check)
-        if (scoreboard_menu) {
-            scoreboard_menu->ForceHide();
-        }
-    }
 }
 
 /*
@@ -2601,7 +2579,8 @@ void CL_ShutdownUI(void)
     Cmd_RemoveCommand("finishloadingscreen");
     Cmd_RemoveCommand("ui_getplayermodel");
 
-    ui_pConnectingMenu = menuManager.FindMenu("connecting");
+    UI_HideScoreboard_f();
+    ui_pConnectingMenu = NULL;
 
     // delete base hud
     if (view3d) {

@@ -573,7 +573,8 @@ static const rlColor_t LG_LABEL = {1, 1, 1, 0.62f};
 #define LG_BIG   22.0f // the ping (bold)
 #define LG_SMALL 11.0f // the rest
 
-static float lg_boxes[LG_KINDS][LG_COLUMNS * 3 + 8][4]; // (a failure: a line and a triangle's 2 rows)
+// A failure in every column including the partial edge: one line, three triangle rows, then a legend swatch.
+static float lg_boxes[LG_KINDS][(LG_COLUMNS + 1) * 4 + 1][4];
 static int   lg_count[LG_KINDS];
 
 // the text, laid out again only when what it says or where it goes changes (the
@@ -587,7 +588,7 @@ static struct {
         rlColor_t color;
         int       big;
         float     x, y; // Rend_DrawString's: the face's page units
-    } line[16];
+    } line[6 + 5 + 7]; // heading, scale marks, legend
     int   n;
     float swatch[7][2]; // the graph's legend: its swatches' left and top
 } lgt;
@@ -597,6 +598,7 @@ static void LG_Box(int kind, int x0, int y0, int x1, int y1)
 {
     float *b;
 
+    assert(lg_count[kind] < (int)ARRAY_LEN(lg_boxes[0]));
     if (x1 <= x0 || y1 <= y0 || lg_count[kind] >= (int)ARRAY_LEN(lg_boxes[0])) {
         return;
     }
@@ -652,6 +654,7 @@ static float LG_Text(const rlView_t& v, float x, float y, const char *text, int 
     const rlFace_t& f = lgt.face[big];
     float           w, lineH, capH;
 
+    assert(lgt.n < (int)ARRAY_LEN(lgt.line));
     if (!f.f || f.page <= 0.0f || lgt.n >= (int)ARRAY_LEN(lgt.line)) {
         return 0.0f;
     }
@@ -1045,56 +1048,82 @@ banner says it
 ====================================================================
 */
 
-static std::vector<std::string> EX_Lines(const char *text)
-{
-    std::vector<std::string> lines;
-    const char              *p = text;
+struct exPrint_t {
+    std::string text;
+    int         stamp;
+    rlFace_t    face;
+    float       widest;
+    struct line_t {
+        std::string text;
+        float       pixels;
+    };
+    std::vector<line_t> lines;
+};
 
+// Centre and location prints share one active message. Own the translation before baking the face,
+// then keep its lines and widths through the fade. UI_FontStamp includes the screen dimensions.
+static const exPrint_t& EX_PrintLayout(const rlView_t& v, const char *text)
+{
+    static exPrint_t layout;
+    const int stamp = UI_FontStamp();
+
+    if (layout.face.f && layout.stamp == stamp && layout.text == text) {
+        return layout;
+    }
+    layout.text   = text;
+    layout.stamp  = stamp;
+    layout.face   = RL_Face(v, 24.0f, false);
+    layout.widest = 0;
+    layout.lines.clear();
+    if (!layout.face.f || layout.face.page <= 0.0f) {
+        layout.face.f = NULL;
+        return layout;
+    }
+    const char *p = layout.text.c_str();
     while (*p) {
         const char *e = strchr(p, '\n');
-        std::string l(p, e ? e - p : strlen(p));
+        const char *end = e ? e : p + strlen(p);
 
-        while (!l.empty() && (l.back() == ' ' || l.back() == '\r' || l.back() == '\t')) {
-            l.pop_back();
+        while (p < end && (*p == ' ' || *p == '\t')) ++p;
+        while (end > p && (end[-1] == ' ' || end[-1] == '\r' || end[-1] == '\t')) --end;
+        if (p < end) {
+            layout.lines.push_back({std::string(p, end), 0});
+            auto& line = layout.lines.back();
+            line.pixels = RL_WidthPx(layout.face, line.text.c_str(), 0);
+            layout.widest = Q_max(layout.widest, line.pixels);
         }
-        if (!l.empty()) {
-            lines.push_back(l.substr(l.find_first_not_of(" \t")));
-        }
-        if (!e) {
-            break;
-        }
+        if (!e) break;
         p = e + 1;
     }
-    return lines;
-}
-
-// the round's winners told by the server's centre print ("Allies win!")
-static bool EX_SaysWinners(const std::vector<std::string>& lines, int winner)
-{
-    const char *say = winner ? "Axis win!" : "Allies win!";
-
-    return lines.size() == 1 && (!Q_stricmp(lines[0].c_str(), say) || !Q_stricmp(lines[0].c_str(), Sys_LV_CL_ConvertString(say)));
+    return layout;
 }
 
 static bool EX_BannerOverGame(void);
 
 void UI_Extras_Print(const char *text, float alpha, int x, int y)
 {
-    const rlView_t                 v = RL_View();
-    const std::vector<std::string> lines = EX_Lines(text);
-    const float                    size = 24.0f, step = 32.0f;
-    float                          tw = 0.0f, bw, bh, bx, by;
+    if (alpha <= 0.0f) {
+        return;
+    }
+    const rlView_t v = RL_View();
+    const auto& layout = EX_PrintLayout(v, text);
+    const auto& lines = layout.lines;
+    const float step = 32.0f;
+    float bw, bh, bx, by;
 
-    if (lines.empty() || alpha <= 0.0f) {
+    if (lines.empty()) {
         return;
     }
-    if (x == -2 && EX_Winner() >= 0 && EX_SaysWinners(lines, EX_Winner())) {
-        return;
+    if (x == -2 && lines.size() == 1) {
+        const int winner = EX_Winner();
+        const char *say = winner ? "Axis win!" : "Allies win!";
+        const char *line = lines[0].text.c_str();
+
+        if (winner >= 0 && (!Q_stricmp(line, say) || !Q_stricmp(line, Sys_LV_CL_ConvertString(say)))) {
+            return;
+        }
     }
-    for (const std::string& l : lines) {
-        tw = Q_max(tw, RL_TextW(v, l.c_str(), size, false));
-    }
-    bw = tw + 48.0f;
+    bw = layout.widest / v.s + 48.0f;
     bh = 24.0f + step * lines.size();
     if (x == -2) {
         // a centre print: under the banner while it shows
@@ -1114,7 +1143,8 @@ void UI_Extras_Print(const char *text, float alpha, int x, int y)
     by = floorf(by);
     EX_EdgedBox(v, bx, by, bw, bh, alpha);
     for (size_t i = 0; i < lines.size(); i++) {
-        RL_Text(v, bx + bw * 0.5f, by + 28.0f + step * i, lines[i].c_str(), size, EX_Fade(EX_TEXT, alpha), false, RL_CENTER, 0, RL_MID);
+        RL_DrawMeasured(v, bx + bw * 0.5f, by + 28.0f + step * i, lines[i].text.c_str(), layout.face, lines[i].pixels,
+                        EX_Fade(EX_TEXT, alpha), RL_CENTER, 0, RL_MID);
     }
 }
 

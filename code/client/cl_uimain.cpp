@@ -41,6 +41,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "cl_uiwidget.h"
 #include "cl_uimenus.h"
 #include "cl_mouseturn.h"
+#include "../qcommon/crosshair_layout.h"
 #include "../uilib/uibake.h"
 #include "../gamespy/goaceng.h"
 #include "../gamespy/sv_gamespy.h"
@@ -2519,7 +2520,7 @@ static void RL_KeysRead(void)
     std::vector<rlAct_t>& acts  = rl_keys.acts;
     int                   first = INT_MAX;
     // (an action moved under another, both listed)
-    const auto under = [&acts](const char *cmd, const char *after) {
+    const auto under = [](const char *cmd, const char *after) {
         const int from = RL_ActIndex(acts, cmd);
 
         if (from >= 0 && RL_ActIndex(acts, after) >= 0) {
@@ -2530,7 +2531,7 @@ static void RL_KeysRead(void)
         }
     };
 
-    RL_EachLine("ui/bind.scr", [&acts] {
+    RL_EachLine("ui/bind.scr", [] {
         const char *name = Cmd_Argv(1);
 
         if (Cmd_Argc() >= 3 && !Q_stricmp(Cmd_Argv(0), "binditem")) {
@@ -3190,8 +3191,11 @@ static void RL_Crosshair(const rlView_t& v, float x, float y, float w, float h)
 {
     static cvar_t *outline[2];
     const int      cx = RL_P(v, x + w / 2), cy = RL_P(v, y + h / 2);
-    int            px[3], piece[5][4], n = 0;
+    crosshairLayout_t layout;
 
+    if (rl_bakeOnly) {
+        return;
+    }
     if (!outline[0]) {
         outline[0] = Cvar_Get("cg_crosshair_outline_color", "000000", CVAR_ARCHIVE);
         outline[1] = Cvar_Get("cg_crosshair_outline_alpha", "255", CVAR_ARCHIVE);
@@ -3199,51 +3203,19 @@ static void RL_Crosshair(const rlView_t& v, float x, float y, float w, float h)
     UI_DrawDep(outline[0]);
     UI_DrawDep(outline[1]);
     UI_DrawDep(Cvar_Get("cg_crosshair_alpha", "255", CVAR_ARCHIVE));
-    // the length, the thickness, the gap in pixels (CG_CrosshairPixels)
-    for (int k = 0; k < 3; k++) {
-        const float value = Cvar_VariableValue(k == 0 ? "cg_crosshair_length" : k == 1 ? "cg_crosshair_thickness" : "cg_crosshair_gap");
-
-        px[k] = value > 0.0f ? Q_max((int)(Q_min(value, 4096.0f) * uid.vidHeight / 1080.0f + 0.5f), 1) : 0;
-    }
-    {
-        const int len = px[0], t = px[1], gap = px[2], before = (t + 1) / 2, odd = t & 1;
-        const int pieces[5][4] = {
-            {-gap - len, -before, len, t}, {gap - odd, -before, len, t}, {-before, gap - odd, t, len}, {-before, -gap - len, t, len},
-            {-before, -before, t, t}
-        };
-
-        for (int k = 0; k < 5; k++) {
-            const bool on = k < 4 ? t && len && (k < 3 || !Cvar_VariableIntegerValue("cg_crosshair_t")) : t && Cvar_VariableIntegerValue("cg_crosshair_dot");
-
-            if (on) {
-                memcpy(piece[n++], pieces[k], sizeof(pieces[k]));
-            }
+    CrosshairLayout(layout, cx, cy, uid.vidHeight, Cvar_VariableValue("cg_crosshair_length"),
+                    Cvar_VariableValue("cg_crosshair_thickness"), Cvar_VariableValue("cg_crosshair_gap"),
+                    Cvar_VariableIntegerValue("cg_crosshair_t"), Cvar_VariableIntegerValue("cg_crosshair_dot"),
+                    Cvar_VariableIntegerValue("cg_crosshair_outline"));
+    auto draw = [](const float (*boxes)[4], int count, unsigned rgb, int alpha) {
+        if (count && alpha > 0) {
+            const vec4_t c = {(rgb >> 16) / 255.0f, ((rgb >> 8) & 255) / 255.0f, (rgb & 255) / 255.0f, Q_min(alpha, 255) / 255.0f};
+            re.DrawBoxes(boxes, count, c);
         }
-    }
-    {
-        const int          mode = Q_max(0, Q_min(2, Cvar_VariableIntegerValue("cg_crosshair_outline")));
-        const unsigned int rgb = Com_HexColor(Cvar_VariableString("cg_crosshair_color"), 0xFFFFFF);
-        const unsigned int ol  = Com_HexColor(outline[0]->string, 0);
-        const rlColor_t    c   = RL_Rgb(rgb >> 16, (rgb >> 8) & 0xFF, rgb & 0xFF, Q_max(0, Q_min(255, Cvar_VariableIntegerValue("cg_crosshair_alpha"))));
-        const rlColor_t    oc  = RL_Rgb(ol >> 16, (ol >> 8) & 0xFF, ol & 0xFF, Q_max(0, Q_min(255, outline[1]->integer)));
-
-        // the outline a pixel round each piece (half: above and left), then the pieces
-        for (int k = 0; mode && k < n; k++) {
-            const int *p = piece[k];
-
-            RL_BoxPx(cx + p[0] - 1, cy + p[1] - 1, cx + p[0] + p[2] + (mode == 1), cy + p[1], oc);
-            RL_BoxPx(cx + p[0] - 1, cy + p[1], cx + p[0], cy + p[1] + p[3], oc);
-            if (mode == 1) {
-                RL_BoxPx(cx + p[0] - 1, cy + p[1] + p[3], cx + p[0] + p[2] + 1, cy + p[1] + p[3] + 1, oc);
-                RL_BoxPx(cx + p[0] + p[2], cy + p[1], cx + p[0] + p[2] + 1, cy + p[1] + p[3], oc);
-            }
-        }
-        for (int k = 0; k < n; k++) {
-            const int *p = piece[k];
-
-            RL_BoxPx(cx + p[0], cy + p[1], cx + p[0] + p[2], cy + p[1] + p[3], c);
-        }
-    }
+    };
+    draw(layout.outline, layout.outlineCount, Com_HexColor(outline[0]->string, 0), outline[1]->integer);
+    draw(layout.boxes, layout.count, Com_HexColor(Cvar_VariableString("cg_crosshair_color"), 0xFFFFFF),
+         Cvar_VariableIntegerValue("cg_crosshair_alpha"));
 }
 
 // a row of keys' box (the primary 0, the alternate 1): its left edge, 110 wide, 6 between the two at the right edge

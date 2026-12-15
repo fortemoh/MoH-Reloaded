@@ -591,7 +591,7 @@ float RL_Text(
     const std::string copy(str); // (a string from va: kept while faces are baked)
     const char       *text = copy.c_str();
     rlFace_t          face = RL_Face(v, size, bold, shadow);
-    float             w, lineH, capH, base, px, py;
+    float             w;
 
     if (!face.f || face.page <= 0.0f) {
         return 0.0f;
@@ -603,7 +603,16 @@ float RL_Text(
             break;
         }
     }
-    w     = RL_WidthPx(face, text, track * v.s);
+    w = RL_WidthPx(face, text, track * v.s);
+    RL_DrawMeasured(v, x, y, text, face, w, c, anchor, track, valign);
+    return w / v.s;
+}
+
+void RL_DrawMeasured(const rlView_t& v, float x, float y, const char *text, const rlFace_t& face, float w,
+                     rlColor_t c, int anchor, float track, int valign)
+{
+    float lineH, capH, base, px, py;
+
     lineH = face.f->sgl[0]->height * face.page;
     capH  = face.px * 0.81f; // Oswald's capitals
     base  = floorf(lineH * 0.5f + capH * 0.5f + 0.5f);
@@ -628,7 +637,6 @@ float RL_Text(
             }
         }
     }
-    return w / v.s;
 }
 
 // a name cut with "…" to fit
@@ -1183,7 +1191,8 @@ static const char *UI_Menus_Alias(const char *name)
 
 qboolean UI_Menus_Scoreboard(const char *name)
 {
-    return UI_Menus_Alias(name) && menuManager.FindMenuNamed("reloaded_scoreboard") ? qtrue : qfalse;
+    const char *alias = UI_Menus_Alias(name);
+    return alias && !strcmp(alias, "reloaded_scoreboard") ? qtrue : qfalse;
 }
 
 qboolean UI_Menus_Covering(void)

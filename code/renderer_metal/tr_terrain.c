@@ -1382,7 +1382,7 @@ static void R_DoGeomorphsPatch(cTerraPatchUnpacked_t *patch)
 R_DoGeomorphs
 ================
 */
-static void R_DoGeomorphs()
+static void R_DoGeomorphs(void)
 {
     int          w;
     unsigned int bits;

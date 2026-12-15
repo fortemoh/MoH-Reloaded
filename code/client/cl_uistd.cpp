@@ -152,28 +152,28 @@ void UIFakkLabel::LayoutRenderModelStudio(Event *ev)
 
 void UIFakkLabel::Draw(void)
 {
-    qhandle_t handle;
-    vec3_t    origin;
-    vec4_t    color;
-    str       sAnimName;
+    vec3_t origin;
 
     if (!m_rendermodel) {
         UILabel::Draw();
         return;
     }
 
-    VectorSet4(color, 255, 255, 255, 255);
-
     if (!m_cvarname.length()) {
         return;
     }
 
-    handle = re.RegisterModel(Cvar_VariableString(m_cvarname));
-    if (!handle) {
-        return;
+    const char *name = Cvar_VariableString(m_cvarname);
+    if (!m_model || m_modelGeneration != cl_menuModelGeneration || m_modelName != name) {
+        m_modelName = name;
+        m_modelGeneration = cl_menuModelGeneration;
+        m_model = re.RegisterModel(m_modelName);
+        if (!m_model) {
+            return;
+        }
     }
 
-    sAnimName = m_anim;
+    const char *sAnimName = m_anim.c_str();
 
     // Added in 2.11
     //  Tunak easter egg
@@ -198,12 +198,11 @@ void UIFakkLabel::Draw(void)
         m_screenframe.pos.y,
         m_screenframe.size.width,
         m_screenframe.size.height,
-        handle,
+        m_model,
         origin,
         m_rotateoffset,
         m_offset,
         m_angles,
-        color,
         sAnimName,
         m_modelaspect,
         m_modelstudio

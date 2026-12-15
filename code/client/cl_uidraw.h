@@ -128,6 +128,9 @@ float RL_Text(
     float           maxw   = 0.0f,
     bool            shadow = false
 );
+// Draw an owned string with its already resolved face and width in pixels.
+void RL_DrawMeasured(const rlView_t& v, float x, float y, const char *text, const rlFace_t& face, float w,
+                     rlColor_t c, int anchor, float track, int valign);
 // a name cut with "…" to fit maxw
 std::string RL_Ellipsize(const rlView_t& v, const char *text, float size, bool bold, float maxw);
 std::string RL_Upper(const char *s);

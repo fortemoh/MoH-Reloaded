@@ -1436,12 +1436,13 @@ static void Bake_Layer(uiCanvas_t *cv, const char *text)
     }
     // the gradients' stops come first, their colors after
     if (t[0] == "vgradient" || t[0] == "hgradient") {
-        const qboolean v  = t[0] == "vgradient";
-        const float    e0 = num(1) * (v ? h : w), e1 = num(2) * (v ? h : w);
+        const bool  vertical = t[0] == "vgradient";
+        const float span     = vertical ? h : w;
+        const float e0       = num(1) * span, e1 = num(2) * span;
 
         for (int y = 0; y < cv->h; y++) {
             for (int x = 0; x < cv->w; x++) {
-                const float at = (v ? y : x) + 0.5f;
+                const float at = (vertical ? y : x) + 0.5f;
                 const float f  = (at - e0) / Q_max(0.001f, e1 - e0);
                 float       col[4];
 

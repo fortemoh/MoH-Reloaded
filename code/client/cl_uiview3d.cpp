@@ -51,7 +51,7 @@ View3D::View3D()
     m_locationprint = qfalse;
 }
 
-void View3D::UpdateCenterPrint(const char *s, float alpha)
+void View3D::UpdateCenterPrint(const char *s, float opacity)
 {
     m_printstring = s;
 
@@ -61,15 +61,15 @@ void View3D::UpdateCenterPrint(const char *s, float alpha)
         m_print_mat = NULL;
     }
 
-    m_printalpha    = alpha;
+    m_printalpha    = opacity;
     m_printTimer.Start(cls.realtime, 4000.0f);
     m_locationprint = qfalse;
 }
 
-void View3D::UpdateLocationPrint(int x, int y, const char *s, float alpha)
+void View3D::UpdateLocationPrint(int x, int y, const char *s, float opacity)
 {
     m_printstring   = s;
-    m_printalpha    = alpha;
+    m_printalpha    = opacity;
     m_printTimer.Start(cls.realtime, 4000.0f);
     m_x_coord       = x;
     m_y_coord       = y;
@@ -170,9 +170,23 @@ void View3D::Draw2D(void)
     }
 }
 
+static float PrintOpacity(float remaining, float scale)
+{
+    float opacity;
+
+    if (remaining > 3250) {
+        opacity = 1.f - (remaining - 3250.f) / 750.f * scale;
+    } else if (remaining >= 750) {
+        opacity = 1.f;
+    } else {
+        opacity = remaining / 750.f * scale;
+    }
+
+    return Q_clamp_float(opacity, 0, 1);
+}
+
 void View3D::CenterPrint(void)
 {
-    float       alpha;
     const char *p;
     qhandle_t   mat;
     float       x, y;
@@ -184,21 +198,13 @@ void View3D::CenterPrint(void)
     }
 
     p = Sys_LV_CL_ConvertString(m_printstring);
-    if (remaining > 3250) {
-        alpha = 1.f - (remaining - 3250.f) / 750.f * m_printalpha;
-    } else if (remaining >= 750) {
-        alpha = 1.f;
-    } else {
-        alpha = remaining / 750.f * m_printalpha;
-    }
-
-    alpha = Q_clamp_float(alpha, 0, 1);
+    const float opacity = PrintOpacity(remaining, m_printalpha);
 
     if (!m_print_mat) {
         // Changed: the Competitive HUD's boxed print
-        UI_Extras_Print(p, alpha, -2, -2);
+        UI_Extras_Print(p, opacity, -2, -2);
     } else if ((mat = m_print_mat->GetMaterial())) {
-        vec4_t col {alpha, alpha, alpha, alpha};
+        vec4_t col {opacity, opacity, opacity, opacity};
 
         re.SetColor(col);
 
@@ -214,7 +220,6 @@ void View3D::CenterPrint(void)
 void View3D::LocationPrint(void)
 {
     const char *p;
-    float       alpha;
 
     const float remaining = m_printTimer.Remaining(cls.realtime, cls.frametime);
     if (!remaining) {
@@ -223,18 +228,10 @@ void View3D::LocationPrint(void)
     }
 
     p = Sys_LV_CL_ConvertString(m_printstring);
-    if (remaining > 3250) {
-        alpha = 1.f - (remaining - 3250.f) / 750.f * m_printalpha;
-    } else if (remaining >= 750) {
-        alpha = 1.f;
-    } else {
-        alpha = remaining / 750.f * m_printalpha;
-    }
-
-    alpha = Q_clamp_float(alpha, 0, 1);
+    const float opacity = PrintOpacity(remaining, m_printalpha);
 
     // Changed: the Competitive HUD's boxed print
-    UI_Extras_Print(p, alpha, m_x_coord, m_y_coord);
+    UI_Extras_Print(p, opacity, m_x_coord, m_y_coord);
 }
 
 void View3D::DrawLetterbox(void)

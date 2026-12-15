@@ -107,7 +107,7 @@ static const xcWhy_t *CL_XcDecode(const char *code, byte *b)
 {
     int i, j, carry;
 
-    if (!Q_strncmp(code, "CSGO", 4)) {
+    if (!Q_strncmp(code, "CSGO-", 5)) {
         return &xcOldCode;
     }
     if (Q_strncmp(code, "CS", 2) || strlen(code) != 2 + XC_CHARS) {

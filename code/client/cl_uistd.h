@@ -31,6 +31,9 @@ protected:
     vec3_t   m_angles;
     float    m_scale;
     str      m_anim;
+    str      m_modelName;
+    qhandle_t m_model = 0;
+    unsigned m_modelGeneration = 0;
     bool     m_modelaspect; // Added: the model's view as wide as the label (modelaspect)
     bool     m_modelstudio; // Added: lit by a studio's light, not the map's (modelstudio)
 
