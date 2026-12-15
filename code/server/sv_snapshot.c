@@ -295,6 +295,10 @@ static void SV_WriteSnapshotToClient( client_t *client, msg_t *msg ) {
 			Com_DPrintf ("%s: Delta request from out of date entities.\n", client->name);
 			oldframe = NULL;
 			lastframe = 0;
+		} else if ( !SV_ClientHasEntityHistory( client, lastframe, frame->num_entities ) ) {
+			// the client's own history no longer reaches the base
+			oldframe = NULL;
+			lastframe = 0;
 		}
 	}
 
