@@ -28,3 +28,6 @@ add_test(NAME test_snapshot_send COMMAND test_snapshot_send)
 
 add_executable(test_send_queue ${SOURCE_DIR}/server/tests/test_send_queue.c)
 add_test(NAME test_send_queue COMMAND test_send_queue)
+
+add_executable(test_sector ${SOURCE_DIR}/server/tests/test_sector.c)
+add_test(NAME test_sector COMMAND test_sector)

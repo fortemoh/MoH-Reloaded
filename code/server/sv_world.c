@@ -52,21 +52,13 @@ ENTITY CHECKING
 
 To avoid linearly searching through lists of entities during environment testing,
 the world is carved up with an evenly spaced, axially aligned bsp tree.  Entities
-are kept in chains either at the final leafs, or at the first node that splits
+are kept in ordered lists either at the final leafs, or at the first node that splits
 them, which prevents having to deal with multiple fragments of a single entity.
 
 ===============================================================================
 */
 
-typedef struct worldSector_s {
-	int		axis;		// -1 = leaf node
-	float	dist;
-	struct worldSector_s	*children[2];
-	svEntity_t	*entities;
-} worldSector_t;
-
-#define	AREA_DEPTH	4
-#define	AREA_NODES	64
+#include "sv_sector.h"
 
 worldSector_t	sv_worldSectors[AREA_NODES];
 int			sv_numworldSectors;
@@ -78,18 +70,10 @@ SV_SectorList_f
 ===============
 */
 void SV_SectorList_f( void ) {
-	int				i, c;
-	worldSector_t	*sec;
-	svEntity_t		*ent;
+	int i;
 
-	for ( i = 0 ; i < AREA_NODES ; i++ ) {
-		sec = &sv_worldSectors[i];
-
-		c = 0;
-		for ( ent = sec->entities ; ent ; ent = ent->nextEntityInWorldSector ) {
-			c++;
-		}
-		Com_Printf( "sector %i: %i entities\n", i, c );
+	for ( i = 0; i < sv_numworldSectors; i++ ) {
+		Com_Printf( "sector %i: %i entities\n", i, sv_worldSectors[i].count );
 	}
 }
 
@@ -174,7 +158,6 @@ SV_UnlinkEntity
 */
 void SV_UnlinkEntity( gentity_t *gEnt ) {
 	svEntity_t		*ent;
-	svEntity_t		*scan;
 	worldSector_t	*ws;
 
 	ent = SV_SvEntityForGentity( gEnt );
@@ -187,19 +170,9 @@ void SV_UnlinkEntity( gentity_t *gEnt ) {
 	}
 	ent->worldSector = NULL;
 
-	if ( ws->entities == ent ) {
-		ws->entities = ent->nextEntityInWorldSector;
-		return;
+	if ( !SV_SectorRemove( ws, gEnt->s.number ) ) {
+		Com_Printf( "WARNING: SV_UnlinkEntity: not found in worldSector\n" );
 	}
-
-	for ( scan = ws->entities ; scan ; scan = scan->nextEntityInWorldSector ) {
-		if ( scan->nextEntityInWorldSector == ent ) {
-			scan->nextEntityInWorldSector = ent->nextEntityInWorldSector;
-			return;
-		}
-	}
-
-	Com_Printf( "WARNING: SV_UnlinkEntity: not found in worldSector\n" );
 }
 
 
@@ -357,10 +330,11 @@ void SV_LinkEntity( gentity_t *gEnt ) {
 	}
 	
 	// link it in
+	if ( !SV_SectorAdd( node, gEnt->s.number ) ) {
+		Com_Error( ERR_DROP, "SV_LinkEntity: world sector full" );
+		return;
+	}
 	ent->worldSector = node;
-	ent->nextEntityInWorldSector = node->entities;
-	node->entities = ent;
-
 	gEnt->r.linked = qtrue;
 }
 
@@ -389,9 +363,9 @@ SV_AreaEntities_r
 ====================
 */
 static void SV_AreaEntities_r( worldSector_t *node, areaParms_t *ap ) {
-	svEntity_t	*check, *next;
+	int index, number;
 	gentity_t		*gcheck;
-	worldSector_t	*nodestack[ 8 ];
+	worldSector_t	*nodestack[ AREA_DEPTH ];
 	int				iStackPos;
 
 	iStackPos = 0;
@@ -400,10 +374,9 @@ static void SV_AreaEntities_r( worldSector_t *node, areaParms_t *ap ) {
 	{
 		while( 1 )
 		{
-			for( check = node->entities; check; check = next ) {
-				next = check->nextEntityInWorldSector;
-
-				gcheck = SV_GEntityForSvEntity( check );
+			for ( index = node->count - 1; index >= 0; index-- ) {
+				number = node->numbers[index];
+				gcheck = SV_GentityNum( number );
 
 				if( gcheck->r.absmin[ 0 ] > ap->maxs[ 0 ]
 					|| gcheck->r.absmin[ 1 ] > ap->maxs[ 1 ]
@@ -419,7 +392,7 @@ static void SV_AreaEntities_r( worldSector_t *node, areaParms_t *ap ) {
 					return;
 				}
 
-				ap->list[ ap->count ] = check - sv.svEntities;
+				ap->list[ ap->count ] = number;
 				ap->count++;
 			}
 
