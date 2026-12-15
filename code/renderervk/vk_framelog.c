@@ -91,7 +91,6 @@ typedef struct {
 static struct {
 	refexport_t		real;
 	refexport_t		exports;
-	cvar_t			*cvar;
 
 	vkFrameRecord_t	*records;
 	int				size;
@@ -753,17 +752,16 @@ wrapped ones when r_vkFrameLog is set
 */
 refexport_t *VK_FrameLogExports( refexport_t *real ) {
 	refexport_t *e = &fl.exports;
+	cvar_t *frameLog = ri.Cvar_Get( "r_vkFrameLog", "0", CVAR_LATCH );
 
-	fl.cvar = ri.Cvar_Get( "r_vkFrameLog", "0", CVAR_LATCH );
-	ri.Cvar_SetDescription( fl.cvar, "frames kept by the frame log (1: 131072, 0: off), see vkframelog" );
-	if ( !fl.cvar->integer ) {
+	ri.Cvar_SetDescription( frameLog, "frames kept by the frame log (1: 131072, 0: off), see vkframelog" );
+	if ( !frameLog->integer ) {
 		return real;
 	}
 
 	free( fl.records );
 	Com_Memset( &fl, 0, sizeof( fl ) );
-	fl.cvar = ri.Cvar_Get( "r_vkFrameLog", "0", CVAR_LATCH );
-	fl.size = fl.cvar->integer == 1 ? VK_FRAMELOG_DEFAULT : Q_max( fl.cvar->integer, VK_FRAMELOG_MIN );
+	fl.size = frameLog->integer == 1 ? VK_FRAMELOG_DEFAULT : Q_max( frameLog->integer, VK_FRAMELOG_MIN );
 	fl.records = malloc( sizeof( fl.records[0] ) * ( (size_t)fl.size + 1 ) );
 	if ( !fl.records ) {
 		ri.Printf( PRINT_ALL, S_COLOR_YELLOW "WARNING: r_vkFrameLog: out of memory\n" );
@@ -772,7 +770,6 @@ refexport_t *VK_FrameLogExports( refexport_t *real ) {
 	fl.cur = fl.records;
 	Com_Memset( fl.cur, 0, sizeof( *fl.cur ) );
 	fl.base = VK_Microseconds();
-	fl.stats = vk.stats;
 	fl.lastPresent = vk.lastPresentUs;
 	fl.lastEndReturn = fl.base;
 	vk_frameLog = qtrue;
