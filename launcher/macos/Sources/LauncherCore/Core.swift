@@ -113,8 +113,7 @@ public func findConfig(homes: [URL], game: Game) -> URL? {
 }
 
 /// The settings the launcher edits. Each holds the value the game's config had when it was last read and the one
-/// shown in the launcher; only the ones the player changed in the launcher go to the game, so a change made in the
-/// game (its menus, the console) is never undone by starting it from here.
+/// shown in the launcher. Only player edits survive a reload. The minimum resolution is checked afresh each time.
 public struct CvarEdits: Equatable {
     struct Entry: Equatable {
         /// lowercase, to find it (cvar names don't depend on case)
@@ -124,6 +123,9 @@ public struct CvarEdits: Equatable {
         let def: String
         var value: String
         var loaded: String
+        var automatic = false
+        var edited: Bool { !automatic && value != loaded }
+        var resolution: Bool { key == "r_mode" || key == "r_customwidth" || key == "r_customheight" }
     }
     private var entries: [Entry]
 
@@ -136,8 +138,13 @@ public struct CvarEdits: Equatable {
     }
 
     public mutating func set(_ name: String, _ value: String) {
+        set(name, value, automatic: false)
+    }
+
+    fileprivate mutating func set(_ name: String, _ value: String, automatic: Bool) {
         if let k = entries.firstIndex(where: { $0.key == name.lowercased() }) {
             entries[k].value = value
+            entries[k].automatic = automatic
         }
     }
 
@@ -146,12 +153,16 @@ public struct CvarEdits: Equatable {
         return e.value != e.loaded
     }
 
-    /// Takes the config's values (the defaults for the ones it doesn't have); a value changed in the launcher stays
+    /// Keep pending player edits and take the rest from the config, falling back to the defaults.
     public mutating func load(_ config: Cvars) {
+        // One custom size is a single menu choice. Its mode or one dimension can
+        // still match the old config, even though the player changed the size.
+        let keepSize = get("r_mode") == "-1" && entries.contains { $0.resolution && $0.edited }
         for k in entries.indices {
-            let changed = entries[k].value != entries[k].loaded
+            let edited = entries[k].edited || (keepSize && entries[k].resolution)
             entries[k].loaded = config[entries[k].key] ?? entries[k].def
-            if !changed { entries[k].value = entries[k].loaded }
+            if !edited { entries[k].value = entries[k].loaded }
+            entries[k].automatic = false
         }
     }
 
@@ -162,7 +173,10 @@ public struct CvarEdits: Equatable {
 
     /// The game was started with the changes: they are the config's values now
     public mutating func applied() {
-        for k in entries.indices { entries[k].loaded = entries[k].value }
+        for k in entries.indices {
+            entries[k].loaded = entries[k].value
+            entries[k].automatic = false
+        }
     }
 }
 
@@ -279,8 +293,7 @@ public let rModeSizes: [Resolution] = [
 /// The smallest size the launcher offers or passes
 public let minResolution = Resolution(640, 480)
 
-/// A config's size below 640 x 480 (r_mode 0 to 2, or a custom size) as 640 x 480: the menu shows it, and starting
-/// the game passes it, as a change made in the launcher
+/// For a numbered or custom size below 640 x 480, show and pass the minimum for this config only.
 public func raiseSmallResolution(_ edits: inout CvarEdits) {
     let mode = Int(edits.get("r_mode")) ?? -2
     var size: Resolution?
@@ -290,9 +303,9 @@ public func raiseSmallResolution(_ edits: inout CvarEdits) {
         size = rModeSizes[mode]
     }
     if let size, size.width < minResolution.width || size.height < minResolution.height {
-        edits.set("r_mode", "-1")
-        edits.set("r_customwidth", String(minResolution.width))
-        edits.set("r_customheight", String(minResolution.height))
+        edits.set("r_mode", "-1", automatic: true)
+        edits.set("r_customwidth", String(minResolution.width), automatic: true)
+        edits.set("r_customheight", String(minResolution.height), automatic: true)
     }
 }
 
@@ -408,6 +421,25 @@ public struct Server: Codable, Identifiable, Hashable {
     }
 }
 
+// Consume one array element even if it cannot decode. A damaged slot must
+// keep its index because that index selects the game.
+private struct SettingsRecord<Value: Decodable>: Decodable {
+    let value: Value?
+    init(from decoder: Decoder) { value = try? Value(from: decoder) }
+}
+
+private extension KeyedDecodingContainer {
+    // Older files omit fields. Only an invalid field needs recovery.
+    func setting<T: Decodable>(_ key: Key, default fallback: T, damaged: inout Bool) -> T {
+        do {
+            return try decodeIfPresent(T.self, forKey: key) ?? fallback
+        } catch {
+            damaged = true
+            return fallback
+        }
+    }
+}
+
 /// Per game: the server fields and the servers played on
 public struct GameSlot: Codable {
     public var address = ""
@@ -415,14 +447,24 @@ public struct GameSlot: Codable {
     public var rcon = ""
     public var servers: [Server] = []
 
+    fileprivate var damaged = false
+    enum CodingKeys: String, CodingKey { case address, password, rcon, servers }
+
     public init() {}
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        address = try c.decodeIfPresent(String.self, forKey: .address) ?? ""
-        password = try c.decodeIfPresent(String.self, forKey: .password) ?? ""
-        rcon = try c.decodeIfPresent(String.self, forKey: .rcon) ?? ""
-        servers = (try c.decodeIfPresent([Server].self, forKey: .servers) ?? []).filter { !trimmed($0.address).isEmpty }
+        address = c.setting(.address, default: "", damaged: &damaged)
+        password = c.setting(.password, default: "", damaged: &damaged)
+        rcon = c.setting(.rcon, default: "", damaged: &damaged)
+        let records = c.setting(.servers, default: [SettingsRecord<Server>](), damaged: &damaged)
+        for record in records {
+            guard let server = record.value, !trimmed(server.address).isEmpty else {
+                damaged = true
+                continue
+            }
+            servers.append(server)
+        }
     }
 }
 
@@ -434,18 +476,53 @@ public struct LauncherSettings: Codable {
     /// Quit the launcher once the game has started (Single Player or Connect)
     public var closeOnStart = false
 
+    public enum LoadState { case missing, loaded, recovery }
+    public private(set) var loadState = LoadState.missing
+    enum CodingKeys: String, CodingKey { case game, slots, closeOnStart }
+
     public init() {}
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        game = (try? c.decodeIfPresent(Game.self, forKey: .game)) ?? .alliedAssault
-        slots = (try? c.decodeIfPresent([GameSlot].self, forKey: .slots)) ?? []
+        var damaged = false
+        game = c.setting(.game, default: Game.alliedAssault, damaged: &damaged)
+        closeOnStart = c.setting(.closeOnStart, default: false, damaged: &damaged)
+        let records = c.setting(.slots, default: [SettingsRecord<GameSlot>](), damaged: &damaged)
+        slots = records.map { record in
+            if record.value?.damaged != false { damaged = true }
+            return record.value ?? GameSlot()
+        }
         while slots.count < Game.allCases.count { slots.append(GameSlot()) }
-        closeOnStart = (try? c.decodeIfPresent(Bool.self, forKey: .closeOnStart)) ?? false
+        loadState = damaged ? .recovery : .loaded
+    }
+
+    private static var unreadable: LauncherSettings {
+        var settings = LauncherSettings()
+        settings.loadState = .recovery
+        return settings
     }
 
     public static func from(json data: Data?) -> LauncherSettings {
-        data.flatMap { try? JSONDecoder().decode(LauncherSettings.self, from: $0) } ?? LauncherSettings()
+        guard let data else { return LauncherSettings() }
+        return (try? JSONDecoder().decode(LauncherSettings.self, from: data)) ?? unreadable
+    }
+
+    public static func load(from url: URL) -> LauncherSettings {
+        do {
+            return from(json: try Data(contentsOf: url))
+        } catch CocoaError.fileReadNoSuchFile {
+            return LauncherSettings()
+        } catch {
+            return unreadable
+        }
+    }
+
+    /// A partial load is usable in memory. Leave the original intact until a clean reload.
+    public func save(to url: URL) throws {
+        guard loadState != .recovery else { throw CocoaError(.fileReadCorruptFile) }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try writePrivately(encoder.encode(self), to: url)
     }
 
     /// Bookmarks the server in the game's list (added at the end), with the passwords used: a server already there

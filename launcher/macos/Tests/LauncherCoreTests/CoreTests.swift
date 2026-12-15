@@ -68,6 +68,79 @@ final class CoreTests: XCTestCase {
         XCTAssertFalse(e.changed("r_fullscreen"))
     }
 
+    func testMinimumResolutionFollowsGameAndFolder() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("mohl-resolution-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: root) }
+        let other = root.appendingPathComponent("other")
+        let custom = "seta r_mode -1; seta r_customwidth 1920; seta r_customheight 1080"
+        for (path, config) in [("main", "seta r_mode 1"), ("mainta", custom), ("other/main", "seta r_mode -2")] {
+            let dir = root.appendingPathComponent(path + "/configs")
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            try config.write(to: dir.appendingPathComponent("omconfig.cfg"), atomically: true, encoding: .utf8)
+        }
+        var edits = CvarEdits(defaults: [("r_mode", "-2"), ("r_customwidth", "1600"), ("r_customheight", "1024")])
+        func reload(_ folder: URL, _ game: Game) throws {
+            let path = try XCTUnwrap(findConfig(homes: [folder], game: game))
+            edits.load(try XCTUnwrap(readConfig(path)))
+            raiseSmallResolution(&edits)
+        }
+        try reload(root, .alliedAssault)
+        XCTAssertEqual(edits.changes.map { $0.1 }, ["-1", "640", "480"])
+        try reload(root, .spearhead)
+        XCTAssertEqual([edits.get("r_customwidth"), edits.get("r_customheight")], ["1920", "1080"])
+        XCTAssertTrue(edits.changes.isEmpty)
+        try reload(root, .alliedAssault)
+        XCTAssertEqual(edits.changes.map { $0.1 }, ["-1", "640", "480"])
+        try reload(other, .alliedAssault)
+        XCTAssertEqual(edits.get("r_mode"), "-2")
+        XCTAssertTrue(edits.changes.isEmpty)
+    }
+
+    func testMinimumResolutionAndPlayerEditsOnRefresh() {
+        var edits = CvarEdits(defaults: [("name", ""), ("r_mode", "-2"),
+                                         ("r_customwidth", "1600"), ("r_customheight", "1024")])
+        func reload(_ config: Cvars) {
+            edits.load(config)
+            raiseSmallResolution(&edits)
+        }
+        let large = ["r_mode": "-1", "r_customwidth": "1920", "r_customheight": "1080"]
+        reload(["r_mode": "-1", "r_customwidth": "320", "r_customheight": "200"])
+        edits.set("name", "Player")
+        reload(large)
+        XCTAssertEqual(edits.changes.map { $0.0 }, ["name"])
+
+        // Picking the same size as the automatic correction is still a player edit.
+        reload(["r_mode": "1"])
+        edits.set("r_mode", "-1")
+        edits.set("r_customwidth", "640")
+        edits.set("r_customheight", "480")
+        reload(["r_mode": "6"])
+        XCTAssertEqual(edits.changes.map { $0.1 }, ["Player", "-1", "640", "480"])
+        edits.applied()
+        reload(large)
+        XCTAssertTrue(edits.changes.isEmpty)
+    }
+
+    func testPendingCustomResolutionReloadsAsOneChoice() {
+        var edits = CvarEdits(defaults: [("r_mode", "-2"), ("r_customwidth", "1600"), ("r_customheight", "1024")])
+        for (width, height) in [("320", "200"), ("800", "720"), ("1024", "600")] {
+            edits.load(["r_mode": "-1", "r_customwidth": width, "r_customheight": height])
+            raiseSmallResolution(&edits)
+            edits.set("r_mode", "-1")
+            edits.set("r_customwidth", "800")
+            edits.set("r_customheight", "600")
+
+            edits.load(["r_mode": "6"])
+            raiseSmallResolution(&edits)
+            XCTAssertEqual(edits.changes.map { $0.1 }, ["-1", "800", "600"])
+            edits.applied()
+            edits.load(["r_mode": "6"])
+            XCTAssertEqual(edits.get("r_mode"), "6")
+            XCTAssertTrue(edits.changes.isEmpty)
+        }
+    }
+
     func testArgs() {
         XCTAssertEqual(engineArg("plain"), "plain")
         XCTAssertEqual(engineArg("with space"), "with space")

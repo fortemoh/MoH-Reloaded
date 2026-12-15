@@ -102,8 +102,7 @@ final class LauncherModel: ObservableObject {
         desktopPixels = mode.map { Resolution($0.pixelWidth, $0.pixelHeight) } ?? Resolution(0, 0)
         listedSizes = resolutionList(desktop: desktop)
         listedPixelSizes = resolutionList(desktop: desktopPixels)
-        findGame()
-        loadSettings()
+        if !findGame() { loadSettings() }
         // a temporary copy (Open Anyway) restarts from the real folder first: the question would be for nothing
         if case .no = translocation(of: Bundle.main.bundleURL) { askForFolder = folder == nil }
         LauncherModel.current = self
@@ -127,14 +126,15 @@ final class LauncherModel: ObservableObject {
             .first { FileManager.default.fileExists(atPath: $0.path) }
         let changed = found?.standardizedFileURL != folder?.standardizedFileURL
         folder = found
+        if changed { loadSettings() }
         return changed
     }
 
     /// The game folder's mohlauncher.json (none yet: the defaults), and its config
     func loadSettings() {
         unwritable = false
-        let data = folder.flatMap { try? Data(contentsOf: $0.appendingPathComponent(LauncherModel.settingsFile)) }
-        settings = LauncherSettings.from(json: data)
+        settings = folder.map { LauncherSettings.load(from: $0.appendingPathComponent(LauncherModel.settingsFile)) }
+            ?? LauncherSettings()
         game = available(settings.game) ? settings.game : .alliedAssault
         loadFields()
         reloadConfig()
@@ -149,13 +149,14 @@ final class LauncherModel: ObservableObject {
     var canStart: Bool { folder != nil && gameAppURL != nil && !running && !starting && (!updateBusy || updaterOff) }
     var canConnect: Bool { canStart && !trimmed(address).isEmpty }
     /// Something stands in the way: no game, or a game folder that can't be written
-    var problem: Bool { folder == nil || gameAppURL == nil || unwritable || updateStuck }
+    var problem: Bool { folder == nil || gameAppURL == nil || unwritable || settings.loadState == .recovery || updateStuck }
 
     /// The problem first: the line may be cut off at the end
     var status: String {
         guard let folder else { return "No game found: choose your MOHAA folder." }
         let path = (folder.path as NSString).abbreviatingWithTildeInPath
         if gameAppURL == nil { return "No \(UpdateNames.game) beside the launcher or in \(path)" }
+        if settings.loadState == .recovery { return "Changes won’t be saved. Check mohlauncher.json and reselect the folder." }
         if unwritable { return "Can't write to the game folder: \(path)" }
         if updateStuck { return "An update didn't finish: download the game again from the release page." }
         if running { return "\(game.title) is running." }
@@ -176,8 +177,7 @@ final class LauncherModel: ObservableObject {
             return
         }
         chosen = url.standardizedFileURL == LauncherModel.ownFolder.standardizedFileURL ? nil : url
-        findGame()
-        loadSettings()
+        if !findGame() { loadSettings() }
     }
 
     func icon(for game: Game) -> NSImage {
@@ -497,7 +497,6 @@ final class LauncherModel: ObservableObject {
         if running { return }
         gameApp = nil
         if findGame() {
-            loadSettings()
             if folder != nil { askForFolder = false } // the question it asked is answered
         } else if configChanged {
             reloadConfig()
@@ -507,14 +506,9 @@ final class LauncherModel: ObservableObject {
     /// mohlauncher.json in the game folder, and nowhere else (with no game folder, nowhere)
     func save() {
         storeFields()
-        guard let folder else { return }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        guard let data = try? encoder.encode(settings) else { return }
-        let url = folder.appendingPathComponent(LauncherModel.settingsFile)
+        guard let folder, settings.loadState != .recovery else { return }
         do {
-            // it holds passwords: never readable by others, not even while it's written
-            try writePrivately(data, to: url)
+            try settings.save(to: folder.appendingPathComponent(LauncherModel.settingsFile))
             unwritable = false
         } catch {
             unwritable = true
