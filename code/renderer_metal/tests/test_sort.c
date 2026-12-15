@@ -36,6 +36,34 @@ static void checkSparseRuns(drawSurf_t *list)
     }
 }
 
+static void checkRunLimits(drawSurf_t *list)
+{
+    static surfaceType_t ids[MAX_DRAWSURFS];
+    const int n = MAX_DRAWSURFS;
+    R_RadixSort(list, 0);
+    R_RadixSort(list, 1);
+    for (int test = 0; test < 4; ++test) {
+        for (int i = 0; i < n; ++i) {
+            list[i].surface = &ids[i];
+            switch (test) {
+            case 0: list[i].sort = 1; break;
+            case 1: list[i].sort = i != n - 1; break;
+            case 2: list[i].sort = i == 0; break;
+            case 3: list[i].sort = (i & 1) ? 0 : ~0u; break;
+            }
+        }
+        R_RadixSort(list, n);
+        for (int i = 0; i < n; ++i) {
+            int original = i;
+            if (test == 1) original = (i + n - 1) % n;
+            if (test == 2) original = (i + 1) % n;
+            if (test == 3) original = (2 * i + (i < n / 2)) % n;
+            assert(list[i].surface == &ids[original]);
+            if (i) assert(list[i-1].sort <= list[i].sort);
+        }
+    }
+}
+
 int main(void)
 {
     static shader_t low, high;
@@ -63,6 +91,7 @@ int main(void)
         }
     }
     checkSparseRuns(list);
+    checkRunLimits(list);
     for (int i = 1; i < MAX_SHADERS; ++i) {
         high.sortedIndex = i;
         tr.sortedShaders[i] = &high;

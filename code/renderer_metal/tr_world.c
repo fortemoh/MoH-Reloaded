@@ -214,9 +214,10 @@ static int R_FastDlightTerrain(cTerraPatchUnpacked_t* srf, int dlightBits) {
     return dlightBits;
 }
 
+// Keep the lightmap and projected-light work out of the unlit leaf loop.
 // Only lightmapped faces and grids have a reusable lightmap. Projected
-// lighting uses the surface mask instead. An unlit view reads neither.
-static int R_CheckDlightSurface(msurface_t *surf, int bits)
+// lighting uses the surface mask instead.
+static __attribute__((noinline)) int R_CheckDlightSurface(msurface_t *surf, int bits)
 {
 	const qboolean first = surf->frameCount != tr.frameCount;
 	surf->frameCount = tr.frameCount;
@@ -269,7 +270,7 @@ int R_CheckDlightTerrain(cTerraPatchUnpacked_t *surf, int bits)
 R_AddWorldSurface
 ======================
 */
-static inline void R_AddWorldSurface( msurface_t *surf, int dlightBits, int viewCount ) {
+static inline __attribute__((always_inline)) void R_AddWorldSurface( msurface_t *surf, int dlightBits, int viewCount ) {
 	surf->viewCount = viewCount;
 	if ( R_CullSurface( surf->data, surf->shader ) ) {
 		return;
@@ -350,11 +351,6 @@ R_RecursiveWorldNode
 static void R_RecursiveWorldNode( mnode_t *node, int planeBits, int dlightBits ) {
 
 	do {
-		// if the node wasn't marked as potentially visible, exit
-		if (node->visframe != tr.visCount) {
-			return;
-		}
-
 		// Clear planes that contain this box for both children.
 		for (unsigned active = planeBits; active; active &= active - 1) {
 			const int i = __builtin_ctz(active);
@@ -372,19 +368,27 @@ static void R_RecursiveWorldNode( mnode_t *node, int planeBits, int dlightBits )
 			break;
 		}
 
-		// recurse down the children, front side first
-		R_RecursiveWorldNode (node->children[0], planeBits, dlightBits);
-
-		// tail recurse
-		node = node->children[1];
+		// Visit the front child first. Recurse only if both children are visible.
+		mnode_t *front = node->children[0], *back = node->children[1];
+		if (back->visframe == tr.visCount) {
+			if (front->visframe == tr.visCount) {
+				R_RecursiveWorldNode(front, planeBits, dlightBits);
+			}
+			node = back;
+		} else {
+			if (front->visframe != tr.visCount) return;
+			node = front;
+		}
 	} while ( 1 );
 
 	tr.pc.c_leafs++;
 
 	// Enlarge the visible bounds with this leaf.
 	for (int i = 0; i < 3; ++i) {
-		if (node->mins[i] < tr.viewParms.visBounds[0][i]) tr.viewParms.visBounds[0][i] = node->mins[i];
-		if (node->maxs[i] > tr.viewParms.visBounds[1][i]) tr.viewParms.visBounds[1][i] = node->maxs[i];
+		float *lo = &tr.viewParms.visBounds[0][i];
+		float *hi = &tr.viewParms.visBounds[1][i];
+		*lo = node->mins[i] < *lo ? node->mins[i] : *lo;
+		*hi = node->maxs[i] > *hi ? node->maxs[i] : *hi;
 	}
 
 	if (r_drawbrushes->integer) {
@@ -728,7 +732,9 @@ void R_AddWorldSurfaces (void) {
 	const qboolean farPlane = tr.viewParms.fog.extrafrustums
 		&& (tr.viewParms.farplane_cull < FARPLANE_CULL_PORTALSKY || tr.viewParms.isPortalSky);
 	const int planes = r_nocull->integer ? 0 : (farPlane ? 31 : 15);
-	R_RecursiveWorldNode(tr.world->nodes, planes, lights);
+	if (tr.world->nodes->visframe == tr.visCount) {
+		R_RecursiveWorldNode(tr.world->nodes, planes, lights);
+	}
 
 	if (r_drawterrain->integer && tr.refdef.render_terrain && !tr.viewParms.isPortalSky) {
 		R_AddTerrainSurfaces();

@@ -1159,7 +1159,7 @@ DRAWSURF SORTING
 ===============
 R_RadixSort
 
-Surfaces often arrive in runs of equal keys. Sort one (key, run index) pair
+Surfaces often arrive in runs of equal keys. Sort one (key, length, start) record
 per run, then copy each run back in order. Stable least-significant-digit
 passes preserve the order of separate runs with the same key.
 ===============
@@ -1168,12 +1168,14 @@ static void R_RadixSort( drawSurf_t *source, int size )
 {
   static drawSurf_t copy[ MAX_DRAWSURFS ];
   static uint64_t   runs[ 2 ][ MAX_DRAWSURFS ];
-  static int        start[ MAX_DRAWSURFS + 1 ];
   static int        count[ 256 ];
   uint64_t          *in, *out, *swap;
   const drawSurf_t  *s, *e;
   unsigned          sort, prev, varying, mask;
-  int               i, numRuns, shift, digit, sum, c;
+  int               i, first, numRuns, shift, digit, sum, c;
+
+  // Store each run in one word. Both its start and length minus one fit in 16 bits.
+  _Static_assert( MAX_DRAWSURFS <= 65536 && MAX_SPRITESURFS <= MAX_DRAWSURFS, "run index overflow" );
 
   if( size < 2 )
     return;
@@ -1182,9 +1184,7 @@ static void R_RadixSort( drawSurf_t *source, int size )
   prev = source[ 0 ].sort;
   varying = 0;
   copy[ 0 ] = source[ 0 ];
-  runs[ 0 ][ 0 ] = (uint64_t)prev << 32;
-  start[ 0 ] = 0;
-  numRuns = 1;
+  first = numRuns = 0;
   for( i = 1; i < size; ++i )
   {
     sort = source[ i ].sort;
@@ -1192,14 +1192,14 @@ static void R_RadixSort( drawSurf_t *source, int size )
     if( sort != prev )
     {
       varying |= sort ^ prev;
-      runs[ 0 ][ numRuns ] = (uint64_t)sort << 32 | numRuns;
-      start[ numRuns++ ] = i;
+      runs[ 0 ][ numRuns++ ] = (uint64_t)prev << 32 | (uint64_t)( i - first - 1 ) << 16 | first;
+      first = i;
       prev = sort;
     }
   }
-  if( numRuns == 1 )
+  if( !numRuns )
     return;
-  start[ numRuns ] = size;
+  runs[ 0 ][ numRuns++ ] = (uint64_t)prev << 32 | (uint64_t)( size - first - 1 ) << 16 | first;
 
   // sort the runs by those bits; a stable pass per digit keeps equal keys' runs in their order
   in = runs[ 0 ];
@@ -1233,9 +1233,8 @@ static void R_RadixSort( drawSurf_t *source, int size )
   // the surfaces back, run by run in the sorted order
   for( i = 0; i < numRuns; ++i )
   {
-    c = (int)( in[ i ] & 0xffffffff );
-    s = copy + start[ c ];
-    e = copy + start[ c + 1 ];
+    s = copy + (uint16_t)in[ i ];
+    e = s + (uint16_t)( in[ i ] >> 16 ) + 1;
     do
       *source++ = *s++;
     while( s < e );
@@ -1243,23 +1242,6 @@ static void R_RadixSort( drawSurf_t *source, int size )
 }
 
 //==========================================================================================
-
-/*
-=================
-R_AddDrawSurf
-=================
-*/
-void R_AddDrawSurf(surfaceType_t* surface, shader_t* shader, int dlightMap) {
-	int			index;
-
-	// instead of checking for overflow, we just mask the index
-	// so it wraps around
-	index = tr.refdef.numDrawSurfs & DRAWSURF_MASK;
-	tr.refdef.drawSurfs[index].sort = ((unsigned)shader->sortedIndex << QSORT_SHADERNUM_SHIFT)
-		| tr.shiftedEntityNum | tr.shiftedIsStatic | (dlightMap & 15);
-	tr.refdef.drawSurfs[index].surface = surface;
-	tr.refdef.numDrawSurfs++;
-}
 
 /*
 =================

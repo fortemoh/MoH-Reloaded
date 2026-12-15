@@ -1614,7 +1614,14 @@ static inline void R_DecomposeSort(unsigned sort, int *entityNum, shader_t **sha
 	*isStatic = (sort >> QSORT_STATICMODEL_SHIFT) & 1;
 }
 
-void R_AddDrawSurf(surfaceType_t* surface, shader_t* shader, int dlightMap);
+// The list wraps on overflow. Keep the sort key and pointer together in the hot world loop.
+static inline void R_AddDrawSurf(surfaceType_t *surface, const shader_t *shader, int dlightMap)
+{
+	drawSurf_t *draw = &tr.refdef.drawSurfs[tr.refdef.numDrawSurfs++ & DRAWSURF_MASK];
+	draw->sort = ((unsigned)shader->sortedIndex << QSORT_SHADERNUM_SHIFT)
+		| tr.shiftedEntityNum | tr.shiftedIsStatic | (dlightMap & 15);
+	draw->surface = surface;
+}
 
 
 #define	CULL_IN		0		// completely unclipped
@@ -1853,7 +1860,7 @@ typedef struct {
 } skinJob_t;
 
 // a surface whose vertexes are left in the static vertex buffer (RB_SurfaceFace, RB_StaticMesh); its indexes count
-// from staticBase there
+// from staticBase there. Faces only initialize surface and staticModel until CPU fallback.
 typedef struct {
 	void					*surface;		// srfSurfaceFace_t or staticSurface_t
 	cStaticModelUnpacked_t	*staticModel;	// the static model of a staticSurface_t, NULL for a face
@@ -2195,7 +2202,6 @@ TIKI
 =============================================================
 */
 struct skelHeaderGame_s;
-struct skelAnimFrame_s;
 
 void R_InitStaticModels(void);
 void RE_FreeModels(void);
@@ -2208,8 +2214,6 @@ float R_ModelRadius(qhandle_t handle);
 void R_ModelBounds(qhandle_t handle, vec3_t mins, vec3_t maxs);
 dtiki_t* R_Model_GetHandle(qhandle_t handle);
 
-float R_GetRadius(refEntity_t* model);
-void R_GetFrame(refEntity_t* model, struct skelAnimFrame_s* newFrame);
 void RE_ForceUpdatePose(refEntity_t* model);
 void RE_SetFrameNumber(int frameNumber);
 void R_UpdatePoseInternal(refEntity_t* model);

@@ -726,7 +726,6 @@ void R_AddSkelSurfaces(trRefEntity_t *ent)
     skeletor_c      *skeletor;
     float            radius;
     SkelVec3         centroid;
-    skelAnimFrame_t *newFrame;
     int              added;
     shader_t        *shader;
     dtikisurface_t  *dsurf;
@@ -767,7 +766,9 @@ void R_AddSkelSurfaces(trRefEntity_t *ent)
     VectorScale(tiki->load_origin, tiki_scale, tiki_localorigin);
     R_LocalPointToWorld(tiki_localorigin, tiki_worldorigin);
 
-    radius = R_GetRadius(&ent->e);
+    // The pose above supplies both the culling radius and this scene's bones.
+    skeletor = (skeletor_c *)ri.TIKI_GetSkeletor(tiki, ent->e.entityNumber);
+    radius = skeletor->GetRadius() * tiki->load_scale * ent->e.scale;
 
     if (!lod_tool->integer) {
         iRadiusCull = R_CullPointAndRadius(tiki_worldorigin, radius);
@@ -828,31 +829,19 @@ void R_AddSkelSurfaces(trRefEntity_t *ent)
         }
     }
 
-    newFrame = (skelAnimFrame_t *)ri.Hunk_AllocateTempMemory(
-        sizeof(skelAnimFrame_t) + num_tags * sizeof(SkelMat4)
-    );
-    R_GetFrame(&ent->e, newFrame);
-
     for (i = 0; i < num_tags; i++) {
-        VectorCopy(newFrame->bones[i][3], outbones->offset);
+        const SkelMat4& bone = skeletor->GetBoneFrame(i);
+        VectorCopy(bone[3], outbones->offset);
         for (int j = 0; j < 3; j++) {
-            VectorCopy(newFrame->bones[i][j], outbones->matrix[j]);
+            VectorCopy(bone[j], outbones->matrix[j]);
             outbones->matrix[j][3] = 0;
         }
         outbones++;
     }
 
-    ri.Hunk_FreeTempMemory(newFrame);
-
     ent->e.bonestart = TIKI_Skel_Bones_Index;
     TIKI_Skel_Bones_Index += num_tags;
-
     ent->e.hasMorph = qfalse;
-
-    //
-    // get the skeletor
-    //
-    skeletor = (skeletor_c *)ri.TIKI_GetSkeletor(tiki, ent->e.entityNumber);
 
     //
     // add morphs
@@ -1730,6 +1719,12 @@ int RB_SkinBegin(void)
             draw.numLights = sphere->numRealLights;
             draw.lights    = sphere->light;
             memcpy(draw.ambient, sphere->ambient.level, sizeof(draw.ambient));
+        } else if (sphere->TessFunction == RB_CalcLightGridColor && !backEnd.currentStaticModel
+                   && backEnd.currentEntity && backEnd.currentEntity != &tr.worldEntity) {
+            // Grid lighting is one RGBA value for the entire draw. The zero-light
+            // shader already takes that value directly from the ambient bytes.
+            draw.numLights = 0;
+            memcpy(draw.ambient, &backEnd.currentEntity->iGridLighting, sizeof(draw.ambient));
         } else if (sphere->TessFunction != RB_Light_Fullbright && sphere->TessFunction != RB_CalcLightGridColor) {
             RB_SkinMaterialize();
             return 0;
@@ -2119,28 +2114,6 @@ qboolean RE_TIKI_IsOnGround(refEntity_t *model, int tagnum, float threshold)
 {
     R_UpdatePoseInternal(model);
     return ri.TIKI_IsOnGroundInternal(model->tiki, model->entityNumber, tagnum, threshold);
-}
-
-/*
-=============
-R_GetRadius
-=============
-*/
-float R_GetRadius(refEntity_t *model)
-{
-    R_UpdatePoseInternal(model);
-    return ri.GetRadiusInternal(model->tiki, model->entityNumber, model->scale);
-}
-
-/*
-=============
-R_GetFrame
-=============
-*/
-void R_GetFrame(refEntity_t *model, struct skelAnimFrame_s *newFrame)
-{
-    R_UpdatePoseInternal(model);
-    ri.GetFrameInternal(model->tiki, model->entityNumber, newFrame);
 }
 
 /*

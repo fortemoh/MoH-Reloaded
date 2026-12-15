@@ -123,10 +123,70 @@ static void checkLights()
     assert(backEnd.numStaticLights == 0);
 }
 
+skelBoneCache_t TIKI_Skel_Bones[1];
+int skeletorMorphCache[1];
+cvar_t *r_primitives;
+static mbSkinDraw_t submitted;
+qboolean mbSkinBegin(const mbSkinDraw_t *draw)
+{
+    submitted = *draw;
+    return qtrue;
+}
+void RB_CalcLightGridColor(unsigned char *) {}
+void RB_Light_Fullbright(unsigned char *) {}
+void RB_Light_Real(unsigned char *) {}
+
+static void checkSkinColors()
+{
+    trRefEntity_t ent{};
+    cStaticModelUnpacked_t model{};
+    sphereor_t sphere{};
+    cvar_t lights{}, primitives{};
+    r_drawspherelights = &lights;
+    r_primitives = &primitives;
+    lights.integer = 1;
+    backEnd.currentEntity = &ent;
+    backEnd.currentStaticModel = nullptr;
+    backEnd.currentSphere = &sphere;
+    sphere.TessFunction = RB_CalcLightGridColor;
+    tess.numSkinJobs = 1;
+    tess.skinDraw[0].firstVertex = 0;
+    tess.skinDraw[0].numVertexes = tess.numVertexes = 3;
+    tess.dlightBits = 0;
+    for (int color : {0x12345678, -1, 0}) {
+        ent.iGridLighting = color;
+        assert(RB_SkinBegin() == 2 && submitted.numLights == 0);
+        assert(!memcmp(submitted.ambient, &color, sizeof(color)));
+    }
+
+    // Cases where the entity's grid value isn't the color of this draw.
+    backEnd.currentEntity = &tr.worldEntity;
+    assert(RB_SkinBegin() == 1 && submitted.numLights == -1);
+    backEnd.currentEntity = nullptr;
+    assert(RB_SkinBegin() == 1);
+    backEnd.currentEntity = &ent;
+    backEnd.currentStaticModel = &model;
+    assert(RB_SkinBegin() == 1);
+    backEnd.currentStaticModel = nullptr;
+    lights.integer = 0;
+    assert(RB_SkinBegin() == 1);
+    lights.integer = 1;
+    sphere.TessFunction = RB_Light_Fullbright;
+    assert(RB_SkinBegin() == 1);
+    sphere.TessFunction = RB_Light_Real;
+    sphere.numRealLights = 1;
+    sphere.light[0].eType = LIGHT_POINT;
+    assert(RB_SkinBegin() == 2 && submitted.numLights == 1);
+    assert(submitted.lights == sphere.light);
+    puts("Skinned grid RGBA and lighting fallbacks passed");
+}
+
+
 int main()
 {
     checkLod();
     checkVertices();
     checkLights();
+    checkSkinColors();
     puts("Mesh LOD, collapse reuse, static vertex copies and changing lights passed");
 }

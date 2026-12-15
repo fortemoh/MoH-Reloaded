@@ -386,7 +386,14 @@ void RB_StaticMaterialize( void ) {
 	unsigned *indexes = tess.indexes;
 
 	for (int j = 0; j < tess.numStaticJobs; ++j) {
-		const staticJob_t *job = &tess.staticJobs[j];
+		staticJob_t *job = &tess.staticJobs[j];
+		if (!job->staticModel) {
+			// Faces keep these immutable fields on the surface. Read them only on CPU fallback.
+			const srfSurfaceFace_t *face = job->surface;
+			job->staticBase = face->staticVertex;
+			job->numVertexes = face->numPoints;
+			job->numIndexes = face->numIndices;
+		}
 		if (tess.staticIndexes) {
 			// The deferred first surface starts at CPU vertex zero.
 			for (int i = 0; i < job->numIndexes; ++i) {
@@ -433,6 +440,12 @@ static qboolean RB_FaceStatic(const srfSurfaceFace_t *surf) {
 		&& !(r_developer->integer && (r_showtris->integer || r_shownormals->integer));
 }
 
+static inline void RB_FaceIndexes(unsigned *out, const unsigned *restrict indices, int count, unsigned base) {
+	for (int i = 0; i < count; ++i) {
+		out[i] = indices[i] + base;
+	}
+}
+
 void RB_SurfaceFace(srfSurfaceFace_t *surf) {
 	const int numPoints = surf->numPoints;
 	const int numIndices = surf->numIndices;
@@ -442,16 +455,21 @@ void RB_SurfaceFace(srfSurfaceFace_t *surf) {
 	int base = tess.numVertexes;
 	if (RB_FaceStatic(surf)) {
 		base = surf->staticVertex;
-		tess.staticJobs[tess.numStaticJobs++] = (staticJob_t){surf, NULL, base, numPoints, numIndices};
+		staticJob_t *job = &tess.staticJobs[tess.numStaticJobs++];
+		job->surface = surf;
+		job->staticModel = NULL;
 		tess.numStaticVertexes += numPoints;
 	} else {
 		RB_SurfaceFaceVertexes(surf, base);
 	}
 
-	const unsigned *restrict indices = (const unsigned *)((const byte *)surf + surf->ofsIndices);
+	const unsigned *indices = (const unsigned *)((const byte *)surf + surf->ofsIndices);
 	unsigned *out = tess.indexes + tess.numIndexes;
-	for (int i = 0; i < numIndices; ++i) {
-		out[i] = indices[i] + base;
+	// Let the compiler unroll the common two-triangle case without assuming the winding.
+	if (numIndices == 6) {
+		RB_FaceIndexes(out, indices, 6, base);
+	} else {
+		RB_FaceIndexes(out, indices, numIndices, base);
 	}
 	tess.numIndexes += numIndices;
 	tess.numVertexes += numPoints;
@@ -550,20 +568,23 @@ void RB_SurfaceGrid(srfGridMesh_t *cv) {
 		for (int row = 0; row < rows; ++row) {
 			const drawVert_t *src = cv->verts + heightTable[used + row] * cv->width;
 			for (int col = 0; col < lodWidth; ++col) {
-				RB_CopyDrawVertex(tess.numVertexes++, &src[widthTable[col]], normals, offset);
+				RB_CopyDrawVertex(base + row * lodWidth + col, &src[widthTable[col]], normals, offset);
 			}
 		}
 
+		tess.numVertexes += rows * lodWidth;
+
+		glIndex_t *out = tess.indexes + tess.numIndexes;
 		for (int row = 0; row < rows - 1; ++row) {
 			for (int col = 0; col < lodWidth - 1; ++col) {
 				const int a = base + row * lodWidth + col;
 				const int b = a + lodWidth;
-				glIndex_t *out = tess.indexes + tess.numIndexes;
 				out[0] = a;     out[1] = b; out[2] = a + 1;
 				out[3] = a + 1; out[4] = b; out[5] = b + 1;
-				tess.numIndexes += 6;
+				out += 6;
 			}
 		}
+		tess.numIndexes += (rows - 1) * stripIndexes;
 		used += rows - 1;
 	}
 }
@@ -701,9 +722,10 @@ void RB_DrawTerrainTris(srfTerrain_t *p) {
 	}
 	tess.numVertexes += p->nVerts;
 
-	const terraInt *indexes = order + p->nVerts;
+	const terraInt *restrict indexes = order + p->nVerts;
+	glIndex_t *out = tess.indexes + tess.numIndexes;
 	for (int i = 0; i < p->orderIndexes; i++) {
-		tess.indexes[tess.numIndexes + i] = base + indexes[i];
+		out[i] = base + indexes[i];
 	}
 	tess.numIndexes += p->orderIndexes;
 }

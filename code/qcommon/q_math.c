@@ -2549,12 +2549,12 @@ vec_t DistanceBetweenLineSegments(const vec3_t sP0, const vec3_t sP1, const vec3
 void VectorMatrixInverse( void* DstMatrix, const void* SrcMatrix )
 {
 	typedef float Float4x4[ 4 ][ 4 ];
-	const Float4x4 M;
+	Float4x4 M;
 	Float4x4 Result;
 	float Det[ 4 ];
 	Float4x4 Tmp;
 
-	memcpy( ( void * )M, SrcMatrix, sizeof( Float4x4 ) );
+	memcpy( M, SrcMatrix, sizeof( M ) );
 
 	Tmp[ 0 ][ 0 ] = M[ 2 ][ 2 ] * M[ 3 ][ 3 ] - M[ 2 ][ 3 ] * M[ 3 ][ 2 ];
 	Tmp[ 0 ][ 1 ] = M[ 1 ][ 2 ] * M[ 3 ][ 3 ] - M[ 1 ][ 3 ] * M[ 3 ][ 2 ];
@@ -2629,7 +2629,7 @@ void VectorMatrixInverse( void* DstMatrix, const void* SrcMatrix )
 		M[ 2 ][ 0 ] * ( M[ 0 ][ 1 ] * M[ 1 ][ 2 ] - M[ 0 ][ 2 ] * M[ 1 ][ 1 ] )
 		);
 
-	memcpy( DstMatrix, &Result, 16 * sizeof( float ) );
+	memcpy( DstMatrix, Result, sizeof( Result ) );
 }
 
 // *INDENT-OFF*

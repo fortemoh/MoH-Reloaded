@@ -99,6 +99,8 @@ static void checkStaticFaces(srfTriangles_t *tris)
     face->numPoints = 3;
     face->numIndices = 3;
     face->staticVertex = 70000;
+    // Poison stale mesh data. The two face jobs must recover their own counts on fallback.
+    memset(tess.staticJobs, 0xff, 2 * sizeof(tess.staticJobs[0]));
     RB_SurfaceFace(face);
     srfSurfaceFace_t *quad = malloc(offset + sizeof(order));
     memcpy(quad, face, offset + sizeof(order));
@@ -132,6 +134,13 @@ int main(void)
     backEnd.refdef.num_dlights = 3;
     tess.shader = &shader;
     for (int map = 0; map < 2; ++map) {
+        // Appending a strip must leave the earlier geometry and the next slots intact.
+        tess.indexes[8] = tess.indexes[63] = 123;
+        tess.xyz[6][0] = tess.xyz[23][0] = -1;
+        grid(4, 7, 9, map);
+        assert(!flushed && tess.numVertexes == 23 && tess.numIndexes == 63);
+        assert(tess.indexes[8] == 123 && tess.indexes[63] == 123);
+        assert(tess.xyz[6][0] == -1 && tess.xyz[23][0] == -1);
         grid(3, 0, SHADER_MAX_INDEXES - 15, map);
         assert(flushed == 1);
         grid(3, SHADER_MAX_VERTEXES - 6, 0, map);
