@@ -144,7 +144,7 @@ pub fn register_links(own_exe: &Path) {
 }
 
 /// Join links (`mohreloaded://`) open this launcher from now on, for this user: a desktop entry for the link type,
-/// and that entry as the type's default application. Each is written only when it isn't so already.
+/// and that entry as the type's application in mimeapps.list. Each is written only when it isn't so already.
 #[cfg(not(windows))]
 pub fn register_links(own_exe: &Path) {
     let home = env_path("HOME");
@@ -213,22 +213,29 @@ fn desktop_entry(exe: &Path) -> Option<String> {
     ))
 }
 
-/// A mimeapps.list with the launcher's entry as the default application for join links: that one line of
-/// `[Default Applications]` replaced or added (the section too, if there is none), every other byte kept
+/// A mimeapps.list with the launcher's entry as the application for join links: the default one, and one the desktop
+/// knows for them (`[Added Associations]`). A browser in a sandbox (a snap, a Flatpak) opens a link through the
+/// desktop's portal, which offers the known applications only: with the default alone it has none to offer. That one
+/// line of each section is replaced or added (the section too, if there is none), every other byte kept.
 #[cfg(not(windows))]
 fn with_default(old: &str) -> String {
-    const SECTION: &str = "[Default Applications]";
     const KEY: &str = "x-scheme-handler/mohreloaded";
-    let line = format!("{KEY}={LINKS_ENTRY}");
+    let default = with_line(old, "[Default Applications]", KEY, &format!("{KEY}={LINKS_ENTRY}"));
+    with_line(&default, "[Added Associations]", KEY, &format!("{KEY}={LINKS_ENTRY};"))
+}
+
+/// A key file with `line` as its section's line for `key`
+#[cfg(not(windows))]
+fn with_line(old: &str, section: &str, key: &str, line: &str) -> String {
     let mut new = String::new();
     let (mut inside, mut section_end, mut found) = (false, None, false);
     for old_line in old.split_inclusive('\n') {
         let text = old_line.trim();
         if text.starts_with('[') {
-            inside = text == SECTION;
-        } else if inside && text.split_once('=').is_some_and(|(key, _)| key.trim() == KEY) {
+            inside = text == section;
+        } else if inside && text.split_once('=').is_some_and(|(name, _)| name.trim() == key) {
             found = true;
-            new += &line;
+            new += line;
             new += &old_line[old_line.trim_end_matches(['\r', '\n']).len()..];
             continue;
         }
@@ -241,7 +248,7 @@ fn with_default(old: &str) -> String {
         // after the section's header, else in a section of its own at the end
         let at = section_end.unwrap_or(new.len());
         let before = if new[..at].ends_with('\n') || at == 0 { "" } else { "\n" };
-        let header = if section_end.is_some() { String::new() } else { format!("{SECTION}\n") };
+        let header = if section_end.is_some() { String::new() } else { format!("{section}\n") };
         new.insert_str(at, &format!("{before}{header}{line}\n"));
     }
     new
@@ -339,25 +346,35 @@ mod tests {
         let not_unicode: &std::ffi::OsStr = std::os::unix::ffi::OsStrExt::from_bytes(b"/games/\xff/mohlauncher");
         assert_eq!(desktop_entry(Path::new(not_unicode)), None);
 
+        // the default application, and one the desktop knows for the links
         const LINE: &str = "x-scheme-handler/mohreloaded=mohreloaded-links.desktop\n";
-        let section = format!("[Default Applications]\n{LINE}");
-        // an empty file, and files without the section
-        assert_eq!(with_default(""), section);
-        let other = "[Added Associations]\ntext/html=firefox.desktop;";
-        assert_eq!(with_default(&format!("{other}\n")), format!("{other}\n{section}"));
-        assert_eq!(with_default(other), format!("{other}\n{section}"));
-        // a section with other lines: right after its header
-        let rest = "text/html=firefox.desktop\n\n[Added Associations]\nx-scheme-handler/mohreloaded=other.desktop;\n";
-        assert_eq!(with_default(&format!("# mine\n[Default Applications]\n{rest}")), format!("# mine\n{section}{rest}"));
-        assert_eq!(with_default("[Default Applications]"), section);
-        // an old line pointing elsewhere: replaced where it is, with its line ending
+        const KNOWN: &str = "x-scheme-handler/mohreloaded=mohreloaded-links.desktop;\n";
+        let default = format!("[Default Applications]\n{LINE}");
+        let added = format!("[Added Associations]\n{KNOWN}");
+        // an empty file, and files without one section or the other
+        assert_eq!(with_default(""), format!("{default}{added}"));
+        let other = "text/html=firefox.desktop;";
+        let both = format!("{added}{other}\n{default}");
+        assert_eq!(with_default(&format!("[Added Associations]\n{other}\n")), both);
+        assert_eq!(with_default(&format!("[Added Associations]\n{other}")), both);
+        assert_eq!(with_default("[Default Applications]"), format!("{default}{added}"));
+        // sections with other lines: right after their headers, and an old line replaced where it is
+        let old = "text/html=firefox.desktop\n\n[Added Associations]\nx-scheme-handler/mohreloaded=other.desktop;\n";
+        assert_eq!(
+            with_default(&format!("# mine\n[Default Applications]\n{old}")),
+            format!("# mine\n{default}text/html=firefox.desktop\n\n{added}")
+        );
+        // ... with its line ending
         assert_eq!(
             with_default("[Default Applications]\r\na/b=c.desktop\r\n x-scheme-handler/mohreloaded = old.desktop;\r\n"),
-            format!("[Default Applications]\r\na/b=c.desktop\r\n{}\r\n", LINE.trim_end())
+            format!("[Default Applications]\r\na/b=c.desktop\r\n{}\r\n{added}", LINE.trim_end())
         );
-        assert_eq!(with_default("[Default Applications]\nx-scheme-handler/mohreloaded=old.desktop"), section.trim_end());
+        assert_eq!(
+            with_default("[Default Applications]\nx-scheme-handler/mohreloaded=old.desktop"),
+            format!("{default}{added}")
+        );
         // already right: as it is
-        for right in [section.clone(), format!("[Default Applications]\na/b=c.desktop\n{LINE}\n[Added Associations]\n")] {
+        for right in [format!("{default}{added}"), format!("{added}a/b=c.desktop;\n\n{default}a/b=c.desktop\n")] {
             assert_eq!(with_default(&right), right);
         }
     }

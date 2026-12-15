@@ -65,8 +65,8 @@ without one it is Allied Assault) and, if the server has one, its password:
 A link's password is used for that one start and never saved. Links work once mohlauncher has been
 started from the game folder with mohreloaded beside it (step 3): each such start makes it the
 program for these links, with the file ~/.local/share/applications/mohreloaded-links.desktop and the
-line x-scheme-handler/mohreloaded=mohreloaded-links.desktop in ~/.config/mimeapps.list. To undo that,
-delete the file and the line.
+two x-scheme-handler/mohreloaded lines in ~/.config/mimeapps.list. To undo that, delete the file and
+the two lines.
 
 
 Licenses and source
