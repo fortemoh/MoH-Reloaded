@@ -77,6 +77,11 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 qboolean	mbMultitexture;
 
 #define MB_MAX_FRAMES		4
+#if defined(__aarch64__)
+#define MB_DEFAULT_FRAMES	"4"
+#else
+#define MB_DEFAULT_FRAMES	"2"
+#endif
 #define MB_RING_SIZE		( 8 * 1024 * 1024 )		// per frame slot to start with; grows if a frame needs more
 #define MB_RING_ALIGN		16
 #define MB_MAX_UNITS		2
@@ -2550,7 +2555,7 @@ qboolean mbInit( void *metalLayer )
 {
 	int i;
 
-	r_metalFramesInFlight = ri.Cvar_Get( "r_metalFramesInFlight", "2", CVAR_ARCHIVE | CVAR_LATCH );
+	r_metalFramesInFlight = ri.Cvar_Get( "r_metalFramesInFlight", MB_DEFAULT_FRAMES, CVAR_ARCHIVE | CVAR_LATCH );
 	r_metalPresentStats = ri.Cvar_Get( "r_metalPresentStats", "0", 0 );
 	r_metalLatePresent = ri.Cvar_Get( "r_metalLatePresent", "1", CVAR_LATCH );
 	r_metalPipelineCache = ri.Cvar_Get( "r_metalPipelineCache", "1", CVAR_ARCHIVE | CVAR_LATCH );
