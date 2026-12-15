@@ -28,6 +28,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "cg_archive.h"
 #include "cg_radar.h"
 #include "cg_remotepredict.h"
+#include "cg_viewkick.h"
 
 #ifdef _WIN32
 #    include <windows.h>
@@ -252,6 +253,8 @@ void CG_RegisterCvars(void)
     cg_tauntsounds = cgi.Cvar_Get("cg_tauntsounds", "1", CVAR_ARCHIVE);
     // Added: remote prediction's (cg_remotePrediction, cg_remotePredictionMaxLead)
     CG_RP_RegisterCvars();
+    // Added: the view kick on the server's clock (cg_viewkickPrediction)
+    CG_ViewKick_RegisterCvars();
     // Added: the hitmarker's (cg_hitmarker, cg_hitmarker_sound)
     CG_Hitmarker_RegisterCvars();
     // Added: a followed player watched through their eyes (cg_spectatefirstperson)
@@ -504,6 +507,7 @@ void CG_ProcessConfigString(int num, qboolean modelOnly)
             return;
         case CS_SERVERINFO:
             CG_ParseServerinfo();
+            CG_ViewKick_Configure(qfalse);
             return;
         case CS_LEVEL_START_TIME:
             cgs.levelStartTime = atoi(str);
@@ -717,6 +721,7 @@ void CG_ServerRestarted(void)
     cgs.levelStartTime = atoi(s);
 
     CG_ParseServerinfo();
+    CG_ViewKick_Configure(qtrue);
 
     cg.thisFrameTeleport = qtrue;
     // free up any temp models currently spawned
@@ -774,6 +779,7 @@ void CG_Init(clientGameImport_t *imported, int serverMessageNum, int serverComma
     CG_GameStateReceived();
     // Added: remote prediction starts again
     CG_RP_Init();
+    CG_ViewKick_Configure(qtrue);
 
     CG_InitConsoleCommands();
 

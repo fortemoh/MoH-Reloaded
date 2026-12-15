@@ -165,7 +165,7 @@ vec3_t	bytedirs[NUMVERTEXNORMALS] =
 //==============================================================
 
 int		Q_rand( int *seed ) {
-	*seed = (69069 * *seed + 1);
+	*seed = (int)(69069u * *seed + 1u);
 	return *seed;
 }
 

@@ -26,6 +26,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "cg_commands.h"
 #include "cg_specialfx.h"
+#include "cg_viewkick.h"
 #include "scriptexception.h"
 #include "../corepp/tiki.h"
 #include "cg_archive.h"
@@ -5906,9 +5907,8 @@ void ClientGameCommandManager::SetCurrentTiki(Event *ev)
 
 void ClientGameCommandManager::EventViewKick(Event *ev)
 {
-    float vkmin[2], vkmax[2];
-    float fPitchMax, fYawMax, fScatterPitchMax;
-    str   sPattern;
+    vkParams_t p;
+    str        pattern;
 
     if (current_centity->currentState.parent != cg.snap->ps.clientNum) {
         return;
@@ -5918,58 +5918,20 @@ void ClientGameCommandManager::EventViewKick(Event *ev)
         throw ScriptException("Wrong number of arguments for viewkick, should be 9\n");
     }
 
-    vkmin[0] = ev->GetFloat(1);
-    vkmax[0] = ev->GetFloat(2);
-    vkmin[1] = ev->GetFloat(3);
-    vkmax[1] = ev->GetFloat(4);
+    p.min[0]          = ev->GetFloat(1);
+    p.max[0]          = ev->GetFloat(2);
+    p.min[1]          = ev->GetFloat(3);
+    p.max[1]          = ev->GetFloat(4);
+    p.recenter        = ev->GetFloat(5);
+    pattern           = ev->GetString(6);
+    p.pattern         = pattern == "T" ? 'T' : pattern == "V" ? 'V' : 0;
+    p.pitchMax        = ev->GetFloat(7);
+    p.yawMax          = ev->GetFloat(8);
+    p.scatterPitchMax = ev->GetFloat(9);
+    p.minDecay        = ev->NumArgs() > 9 ? ev->GetFloat(10) : 12.0;
+    p.maxDecay        = ev->NumArgs() > 10 ? ev->GetFloat(11) : 25.0;
 
-    cg.viewkickRecenter = ev->GetFloat(5);
-    sPattern            = ev->GetString(6);
-
-    fPitchMax        = ev->GetFloat(7);
-    fYawMax          = ev->GetFloat(8);
-    fScatterPitchMax = ev->GetFloat(9);
-
-    if (ev->NumArgs() > 9) {
-        cg.viewkickMinDecay = ev->GetFloat(10);
-    } else {
-        cg.viewkickMinDecay = 12.0;
-    }
-
-    if (ev->NumArgs() > 10) {
-        cg.viewkickMaxDecay = ev->GetFloat(11);
-    } else {
-        cg.viewkickMaxDecay = 25.0;
-    }
-
-    cg.viewkick[0] += vkmin[0] + random() * (vkmax[0] - vkmin[0]);
-    if (sPattern == "T") {
-        cg.viewkick[1] += vkmin[1] + random() * (vkmax[1] - vkmin[1]);
-    } else if (sPattern == "V") {
-        cg.viewkick[1] += cg.viewkick[0] * (vkmin[1] + random() * (vkmax[1] - vkmin[1]));
-    }
-
-    if (cg.viewkick[0] < fScatterPitchMax) {
-        if (cg.viewkick[0] <= -fScatterPitchMax) {
-            cg.viewkick[0] += crandom() * 0.25;
-            cg.viewkick[1] += crandom() * 0.25;
-        }
-    } else {
-        cg.viewkick[0] -= crandom() * 0.25;
-        cg.viewkick[1] += crandom() * 3.5;
-    }
-
-    if (cg.viewkick[0] > fPitchMax) {
-        cg.viewkick[0] = fPitchMax;
-    } else if (cg.viewkick[0] < -fPitchMax) {
-        cg.viewkick[0] = -fPitchMax;
-    }
-
-    if (cg.viewkick[1] > fYawMax) {
-        cg.viewkick[1] = fYawMax;
-    } else if (cg.viewkick[1] < -fYawMax) {
-        cg.viewkick[1] = -fYawMax;
-    }
+    CG_ViewKick_Event(&p);
 }
 
 int ClientGameCommandManager::IdForTempModel(const ctempmodel_t *model)
