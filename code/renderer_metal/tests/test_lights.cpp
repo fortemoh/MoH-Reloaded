@@ -7,12 +7,29 @@ trGlobals_t tr;
 backEndState_t backEnd;
 refimport_t ri;
 vec3_t vec3_origin;
-cvar_t *r_drawspherelights;
+cvar_t *r_drawspherelights, *r_entlight_scale;
 static mnode_t leaf;
 static int traces;
 
 mnode_t *R_PointInLeaf(const vec3_t) { return &leaf; }
 float NormalizeColor(const vec3_t, vec3_t) { abort(); }
+
+void R_GetLightingGridValue(const vec3_t, vec3_t light) { VectorClear(light); }
+
+static void checkQueuedLighting()
+{
+    static cvar_t scale = {};
+    r_entlight_scale = &scale;
+    tr.identityLight = tr.overbrightMult = scale.value = 1;
+    backEnd.currentSphere = &backEnd.spareSphere;
+    VectorSet(ambientlight, 30, 30, 30);
+    for (int flags : {0, RDF_FULLBRIGHT}) {
+        tr.refdef.rdflags = flags ^ RDF_FULLBRIGHT;
+        backEnd.refdef.rdflags = flags;
+        RB_Sphere_ResetPointColors();
+        assert(backEnd.currentSphere->ambient.level[0] == (flags ? 50 : 30));
+    }
+}
 
 static void trace(trace_t *result, const vec3_t, const vec3_t end, const vec3_t, const vec3_t, int, int, int)
 {
@@ -81,5 +98,6 @@ int main()
     do {
         checkLights(keys, 8);
     } while (std::next_permutation(keys, keys + 8));
-    puts("Sun trace cache and strongest lights passed (ties, 40320 permutations, limits 0-8, with and without sun)");
+    checkQueuedLighting();
+    puts("Queued lighting, sun trace cache and strongest lights passed (ties, 40320 permutations, limits 0-8, with and without sun)");
 }

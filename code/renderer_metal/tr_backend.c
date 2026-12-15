@@ -692,9 +692,6 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 				backEnd.currentStaticModel = &backEnd.refdef.staticModels[entityNum];
 				R_RotateForStaticModel(backEnd.currentStaticModel, &backEnd.viewParms, &backEnd.ori );
 				RB_Static_BuildDLights();
-				if (!backEnd.currentStaticModel->bLightGridCalculated) {
-					RB_Grid_SetupStaticModel();
-				}
 			}
 			else {
 				backEnd.currentStaticModel = NULL;
@@ -758,11 +755,11 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 				|| !r_drawspherelights->integer)
 			{
 				backEnd.currentSphere->TessFunction = RB_CalcLightGridColor;
-				RB_Grid_SetupEntity();
+				RB_SetupEntityGridLighting();
 			}
 			else if (shader->needsLSpherical)
 			{
-				if (tr.refdef.rdflags & RDF_HUD)
+				if (backEnd.refdef.rdflags & RDF_HUD)
 				{
 					backEnd.currentSphere = &backEnd.hudSphere;
 					backEnd.hudSphere.TessFunction = 0;
@@ -1035,7 +1032,6 @@ const void *RB_StretchPic ( const void *data ) {
 		if ( tess.numIndexes ) {
 			RB_EndSurface();
 		}
-		backEnd.currentEntity = &backEnd.entity2D;
 		RB_BeginSurface( shader );
 	}
 

@@ -47,7 +47,7 @@ int			r_numpolyverts;
 
 /*
 ====================
-R_ToggleSmpFrame
+R_InitNextFrame
 
 ====================
 */
@@ -58,21 +58,12 @@ void R_InitNextFrame( void ) {
 	r_firstSceneSpriteSurf = 0;
 
 	r_numdlights = 0;
-	r_firstSceneDlight = 0;
-
 	r_numentities = 0;
-	r_firstSceneEntity = 0;
-
 	r_numsprites = 0;
-	r_firstSceneSprite = 0;
-
 	r_numtermarks = 0;
-	r_firstSceneTerMark = 0;
-
 	r_numpolys = 0;
-	r_firstScenePoly = 0;
-
 	r_numpolyverts = 0;
+	RE_ClearScene();
 }
 
 
@@ -201,21 +192,20 @@ void RE_AddTerrainMarkToScene(int iTerrainIndex, qhandle_t hShader, int numVerts
 
 //=================================================================================
 
-/*
-=====================
-RE_GetRenderEntity
-=====================
-*/
-refEntity_t* RE_GetRenderEntity(int entityNumber) {
-    int i;
+// A frame can queue several scenes with the same entity numbers. Match
+// the first occurrence in this scene for both attachment and lighting.
+static int R_FindSceneEntity(int entityNumber) {
+	for (int i = r_firstSceneEntity; i < r_numentities; ++i) {
+		if (backEndData->entities[i].e.entityNumber == entityNumber) {
+			return i;
+		}
+	}
+	return -1;
+}
 
-    for (i = 0; i < r_numentities; i++) {
-        if (backEndData->entities[i].e.entityNumber == entityNumber) {
-            return &backEndData->entities[i].e;
-        }
-    }
-
-    return NULL;
+refEntity_t *RE_GetRenderEntity(int entityNumber) {
+	const int i = R_FindSceneEntity(entityNumber);
+	return i >= 0 ? &backEndData->entities[i].e : NULL;
 }
 
 /*
@@ -236,33 +226,19 @@ void RE_AddRefEntityToScene( const refEntity_t *ent, int parentEntityNumber) {
 		ri.Error( ERR_DROP, "RE_AddRefEntityToScene: bad reType %i", ent->reType );
 	}
 
-	backEndData->entities[r_numentities].e = *ent;
-	backEndData->entities[r_numentities].bLightGridCalculated = qfalse;
-	backEndData->entities[r_numentities].sphereCalculated = qfalse;
+	trRefEntity_t *queued = &backEndData->entities[r_numentities];
+	queued->e = *ent;
+	queued->e.parentEntity = ENTITYNUM_NONE;
+	queued->lightingRoot = NULL;
+	queued->bLightGridCalculated = qfalse;
+	queued->sphereCalculated = qfalse;
 
-	if (parentEntityNumber != ENTITYNUM_NONE)
-	{
-		int i;
-
-		//
-		// Find the parent entity to attach to
-		//
-		for (i = r_firstSceneEntity; i < r_numentities; i++)
-		{
-			if (backEndData->entities[i].e.entityNumber == parentEntityNumber)
-			{
-				backEndData->entities[r_numentities].e.parentEntity = i - r_firstSceneEntity;
-				break;
-			}
+	if (parentEntityNumber != ENTITYNUM_NONE) {
+		const int i = R_FindSceneEntity(parentEntityNumber);
+		if (i >= 0) {
+			queued->e.parentEntity = i - r_firstSceneEntity;
+			queued->lightingRoot = R_LightingRoot(&backEndData->entities[i]);
 		}
-
-		if (i == r_numentities) {
-			backEndData->entities[i].e.parentEntity = ENTITYNUM_NONE;
-		}
-	}
-	else
-	{
-		backEndData->entities[r_numentities].e.parentEntity = ENTITYNUM_NONE;
 	}
 
 	r_numentities++;
@@ -637,11 +613,7 @@ void RE_RenderScene( const refdef_t *fd ) {
 	// the next scene rendered in this frame will tack on after this one
 	r_firstSceneDrawSurf = tr.refdef.numDrawSurfs;
 	r_firstSceneSpriteSurf = tr.refdef.numSpriteSurfs;
-	r_firstSceneEntity = r_numentities;
-	r_firstSceneSprite = r_numsprites;
-	r_firstSceneDlight = r_numdlights;
-	r_firstSceneTerMark = r_numtermarks;
-	r_firstScenePoly = r_numpolys;
+	RE_ClearScene();
 
 	tr.frontEndMsec += ri.Milliseconds() - startTime;
 }

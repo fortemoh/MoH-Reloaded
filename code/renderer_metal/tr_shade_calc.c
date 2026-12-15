@@ -1474,8 +1474,8 @@ void RB_CalcParallaxTexCoords( const float *rate, float *st )
 	int i;
 	float offsetS, offsetT;
 
-    offsetS = tr.refdef.vieworg[0] * rate[0];
-    offsetT = tr.refdef.vieworg[1] * rate[1];
+    offsetS = backEnd.refdef.vieworg[0] * rate[0];
+    offsetT = backEnd.refdef.vieworg[1] * rate[1];
     for (i = 0; i < tess.numVertexes; i++, st += 2) {
 		st[0] += offsetS;
 		st[1] += offsetT;
@@ -1707,35 +1707,22 @@ void RB_CalcSpecularAlpha(unsigned char* alphas, float alphaMax, vec3_t lightOri
 
 void RB_CalcLightGridColor(unsigned char* colors)
 {
-	int i;
+	int color;
 
-	if (!backEnd.currentEntity) {
-		for (i = 0; i < tess.numVertexes; i++) {
-			colors[i * 4] = ((byte*)&backEnd.currentStaticModel->iGridLighting)[0];
-			colors[i * 4 + 1] = ((byte*)&backEnd.currentStaticModel->iGridLighting)[1];
-			colors[i * 4 + 2] = ((byte*)&backEnd.currentStaticModel->iGridLighting)[2];
-			colors[i * 4 + 3] = ((byte*)&backEnd.currentStaticModel->iGridLighting)[3];
-		}
-	}
-	else if (backEnd.currentEntity != &tr.worldEntity) {
-		for (i = 0; i < tess.numVertexes; i++) {
-			colors[i * 4] = ((byte*)&backEnd.currentEntity->iGridLighting)[0];
-			colors[i * 4 + 1] = ((byte*)&backEnd.currentEntity->iGridLighting)[1];
-			colors[i * 4 + 2] = ((byte*)&backEnd.currentEntity->iGridLighting)[2];
-			colors[i * 4 + 3] = ((byte*)&backEnd.currentEntity->iGridLighting)[3];
-		}
-	}
-	else {
-		ri.Printf(PRINT_ALL, 
+	if (backEnd.currentStaticModel) {
+		// The model persists across scenes. Dynamic lights belong to this draw.
+		color = RB_GridLightingAt(backEnd.currentStaticModel->origin);
+	} else if (backEnd.currentEntity && backEnd.currentEntity != &tr.worldEntity) {
+		color = backEnd.currentEntity->iGridLighting;
+	} else {
+		ri.Printf(PRINT_ALL,
 			"##### shader '%s' incorrectly uses rgbGen lightingGrid or lightingSpherical; was rgbGen vertex intended?\n",
 			tess.shader->name);
+		color = -1;
+	}
 
-		for (i = 0; i < tess.numVertexes; i++) {
-			colors[i * 4] = 0xFF;
-			colors[i * 4 + 1] = 0xFF;
-			colors[i * 4 + 2] = 0xFF;
-			colors[i * 4 + 3] = 0xFF;
-		}
+	for (int i = 0; i < tess.numVertexes; ++i) {
+		memcpy(colors + i * 4, &color, 4);
 	}
 }
 
@@ -1744,14 +1731,14 @@ void RB_CalcAlphaFromDotView(unsigned char* colors, float alphaMin, float alphaM
 	int i;
 	vec3_t viewInModel;
 
+	VectorCopy(backEnd.refdef.viewaxis[0], viewInModel);
+	VectorNormalizeFast(viewInModel);
+
     for (i = 0; i < tess.numVertexes; i++, colors += 4) {
         union {
             float f;
             int i;
         } u;
-
-		VectorCopy(tr.refdef.viewaxis[0], viewInModel);
-		VectorNormalizeFast(viewInModel);
 
         u.f = DotProduct(viewInModel, tess.normal[i]);
         u.f = fabs(u.f);
@@ -1769,20 +1756,19 @@ void RB_CalcAlphaFromOneMinusDotView(unsigned char* colors, float alphaMin, floa
 	int i;
 	vec3_t viewInModel;
 
+	VectorCopy(backEnd.refdef.viewaxis[0], viewInModel);
+	VectorNormalizeFast(viewInModel);
+
     for (i = 0; i < tess.numVertexes; i++, colors += 4) {
         union {
             float f;
             int i;
         } u;
 
-		VectorCopy(tr.refdef.viewaxis[0], viewInModel);
-		VectorNormalizeFast(viewInModel);
-
         u.f = DotProduct(viewInModel, tess.normal[i]);
         u.f = fabs(u.f);
 		u.f = 1.0 - u.f;
-        ri.Printf(PRINT_ALL, "normal: %f %f %f  dot: %f  i %d\n", tess.normal[i][0], tess.normal[i][1], tess.normal[i][2], u.f, i);
-        
+
         u.f = ((alphaMax - alphaMin) * u.f + alphaMin) * 255.0;
         u.f = u.f - (long double)(~((int)(u.f - 255.0) >> 31) & (int)(u.f - 255.0));
 

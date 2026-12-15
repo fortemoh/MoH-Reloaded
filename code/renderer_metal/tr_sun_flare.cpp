@@ -38,8 +38,6 @@ public:
 class lens_flare
 {
 public:
-    static int max_flares;
-
     float dot_min;
     float fullscale;
 
@@ -81,77 +79,45 @@ public:
         initted  = false;
     }
 
-    bool         CheckRange();
-    bool         CheckRay();
-    bool         ScreenCalc();
-    virtual void Try();
-    virtual void Init(const char *which);
-    void         ScreenBlend();
-    void         InPortalSky();
-    void         NotInPortalSky();
-    void         SetVect(const float *vect);
+    bool CheckRange();
+    bool CheckRay();
+    bool ScreenCalc();
+    void Try(shader_t *corona = nullptr);
+    void Draw(float brightness, bool fading = false);
+    void DrawQuad(shader_t *shader, const vec2_t center, float size, float opacity);
+    void Init(const char *which);
+    void ScreenBlend();
+    void SetVect(const float *vect);
 
     void SetColor(const float *c) { VectorCopy(c, color); }
-
-    void SetAlpha(float a) { alpha = a; }
-};
-
-class dlight_lens_flare : public lens_flare
-{
-public:
-    shader_t *corona_shader;
-
-public:
-    dlight_lens_flare() { corona_shader = NULL; }
-
-    void Try() override;
-
-    void Init(const char *which) override
-    {
-        lens_flare::Init(which);
-        corona_shader = R_FindShader("textures/sprites/corona", -1, qfalse, qfalse, qfalse, qfalse);
-    }
 };
 
 class sun_flare_class : public lens_flare
 {
 public:
     bool SunCheckRay();
-    void SunScreenCalc();
     void SunTry();
 };
 
-lens_flare        torches;
-dlight_lens_flare dlights;
-sun_flare_class   sunFlare;
-int               lens_flare::max_flares;
+static lens_flare      torches, dlights;
+static sun_flare_class sunFlare;
+static shader_t       *coronaShader;
 
 void lens_flare::SetVect(const float *vect)
 {
+    // The queued view already places the camera in the sky portal.
+    // Only the sky visibility trace needs the player's world coordinates.
+    VectorCopy(vect, v);
     if (inportalsky) {
-        vec3_t offset;
-        vec3_t rot_offset;
-
-        VectorSubtract(vect, tr.refdef.sky_origin, offset);
-        VectorRotate(offset, tr.refdef.sky_axis, rot_offset);
-        VectorAdd(tr.refdef.vieworg, rot_offset, v);
-
+        vec3_t offset, direction;
+        VectorSubtract(vect, backEnd.viewParms.ori.origin, offset);
+        VectorRotate(offset, backEnd.viewParms.ori.axis, direction);
+        MatrixTransformVector(direction, backEnd.refdef.viewaxis, offset);
         VectorNormalize(offset);
-        VectorMA(tr.refdef.vieworg, 16384, offset, trace_v);
+        VectorMA(backEnd.refdef.vieworg, 16384, offset, trace_v);
     } else {
-        VectorCopy(vect, v);
         VectorCopy(vect, trace_v);
     }
-}
-
-void lens_flare::InPortalSky()
-{
-    inportalsky = true;
-}
-
-void lens_flare::NotInPortalSky()
-{
-    inportalsky = false;
 }
 
 bool lens_flare::CheckRange()
@@ -169,9 +135,10 @@ bool lens_flare::CheckRay()
 {
     trace_t trace;
 
-    ri.CM_BoxTrace(&trace, backEnd.viewParms.ori.origin, trace_v, vec3_origin, vec3_origin, 0, CONTENTS_SOLID, qfalse);
+    const float *start = inportalsky ? backEnd.refdef.vieworg : backEnd.viewParms.ori.origin;
+    ri.CM_BoxTrace(&trace, start, trace_v, vec3_origin, vec3_origin, 0, CONTENTS_SOLID, qfalse);
     if (inportalsky) {
-        return (trace.surfaceFlags & 4) != 0;
+        return (trace.surfaceFlags & SURF_SKY) != 0;
     }
 
     return trace.fraction == 1.0;
@@ -179,121 +146,68 @@ bool lens_flare::CheckRay()
 
 bool lens_flare::ScreenCalc()
 {
-    vec4_t eye;
-    vec4_t clip;
-    vec4_t point;
-    bool   retval;
-    int    i, j;
+    vec4_t eye, clip;
+    R_TransformModelToClip(v, backEnd.viewParms.world.modelMatrix, backEnd.viewParms.projectionMatrix, eye, clip);
 
-    retval = true;
-
-    VectorCopy(v, point);
-    point[3] = 1.0;
-
-    VectorClear4(eye);
-    for (i = 0; i < 4; i++) {
-        for (j = 0; j < 4; j++) {
-            eye[i] += point[j] * tr.ori.modelMatrix[i + j * 4];
-        }
-    }
-
-    VectorClear4(clip);
-    for (i = 0; i < 4; i++) {
-        for (j = 0; j < 4; j++) {
-            clip[i] += eye[j] * tr.viewParms.projectionMatrix[i + j * 4];
-        }
-    }
-
-    for (i = 0; i < 3; i++) {
+    // The sun and coronas still use offscreen positions.
+    screen[0] = clip[0] / clip[3];
+    screen[1] = clip[1] / clip[3];
+    for (int i = 0; i < 3; i++) {
         if (clip[i] >= clip[3] || clip[i] <= -clip[3]) {
-            retval = false;
+            return false;
         }
     }
-
-    for (i = 0; i < 2; i++) {
-        screen[i] = clip[i] / clip[3];
-    }
-
-    return retval;
+    return true;
 }
 
-void lens_flare::Try()
+void lens_flare::Try(shader_t *corona)
 {
-    vec2_t diff;
-    vec2_t point;
-    float  alpha;
-    int    i;
+    // A corona can extend onto the screen even when its center is outside.
+    const bool onscreen = ScreenCalc();
+    if (!onscreen && !corona) {
+        return;
+    }
+    const bool flare = CheckRange() && onscreen;
+    const bool sprite = corona && dot > 0;
+    if ((!flare && !sprite) || !CheckRay()) {
+        return;
+    }
+    if (flare) {
+        Draw((dot - dot_min) / (1.0 - dot_min));
+    }
+    if (sprite) {
+        DrawQuad(corona, screen, r_lightcoronasize->value, alpha);
+    }
+}
 
-    if (!ScreenCalc()) {
-        return;
-    }
-    if (!CheckRange()) {
-        return;
-    }
-    if (!CheckRay()) {
-        return;
-    }
-
+void lens_flare::Draw(float brightness, bool fading)
+{
+    vec2_t diff, point;
     VectorScale2D(screen, -2.0, diff);
-    alpha = (dot - dot_min) / (1.0 - dot_min);
-
-    for (i = 0; i < num_flares; i++) {
-        flare_s *flare = &flares[i];
-
-        VectorMA2D(screen, flare->where, diff, point);
-
-        RB_Color4f(color[0], color[1], color[2], alpha * this->alpha * flare->alphascale);
-        RB_StreamBegin(flare->shader);
-        RB_Texcoord2f(0.0, 0.0);
-
-        RB_Vertex2f(point[0] - flare->size, point[1] + flare->size);
-        RB_Texcoord2f(1.0, 0.0);
-
-        RB_Vertex2f(point[0] + flare->size, point[1] + flare->size);
-        RB_Texcoord2f(0.0, 1.0);
-
-        RB_Vertex2f(point[0] - flare->size, point[1] - flare->size);
-        RB_Texcoord2f(1.0, 1.0);
-
-        RB_Vertex2f(point[0] + flare->size, point[1] - flare->size);
-        RB_StreamEnd();
+    for (int i = 0; i < num_flares; ++i) {
+        const flare_s &flare = flares[i];
+        VectorMA2D(screen, flare.where, diff, point);
+        DrawQuad(flare.shader, point, flare.size, brightness * alpha * flare.alphascale);
     }
-
-    lasttime     = backEnd.refdef.time;
-    blend_active = true;
-    lastbright   = Square(alpha) * Square(alpha) * this->fullscale;
+    if (!fading) {
+        lasttime     = backEnd.refdef.time;
+        blend_active = true;
+        lastbright   = Square(brightness) * Square(brightness) * fullscale;
+    }
 }
 
-void dlight_lens_flare::Try()
+void lens_flare::DrawQuad(shader_t *shader, const vec2_t center, float size, float opacity)
 {
-    float size;
-
-    size = r_lightcoronasize->value;
-    lens_flare::Try();
-    lens_flare::CheckRange();
-
-    if (dot <= 0) {
-        return;
-    }
-
-    if (!CheckRay()) {
-        return;
-    }
-
-    RB_Color4f(color[0], color[1], color[2], alpha);
-    RB_StreamBegin(corona_shader);
+    RB_Color4f(color[0], color[1], color[2], opacity);
+    RB_StreamBegin(shader);
     RB_Texcoord2f(0.0, 0.0);
-
-    RB_Vertex2f(screen[0] - size, screen[1] + size);
+    RB_Vertex2f(center[0] - size, center[1] + size);
     RB_Texcoord2f(1.0, 0.0);
-
-    RB_Vertex2f(screen[0] + size, screen[1] + size);
+    RB_Vertex2f(center[0] + size, center[1] + size);
     RB_Texcoord2f(0.0, 1.0);
-
-    RB_Vertex2f(screen[0] - size, screen[1] - size);
+    RB_Vertex2f(center[0] - size, center[1] - size);
     RB_Texcoord2f(1.0, 1.0);
-
-    RB_Vertex2f(screen[0] + size, screen[1] - size);
+    RB_Vertex2f(center[0] + size, center[1] - size);
     RB_StreamEnd();
 }
 
@@ -525,8 +439,6 @@ void R_DrawLensFlares()
 {
     int i;
 
-    R_RotateForViewer();
-
     mbPushMatrix();
     mbLoadIdentity();
     mbMatrixMode(MB_PROJECTION);
@@ -538,50 +450,25 @@ void R_DrawLensFlares()
     R_DrawSunFlare();
 
     for (i = 0; i < backEnd.refdef.num_entities; i++) {
-        if ((backEnd.viewParms.isPortalSky && !(backEnd.refdef.entities[i].e.renderfx & RF_SKYENTITY))
-            || (!backEnd.viewParms.isPortalSky && (backEnd.refdef.entities[i].e.renderfx & RF_SKYENTITY))) {
+        const refEntity_t &ent = backEnd.refdef.entities[i].e;
+        const bool sky = (ent.renderfx & RF_SKYENTITY) != 0;
+        if (!(ent.renderfx & (RF_LENSFLARE | RF_VIEWLENSFLARE)) || sky != bool(backEnd.viewParms.isPortalSky)) {
             continue;
         }
-
-        if (backEnd.refdef.entities[i].e.renderfx & RF_LENSFLARE) {
-            vec3_t rgb;
-
-            if (backEnd.refdef.entities[i].e.renderfx & RF_SKYENTITY) {
-                dlights.InPortalSky();
-            } else {
-                dlights.NotInPortalSky();
-            }
-
-            dlights.SetVect(backEnd.refdef.entities[i].e.origin);
-
-            //
-            // Set the dlight color from entity
-            //
-
-            rgb[0] = backEnd.refdef.entities[i].e.shaderRGBA[0] / 255.0;
-            rgb[1] = backEnd.refdef.entities[i].e.shaderRGBA[1] / 255.0;
-            rgb[2] = backEnd.refdef.entities[i].e.shaderRGBA[2] / 255.0;
-            dlights.SetColor(rgb);
-
-            dlights.Try();
+        vec3_t rgb;
+        for (int j = 0; j < 3; ++j) {
+            rgb[j] = ent.shaderRGBA[j] / 255.0;
         }
-
-        if (backEnd.refdef.entities[i].e.renderfx & RF_VIEWLENSFLARE) {
-            vec3_t rgb;
-
-            if (backEnd.refdef.entities[i].e.renderfx & RF_SKYENTITY) {
-                torches.InPortalSky();
-            } else {
-                torches.NotInPortalSky();
-            }
-
-            torches.SetVect(backEnd.refdef.entities[i].e.origin);
-
-            rgb[0] = backEnd.refdef.entities[i].e.shaderRGBA[0] / 255.0;
-            rgb[1] = backEnd.refdef.entities[i].e.shaderRGBA[1] / 255.0;
-            rgb[2] = backEnd.refdef.entities[i].e.shaderRGBA[2] / 255.0;
+        if (ent.renderfx & RF_LENSFLARE) {
+            dlights.inportalsky = sky;
+            dlights.SetVect(ent.origin);
+            dlights.SetColor(rgb);
+            dlights.Try(coronaShader);
+        }
+        if (ent.renderfx & RF_VIEWLENSFLARE) {
+            torches.inportalsky = sky;
+            torches.SetVect(ent.origin);
             torches.SetColor(rgb);
-
             torches.Try();
         }
     }
@@ -589,11 +476,11 @@ void R_DrawLensFlares()
     for (i = 0; i < backEnd.refdef.num_dlights; i++) {
         if ((backEnd.refdef.dlights[i].type & dlighttype_t::lensflare)
             || (backEnd.refdef.dlights[i].type & dlighttype_t::additive)) {
-            dlights.NotInPortalSky();
+            dlights.inportalsky = false;
             dlights.SetVect(backEnd.refdef.dlights[i].origin);
             dlights.SetColor(backEnd.refdef.dlights[i].color);
 
-            dlights.Try();
+            dlights.Try(coronaShader);
         }
     }
 
@@ -609,6 +496,7 @@ void R_InitLensFlare()
 {
     torches.Init("entity");
     dlights.Init("dlight");
+    coronaShader = R_FindShader("textures/sprites/corona", -1, qfalse, qfalse, qfalse, qfalse);
     sunFlare.initted = false;
 }
 
@@ -617,7 +505,7 @@ bool sun_flare_class::SunCheckRay()
     mnode_t *pViewLeaf;
     trace_t  trace;
 
-    pViewLeaf = R_PointInLeaf(tr.refdef.vieworg);
+    pViewLeaf = R_PointInLeaf(backEnd.viewParms.ori.origin);
 
     if (pViewLeaf->area == -1 || !tr.world->vis || tr.sSunLight.leaf != (mnode_s *)-1
         || pViewLeaf->numlights && pViewLeaf->lights[0] == &tr.sSunLight) {
@@ -633,42 +521,10 @@ bool sun_flare_class::SunCheckRay()
     return false;
 }
 
-void sun_flare_class::SunScreenCalc()
-{
-    vec4_t eye;
-    vec4_t clip;
-    vec4_t point;
-    int    i, j;
-
-    VectorCopy(v, point);
-    point[3] = 1.0;
-
-    VectorClear4(eye);
-    for (i = 0; i < 4; i++) {
-        for (j = 0; j < 4; j++) {
-            eye[i] += point[j] * tr.ori.modelMatrix[i + j * 4];
-        }
-    }
-
-    VectorClear4(clip);
-    for (i = 0; i < 4; i++) {
-        for (j = 0; j < 4; j++) {
-            clip[i] += eye[j] * tr.viewParms.projectionMatrix[i + j * 4];
-        }
-    }
-
-    for (i = 0; i < 2; i++) {
-        screen[i] = clip[i] / clip[3];
-    }
-}
-
 void sun_flare_class::SunTry()
 {
-    vec2_t   diff;
-    vec2_t   point;
-    float    alpha;
-    int      i;
-    qboolean bDrawingFade = qfalse;
+    float alpha;
+    bool bDrawingFade = false;
 
     if (!CheckRange()) {
         return;
@@ -693,37 +549,9 @@ void sun_flare_class::SunTry()
             return;
         }
 
-        bDrawingFade = qtrue;
+        bDrawingFade = true;
     }
 
-    SunScreenCalc();
-    VectorScale2D(screen, -2.0, diff);
-
-    for (i = 0; i < num_flares; i++) {
-        flare_s *flare = &flares[i];
-
-        VectorMA2D(screen, flare->where, diff, point);
-
-        RB_Color4f(color[0], color[1], color[2], alpha * this->alpha * flare->alphascale);
-        RB_StreamBegin(flare->shader);
-        RB_Texcoord2f(0.0, 0.0);
-
-        RB_Vertex2f(point[0] - flare->size, point[1] + flare->size);
-        RB_Texcoord2f(1.0, 0.0);
-
-        RB_Vertex2f(point[0] + flare->size, point[1] + flare->size);
-        RB_Texcoord2f(0.0, 1.0);
-
-        RB_Vertex2f(point[0] - flare->size, point[1] - flare->size);
-        RB_Texcoord2f(1.0, 1.0);
-
-        RB_Vertex2f(point[0] + flare->size, point[1] - flare->size);
-        RB_StreamEnd();
-    }
-
-    if (!bDrawingFade) {
-        lasttime     = backEnd.refdef.time;
-        blend_active = true;
-        lastbright   = Square(alpha) * Square(alpha) * fullscale;
-    }
+    ScreenCalc();
+    Draw(alpha, bDrawingFade);
 }

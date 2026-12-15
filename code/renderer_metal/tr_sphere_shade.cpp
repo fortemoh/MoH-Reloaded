@@ -782,8 +782,6 @@ static qboolean RB_Sphere_CalculateSphereOrigin()
 {
     vec3_t        *axis;
     vec3_t         sphereOrigin;
-    trRefEntity_t *refent;
-    trRefEntity_t *newref;
 
     axis = backEnd.currentEntity->e.axis;
     if (!backEnd.currentEntity->e.tiki) {
@@ -796,18 +794,8 @@ static qboolean RB_Sphere_CalculateSphereOrigin()
     VectorSubtract(backEnd.currentSphere->worldOrigin, backEnd.currentEntity->e.origin, sphereOrigin);
     MatrixTransformVectorRight(axis, sphereOrigin, backEnd.currentSphere->origin);
 
-    for (refent = backEnd.currentEntity;; refent = newref) {
-        if (refent->e.parentEntity == ENTITYNUM_NONE) {
-            break;
-        }
-
-        newref = &backEnd.refdef.entities[refent->e.parentEntity];
-        if (refent == newref) {
-            break;
-        }
-    }
-
-    VectorCopy(refent->e.lightingOrigin, backEnd.currentSphere->traceOrigin);
+    const trRefEntity_t *root = R_LightingRoot(backEnd.currentEntity);
+    VectorCopy(root->e.lightingOrigin, backEnd.currentSphere->traceOrigin);
 
     return qtrue;
 }
@@ -887,9 +875,7 @@ static bool RB_Sphere_SetupGlobals()
     } else if (!RB_Sphere_CalculateSphereOrigin()) {
         backEnd.currentSphere->TessFunction = &RB_CalcLightGridColor;
 
-        if (!backEnd.currentEntity->bLightGridCalculated) {
-            RB_SetupEntityGridLighting();
-        }
+        RB_SetupEntityGridLighting();
 
         return false;
     }
@@ -915,7 +901,7 @@ static bool RB_Sphere_ResetPointColors()
     light_offset[0] = ambientlight[0] + light_offset[0] * 0.18;
     light_offset[1] = ambientlight[1] + light_offset[1] * 0.18;
     light_offset[2] = ambientlight[2] + light_offset[2] * 0.18;
-    if (tr.refdef.rdflags & RDF_FULLBRIGHT) {
+    if (backEnd.refdef.rdflags & RDF_FULLBRIGHT) {
         float fMin = tr.identityLight * 20.0;
 
         if (fMin <= light_offset[0] || fMin <= light_offset[1] || fMin <= light_offset[2]) {
@@ -1259,31 +1245,6 @@ void RB_Sphere_SetupEntity()
         backEnd.pc.c_characterlights += backEnd.currentSphere->numRealLights;
         RB_OptimizeLights();
     }
-}
-
-void RB_Grid_SetupEntity()
-{
-    trRefEntity_t *refent;
-    trRefEntity_t *newref;
-
-    for (refent = backEnd.currentEntity;; refent = newref) {
-        if (refent->e.parentEntity == ENTITYNUM_NONE) {
-            break;
-        }
-
-        newref = &backEnd.refdef.entities[refent->e.parentEntity];
-        if (refent == newref) {
-            break;
-        }
-    }
-
-    VectorCopy(refent->e.lightingOrigin, backEnd.currentSphere->traceOrigin);
-    RB_SetupEntityGridLighting();
-}
-
-void RB_Grid_SetupStaticModel()
-{
-    RB_SetupStaticModelGridLighting(&tr.refdef, backEnd.currentStaticModel, backEnd.currentStaticModel->origin);
 }
 
 void RB_Light_Fullbright(unsigned char *colors)

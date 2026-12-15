@@ -151,10 +151,9 @@ typedef struct dlight_s {
 
 // a trRefEntity_t has all the information passed in by
 // the client game, as well as some locally derived info
-typedef struct {
+typedef struct trRefEntity_s {
 	refEntity_t	e;
-
-	float		axisLength;		// compensate for non-normalized axis
+	struct trRefEntity_s *lightingRoot; // in this scene's entity array, NULL for independent entities
 
 	qboolean	needDlights;	// true for bmodels that touch a dlight
 	qboolean	bLightGridCalculated;
@@ -163,14 +162,13 @@ typedef struct {
 	qboolean	sphereCalculated;
 	int			lightingSphere;
 
-	//
-	// old lighting variables
-	//
-	vec3_t		lightDir;		// normalized direction towards light
-	vec3_t		ambientLight;	// color normalized to 0-255
-	int			ambientLightInt;	// 32 bit rgba packed
-	vec3_t		directedLight;
+	vec3_t		lightDir;		// shadow direction
 } trRefEntity_t;
+
+static inline trRefEntity_t *R_LightingRoot(trRefEntity_t *ent)
+{
+	return ent->lightingRoot ? ent->lightingRoot : ent;
+}
 
 typedef struct refSprite_s {
     surfaceType_t surftype;
@@ -964,7 +962,6 @@ typedef struct srfStaticModel_s {
 } srfStaticModel_t;
 
 typedef struct cStaticModelUnpacked_s {
-    qboolean bLightGridCalculated;
     qboolean bRendered;
     char model[128];
     vec3_t origin;
@@ -974,7 +971,6 @@ typedef struct cStaticModelUnpacked_s {
     int firstVertexData;
     dtiki_t* tiki;
     float cull_radius;
-    int iGridLighting;
     float lodpercentage[2];
     qboolean staticVerts;   // its vertexes are in the world's static vertex data (R_UploadStaticModels)
 } cStaticModelUnpacked_t;
@@ -1971,9 +1967,8 @@ void R_GetLightingGridValue(const vec3_t vPos, vec3_t vLight);
 void R_GetLightingGridValueFast(const vec3_t vPos, vec3_t vLight);
 void R_GetLightingForDecal(vec3_t vLight, const vec3_t vFacing, const vec3_t vOrigin);
 void R_GetLightingForSmoke(vec3_t vLight, const vec3_t vOrigin);
-void R_SetupEntityLighting( const trRefdef_t *refdef, trRefEntity_t *ent );
-void RB_SetupEntityGridLighting();
-void RB_SetupStaticModelGridLighting(trRefdef_t* refdef, cStaticModelUnpacked_t* ent, const vec3_t lightOrigin);
+void RB_SetupEntityGridLighting(void);
+int RB_GridLightingAt(const vec3_t lightOrigin);
 int R_RealDlightPatch(srfGridMesh_t* srf, int dlightBit);
 int R_RealDlightFace(srfSurfaceFace_t* srf, int dlightBits);
 int R_RealDlightTerrain(cTerraPatchUnpacked_t* srf, int dlightBits);
@@ -1981,8 +1976,6 @@ void R_TransformDlights( int count, dlight_t *dl, orientationr_t *ori );
 void RB_Light_Real(unsigned char* colors);
 void RB_Sphere_BuildDLights();
 void RB_Sphere_SetupEntity();
-void RB_Grid_SetupEntity();
-void RB_Grid_SetupStaticModel();
 void RB_Light_Fullbright(unsigned char* colors);
 void R_Sphere_InitLights();
 int R_GatherLightSources(const vec3_t vPos, vec3_t* pvLightPos, vec3_t* pvLightIntensity, int iMaxLights);

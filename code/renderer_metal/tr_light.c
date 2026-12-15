@@ -57,7 +57,6 @@ typedef struct {
 
 dlightInfo_t dli;
 
-void     R_SetupEntityLightingGrid(trRefEntity_t *ent);
 qboolean R_AllocLMBlock(int w, int h, int *x, int *y);
 
 #define DLIGHT_NORMALIZE_MAX 1024
@@ -1474,10 +1473,10 @@ void R_GetLightingForSmoke(vec3_t vLight, const vec3_t vOrigin)
 
 /*
 ===============
-RB_GetEntityGridLighting
+RB_GridLightingAt
 ===============
 */
-static int RB_GetEntityGridLighting()
+int RB_GridLightingAt(const vec3_t lightOrigin)
 {
     int       iColor;
     int       i;
@@ -1486,11 +1485,9 @@ static int RB_GetEntityGridLighting()
     vec3_t    vLight;
     vec3_t    dir;
     float     d;
-    float    *lightOrigin;
 
-    lightOrigin = backEnd.currentSphere->traceOrigin;
     if (!(backEnd.refdef.rdflags & RDF_NOWORLDMODEL) && tr.world->lightGridData) {
-        R_GetLightingGridValue(backEnd.currentSphere->traceOrigin, vLight);
+        R_GetLightingGridValue(lightOrigin, vLight);
     } else {
         vLight[0] = vLight[1] = vLight[2] = tr.identityLight * 150.0;
     }
@@ -1502,7 +1499,8 @@ static int RB_GetEntityGridLighting()
 
         power = dl->radius * dl->radius;
         if (power >= d) {
-            d = dl->radius * 7500.0 / d;
+            // At the light origin, use a one-unit distance to keep the color finite.
+            d = dl->radius * 7500.0 / (d > 0 ? d : 1.0f);
             VectorMA(vLight, d, dl->color, vLight);
         }
     }
@@ -1533,95 +1531,6 @@ static int RB_GetEntityGridLighting()
     ((byte *)&iColor)[3] = 0xff;
 
     return iColor;
-
-#if 0
-	int				i;
-	dlight_t* dl;
-	float			power;
-	vec3_t			dir;
-	float			d;
-	vec3_t			lightDir;
-	vec3_t			lightOrigin;
-	int				ambientlightInt = 0;
-	trRefEntity_t	*ent = backEnd.currentEntity;
-	trRefdef_t		*refdef = &backEnd.refdef;
-
-	//
-	// trace a sample point down to find ambient light
-	//
-	if (ent->e.renderfx & RF_LIGHTING_ORIGIN) {
-		// seperate lightOrigins are needed so an object that is
-		// sinking into the ground can still be lit, and so
-		// multi-part models can be lit identically
-		VectorCopy(ent->e.lightingOrigin, lightOrigin);
-	}
-	else {
-		VectorCopy(ent->e.origin, lightOrigin);
-	}
-
-	// if NOWORLDMODEL, only use dynamic lights (menu system, etc)
-	if (!(refdef->rdflags & RDF_NOWORLDMODEL)
-		&& tr.world->lightGridData) {
-		R_SetupEntityLightingGrid(ent);
-	}
-	else {
-		ent->ambientLight[0] = ent->ambientLight[1] =
-			ent->ambientLight[2] = tr.identityLight * 150;
-		ent->directedLight[0] = ent->directedLight[1] =
-			ent->directedLight[2] = tr.identityLight * 150;
-		VectorCopy(tr.sunDirection, ent->lightDir);
-	}
-
-	// bonus items and view weapons have a fixed minimum add
-	if (1 /* ent->e.renderfx & RF_MINLIGHT */) {
-		// give everything a minimum light add
-		ent->ambientLight[0] += tr.identityLight * 32;
-		ent->ambientLight[1] += tr.identityLight * 32;
-		ent->ambientLight[2] += tr.identityLight * 32;
-	}
-
-	//
-	// modify the light by dynamic lights
-	//
-	d = VectorLength(ent->directedLight);
-	VectorScale(ent->lightDir, d, lightDir);
-
-	for (i = 0; i < refdef->num_dlights; i++) {
-		dl = &refdef->dlights[i];
-		VectorSubtract(dl->origin, lightOrigin, dir);
-		d = VectorNormalize(dir);
-
-		power = DLIGHT_AT_RADIUS * (dl->radius * dl->radius);
-		if (d < DLIGHT_MINIMUM_RADIUS) {
-			d = DLIGHT_MINIMUM_RADIUS;
-		}
-		d = power / (d * d);
-
-		VectorMA(ent->directedLight, d, dl->color, ent->directedLight);
-		VectorMA(lightDir, d, dir, lightDir);
-	}
-
-	// clamp ambient
-	for (i = 0; i < 3; i++) {
-		if (ent->ambientLight[i] > tr.identityLightByte) {
-			ent->ambientLight[i] = tr.identityLightByte;
-		}
-	}
-
-	// save out the byte packet version
-	((byte*)&ambientlightInt)[0] = myftol(ent->ambientLight[0]);
-	((byte*)&ambientlightInt)[1] = myftol(ent->ambientLight[1]);
-	((byte*)&ambientlightInt)[2] = myftol(ent->ambientLight[2]);
-	((byte*)&ambientlightInt)[3] = 0xff;
-
-	// transform the direction to local space
-	VectorNormalize(lightDir);
-	ent->lightDir[0] = DotProduct(lightDir, ent->e.axis[0]);
-	ent->lightDir[1] = DotProduct(lightDir, ent->e.axis[1]);
-	ent->lightDir[2] = DotProduct(lightDir, ent->e.axis[2]);
-
-	return ambientlightInt;
-#endif
 }
 
 /*
@@ -1629,154 +1538,22 @@ static int RB_GetEntityGridLighting()
 RB_SetupEntityGridLighting
 ===============
 */
-void RB_SetupEntityGridLighting()
+void RB_SetupEntityGridLighting(void)
 {
-    trRefEntity_t *ent;
-    int            iColor;
-
-    if (backEnd.currentEntity->bLightGridCalculated) {
-        return;
-    }
-
-    for (ent = backEnd.currentEntity; ent->e.parentEntity != ENTITYNUM_NONE;
-         ent = &backEnd.refdef.entities[ent->e.parentEntity]) {
-        trRefEntity_t *newref = &backEnd.refdef.entities[ent->e.parentEntity];
-        if (newref == ent) {
-            assert(!"backEnd.refdef.entities[ent->e.parentEntity] refers to itself\n");
-            iColor = newref->iGridLighting;
-            break;
-        }
-
-        if (newref->bLightGridCalculated) {
-            iColor = newref->iGridLighting;
-            break;
-        }
-    }
-
-    if (ent->e.parentEntity == ENTITYNUM_NONE) {
-        iColor = RB_GetEntityGridLighting();
-    }
-
-    ent = backEnd.currentEntity;
-    for (;;) {
-        ent->bLightGridCalculated = qtrue;
-        ent->iGridLighting        = iColor;
-        if (ent->e.parentEntity == ENTITYNUM_NONE) {
-            break;
-        }
-
-        if (ent == &backEnd.refdef.entities[ent->e.parentEntity]) {
-            assert(!"backEnd.refdef.entities[ent->e.parentEntity] refers to itself\n");
-            break;
-        }
-
-        ent = &backEnd.refdef.entities[ent->e.parentEntity];
-    }
-}
-
-/*
-===============
-RB_SetupStaticModelGridLighting
-===============
-*/
-void RB_SetupStaticModelGridLighting(trRefdef_t *refdef, cStaticModelUnpacked_t *ent, const vec3_t lightOrigin)
-{
-    int       iColor;
-    int       i;
-    dlight_t *dl;
-    float     power;
-    vec3_t    vLight;
-    vec3_t    dir;
-    float     d;
-
+    trRefEntity_t *ent = backEnd.currentEntity;
     if (ent->bLightGridCalculated) {
         return;
     }
-    ent->bLightGridCalculated = qtrue;
 
-    if (!(refdef->rdflags & RDF_NOWORLDMODEL) && tr.world->lightGridData) {
-        R_GetLightingGridValue(lightOrigin, vLight);
-    } else {
-        vLight[0] = vLight[1] = vLight[2] = tr.identityLight * 150.0;
+    trRefEntity_t *root = R_LightingRoot(ent);
+    if (!root->bLightGridCalculated) {
+        root->iGridLighting = RB_GridLightingAt(root->e.lightingOrigin);
+        root->bLightGridCalculated = qtrue;
     }
-
-    for (i = 0; i < refdef->num_dlights; i++) {
-        dl = &refdef->dlights[i];
-        VectorSubtract(dl->origin, lightOrigin, dir);
-        d = VectorLengthSquared(dir);
-
-        power = dl->radius * dl->radius;
-        if (power >= d) {
-            d = dl->radius * 7500.0 / d;
-            VectorMA(vLight, d, dl->color, vLight);
-        }
+    if (ent != root) {
+        ent->iGridLighting = root->iGridLighting;
+        ent->bLightGridCalculated = qtrue;
     }
-
-    if (tr.overbrightShift) {
-        vLight[0] = tr.overbrightMult * vLight[0];
-        vLight[1] = tr.overbrightMult * vLight[1];
-        vLight[2] = tr.overbrightMult * vLight[2];
-    }
-
-    // normalize
-    if (vLight[0] > 255.0 || vLight[1] > 255.0 || vLight[2] > 255.0) {
-        float scale = 255.0 / Q_max(vLight[0], Q_max(vLight[1], vLight[2]));
-        VectorScale(vLight, scale, vLight);
-    }
-
-    // clamp ambient
-    for (i = 0; i < 3; i++) {
-        if (vLight[i] > tr.identityLightByte) {
-            vLight[i] = tr.identityLightByte;
-        }
-    }
-
-    // save out the byte packet version
-    ((byte *)&ent->iGridLighting)[0] = myftol(vLight[0]);
-    ((byte *)&ent->iGridLighting)[1] = myftol(vLight[1]);
-    ((byte *)&ent->iGridLighting)[2] = myftol(vLight[2]);
-    ((byte *)&ent->iGridLighting)[3] = 0xff;
-}
-
-/*
-=============================================================================
-
-LIGHT SAMPLING
-
-=============================================================================
-*/
-
-extern cvar_t *r_ambientScale;
-extern cvar_t *r_directedScale;
-
-/*
-===============
-LogLight
-===============
-*/
-static void LogLight(trRefEntity_t *ent)
-{
-    int max1, max2;
-
-    if (!(ent->e.renderfx & RF_FIRST_PERSON)) {
-        return;
-    }
-
-    max1 = ent->ambientLight[0];
-    if (ent->ambientLight[1] > max1) {
-        max1 = ent->ambientLight[1];
-    } else if (ent->ambientLight[2] > max1) {
-        max1 = ent->ambientLight[2];
-    }
-
-    max2 = ent->directedLight[0];
-    if (ent->directedLight[1] > max2) {
-        max2 = ent->directedLight[1];
-    } else if (ent->directedLight[2] > max2) {
-        max2 = ent->directedLight[2];
-    }
-
-    ri.Printf(PRINT_ALL, "amb:%i  dir:%i\n", max1, max2);
 }
 
 /*
