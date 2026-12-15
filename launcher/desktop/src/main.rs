@@ -1,7 +1,8 @@
 //! MoHAA Launcher for Windows and Linux. It starts the game beside it (mohreloaded.exe, mohreloaded) for the game
 //! picked at the top left, with the player's name, the server and the display set here (the crosshair is the game's:
 //! Options' HUD tab, or crosshair_import with a CS2 code). When the project's release has a newer build than that
-//! game, it offers to update the game's files (update.rs).
+//! game, it offers to update the game's files (update.rs). Started with `--uri` and a join link
+//! (`mohreloaded://server/game`), it starts that game on that server and shows no window.
 
 #![windows_subsystem = "windows"]
 
@@ -12,6 +13,7 @@ mod update;
 use crate::logic::*;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender};
@@ -203,6 +205,60 @@ impl State {
                 let _ = std::fs::copy(&old, &target);
             }
         }
+    }
+
+    /// Starts the game, on a server if `address` isn't empty, under the install lock, which is held until the game
+    /// has started. `alone`: not beside a game that is running already (a link's start; under the lock, so that two
+    /// clicks start one game). An error is a dialog's title and text.
+    fn launch(
+        &mut self,
+        folder: &Path,
+        exe: &Path,
+        (address, password, rcon): (&str, &str, &str),
+        alone: bool,
+    ) -> Result<std::process::Child, (&'static str, String)> {
+        // Do not start halfway through another launcher's install. Hold the lock through spawn.
+        let _guard = update::before_launch(exe.parent().unwrap_or(folder)).map_err(|e| ("Check the update", e))?;
+        if alone && platform::is_running(exe) {
+            return Err((LINK_TITLE, "MoH Reloaded is already running. Quit it, then open the link again.".into()));
+        }
+        // the settings an earlier start kept outside the game folder, carried over once; then what the config holds
+        // now, so that only the changes made here are passed
+        self.import_configs(folder);
+        self.reload_config();
+        // everything the game writes (configs, saves, screenshots, demos, logs) goes into the game folder
+        let mut launch = Launch {
+            game: self.game,
+            homepath: folder.display().to_string(),
+            address: address.into(),
+            password: password.into(),
+            rcon: rcon.into(),
+            ..Default::default()
+        };
+        // the game finds its data beside itself; elsewhere it's told where
+        if exe.parent().and_then(|p| p.canonicalize().ok()) != folder.canonicalize().ok() {
+            launch.basepath = folder.display().to_string();
+        }
+        let changes = self.edits.changes();
+        if !changes.iter().any(|(name, _)| name == "cl_discordPresence") {
+            launch.cvars.push(("cl_discordPresence".into(), self.edits.get("cl_discordPresence").into()));
+        }
+        for (name, value) in changes {
+            if name == "name" {
+                let name_value = value.trim();
+                if !name_value.is_empty() {
+                    launch.cvars.push((name, name_value.to_string()));
+                }
+            } else {
+                launch.cvars.push((name, value));
+            }
+        }
+        std::process::Command::new(exe)
+            .args(build_args(&launch))
+            .current_dir(folder)
+            .env_remove(UPDATED_ENV)
+            .spawn()
+            .map_err(|error| ("The game didn't start", format!("{}: {error}", exe.display())))
     }
 
     fn reload_config(&mut self) {
@@ -440,6 +496,16 @@ fn refresh_folder(ui: &LauncherWindow, st: &mut State) -> bool {
     true
 }
 
+const NO_GAME_TITLE: &str = "The game isn't here";
+
+fn no_game_text(folder: &Path) -> String {
+    format!(
+        "{} isn't beside the launcher or in {}: keep MoHAA Launcher with the files of the download it came in.",
+        platform::GAME_EXE,
+        folder.display()
+    )
+}
+
 fn start(ui: &LauncherWindow, state: &Shared, connect: bool) {
     let mut st = state.borrow_mut();
     if st.running || st.dialog != Dialog::None {
@@ -455,66 +521,17 @@ fn start(ui: &LauncherWindow, state: &Shared, connect: bool) {
         return;
     };
     let Some(exe) = st.exe.clone() else {
-        let text = format!(
-            "{} isn't beside the launcher or in {}: keep MoHAA Launcher with the files of the download it came in.",
-            platform::GAME_EXE,
-            folder.display()
-        );
-        show_dialog(ui, &mut st, Dialog::Message, "The game isn't here", &text, "OK", "");
+        show_dialog(ui, &mut st, Dialog::Message, NO_GAME_TITLE, &no_game_text(&folder), "OK", "");
         return;
     };
-    // Do not start halfway through another launcher's install. Hold the lock through spawn.
-    let _guard = match update::before_launch(exe.parent().unwrap_or(&folder)) {
-        Ok(guard) => guard,
-        Err(error) => {
-            show_dialog(ui, &mut st, Dialog::Message, "Check the update", &error, "OK", "");
-            return;
-        }
-    };
-    let slot = st.slot().clone();
-    let address = slot.address.trim().to_string();
+    // (joining a server doesn't keep it: only Bookmark does)
+    let slot = if connect { st.slot().clone() } else { GameSlot::default() };
+    let address = slot.address.trim();
     if connect && address.is_empty() {
         return;
     }
-
-    // the settings an earlier start kept outside the game folder, carried over once; then what the config holds
-    // now, so that only the changes made here are passed
-    st.import_configs(&folder);
-    st.reload_config();
-    // everything the game writes (configs, saves, screenshots, demos, logs) goes into the game folder
-    let mut launch = Launch { game: st.game, homepath: folder.display().to_string(), ..Default::default() };
-    // the game finds its data beside itself; elsewhere it's told where
-    if exe.parent().and_then(|p| p.canonicalize().ok()) != folder.canonicalize().ok() {
-        launch.basepath = folder.display().to_string();
-    }
-    let changes = st.edits.changes();
-    if !changes.iter().any(|(name, _)| name == "cl_discordPresence") {
-        launch.cvars.push(("cl_discordPresence".into(), st.edits.get("cl_discordPresence").into()));
-    }
-    for (name, value) in changes {
-        if name == "name" {
-            let name_value = value.trim();
-            if !name_value.is_empty() {
-                launch.cvars.push((name, name_value.to_string()));
-            }
-        } else {
-            launch.cvars.push((name, value));
-        }
-    }
-    // (joining a server doesn't keep it: only Bookmark does)
-    if connect {
-        launch.address = address.clone();
-        launch.password = slot.password.clone();
-        launch.rcon = slot.rcon.clone();
-    }
     st.save();
-
-    let child = std::process::Command::new(&exe)
-        .args(build_args(&launch))
-        .current_dir(&folder)
-        .env_remove(UPDATED_ENV)
-        .spawn();
-    match child {
+    match st.launch(&folder, &exe, (address, &slot.password, &slot.rcon), false) {
         Ok(mut child) => {
             st.running = true;
             st.edits.applied();
@@ -528,13 +545,34 @@ fn start(ui: &LauncherWindow, state: &Shared, connect: bool) {
                 let _ = slint::quit_event_loop();
             }
         }
-        Err(error) => {
-            let text = format!("{}: {error}", exe.display());
-            show_dialog(ui, &mut st, Dialog::Message, "The game didn't start", &text, "OK", "");
-        }
+        Err((title, text)) => show_dialog(ui, &mut st, Dialog::Message, title, &text, "OK", ""),
     }
     show_status(ui, &st);
     show_servers(ui, &st);
+}
+
+const LINK_TITLE: &str = "Join link";
+
+/// Starts the game on a join link's server, with no window. An error is the title and text of what the window then
+/// shows.
+fn open_link(arg: &OsStr) -> Result<(), (&'static str, String)> {
+    let link = arg.to_str().and_then(parse_link).ok_or((LINK_TITLE, "This link can't be used.".into()))?;
+    // a state of its own that is never saved: nothing of a link reaches mohlauncher.json
+    let mut st = State::new();
+    // (the window asks for the folder itself)
+    let folder = st.folder.clone().ok_or(("Where is MOHAA?", FIND_GAME_TEXT.into()))?;
+    if !st.available(link.game) {
+        let (title, dir) = (GAME_TITLES[link.game], GAME_DIRS[link.game]);
+        return Err((LINK_TITLE, format!("{title} isn't in {}: it has no {dir}/ folder.", folder.display())));
+    }
+    let exe = st.exe.clone().ok_or_else(|| (NO_GAME_TITLE, no_game_text(&folder)))?;
+    // the link's game with its own config, as if it had been the one picked
+    st.game = link.game;
+    st.edits = CvarEdits::new(&CVAR_DEFAULTS);
+    // the link's password, else the one kept for the server; an RCON password only ever comes from the list
+    let saved = st.slot().servers.iter().find(|s| same_address(&s.address, &link.server)).cloned().unwrap_or_default();
+    let password = if link.password.is_empty() { &saved.password } else { &link.password };
+    st.launch(&folder, &exe, (&link.server, password, &saved.rcon), true).map(drop)
 }
 
 fn dialog_accepted(ui: &LauncherWindow, st: &mut State) {
@@ -707,10 +745,8 @@ fn finish_update(ui: &LauncherWindow, st: &mut State, result: Result<Vec<PathBuf
                     && own.file_name().is_some_and(|name| changed.iter().any(|c| c.as_os_str() == name))
             });
             if let (true, Some(own)) = (replaced_self, &st.own_exe) {
-                let started = std::process::Command::new(own)
-                    .args(std::env::args_os().skip(1))
-                    .env(UPDATED_ENV, &found.commit)
-                    .spawn();
+                // (without this one's arguments: a link it was started with isn't opened again)
+                let started = std::process::Command::new(own).env(UPDATED_ENV, &found.commit).spawn();
                 if started.is_ok() {
                     let _ = slint::quit_event_loop();
                     return;
@@ -729,6 +765,18 @@ fn updated_text(commit: &str) -> String {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    // an install (the launcher in the game folder, the game beside it) opens join links from now on
+    let installed = |exe: &PathBuf| {
+        exe.parent().is_some_and(|folder| platform::has_game_data(folder) && folder.join(platform::GAME_EXE).is_file())
+    };
+    if let Some(exe) = platform::own_exe().filter(installed) {
+        platform::register_links(&exe);
+    }
+    // started by a link: the game starts and no window opens, unless there is something to say
+    let link = link_argument(std::env::args_os()).map(|link| open_link(&link));
+    if let Some(Ok(())) = link {
+        return Ok(());
+    }
     let ui = LauncherWindow::new()?;
     ui.set_modes(strings(MODE_TITLES.iter().map(|s| s.to_string())));
     let state: Shared = Rc::new(RefCell::new(State::new()));
@@ -738,6 +786,8 @@ fn main() -> Result<(), slint::PlatformError> {
         // no game data beside the launcher or in the current folder: ask where it is
         if st.folder.is_none() {
             ask_for_folder(&ui, &mut st, "Where is MOHAA?", FIND_GAME_TEXT);
+        } else if let Some(Err((title, text))) = &link {
+            show_dialog(&ui, &mut st, Dialog::Message, title, text, "OK", "");
         } else if let Some(commit) = std::env::var_os(UPDATED_ENV) {
             // started by the update that replaced the launcher before it
             show_dialog(&ui, &mut st, Dialog::Message, "Updated", &updated_text(&commit.to_string_lossy()), "OK", "");

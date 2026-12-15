@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 pub const GAME_COUNT: usize = 3;
@@ -203,7 +204,8 @@ impl CvarEdits {
 
 /// One value on the game's command line. The game joins its arguments into one line, quoting the ones with a space,
 /// and splits that line into commands at each `+` and `;` outside quotes: a value is cleaned of quotes and control
-/// characters, and quoted when it has none of its own (no space) but could be split or cut (`+`, `;`, `//`).
+/// characters, and quoted when it has none of its own (no space) but could be split or cut (`+`, `;`, `//`) or read
+/// as an option (a leading `-`: the game stops reading its arguments at `--uri`).
 pub fn engine_arg(value: &str) -> String {
     let v: String = value
         .chars()
@@ -217,7 +219,8 @@ pub fn engine_arg(value: &str) -> String {
     if v.contains(' ') {
         return v; // the game puts it in quotes itself
     }
-    if v.is_empty() || v.contains('+') || v.contains(';') || v.contains("//") || v.contains("/*") {
+    if v.is_empty() || v.starts_with('-') || v.contains('+') || v.contains(';') || v.contains("//") || v.contains("/*")
+    {
         return format!("\"{v}\"");
     }
     v
@@ -269,13 +272,99 @@ pub fn build_args(launch: &Launch) -> Vec<String> {
 pub fn same_address(a: &str, b: &str) -> bool {
     fn key(s: &str) -> String {
         let k = s.trim().to_lowercase();
-        if k.contains(':') {
+        // a port is a `:` after an IPv6 address's brackets, or any `:` without them
+        if k.rsplit_once(']').map_or(k.as_str(), |(_, after)| after).contains(':') {
             k
         } else {
             k + ":12203" // the game's default port
         }
     }
     key(a) == key(b)
+}
+
+/// A join link, `mohreloaded:[//]<server>[/<game>[/<password>]][/]`, Allied Assault's when it names no game: what a
+/// player's click hands the launcher
+#[derive(Debug, PartialEq)]
+pub struct Link {
+    pub server: String,
+    pub game: usize,
+    pub password: String, // empty: the link has none
+}
+
+/// A link's parts, or none for a link that isn't exactly right: anyone can post one, so nothing is repaired or cut.
+/// join.mohreloaded.com's parseLink has the same rules, and tells the player what is wrong.
+pub fn parse_link(text: &str) -> Option<Link> {
+    const SCHEME: &str = "mohreloaded:";
+    let (scheme, rest) = text.split_at_checked(SCHEME.len())?;
+    let rest = rest.strip_prefix("//").unwrap_or(rest);
+    if !scheme.eq_ignore_ascii_case(SCHEME) || rest.contains(['?', '#']) {
+        return None;
+    }
+    let mut parts: Vec<&str> = rest.split('/').collect();
+    if parts.len() > 1 && parts.last() == Some(&"") {
+        parts.pop();
+    }
+    let (server, game, password) = match parts[..] {
+        [server] => (server, "aa", String::new()),
+        [server, game] => (server, game, String::new()),
+        [server, game, password] => (server, game, link_password(password)?),
+        _ => return None,
+    };
+    let game = ["aa", "sh", "bt"].iter().position(|code| code.eq_ignore_ascii_case(game))?;
+    link_server(server).then(|| Link { server: server.to_string(), game, password })
+}
+
+/// A host name or an IP address, IPv6 in brackets, with a port of 1 to 65535 or none
+fn link_server(server: &str) -> bool {
+    if server.len() > 255 || !server.bytes().all(|c| c.is_ascii_alphanumeric() || b".-:[]".contains(&c)) {
+        return false;
+    }
+    let (host, port) = if let Some(rest) = server.strip_prefix('[') {
+        let Some((host, after)) = rest.split_once(']') else { return false };
+        if !host.bytes().all(|c| c.is_ascii_hexdigit() || c == b':' || c == b'.') {
+            return false;
+        }
+        match after.strip_prefix(':') {
+            Some(port) => (host, Some(port)),
+            None if after.is_empty() => (host, None),
+            None => return false,
+        }
+    } else if server.contains(['[', ']']) {
+        return false;
+    } else {
+        server.split_once(':').map_or((server, None), |(host, port)| (host, Some(port)))
+    };
+    // (the characters allowed leave a port no sign)
+    !host.is_empty() && port.is_none_or(|port| port.len() <= 5 && port.parse::<u16>().is_ok_and(|n| n != 0))
+}
+
+/// A link's password, its `%` codes decoded once (`+` stays `+`): 1 to 64 bytes of text without what the game would
+/// split a value at or drop from it
+fn link_password(raw: &str) -> Option<String> {
+    let b = raw.as_bytes();
+    let hex = |k: usize| b.get(k).and_then(|&c| (c as char).to_digit(16));
+    let mut bytes = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            bytes.push((hex(i + 1)? * 16 + hex(i + 2)?) as u8);
+            i += 3;
+        } else {
+            bytes.push(b[i]);
+            i += 1;
+        }
+    }
+    let text = String::from_utf8(bytes).ok()?;
+    let refused = |c: char| matches!(c, '\\' | ';' | '"') || c.is_ascii_control();
+    ((1..=64).contains(&text.len()) && !text.contains(refused)).then_some(text)
+}
+
+/// The link the launcher was started with: the one argument after the first `--uri`. Every other argument is ignored:
+/// a caller that decodes a link's `%22` splits it into several, and none of them may be read as an option.
+pub fn link_argument(args: impl IntoIterator<Item = OsString>) -> Option<OsString> {
+    let mut args = args.into_iter();
+    args.find(|arg| arg == "--uri")?;
+    args.next()
 }
 
 /// The game's window modes on the Vulkan port, as r_fullscreen and r_noborder pick them
@@ -671,6 +760,9 @@ mod tests {
         assert_eq!(engine_arg(""), "\"\"");
         assert_eq!(engine_arg("tab\there"), "tab here");
         assert_eq!(engine_arg("\u{00FC}n\u{00EF}"), "\u{00FC}n\u{00EF}");
+        assert_eq!(engine_arg("--uri"), "\"--uri\"");
+        assert_eq!(engine_arg("-1"), "\"-1\"");
+        assert_eq!(engine_arg("a-b"), "a-b");
 
         let launch = Launch {
             homepath: String::new(),
@@ -698,6 +790,8 @@ mod tests {
     fn misc() {
         assert!(same_address("Host.Example", "host.example:12203"));
         assert!(!same_address("host:12204", "host"));
+        assert!(same_address("[2001:db8::1]", "[2001:DB8::1]:12203"));
+        assert!(!same_address("[2001:db8::1]", "[2001:db8::1]:12204"));
 
         assert_eq!(mode_from_cvars("1", "1"), MODE_FULLSCREEN);
         assert_eq!(mode_from_cvars("0", "1"), MODE_BORDERLESS);
@@ -772,6 +866,78 @@ mod tests {
         assert_eq!(aspect_ratio(2560, 1080), "21:9");
         assert_eq!(aspect_ratio(5120, 1440), "32:9");
         assert_eq!(aspect_ratio(1000, 1000), "1:1");
+    }
+
+    /// join.mohreloaded.com's and the macOS launcher's parsers pass the same rows
+    #[test]
+    fn parses_links() {
+        let long = |n: usize| format!("mohreloaded://host/aa/{}", "a".repeat(n));
+        let valid = [
+            ("mohreloaded://ffa.mohreloaded.com", 0, "ffa.mohreloaded.com", ""),
+            ("mohreloaded://ffa.mohreloaded.com/", 0, "ffa.mohreloaded.com", ""),
+            ("mohreloaded:ffa.mohreloaded.com", 0, "ffa.mohreloaded.com", ""),
+            ("mohreloaded://ffa.mohreloaded.com/aa", 0, "ffa.mohreloaded.com", ""),
+            ("mohreloaded://ffa.mohreloaded.com/aa/", 0, "ffa.mohreloaded.com", ""),
+            ("MOHRELOADED://151.80.234.90:12203/SH", 1, "151.80.234.90:12203", ""),
+            ("mohreloaded://151.80.234.90:12204/sh/k3Xp9q", 1, "151.80.234.90:12204", "k3Xp9q"),
+            ("mohreloaded://151.80.234.90:12204/sh/k3Xp9q/", 1, "151.80.234.90:12204", "k3Xp9q"),
+            ("mohreloaded://host/bt/p%40ss%2Fw0rd", 2, "host", "p@ss/w0rd"),
+            ("mohreloaded://host/aa/a+b%20c", 0, "host", "a+b c"),
+            ("mohreloaded://host/sh/%3Fa%23b", 1, "host", "?a#b"),
+            ("mohreloaded://host/aa/%C3%BC", 0, "host", "\u{00FC}"),
+            ("mohreloaded://host/aa/--uri", 0, "host", "--uri"),
+            (&long(64), 0, "host", &"a".repeat(64)),
+            ("mohreloaded://[2001:db8::1]:12203/aa", 0, "[2001:db8::1]:12203", ""),
+            ("mohreloaded://[2001:db8::1]/aa", 0, "[2001:db8::1]", ""),
+        ];
+        for (link, game, server, password) in valid {
+            let want = Link { server: server.into(), game, password: password.into() };
+            assert_eq!(parse_link(link), Some(want), "{link}");
+        }
+        let invalid = [
+            "mohreloaded://",
+            "mohreloaded://host//",
+            "mohreloaded://host//pw",
+            "mohreloaded://host/xx",
+            "mohreloaded://host/sh//",
+            "mohreloaded://host/sh/pw/extra",
+            "mohreloaded:///aa",
+            "mohreloaded://:12203/aa",
+            "mohreloaded://ho st/aa",
+            "mohreloaded://host;quit/aa",
+            "mohreloaded://host%3Bquit/aa",
+            "mohreloaded://2001:db8::1/aa",
+            "mohreloaded://[2001:db8::1/aa",
+            "mohreloaded://host:99999/aa",
+            "mohreloaded://host:0/aa",
+            "mohreloaded://host:/aa",
+            "mohreloaded://host:12203:1/aa",
+            "mohreloaded://host/sh/pw?utm_source=discord",
+            "mohreloaded://host/sh/pw#x",
+            "mohreloaded://host/aa/pw%3Bquit",
+            "mohreloaded://host/aa/x%22%20+exec%20y",
+            "mohreloaded://host/aa/pw%5C",
+            "mohreloaded://host/aa/pw%0A",
+            "mohreloaded://host/aa/pw%zz",
+            "mohreloaded://host/aa/pw%2",
+            "mohreloaded://host/aa/%FF",
+            &long(65),
+            &format!("mohreloaded://{}/aa", "a".repeat(256)),
+            "http://host/aa",
+            "mohrel://host/aa",
+            "mohreloadedx://host/aa",
+            "",
+        ];
+        for link in invalid {
+            assert_eq!(parse_link(link), None, "{link}");
+        }
+
+        let link = |args: &[&str]| link_argument(args.iter().map(OsString::from));
+        let found = Some(OsString::from("mohreloaded://h/aa"));
+        assert_eq!(link(&["mohlauncher", "--uri", "mohreloaded://h/aa", "--evil"]), found);
+        assert_eq!(link(&["mohlauncher", "--evil", "--uri", "mohreloaded://h/aa"]), found);
+        assert_eq!(link(&["mohlauncher", "--uri"]), None);
+        assert_eq!(link(&["mohlauncher"]), None);
     }
 
     #[test]

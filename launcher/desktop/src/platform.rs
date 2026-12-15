@@ -1,4 +1,5 @@
-//! What differs between Windows and Linux: where the game and the launcher keep their files, and the display's sizes.
+//! What differs between Windows and Linux: where the game and the launcher keep their files, the display's sizes,
+//! and how a join link reaches the launcher.
 
 use crate::logic::{plain_path, Resolution};
 use std::path::{Path, PathBuf};
@@ -100,6 +101,152 @@ pub fn open_url(url: &str) {
     }
 }
 
+/// Join links (`mohreloaded://`) open this launcher from now on, for this user: the link type's three values in the
+/// registry. Written only when the command isn't this one already, and the command last, so that a start after a
+/// write that stopped halfway repairs it.
+#[cfg(windows)]
+pub fn register_links(own_exe: &Path) {
+    use windows_sys::Win32::System::Registry::{
+        RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ,
+    };
+    let Some(exe) = own_exe.to_str() else { return };
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let key = wide(r"Software\Classes\mohreloaded");
+    let command_key = wide(r"Software\Classes\mohreloaded\shell\open\command");
+    // (a Windows path has no quote of its own)
+    let command = wide(&format!("\"{exe}\" --uri \"%1\""));
+    let mut found = vec![0u16; command.len()];
+    let mut size = (found.len() * 2) as u32;
+    // SAFETY: the strings are NUL-terminated and outlive the calls; each size is its buffer's, in bytes
+    unsafe {
+        let read = RegGetValueW(
+            HKEY_CURRENT_USER,
+            command_key.as_ptr(),
+            std::ptr::null(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            found.as_mut_ptr().cast(),
+            &mut size,
+        );
+        if read == 0 && found == command {
+            return;
+        }
+        // (a key that isn't there yet is made; no name is the key's default value)
+        let set = |key: &[u16], name: *const u16, data: &[u16]| {
+            let size = (data.len() * 2) as u32;
+            RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name, REG_SZ, data.as_ptr().cast(), size) == 0
+        };
+        let (unnamed, protocol) = (std::ptr::null(), wide("URL Protocol"));
+        let _ = set(&key, unnamed, &wide("URL:MoH Reloaded link"))
+            && set(&key, protocol.as_ptr(), &wide(""))
+            && set(&command_key, unnamed, &command);
+    }
+}
+
+/// Join links (`mohreloaded://`) open this launcher from now on, for this user: a desktop entry for the link type,
+/// and that entry as the type's default application. Each is written only when it isn't so already.
+#[cfg(not(windows))]
+pub fn register_links(own_exe: &Path) {
+    let home = env_path("HOME");
+    let base = |name: &str, default: &str| {
+        env_path(name).filter(|path| path.is_absolute()).or_else(|| home.as_ref().map(|home| home.join(default)))
+    };
+    let (Some(entry), Some(data), Some(config)) =
+        (desktop_entry(own_exe), base("XDG_DATA_HOME", ".local/share"), base("XDG_CONFIG_HOME", ".config"))
+    else {
+        return;
+    };
+    let applications = data.join("applications");
+    let path = applications.join(LINKS_ENTRY);
+    if std::fs::read_to_string(&path).ok().as_ref() != Some(&entry)
+        && std::fs::create_dir_all(&applications).and_then(|()| std::fs::write(&path, entry)).is_err()
+    {
+        return;
+    }
+
+    // mimeapps.list, or the file a link in its place leads to (a dotfile manager's): the link stays
+    let list = config.join("mimeapps.list");
+    let list = match list.canonicalize() {
+        Ok(target) => target,
+        Err(_) if list.is_symlink() => return,
+        Err(_) => list,
+    };
+    // left alone when it can't be both read and written, or isn't text
+    let mut old = String::new();
+    match std::fs::File::options().read(true).write(true).open(&list) {
+        Ok(mut file) => {
+            if std::io::Read::read_to_string(&mut file, &mut old).is_err() {
+                return;
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return,
+    }
+    let new = with_default(&old);
+    if new == old {
+        return;
+    }
+    // a new file in place of the old one, with its mode
+    let tmp = list.with_extension("list.mohlauncher.tmp");
+    let _ = std::fs::create_dir_all(&config);
+    let written = std::fs::write(&tmp, new).is_ok()
+        && std::fs::metadata(&list).map_or(true, |old| std::fs::set_permissions(&tmp, old.permissions()).is_ok())
+        && std::fs::rename(&tmp, &list).is_ok();
+    if !written {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+#[cfg(not(windows))]
+const LINKS_ENTRY: &str = "mohreloaded-links.desktop";
+
+/// The desktop entry that opens a join link with the launcher. None for a path that isn't Unicode, or that an entry
+/// can't hold (`=`) or only escaped (desktops don't agree on how to read that): links stay unregistered then.
+#[cfg(not(windows))]
+fn desktop_entry(exe: &Path) -> Option<String> {
+    let exe = exe.to_str().filter(|exe| !exe.contains(|c: char| "\"`$\\%=".contains(c) || c.is_control()))?;
+    // in quotes only where an entry asks for them: xdg-open, on a desktop it doesn't know, can't read them
+    let quote = if exe.contains(|c: char| " '<>~|&;*?#()".contains(c)) { "\"" } else { "" };
+    Some(format!(
+        "[Desktop Entry]\nType=Application\nName=MoH Reloaded links\nExec={quote}{exe}{quote} --uri %u\n\
+         NoDisplay=true\nMimeType=x-scheme-handler/mohreloaded;\n"
+    ))
+}
+
+/// A mimeapps.list with the launcher's entry as the default application for join links: that one line of
+/// `[Default Applications]` replaced or added (the section too, if there is none), every other byte kept
+#[cfg(not(windows))]
+fn with_default(old: &str) -> String {
+    const SECTION: &str = "[Default Applications]";
+    const KEY: &str = "x-scheme-handler/mohreloaded";
+    let line = format!("{KEY}={LINKS_ENTRY}");
+    let mut new = String::new();
+    let (mut inside, mut section_end, mut found) = (false, None, false);
+    for old_line in old.split_inclusive('\n') {
+        let text = old_line.trim();
+        if text.starts_with('[') {
+            inside = text == SECTION;
+        } else if inside && text.split_once('=').is_some_and(|(key, _)| key.trim() == KEY) {
+            found = true;
+            new += &line;
+            new += &old_line[old_line.trim_end_matches(['\r', '\n']).len()..];
+            continue;
+        }
+        new += old_line;
+        if inside && section_end.is_none() {
+            section_end = Some(new.len());
+        }
+    }
+    if !found {
+        // after the section's header, else in a section of its own at the end
+        let at = section_end.unwrap_or(new.len());
+        let before = if new[..at].ends_with('\n') || at == 0 { "" } else { "\n" };
+        let header = if section_end.is_some() { String::new() } else { format!("{SECTION}\n") };
+        new.insert_str(at, &format!("{before}{header}{line}\n"));
+    }
+    new
+}
+
 /// The retail game's data: main/Pak0.pk3, in any case
 pub fn has_game_data(folder: &Path) -> bool {
     let find = |dir: &Path, name: &str| -> Option<PathBuf> {
@@ -166,4 +313,52 @@ pub fn display_sizes() -> (Vec<Resolution>, Option<Resolution>) {
         }
     }
     (modes, desktop)
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_the_link_registration() {
+        let entry = |exec: &str| {
+            format!(
+                "[Desktop Entry]\nType=Application\nName=MoH Reloaded links\nExec={exec} --uri %u\nNoDisplay=true\n\
+                 MimeType=x-scheme-handler/mohreloaded;\n"
+            )
+        };
+        let plain = "/home/player/Games/MOHAA-1.12_\u{00FC}/mohlauncher";
+        assert_eq!(desktop_entry(Path::new(plain)), Some(entry(plain)));
+        for c in " '<>~|&;*?#()".chars() {
+            let path = format!("/home/player/My{c}Games/mohlauncher");
+            assert_eq!(desktop_entry(Path::new(&path)), Some(entry(&format!("\"{path}\""))));
+        }
+        for c in ['"', '`', '$', '\\', '%', '=', '\n', '\u{7f}'] {
+            assert_eq!(desktop_entry(Path::new(&format!("/games/a{c}b/mohlauncher"))), None, "{c:?}");
+        }
+        let not_unicode: &std::ffi::OsStr = std::os::unix::ffi::OsStrExt::from_bytes(b"/games/\xff/mohlauncher");
+        assert_eq!(desktop_entry(Path::new(not_unicode)), None);
+
+        const LINE: &str = "x-scheme-handler/mohreloaded=mohreloaded-links.desktop\n";
+        let section = format!("[Default Applications]\n{LINE}");
+        // an empty file, and files without the section
+        assert_eq!(with_default(""), section);
+        let other = "[Added Associations]\ntext/html=firefox.desktop;";
+        assert_eq!(with_default(&format!("{other}\n")), format!("{other}\n{section}"));
+        assert_eq!(with_default(other), format!("{other}\n{section}"));
+        // a section with other lines: right after its header
+        let rest = "text/html=firefox.desktop\n\n[Added Associations]\nx-scheme-handler/mohreloaded=other.desktop;\n";
+        assert_eq!(with_default(&format!("# mine\n[Default Applications]\n{rest}")), format!("# mine\n{section}{rest}"));
+        assert_eq!(with_default("[Default Applications]"), section);
+        // an old line pointing elsewhere: replaced where it is, with its line ending
+        assert_eq!(
+            with_default("[Default Applications]\r\na/b=c.desktop\r\n x-scheme-handler/mohreloaded = old.desktop;\r\n"),
+            format!("[Default Applications]\r\na/b=c.desktop\r\n{}\r\n", LINE.trim_end())
+        );
+        assert_eq!(with_default("[Default Applications]\nx-scheme-handler/mohreloaded=old.desktop"), section.trim_end());
+        // already right: as it is
+        for right in [section.clone(), format!("[Default Applications]\na/b=c.desktop\n{LINE}\n[Added Associations]\n")] {
+            assert_eq!(with_default(&right), right);
+        }
+    }
 }

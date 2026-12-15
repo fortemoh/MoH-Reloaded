@@ -32,14 +32,31 @@ Install
    to update: Update downloads it and replaces the files that changed.
 
 Started from MoHAA Launcher, configs, saves, screenshots, demos and logs go into the game folder, the
-launcher's mohlauncher.json (your servers and their passwords) too: it writes nowhere else, and a
-config kept in %APPDATA%\openmohaa\ is copied over once. Started otherwise, configs, saves,
-screenshots and demos go to %APPDATA%\openmohaa\, as with upstream's OpenMoHAA. The settings that
-matter for this port (cl_movefps, cl_movesubgrid, com_maxfps, r_fastSync,
-r_vkSubmitThread, the crosshair, s_speaker_type for headphones) are described in the README:
+launcher's mohlauncher.json (your servers and their passwords) too: it writes nowhere else but the
+registry key for join links (below), and a config kept in %APPDATA%\openmohaa\ is copied over once.
+Started otherwise, configs, saves, screenshots and demos go to %APPDATA%\openmohaa\, as with
+upstream's OpenMoHAA. The settings that matter for this port (cl_movefps, cl_movesubgrid, com_maxfps,
+r_fastSync, r_vkSubmitThread, the crosshair, s_speaker_type for headphones) are described in the
+README:
 https://github.com/fortemoh/MoH-Reloaded/tree/vulkan#settings-that-matter-here
 
 Without a Vulkan driver the game stops and says so. There is no OpenGL renderer any more.
+
+
+Join links
+----------
+
+A join link starts the game on a server with one click. It names the server, the game (aa, sh or bt;
+without one it is Allied Assault) and, if the server has one, its password:
+
+  https://join.mohreloaded.com/#ffa.mohreloaded.com              Allied Assault
+  https://join.mohreloaded.com/#151.80.234.90:12204/sh           Spearhead
+  https://join.mohreloaded.com/#151.80.234.90:12204/sh/k3Xp9q    Spearhead, with the password k3Xp9q
+
+A link's password is used for that one start and never saved. Links work once mohlauncher.exe has
+been started from the game folder with mohreloaded.exe beside it (step 3): each such start makes it
+the program for these links, in the registry key HKEY_CURRENT_USER\Software\Classes\mohreloaded.
+To undo that, delete the key: reg delete HKCU\Software\Classes\mohreloaded /f
 
 
 Licenses and source
