@@ -2320,6 +2320,7 @@ static const rlOpt_t rl_opts[] = {
     {OC_CODE, 0, 0, "Share Code", "", NULL, NULL, NULL, NULL, 0, 0, 0},
     O_SECTION(OT_HUD, "SCOPE", OF_RIGHT),
     O_TOGGLE("Kar98 T-Style", "No top arm. Off: the Springfield's cross.", "cg_scope_t", "1", 0),
+    O_SLIDER("Line Width", "Pixels at 1080 lines, as the crosshair's.", "cg_scope_width", "2", 1, 6, 0.5f, 0),
 };
 
 #define RL_OPTS ((int)ARRAY_LEN(rl_opts))

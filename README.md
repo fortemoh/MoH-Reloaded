@@ -126,7 +126,7 @@ Change settings in the console (`seta name value`) or at launch (`open mohreload
 | `cg_hud_radar_zoom`, `cg_hud_radar_centered` | `0.5`, `1` | The radar's zoom. `cg_hud_radar_centered 0`: the radar doesn't show past the map's edges (your dot leaves its middle). |
 | `cg_crosshair_length`, `cg_crosshair_gap`, `cg_crosshair_thickness`, `cg_crosshair_color` | `8`, `4`, `2`, `FFFFFF` | The crosshair, by default CS2's, in pixels at 1080 lines. `ui_crosshair 0` hides it. |
 | `cg_crosshair_alpha`, `cg_crosshair_outline`, `cg_crosshair_dot`, `cg_crosshair_t` | `255`, `0`, `0`, `0` | CS2's other crosshair settings. `crosshair_import` sets them all from a CS2 crosshair code, `crosshair_export` gives yours. |
-| `cg_scope_t` | `1` | The Kar98's scope as a T (no top arm). `0`: the Springfield's cross. |
+| `cg_scope_t`, `cg_scope_width` | `1`, `2` | The Kar98's scope as a T (no top arm). `0`: the Springfield's cross. The scope lines' thickness, in pixels at 1080 lines. |
 | `cg_hitmarker`, `cg_hitmarker_sound` | `0`, `none` | A hitmarker, and a hit sound (`thump`, `classic` or `beep`), when the server reports a hit. |
 | `cg_viewmodel_movedrop` | `1` | How far the gun dips while you run, `0` to `1`. |
 | `cg_righthand` | `1` | `0`: the gun in your left hand. |

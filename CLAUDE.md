@@ -53,6 +53,7 @@ port/sndtest.sh                    # the sound mixer (code/macos/macos_snd.c) an
 port/radartest.sh                  # the radar's GPU picture against RM_Paint, byte for byte, offline (~75 s; alpha | shapes | lists | real | bench [file heights texels]); build + game [demo]: the check flavor radarchk in the game (a window)
 port/rptest.sh                     # remote prediction's model against bg_pmove (code/cgame/tests): release flags and ASan/UBSan, ~5 s
 port/mttest.sh                     # the mouse's turn, the turn distance and CS Mode (code/client/tests/test_mouseturn.cpp), ~1 s
+port/scopetest.sh                  # the scope lines' width and boxes (code/client/tests/test_scope.cpp), ~1 s
 port/sftest.sh                     # the stufftext filter against the engine's command buffer (code/cgame/tests/test_stufftext_filter.cpp), ~3 s
 port/tmtest.sh                     # marks on terrain against the patch's true surface (code/renderer_metal/tests/test_terrain_marks.c), ~2 s
 port/run.sh metal +set s_eventLog 1 +map dm/mohdm6   # the sound's tools: s_eventLog 1 (each start), s_capture <name> + s_captureMute 1 (the mix to a WAV, silent)

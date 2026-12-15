@@ -27,7 +27,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 //   thin lines: a cross, the Kar98's a T) and the
 //   binoculars (two circles, a soft rim, a small range scale). One quarter
 //   of the mask is baked at the view's resolution and mirrored at draw time.
-//   The scope lines stay one pixel wide, even during movement.
+//   The scope lines are whole pixels (cg_scope_width at 1080 lines), placed
+//   as CS2 places its own, even during movement.
 // - the centre and location prints: a dark box with accent edges above and
 //   below, Oswald, as wide as the text;
 // - the round's end banner (the server's g_scoreboardpicover): the winners'
@@ -47,6 +48,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "client.h"
 #include "cl_lagometer.h"
+#include "cl_scope.h"
 #include "cl_ui.h"
 #include "cl_uicomp.h"
 #include "cl_uiextras.h"
@@ -101,7 +103,7 @@ struct zoomMask_t {
     int               refSeq, stamp, madeMs;
     qhandle_t         shader;
 
-    int             cx, cy;
+    int             cx, cy, lineWidth;
     zoomBoxes_t<7>  solid; // four borders, horizontal line, lower arm, upper arm
     zoomBoxes_t<21> lines; // binocular markings
 };
@@ -119,6 +121,12 @@ static cvar_t *ZM_TStyle()
 {
     static cvar_t *t = Cvar_Get("cg_scope_t", "1", CVAR_ARCHIVE);
     return t;
+}
+
+static cvar_t *ZM_Width()
+{
+    static cvar_t *w = Cvar_Get("cg_scope_width", "2", CVAR_ARCHIVE);
+    return w;
 }
 
 static void ZM_Quad(zoomMask_t *m, int w, int h, float halfW, float halfH)
@@ -253,11 +261,8 @@ static void ZM_Layout(zoomMask_t *m, int kind)
     m->solid.add(left, ym + m->qh, 2 * m->qw, uid.vidHeight - ym - m->qh);
 
     if (kind == ZM_SCOPE) {
-        // One pixel on the first column and row of the lower-right quarter.
-        // The horizontal line owns the center. Omit the last box for a T.
-        m->solid.add(left, ym, 2 * m->qw, 1);
-        m->solid.add(xm, ym + 1, 1, m->qh - 1);
-        m->solid.add(xm, top, 1, m->qh);
+        // Omit the last box for a T.
+        Scope_Lines(m->solid, xm, ym, m->qw, m->qh, m->lineWidth);
     } else {
         const float u  = ZM_BinocularUnit(w, h);
         const int   t  = Q_max(1, (int)floorf(2.0f * h / 1080.0f + 0.5f));
@@ -359,9 +364,11 @@ void UI_DrawZoomOverlay(int type, float alpha, const refdef_t *view)
     }
 
     const int cx = view->x + m->w / 2, cy = view->y + m->h / 2;
-    if (m->cx != cx || m->cy != cy) {
-        m->cx = cx;
-        m->cy = cy;
+    const int lineWidth = Scope_LineWidth(ZM_Width()->value, uid.vidHeight);
+    if (m->cx != cx || m->cy != cy || m->lineWidth != lineWidth) {
+        m->cx        = cx;
+        m->cy        = cy;
+        m->lineWidth = lineWidth;
         ZM_Layout(m, kind);
     }
 
