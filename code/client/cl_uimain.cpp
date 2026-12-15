@@ -4917,7 +4917,7 @@ void UIReloadedMenu::MainTick(bool opened)
         const char *favs;
 
         if (!ui_favoriteservers) {
-            // Allied Assault's starts with MoH Reloaded FFA by FORTE starred (the launcher's built-in server); its star takes it off
+            // Allied Assault's starts with MoH Reloaded FFA starred (the launcher's built-in server); its star takes it off
             // as any (the list saved empty)
             ui_favoriteservers = Cvar_Get("ui_favoriteservers", com_target_game->integer == TG_MOH ? "151.80.234.90:12203" : "", CVAR_ARCHIVE);
         }

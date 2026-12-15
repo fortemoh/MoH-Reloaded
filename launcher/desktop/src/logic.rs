@@ -543,7 +543,7 @@ fn is_builtin(game: usize, address: &str) -> bool {
 
 /// The servers the launcher comes with, first in their game's list (game, name, address): they can't be renamed or
 /// removed
-pub const BUILTIN_SERVERS: [(usize, &str, &str); 1] = [(0, "MoH Reloaded FFA by FORTE", "151.80.234.90:12203")];
+pub const BUILTIN_SERVERS: [(usize, &str, &str); 1] = [(0, "MoH Reloaded FFA", "151.80.234.90:12203")];
 
 /// A server as the list shows it
 #[derive(Clone, Debug, PartialEq)]
@@ -829,7 +829,7 @@ mod tests {
         let list = listed_servers(&s, 0);
         assert_eq!(list.len(), 2);
         assert!(list[0].builtin && list[0].saved.is_none());
-        assert_eq!((list[0].server.label.as_str(), list[0].server.address.as_str()), ("MoH Reloaded FFA by FORTE", "151.80.234.90:12203"));
+        assert_eq!((list[0].server.label.as_str(), list[0].server.address.as_str()), ("MoH Reloaded FFA", "151.80.234.90:12203"));
         assert_eq!((list[1].server.address.as_str(), list[1].saved), ("a:1", Some(0)));
         // joined with a password: listed once, with it
         s.remember_server(0, "151.80.234.90:12203", "pw", "");
@@ -839,7 +839,7 @@ mod tests {
         // the other games don't have it
         assert!(listed_servers(&s, 1).is_empty());
 
-        // four rows at most, MoH Reloaded FFA by FORTE's among them: a new server isn't kept when they're full, one already there
+        // four rows at most, MoH Reloaded FFA's among them: a new server isn't kept when they're full, one already there
         // and the built-in one still keep their passwords
         assert!(s.remember_server(0, "host", "pw", ""));
         assert_eq!(s.rows(0), 3);
