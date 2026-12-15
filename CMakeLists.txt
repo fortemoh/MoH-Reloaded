@@ -68,6 +68,7 @@ include(server)
 include(renderer_metal)
 include(client)
 include(basegame)
+include(metal_pgo)
 
 include(post_configure)
 #include(installer)

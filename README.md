@@ -16,7 +16,7 @@
 
 - **Metal only.** Hand-written Metal shaders: no OpenGL, no translation layers (no MoltenVK, ANGLE or similar).
 - **Native macOS.** AppKit and GCMouse (raw mouse input) for the window, keyboard and mouse, and the port's own sound mixer on Core Audio. No SDL, no OpenAL.
-- **Low input latency, and fast.** About 2 ms from reading the mouse to the screen, and 4.5× less CPU work per frame than GL1 on the benchmark demo.
+- **Low input latency, and fast.** The test Mac measured about 2 ms from reading mouse input to reported presentation. The benchmark demo used about 4.5× less CPU time per frame than GL1.
 - **Same game online** ([below](#online)).
 - **Leaning in the campaign**, as in multiplayer (the original game didn't allow it).
 - **New menus and HUD.** A new main menu, Options with every setting and the keys, one weapon menu that also picks your side and soldier, an Esc menu over the game, a load screen with the map's photo, and the HUD in CS:GO's or CS2's layout (`cg_hudstyle`). The stock menus, the stock HUD and the intro videos are gone.
@@ -82,7 +82,7 @@ Its source is [`launcher/macos`](launcher/macos) (SwiftUI: `launcher/macos/bundl
 
 ## Settings that matter here
 
-The shortest input-to-screen time on the test Mac (240 Hz):
+This low-latency example was tested on a 240 Hz display. For uncapped rendering, change `com_maxfps` to `0` and keep `cl_movefps` enabled. See the [frame cap comparison](docs/settings.md#settings).
 
 ```
 seta cl_movefps 100
@@ -113,7 +113,7 @@ Change settings in the console (`seta name value`) or at launch (`open mohreload
 | `r_borderlessWindow` | `0` | With `r_fullscreen 1` and `r_noborder 1`: a borderless window instead of a fullscreen Space. |
 | `r_fullscreenStretch` | `0` | Exclusive fullscreen at another size than the screen's: `0` fits it, `1` stretches it, `2` shows it 1:1. |
 | `r_blackOutDisplays` | `1` | Other displays go black while the game is fullscreen, so they can't hold back its frames. |
-| `r_swapInterval` | `0` | `1`: vsync, tear-free but about two refreshes later. |
+| `r_swapInterval` | `0` | `0` allows tearing. `1` enables VSync, which prevents tearing and can add latency. |
 | `r_uselod` | `0` (`1`) | Soldiers and weapons at full detail at any distance. Not saved in configs: set it at launch or in `autoexec.cfg`. |
 | `r_depthClamp` | `2` | Walls you lean into stay whole instead of opening up. `1`: the map's own surfaces only; `0`: stock. It stays `2` online. |
 | `r_fatpvs`, `sv_fatpvs` | `32`, `32` | No walls (and, on a server this build hosts, no players) missing at the few spots where the map's visibility data falls short. |
@@ -139,7 +139,7 @@ Change settings in the console (`seta name value`) or at launch (`open mohreload
 | `cg_remotePrediction` | `1` | Other players drawn where your shot will find them (stock servers have no lag compensation). |
 | `cl_discordPresence` | `0` | `1`: your Discord profile shows what you're playing. |
 | `ui_console` | `1` (`0`) | The console key works. |
-| `cl_latencyStats` | `0` | `1` prints input-to-screen times while you play. |
+| `cl_latencyStats` | `0` | `1` summarizes mouse timing through presentation when available. `2` also logs individual frames. |
 
 ## Online
 
@@ -173,6 +173,8 @@ cmake --install build
 ```
 
 The install signs `install/lib/mohreloaded/mohreloaded.app` ad hoc (the game libraries are inside it): don't change files inside the app afterwards. If CMake doesn't find Homebrew's Bison, add `-DBISON_EXECUTABLE="$(brew --prefix bison)/bin/bison"`; if the build says "Metal shader compiler not found", add `-DMETAL_TOOLCHAIN_BIN="$(dirname "$(xcrun -f metallib)")"`. CI builds exactly this on every push (`.github/workflows/macos-metal.yml`). The version is in `cmake/identity.cmake`, shared with the `vulkan` branch. The scripts in `port/` are the developer's benchmark, screenshot and latency tools for one machine.
+
+Apple Clang release builds use [compiler profiles](port/profiles/README.md) for the client and its gameplay module. To build without them, add `-DMETAL_PGO=OFF` to the configure command.
 
 ## Looks and limits
 
