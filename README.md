@@ -4,7 +4,7 @@
 
 # MoH Reloaded: native Metal for Apple Silicon
 
-**MoH Reloaded** (Medal of Honor Reloaded, formerly MoHAA Reloaded) brings [OpenMoHAA](https://github.com/openmoh/openmohaa) natively to modern hardware. This is its `metal` branch: a native macOS port for Apple Silicon Macs. It plays Medal of Honor: Allied Assault (MoHAA), Spearhead and Breakthrough with your retail game data, on existing MOHAA and OpenMoHAA servers.
+**MoH Reloaded** (Medal of Honor Reloaded) brings [OpenMoHAA](https://github.com/openmoh/openmohaa) natively to modern hardware. This is its `metal` branch: a native macOS port for Apple Silicon Macs. It plays Medal of Honor: Allied Assault (MoHAA), Spearhead and Breakthrough with your retail game data, on existing MOHAA and OpenMoHAA servers.
 
 | Branch | Renderer |
 |---|---|
