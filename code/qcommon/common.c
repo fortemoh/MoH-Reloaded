@@ -2223,11 +2223,15 @@ polling (Metal port).
 */
 static void Com_FrameWait( long long deadlineUs, long long pollUs )
 {
-	long long	sleepUs;
+	long long	sleepUs, nowUs;
+#if defined(__APPLE__) && !defined(DEDICATED)
+	long long	nextPollUs = 0;
+#endif
 	int			timeValSV;
 
-	do {
-		sleepUs = deadlineUs - Sys_Microseconds() - pollUs;
+	for (;;) {
+		nowUs = Sys_Microseconds();
+		sleepUs = deadlineUs - nowUs - pollUs;
 
 		if ( com_sv_running->integer ) {
 			timeValSV = SV_SendQueuedPackets();
@@ -2239,8 +2243,18 @@ static void Com_FrameWait( long long deadlineUs, long long pollUs )
 		if ( com_busyWait->integer || sleepUs < 0 ) {
 			sleepUs = 0;
 		}
+#if defined(__APPLE__) && !defined(DEDICATED)
+		// Limit select calls during the final spin. Only a socket check can end the wait.
+		if ( !sleepUs && !com_busyWait->integer && !com_sv_running->integer && !com_dedicated->integer ) {
+			if ( nowUs < nextPollUs && nowUs + 1 < deadlineUs )
+				continue;
+			nextPollUs = nowUs + 8;
+		}
+#endif
 		NET_SleepUs( sleepUs );
-	} while ( Sys_Microseconds() < deadlineUs );
+		if ( Sys_Microseconds() >= deadlineUs )
+			break;
+	}
 }
 
 /*

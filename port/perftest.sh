@@ -15,6 +15,8 @@ clang++ "${flags[@]}" -std=gnu++17 -DCGAME_DLL -Wl,-dead_strip port/tests/predic
 if [ $# -eq 0 ]; then
 	clang++ "${flags[@]}" -std=gnu++17 -Wl,-dead_strip port/tests/latency.cpp -o "$out/latency"
 	"$out/latency"
+	clang++ "${flags[@]}" -std=gnu++17 -Wl,-dead_strip port/tests/cmdmouse.cpp -o "$out/cmdmouse"
+	"$out/cmdmouse"
 	# This translation unit tests only CPU-side records. No generated shader library required.
 	echo 'static const unsigned char tr_mtl_metallib[] = {0}; static const unsigned tr_mtl_metallib_len = 1;' > "$out/tr_mtl_metallib.h"
 	clang -std=gnu17 -fobjc-arc -O1 -w -Icode/qcommon -I"$out" -Wl,-dead_strip port/tests/latency_ring.m \

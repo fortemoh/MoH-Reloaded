@@ -1701,6 +1701,10 @@ void NET_SleepUs(long long usec)
 		if(net_kqueue != -1 && kevent64(net_kqueue, changes, numChanges, &event, 1, 0, NULL) != -1)
 			usec = 0;
 	}
+
+	// Nothing to poll offline. Still let select sleep if kqueue failed.
+	if(!usec && ip_socket == INVALID_SOCKET && ip6_socket == INVALID_SOCKET)
+		return;
 #endif
 
 	FD_ZERO(&fdr);

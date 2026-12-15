@@ -1131,6 +1131,11 @@ void CL_AdjustTimeDelta( void ) {
 			} else {
 				// otherwise, move our sense of time forward to minimize total latency
 				cl.serverTimeDelta++;
+				// Keep the draw deadline pending. The next tick samples fresh input
+				// for the newly due command before spending a frame on rendering.
+				if ( com_renderFrame && CL_CmdDueAfterDrift() ) {
+					com_renderFrame = qfalse;
+				}
 			}
 		}
 	}

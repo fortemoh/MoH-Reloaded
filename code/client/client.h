@@ -117,6 +117,10 @@ typedef struct {
 
 	int			mouseDx[2], mouseDy[2];	// added to by mouse events
 	int			mouseIndex;
+	struct {
+		float		side, forward;	// scaled motion waiting for the next usercmd
+		qboolean	moved;			// BUTTON_ANY, even if the mouse only turned the view
+	} pendingMouse;
 
 	int				mousex, mousey;
 	unsigned int	mouseButtons;
@@ -558,6 +562,7 @@ void CL_UpdateMouse();
 void CL_InitInput (void);
 void CL_ShutdownInput(void);
 void CL_SendCmd (void);
+qboolean CL_CmdDueAfterDrift( void );
 qboolean CL_GetLiveUserCmd( usercmd_t *ucmd, float *phase );
 float CL_FrameFraction( void );
 float CL_RenderTimeFraction( void );

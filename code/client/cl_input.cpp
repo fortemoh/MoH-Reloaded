@@ -34,8 +34,6 @@ static int		cmd_count;			// the usercmds this frame makes
 static int		cmd_time;			// the first one's time
 static int		cmd_frametime;		// game time of the usercmd's window, for the keyboard's turning
 static int		cmd_lastRealtime;	// cls.realtime at the last usercmd
-static float	cmd_mouseSide, cmd_mouseForward;	// the mouse's strafe and move since the last usercmd
-static qboolean	cmd_mouseMoved;		// since the last usercmd (BUTTON_ANY)
 static long long	cmd_viewUs;		// Sys_Microseconds at the last view move (the acceleration's rate)
 // click-time aim: the usercmd that carries a click made between usercmds
 // takes the angles of the click's frame, and its packet that frame's eye info
@@ -450,7 +448,8 @@ CL_KeyMove
 Sets the usercmd_t based on key states
 ================
 */
-void CL_KeyMove( usercmd_t *cmd ) {
+template<class Sample>
+static void CL_KeyMove( usercmd_t *cmd, Sample sample ) {
 	int		movespeed;
 	int		forward, side, up;
 
@@ -459,19 +458,18 @@ void CL_KeyMove( usercmd_t *cmd ) {
 	up = 0;
 	movespeed = 127;
 	if ( in_strafe.active ) {
-		side += movespeed * CL_KeyState (&in_right);
-		side -= movespeed * CL_KeyState (&in_left);
+		side += movespeed * sample( &in_right );
+		side -= movespeed * sample( &in_left );
 	}
 
-	side += movespeed * CL_KeyState (&in_moveright);
-	side -= movespeed * CL_KeyState (&in_moveleft);
+	side += movespeed * sample( &in_moveright );
+	side -= movespeed * sample( &in_moveleft );
 
+	up += movespeed * sample( &in_up );
+	up -= movespeed * sample( &in_down );
 
-	up += movespeed * CL_KeyState (&in_up);
-	up -= movespeed * CL_KeyState (&in_down);
-
-	forward += movespeed * CL_KeyState (&in_forward);
-	forward -= movespeed * CL_KeyState (&in_back);
+	forward += movespeed * sample( &in_forward );
+	forward -= movespeed * sample( &in_back );
 
 	cmd->forwardmove = ClampChar( forward );
 	cmd->rightmove = ClampChar( side );
@@ -586,10 +584,6 @@ void CL_JoystickMove( usercmd_t *cmd ) {
 	float forward = j_forward->value * cl.joystickAxis[j_forward_axis->integer];
 	float pitch   = j_pitch->value   * cl.joystickAxis[j_pitch_axis->integer];
 	float up      = j_up->value      * cl.joystickAxis[j_up_axis->integer];
-
-	if ( in_speed.active ^ cl_run->integer ) {
-		cmd->buttons |= BUTTON_RUN;
-	}
 
 	if ( in_speed.active ) {
 		anglespeed = 0.001 * cmd_frametime * cl_anglespeedkey->value;
@@ -709,40 +703,34 @@ void CL_MouseMove( usercmd_t *cmd ) {
 	cgameSensitivity = 1.0f;
 	if( cge && !UI_MenuActive() )
 	{
-		if( cge->CG_SensitivityScale() >= 0.0 ) {
-			cgameSensitivity = cge->CG_SensitivityScale();
-		}
+		const float scale = cge->CG_SensitivityScale();
+		if ( scale >= 0.0f )
+			cgameSensitivity = scale;
 	}
 
 	mx *= cgameSensitivity;
 	my *= cgameSensitivity;
 
-	if ( !cmd ) {
-		// cl_movefps: the view turns now, the rest waits for the usercmd
-		cmd_mouseMoved = qtrue;
-		if(in_strafe.active)
-			cmd_mouseSide += m_side->value * mx;
-		else
-			cl.viewangles[YAW] -= m_yaw->value * mx;
-
-		if ((in_mlooking || cl_freelook->integer) && !in_strafe.active)
-			cl.viewangles[PITCH] += m_pitch->value * my;
-		else
-			cmd_mouseForward += m_forward->value * my;
-	} else {
+	// Keep stock's direct arithmetic unless switching with unsent motion.
+	const bool pending = !cmd || cl.pendingMouse.moved;
+	if ( pending )
+		cl.pendingMouse.moved = qtrue;
+	else
 		cmd->buttons |= BUTTON_ANY;
 
-		// add mouse X/Y movement to cmd
-		if(in_strafe.active)
-			cmd->rightmove = ClampChar(cmd->rightmove + m_side->value * mx);
-		else
-			cl.viewangles[YAW] -= m_yaw->value * mx;
+	if ( !in_strafe.active )
+		cl.viewangles[YAW] -= m_yaw->value * mx;
+	else if ( pending )
+		cl.pendingMouse.side += m_side->value * mx;
+	else
+		cmd->rightmove = ClampChar( cmd->rightmove + m_side->value * mx );
 
-		if ((in_mlooking || cl_freelook->integer) && !in_strafe.active)
-			cl.viewangles[PITCH] += m_pitch->value * my;
-		else
-			cmd->forwardmove = ClampChar(cmd->forwardmove - m_forward->value * my);
-	}
+	if ( ( in_mlooking || cl_freelook->integer ) && !in_strafe.active )
+		cl.viewangles[PITCH] += m_pitch->value * my;
+	else if ( pending )
+		cl.pendingMouse.forward += m_forward->value * my;
+	else
+		cmd->forwardmove = ClampChar( cmd->forwardmove - m_forward->value * my );
 
 	if (!isfinite(cl.viewangles[PITCH]) || !isfinite(cl.viewangles[YAW])) {
 		Com_DPrintf("Invalid client viewangles encountered (view pitch: %f, view yaw: %f)!\n", cl.viewangles[PITCH], cl.viewangles[YAW]);
@@ -760,6 +748,10 @@ CL_ClearButtons
 */
 void CL_ClearButtons( void ) {
 	memset( in_buttons, 0, sizeof( in_buttons ) );
+	// Discard both the open command and the previous smoothing sample.
+	cl.pendingMouse = {};
+	memset( cl.mouseDx, 0, sizeof( cl.mouseDx ) );
+	memset( cl.mouseDy, 0, sizeof( cl.mouseDy ) );
 }
 
 /*
@@ -767,9 +759,10 @@ void CL_ClearButtons( void ) {
 CL_CmdButtons
 ==============
 */
-void CL_CmdButtons( usercmd_t *cmd ) {
+// A preview sees the latches but never consumes them or asks cgame for a command.
+static void CL_CmdButtons( usercmd_t *cmd, bool consume ) {
 	int		i;
-	
+
 	//
 	// figure button bits
 	// send a button bit even if the key was pressed and released in
@@ -779,18 +772,20 @@ void CL_CmdButtons( usercmd_t *cmd ) {
 		if ( in_buttons[i].active || in_buttons[i].wasPressed ) {
 			cmd->buttons |= 1 << i;
 		}
-		in_buttons[i].wasPressed = qfalse;
+		if ( consume ) {
+			in_buttons[i].wasPressed = qfalse;
+		}
 	}
 
 	if (UI_MenuActive() || UI_ConsoleIsOpen()) {
 		cmd->buttons |= BUTTON_TALK;
 	}
-	
+
 	if ( in_speed.active ^ cl_run->integer ) {
 		cmd->buttons |= BUTTON_RUN;
 	}
 
-	if (cge) {
+	if ( consume && cge ) {
 		// send weapon commands from cg
 		cmd->buttons |= cge->CG_WeaponCommandButtonBits();
 	}
@@ -806,6 +801,17 @@ void CL_CmdButtons( usercmd_t *cmd ) {
 	}
 }
 
+
+static void CL_ApplyMouseMove( usercmd_t *cmd, bool consume ) {
+	if ( cl.pendingMouse.moved ) {
+		cmd->buttons |= BUTTON_ANY;
+		cmd->rightmove = ClampChar( cmd->rightmove + cl.pendingMouse.side );
+		cmd->forwardmove = ClampChar( cmd->forwardmove - cl.pendingMouse.forward );
+		if ( consume ) {
+			cl.pendingMouse = {};
+		}
+	}
+}
 
 /*
 ==============
@@ -853,24 +859,16 @@ usercmd_t CL_CreateCmd( void ) {
 
 	Com_Memset( &cmd, 0, sizeof( cmd ) );
 
-	CL_CmdButtons( &cmd );
+	CL_CmdButtons( &cmd, true );
 
 	// get basic movement from keyboard
-	CL_KeyMove( &cmd );
+	CL_KeyMove( &cmd, CL_KeyState );
 
 	// get basic movement from mouse
-	if ( cmd_interval ) {
-		// cl_movefps: the view took it every frame, the strafe and move parts wait here
-		if ( cmd_mouseMoved ) {
-			cmd.buttons |= BUTTON_ANY;
-		}
-		cmd.rightmove = ClampChar( cmd.rightmove + cmd_mouseSide );
-		cmd.forwardmove = ClampChar( cmd.forwardmove - cmd_mouseForward );
-		cmd_mouseSide = cmd_mouseForward = 0;
-		cmd_mouseMoved = qfalse;
-	} else {
+	if ( !cmd_interval ) {
 		CL_MouseMove( &cmd );
 	}
+	CL_ApplyMouseMove( &cmd, true );
 
 	// get basic movement from joystick
 	CL_JoystickMove( &cmd );
@@ -1376,6 +1374,15 @@ static int CL_CmdGrid( int interval, int *time, int *wait ) {
 	return elapsed < step ? 0 : 1 + ( elapsed - step ) / interval;
 }
 
+// The slow +1 ms correction can cross the grid after CL_SendCmd checked it.
+// A pending click still needs this draw for CL_ClickEyeInfo.
+qboolean CL_CmdDueAfterDrift( void ) {
+	int time, wait;
+
+	return cmd_interval && !cmd_aimEyePending && !clc.demoplaying
+		&& CL_CmdGrid( cmd_interval, &time, &wait ) > 0;
+}
+
 /*
 =================
 CL_CmdStartEvent
@@ -1530,7 +1537,7 @@ step and shows the part gone. qfalse in the stock mode. Metal port.
 */
 qboolean CL_GetLiveUserCmd( usercmd_t *ucmd, float *phase ) {
 	usercmd_t	*last;
-	int			i, gone, window, time, wait, movespeed, forward, side, up, step;
+	int			i, gone, window, time, wait, step;
 
 	*phase = 0;
 	if ( !cmd_interval || !cl.cmdNumber ) {
@@ -1563,42 +1570,12 @@ qboolean CL_GetLiveUserCmd( usercmd_t *ucmd, float *phase ) {
 		window = 1;
 	}
 
-	// CL_CmdButtons without the latches' and the weapon commands' taking
 	ucmd->buttons = 0;
-	for ( i = 0 ; i < 15 ; i++ ) {
-		if ( in_buttons[i].active || in_buttons[i].wasPressed ) {
-			ucmd->buttons |= 1 << i;
-		}
-	}
-	if ( UI_MenuActive() || UI_ConsoleIsOpen() ) {
-		ucmd->buttons |= BUTTON_TALK;
-	}
-	if ( in_speed.active ^ cl_run->integer ) {
-		ucmd->buttons |= BUTTON_RUN;
-	}
-	if ( anykeydown && Key_GetCatcher() == 0 ) {
-		ucmd->buttons |= BUTTON_MOUSE;
-	}
-	if ( anykeydown || cmd_mouseMoved ) {
-		ucmd->buttons |= BUTTON_ANY;
-	}
-
-	// CL_KeyMove over the whole window as the keys are now, and the mouse's parts so far
-	movespeed = 127;
-	forward = side = up = 0;
-	if ( in_strafe.active ) {
-		side += movespeed * CL_KeyStateNext( &in_right, gone, window );
-		side -= movespeed * CL_KeyStateNext( &in_left, gone, window );
-	}
-	side += movespeed * CL_KeyStateNext( &in_moveright, gone, window );
-	side -= movespeed * CL_KeyStateNext( &in_moveleft, gone, window );
-	up += movespeed * CL_KeyStateNext( &in_up, gone, window );
-	up -= movespeed * CL_KeyStateNext( &in_down, gone, window );
-	forward += movespeed * CL_KeyStateNext( &in_forward, gone, window );
-	forward -= movespeed * CL_KeyStateNext( &in_back, gone, window );
-	ucmd->forwardmove = ClampChar( ClampChar( forward ) - cmd_mouseForward );
-	ucmd->rightmove = ClampChar( ClampChar( side ) + cmd_mouseSide );
-	ucmd->upmove = ClampChar( up );
+	CL_CmdButtons( ucmd, false );
+	CL_KeyMove( ucmd, [gone, window]( kbutton_t *key ) {
+		return CL_KeyStateNext( key, gone, window );
+	} );
+	CL_ApplyMouseMove( ucmd, false );
 	return qtrue;
 }
 
@@ -1640,6 +1617,11 @@ static void CL_ViewMove( void ) {
 	}
 }
 
+static void CL_ResetCmdGrid( void ) {
+	cmd_interval = cmd_aimCmd = cmd_subStep = 0;
+	cmd_aimEyePending = cmd_aimEyeSet = cmd_subEarly = cmd_subSend = cmd_eventSeen = qfalse;
+}
+
 /*
 =================
 CL_SendCmd
@@ -1651,17 +1633,8 @@ void CL_SendCmd( void ) {
 	int		wait, made;
 	qboolean	upNow = qfalse;
 
-	// don't send any message if not connected
-	if ( clc.state < CA_CONNECTED ) {
-		cmd_interval = cmd_aimCmd = cmd_subStep = 0;
-		cmd_aimEyePending = cmd_aimEyeSet = cmd_subEarly = cmd_subSend = cmd_eventSeen = qfalse;
-		return;
-	}
-
-	// don't send commands if paused
-	if ( com_sv_running->integer && paused->integer  ) {
-		cmd_interval = cmd_aimCmd = cmd_subStep = 0;
-		cmd_aimEyePending = cmd_aimEyeSet = cmd_subEarly = cmd_subSend = cmd_eventSeen = qfalse;
+	if ( clc.state < CA_CONNECTED || ( com_sv_running->integer && paused->integer ) ) {
+		CL_ResetCmdGrid();
 		return;
 	}
 
@@ -1673,8 +1646,7 @@ void CL_SendCmd( void ) {
 	cmd_interval = CL_CmdInterval();
 	cmd_count = 1;
 	if ( !cmd_interval ) {
-		cmd_aimCmd = cmd_subStep = 0;
-		cmd_aimEyePending = cmd_aimEyeSet = cmd_subEarly = cmd_subSend = cmd_eventSeen = qfalse;
+		CL_ResetCmdGrid();
 		// a frame inside the last usercmd's millisecond (the one cl_movefps
 		// went off in) makes none: the server would drop it, and its latched
 		// buttons with it
