@@ -109,7 +109,7 @@ typedef struct {
 typedef struct {
 	_Atomic uint32_t	seq;
 	_Atomic uint32_t	gainL, gainR, rate, azimuth, elevation;		// float bits
-	_Atomic uint32_t	spatial;
+	_Atomic uint32_t	spatial, startGen;
 } sndMailbox_t;
 
 typedef struct {
@@ -154,7 +154,7 @@ typedef struct {
 	int			input;			// its spatial input, -1 when none (a tail: the one it plays out on)
 	float		azimuth, elevation;
 	uint32_t	seen;			// the mailbox's sequence applied
-	uint32_t	gen;
+	uint32_t	gen, startGen;	// seeks change gen but keep the same start and its parameters
 	int			state;			// MACSND_*
 	int			active;			// its index in snd.active, -1 when stopped
 } sndVoice_t;
@@ -162,6 +162,7 @@ typedef struct {
 // the game thread's view of a voice
 typedef struct {
 	uint32_t	gen;			// of its last start or seek
+	uint32_t	startGen;		// of its last successful start
 	uint32_t	seq;			// the mailbox's
 	int			stopped;
 	int			paused;
@@ -869,7 +870,7 @@ static void SND_StartVoice( sndVoice_t *v, const sndCmd_t *c, uint64_t now, int 
 		v->input = SND_TakeInput( voice );
 	v->fadeLen = fade;
 	v->seen = c->seq;
-	v->gen = c->gen;
+	v->startGen = v->gen = c->gen;
 	v->state = c->paused ? MACSND_PAUSED : MACSND_PLAYING;
 	SND_Activate( v );
 	atomic_store_explicit( &snd.startTime[voice], now, memory_order_relaxed );
@@ -974,7 +975,7 @@ static void SND_TakeParams( sndVoice_t *v, int voice )
 	sndMailbox_t	*m = &snd.mail[voice];
 	const uint32_t	s = atomic_load_explicit( &m->seq, memory_order_acquire );
 	float			gl, gr, rate, azimuth, elevation;
-	uint32_t		spatial;
+	uint32_t		spatial, startGen;
 
 	if( s == v->seen || ( s & 1 ) )
 		return;
@@ -984,8 +985,10 @@ static void SND_TakeParams( sndVoice_t *v, int voice )
 	azimuth = SND_BitsFloat( atomic_load_explicit( &m->azimuth, memory_order_relaxed ) );
 	elevation = SND_BitsFloat( atomic_load_explicit( &m->elevation, memory_order_relaxed ) );
 	spatial = atomic_load_explicit( &m->spatial, memory_order_relaxed );
+	startGen = atomic_load_explicit( &m->startGen, memory_order_relaxed );
 	atomic_thread_fence( memory_order_acquire );
-	if( atomic_load_explicit( &m->seq, memory_order_relaxed ) != s )
+	// A newer start may have missed this callback's command snapshot.
+	if( atomic_load_explicit( &m->seq, memory_order_relaxed ) != s || startGen != v->startGen )
 		return;
 	v->seen = s;
 	v->target[0] = gl * SND_SCALE;
@@ -2294,8 +2297,12 @@ static void SND_PostParams( int voice, float gainL, float gainR, float rate, int
 	sndMailbox_t	*m = &snd.mail[voice];
 	const uint32_t	s = snd.game[voice].seq;
 
+	if( snd.game[voice].stopped )
+		return;
+
 	atomic_store_explicit( &m->seq, s + 1, memory_order_relaxed );
 	atomic_thread_fence( memory_order_release );
+	atomic_store_explicit( &m->startGen, snd.game[voice].startGen, memory_order_relaxed );
 	atomic_store_explicit( &m->gainL, SND_FloatBits( gainL ), memory_order_relaxed );
 	atomic_store_explicit( &m->gainR, SND_FloatBits( gainR ), memory_order_relaxed );
 	atomic_store_explicit( &m->rate, SND_FloatBits( rate ), memory_order_relaxed );
@@ -2359,7 +2366,7 @@ void MacSnd_Start( int voice, const macSndStart_t *start )
 		c.azimuth = SND_Azimuth( start->azimuth );
 		c.elevation = SND_Elevation( start->elevation );
 	}
-	SND_PostParams( voice, c.gainL, c.gainR, c.rate, c.spatial, c.azimuth, c.elevation );
+	// The command carries the initial parameters. Only later changes use the mailbox.
 	c.seq = g->seq;
 	c.gen = ( g->gen + 1 ) & SND_GENMASK;
 	atomic_store_explicit( &snd.startTime[voice], 0, memory_order_relaxed );
@@ -2374,7 +2381,7 @@ void MacSnd_Start( int voice, const macSndStart_t *start )
 		g->stopPending = 0;		// the start replaces it
 		snd.numPending--;
 	}
-	g->gen = c.gen;
+	g->startGen = g->gen = c.gen;
 	g->stopped = 0;
 	g->paused = c.paused;
 	g->frame = c.frame;

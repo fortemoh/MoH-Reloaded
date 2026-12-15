@@ -454,13 +454,13 @@ sfxHandle_t S_RegisterSound(const char *name, int streamed, qboolean force_load)
 
     // Added in MoHAA Reloaded: a cinematic sound that would be silent isn't read until it plays (S_ReadUnread)
     if ((sfx->iFlags & SFX_FLAG_CINEMATIC) && S_CinematicVolume(1) <= 0) {
-        if (!sfx->data) {
+        if (!S_IsResident(sfx)) {
             sfx->iFlags |= SFX_FLAG_UNREAD;
         }
         return sfx - s_knownSfx;
     }
 
-    if (!sfx->data && !S_ReadSound(sfx, streamed, force_load)) {
+    if (!S_IsResident(sfx) && !S_ReadSound(sfx, streamed, force_load)) {
         return 0;
     }
 

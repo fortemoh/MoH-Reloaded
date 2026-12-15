@@ -3,7 +3,7 @@
 // stress test renders on a second thread, as the IO thread does, while this one posts at random (built with
 // ThreadSanitizer); the device modes play silence on the real output: start -> output, CPU, overloads.
 //
-//   sndtest [test ...]                    offline: resample loop offset pause ramp limiter free misc capture stream spatial math ima
+//   sndtest [test ...]                    offline: mailbox resample loop offset pause ramp limiter free misc capture stream spatial math ima
 //                                         (all by default); math and ima are the native driver's (snd_native_math.h)
 //   sndtest stress [seconds]              the threaded stress test
 //   sndtest device [frames ...]           start -> output at random phases, CPU at 0/16/40/96 voices, a restart
@@ -13,7 +13,8 @@
 //
 // Every device mode is silent: the sounds are zeros and the master gain is 0. SNDTEST_DEVICE names another output.
 
-#include "../code/macos/macos_snd.h"
+// The mailbox test splits a callback between command and parameter consumption.
+#include "../code/macos/macos_snd.c"
 #include "../code/client/snd_native_math.h"
 
 #include <CoreAudio/CoreAudio.h>
@@ -121,6 +122,60 @@ static int sound_dc( int frames, int rate, short v )
 	h = MacSnd_CreateSound( pcm, frames, 1, rate );
 	free( pcm );
 	return h;
+}
+
+// Force the game to replace a muted voice just after the callback took its commands.
+static void test_mailbox( void )
+{
+	float buf[2 * BLOCK] = { 0 };
+	offline();
+	MacSnd_SetResampler( MACSND_LINEAR );
+	sndVoice_t *v = &snd.voices[0];
+	macSndStart_t muted = play( sound_dc( 512, RATE, 16384 ), 0 );
+	macSndStart_t silent = play( sound_dc( 512, RATE, 0 ), 1 );
+	MacSnd_Start( 0, &muted );
+	render( buf, BLOCK );
+
+	SND_TakeCommands( 64, 72 );
+	MacSnd_Start( 0, &silent );
+	SND_TakeParams( v, 0 );
+	SND_MixVoice( v, NULL, BLOCK, buf );
+	check( v->gen != snd.game[0].gen && buf[126] == 0, "replacement pending: muted PCM stays silent (%.6f)", buf[126] );
+	MacSnd_SetParams3D( 0, 0.5f, 40, -20, 24000 );
+	SND_TakeParams( v, 0 );
+	check( !v->spatial && v->rate == RATE && !v->target[0], "pending direction, rate and gains stay private" );
+	SND_TakeCommands( 128, 72 );
+	check( v->target[0] == SND_SCALE && !v->spatial, "start carries its own initial state" );
+	SND_TakeParams( v, 0 );
+	check( v->spatial && v->azimuth == 40 && v->elevation == -20 && v->rate == 24000
+		&& v->target[0] == 0.5f * SND_SCALE, "newest parameters reach their start" );
+
+	MacSnd_Stop( 0 );
+	MacSnd_Start( 0, &silent );
+	MacSnd_SetParams3D( 0, 1, 20, 45, 22050 );
+	MacSnd_Start( 0, &muted );
+	SND_TakeCommands( 192, 72 );
+	SND_TakeParams( v, 0 );
+	check( !v->spatial && !v->target[0] && v->rate == RATE, "stop and two starts in one block" );
+	MacSnd_SetParams( 0, 0, 0, 32000 );
+	MacSnd_Seek( 0, 4 );
+	SND_TakeCommands( 256, 72 );
+	SND_TakeParams( v, 0 );
+	check( v->rate == 32000 && v->pos == ( 4ull << 32 ), "seek preserves pending parameters" );
+
+	for ( int i = 0; i < SND_RING; ++i )
+		MacSnd_SetLoop( 0, 0, 0, 1 );
+	MacSnd_Start( 0, &silent );
+	check( !MacSnd_StartTime( 0 ) && MacSnd_Status( 0 ) == MACSND_STOPPED,
+		"rejected start has no timestamp and reports stopped" );
+	MacSnd_SetParams( 0, 1, 1, 48000 );
+	SND_TakeParams( v, 0 );
+	check( snd.game[0].stopPending && !v->target[0] && v->rate == 32000, "failed start cannot unmute the old voice" );
+	render( buf, BLOCK );
+	MacSnd_Update();
+	render( buf, BLOCK );
+	check( v->state == MACSND_STOPPED && !snd.game[0].stopPending, "full ring's deferred stop still drains" );
+	MacSnd_Shutdown();
 }
 
 static int sound_sine( int frames, int rate, double hz, double amp, int channels )
@@ -2102,7 +2157,7 @@ int main( int argc, char **argv )
 		return 0;
 	} else {
 		static const struct { const char *name; void ( *fn )( void ); } tests[] = {
-			{ "resample", test_resample }, { "loop", test_loop }, { "offset", test_offset }, { "pause", test_pause },
+			{ "mailbox", test_mailbox }, { "resample", test_resample }, { "loop", test_loop }, { "offset", test_offset }, { "pause", test_pause },
 			{ "ramp", test_ramp }, { "limiter", test_limiter }, { "free", test_free }, { "misc", test_misc },
 			{ "capture", test_capture }, { "stream", test_stream }, { "spatial", test_spatial }, { "math", test_math }, { "ima", test_ima } };
 		int t;

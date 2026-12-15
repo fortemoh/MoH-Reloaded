@@ -55,7 +55,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define NATIVE_CHANNELS        (MAX_SOUNDSYSTEM_CHANNELS + NATIVE_OVERFLOW_3D + NATIVE_OVERFLOW_2D)
 #define NATIVE_FIRST_OVERFLOW_2D (NATIVE_FIRST_OVERFLOW + NATIVE_OVERFLOW_3D)
 
-#define NATIVE_PROBES          4096 // start -> output samples kept
+#define NATIVE_PROBES          4096 // start command timing samples kept
 #define NATIVE_CAPTURE_FRAMES  48000
 
 // G1: a stream is read ahead into a mixer ring a little each frame on the main thread (the codecs use the zone and
@@ -99,10 +99,12 @@ typedef struct {
     int           iPass;    // the pass being read (1 = the first)
     int           iFilePos; // the codec's next frame
     uint64_t      iWritten; // frames committed to the ring
-    // ring frame iSegRing[i] onward is file frame iSegFile[i] onward (the start offset, each loop)
-    uint64_t iSegRing[NATIVE_STREAM_SEGMENTS];
-    int      iSegFile[NATIVE_STREAM_SEGMENTS];
-    int      iNumSeg;
+    // A run starts at a file offset and either reads the codec or repeats a tail already in the ring.
+    struct {
+        uint64_t ring;
+        int      file, period;
+    } segments[NATIVE_STREAM_SEGMENTS];
+    int iNumSeg;
 } native_stream_t;
 
 typedef struct {
@@ -160,7 +162,7 @@ struct native_channel {
     float    fPostedAzimuth, fPostedElevation; // ... with a direction (headphone 3D: fPostedL is the level)
     bool     bPostedDirection;
     vec3_t   vSpatial;    // the origin a 2D voice was last panned from (the event log)
-    uint64_t iRequestTime; // the probe: the host time of a start not yet seen leaving the device
+    uint64_t iRequestTime; // host time of a start awaiting the callback timestamp
 
     // the streamed and music channels' (9d)
     native_stream_t stream;
@@ -235,6 +237,7 @@ static struct {
     float        captureBuf[4096 * 2];
 
     // the probe and the game thread's time
+    bool     probePending;
     float    probeMs[NATIVE_PROBES];
     int      numProbes;
     double   latency; // the device's, seconds
@@ -417,7 +420,7 @@ static int S_NATIVE_CreateSfx(sfx_t *pSfx)
                 }
             }
 
-            // its rate and length as decoded (the front end loads an MP3's file only: no header, its byte count)
+            // its rate and length as decoded (the front end knows only the compressed size)
             if (pcm) {
                 pSfx->info.rate     = info.rate;
                 pSfx->info.channels = info.channels;
@@ -634,6 +637,7 @@ qboolean S_NATIVE_Init()
     AxisClear(native.vListenerAxis);
     native.fMaster = S_NATIVE_MasterVolume();
     MacSnd_SetMaster(native.fMaster);
+    native.probePending  = false;
     native.numProbes     = 0;
     native.gameTicks     = 0;
     native.frames        = 0;
@@ -670,7 +674,7 @@ qboolean S_NATIVE_Init()
 
     // the sounds already loaded (a snd_restart): their mixer copies
     for (i = 0; i < s_numSfx; i++) {
-        if (s_knownSfx[i].name[0] && s_knownSfx[i].data) {
+        if (s_knownSfx[i].name[0] && S_IsResident(&s_knownSfx[i])) {
             s_knownSfx[i].buffer = 0;
             S_NATIVE_SfxLoaded(&s_knownSfx[i]);
         }
@@ -683,7 +687,7 @@ qboolean S_NATIVE_Init()
 ==============
 S_NATIVE_Summary
 
-The shutdown's account of the session: start -> output (the probe), the device, the game thread's time
+The shutdown's account of the session: start commands, the device, the game thread's time
 ==============
 */
 static int S_NATIVE_CompareFloat(const void *a, const void *b)
@@ -710,7 +714,8 @@ static void S_NATIVE_Summary()
             sum += sorted[i];
         }
         Com_Printf(
-            "sound: start -> output %d starts (the last %d): mean %.2f, p50 %.2f, p95 %.2f, max %.2f ms\n",
+            "sound: start command -> estimated callback output %d starts (the last %d): "
+            "mean %.2f, p50 %.2f, p95 %.2f, max %.2f ms\n",
             native.numProbes,
             n,
             sum / n,
@@ -1973,7 +1978,7 @@ static int S_NATIVE_Start3DLoopSound(
         return -1;
     }
 
-    if (!pLoopSound->pSfx->data || !pLoopSound->pSfx->length) {
+    if (!S_IsResident(pLoopSound->pSfx) || !pLoopSound->pSfx->length) {
         return -1;
     }
 
@@ -2453,8 +2458,8 @@ void S_NATIVE_SetReverb(int iType, float fLevel)
 ==============
 S_NATIVE_Probe
 
-Start -> output: from the game's start to the host time the voice's first frame leaves the device, plus the
-device's latency to the jack
+The output time of the callback that took the start command, plus device latency.
+Even a paused voice gets a timestamp, so this cannot measure first audible playback.
 ==============
 */
 static void S_NATIVE_Probe()
@@ -2463,6 +2468,10 @@ static void S_NATIVE_Probe()
     int           i;
     bool          bStats = false;
 
+    if (!native.probePending) {
+        return;
+    }
+    native.probePending = false;
     for (i = 0; i < NATIVE_CHANNELS; i++) {
         native_channel *pChannel = native.channel[i];
         uint64_t        t;
@@ -2472,7 +2481,17 @@ static void S_NATIVE_Probe()
         }
         t = MacSnd_StartTime(pChannel->iVoice);
         if (!t) {
-            continue;
+            if (MacSnd_Status(pChannel->iVoice) != MACSND_STOPPED) {
+                native.probePending = true;
+                continue;
+            }
+            // A rejected start gets no callback. A short sound may instead
+            // have started and finished between the timestamp and status reads.
+            t = MacSnd_StartTime(pChannel->iVoice);
+            if (!t) {
+                pChannel->iRequestTime = 0;
+                continue;
+            }
         }
         if (!bStats) {
             MacSnd_GetStats(&stats);
@@ -2599,11 +2618,8 @@ void S_NATIVE_Update()
             continue;
         }
 
-        if (!pChannel->is_playing()) {
-            continue;
-        }
-
-        if (pChannel->fNewPitchMult <= 0) {
+        // S_NATIVE_PostAll still reconciles every voice, including those with no pitch change.
+        if (pChannel->fNewPitchMult <= 0 || !pChannel->is_playing()) {
             continue;
         }
 
@@ -3149,53 +3165,58 @@ static bool S_NATIVE_StreamWhole(native_stream_t *s)
 
 /*
 ==============
-S_NATIVE_AddSegment
-==============
-*/
-static void S_NATIVE_AddSegment(native_stream_t *s, uint64_t ring, int file)
-{
-    if (s->iNumSeg == NATIVE_STREAM_SEGMENTS) {
-        // the oldest is behind the voice (a looped stream's passes are longer than NATIVE_STREAM_FIRST frames)
-        memmove(s->iSegRing, s->iSegRing + 1, sizeof(s->iSegRing[0]) * (NATIVE_STREAM_SEGMENTS - 1));
-        memmove(s->iSegFile, s->iSegFile + 1, sizeof(s->iSegFile[0]) * (NATIVE_STREAM_SEGMENTS - 1));
-        s->iNumSeg--;
-    }
-    s->iSegRing[s->iNumSeg] = ring;
-    s->iSegFile[s->iNumSeg] = file;
-    s->iNumSeg++;
-}
-
-/*
-==============
 S_NATIVE_LoopStream
 
-The end of a pass: the next one from the loop block's start (G3: a looped song goes on 63 ms in; OpenAL's started
-over at 0), the codec opened again; a pass that gave nothing ends it
+At EOF reuse a short tail that was decoded this pass. Keeping it within half a ring makes each copy
+from one period back disjoint, even at wrap. A changed loop start takes effect on the next pass.
 ==============
 */
-static bool S_NATIVE_LoopStream(native_channel *pChannel)
+enum class streamLoop { continued, wait, end };
+
+static streamLoop S_NATIVE_LoopStream(native_channel *pChannel)
 {
     native_stream_t *s = &pChannel->stream;
+    const int start = pChannel->iLoopStart < s->iFrames ? pChannel->iLoopStart : 0;
+    const int length = s->iFilePos - start;
+    const auto last = s->segments[s->iNumSeg - 1];
 
-    if (pChannel->iLoopCount > 0 && s->iPass >= pChannel->iLoopCount) {
-        return false;
-    }
-    if (!s->pCodec || s->iWritten == s->iSegRing[s->iNumSeg - 1]) {
-        return false;
+    if ((pChannel->iLoopCount > 0 && s->iPass >= pChannel->iLoopCount) || s->iWritten == last.ring) {
+        return streamLoop::end;
     }
 
-    S_CodecCloseStream(s->pCodec);
-    s->pCodec = S_CodecOpenStream(s->szFile);
-    if (!s->pCodec) {
-        return false;
+    const bool repeat = start >= last.file && length > 0 && length <= s->iRingFrames / 2;
+    if (repeat && start == last.file && last.period == length) {
+        s->iFilePos = start;
+    } else {
+        if (s->iNumSeg == NATIVE_STREAM_SEGMENTS) {
+            // Never discard the run still playing. Resume the refill once the next run is audible.
+            if (MacSnd_StreamPlayed(s->iSound) < s->segments[1].ring) {
+                return streamLoop::wait;
+            }
+            memmove(s->segments, s->segments + 1, sizeof(s->segments[0]) * (NATIVE_STREAM_SEGMENTS - 1));
+            s->iNumSeg--;
+        }
+        if (s->pCodec) {
+            S_CodecCloseStream(s->pCodec);
+            s->pCodec = NULL;
+        }
+        if (repeat) {
+            s->iFilePos = start;
+        } else {
+            s->pCodec = S_CodecOpenStream(s->szFile);
+            if (!s->pCodec) {
+                return streamLoop::end;
+            }
+            s->iFilePos = 0;
+            S_NATIVE_SkipStream(s, start);
+        }
+        s->segments[s->iNumSeg++] = {s->iWritten, s->iFilePos, repeat ? length : 0};
     }
-    s->iFilePos = 0;
-    S_NATIVE_SkipStream(s, pChannel->iLoopStart < s->iFrames ? pChannel->iLoopStart : 0);
-    S_NATIVE_AddSegment(s, s->iWritten, s->iFilePos);
-    s->iPass++;
+    if (pChannel->iLoopCount > 0) {
+        s->iPass++;
+    }
     native.streamPasses++;
-
-    return true;
+    return streamLoop::continued;
 }
 
 /*
@@ -3212,12 +3233,29 @@ static void S_NATIVE_FillStream(native_channel *pChannel, int budget)
     int              space, n;
 
     while (budget > 0 && !s->bEnded && (p = MacSnd_StreamBuffer(s->iSound, &space))) {
-        n = S_NATIVE_ReadStream(s, p, space < budget ? space : budget);
+        const auto& run = s->segments[s->iNumSeg - 1];
+        n = Q_min(space, budget);
+        if (run.period) {
+            const int at = (int)((s->iWritten - run.period) % s->iRingFrames);
+            n = Q_min(n, s->iRingFrames - at);
+            n = Q_min(n, run.file + run.period - s->iFilePos);
+            memcpy(p, MacSnd_SoundData(s->iSound) + at * s->iChannels, n * s->iChannels * sizeof(short));
+            s->iFilePos += n;
+        } else {
+            n = S_NATIVE_ReadStream(s, p, n);
+        }
         if (n > 0) {
             MacSnd_StreamCommit(s->iSound, n);
             s->iWritten += n;
             budget -= n;
-        } else if (!S_NATIVE_LoopStream(pChannel)) {
+            continue;
+        }
+        switch (S_NATIVE_LoopStream(pChannel)) {
+        case streamLoop::continued:
+            break;
+        case streamLoop::wait:
+            return;
+        case streamLoop::end:
             MacSnd_StreamEnd(s->iSound);
             s->bEnded = true;
             if (s->pCodec) {
@@ -3249,9 +3287,13 @@ static unsigned int S_NATIVE_StreamPosition(const native_channel *pChannel)
     }
 
     played = MacSnd_StreamPlayed(s->iSound);
-    for (i = s->iNumSeg - 1; i > 0 && s->iSegRing[i] > played; i--) {}
-
-    return s->iSegFile[i] + (unsigned int)(played - s->iSegRing[i]);
+    if (played >= s->iWritten) {
+        return s->iFilePos;
+    }
+    for (i = s->iNumSeg - 1; i > 0 && s->segments[i].ring > played; i--) {}
+    const auto& run = s->segments[i];
+    const uint64_t offset = played - run.ring;
+    return run.file + (unsigned int)(run.period ? offset % run.period : offset);
 }
 
 /*
@@ -4628,6 +4670,7 @@ void native_channel::play()
     fPostedRate  = fRate;
     iOffset      = 0;
     iRequestTime = mach_absolute_time();
+    native.probePending = true;
 
     if (s_eventLog->integer) {
         S_NATIVE_LogStart(this, l, r);
@@ -5097,7 +5140,7 @@ void native_channel::stream_start(bool bPaused)
                 return;
             }
             S_NATIVE_SkipStream(s, offset);
-            S_NATIVE_AddSegment(s, 0, s->iFilePos);
+            s->segments[s->iNumSeg++] = {0, s->iFilePos, 0};
             S_NATIVE_FillStream(this, NATIVE_STREAM_FIRST);
         }
     }
@@ -5118,6 +5161,7 @@ void native_channel::stream_start(bool bPaused)
     fPostedRate      = fRate;
     bPostedDirection = false;
     iRequestTime     = mach_absolute_time();
+    native.probePending = true;
 
     if (s_eventLog->integer) {
         S_NATIVE_LogStart(this, l, r);

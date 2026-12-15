@@ -179,6 +179,13 @@ enum sfx_flags_t {
     SFX_FLAG_UNREAD = 128,
 };
 
+// WAVs keep their source data. A resident MP3 keeps only the native mixer's PCM,
+// so its flag also records registration across a partial sound restart.
+static inline qboolean S_IsResident(const sfx_t *sfx)
+{
+    return sfx->data != NULL || (sfx->iFlags & SFX_FLAG_MP3);
+}
+
 enum loopsound_flags_t {
     LOOPSOUND_FLAG_NO_PAN = 1
 };

@@ -4,7 +4,7 @@
 # under AddressSanitizer and UBSan), sndtest-tsan (the stress test under ThreadSanitizer). The native driver's math
 # (code/client/snd_native_math.h, Phase 9c) is checked here too: test math ima.
 #   port/sndtest.sh                     the offline tests and 10 s of stress
-#   port/sndtest.sh test [name ...]     the offline tests (resample loop offset pause ramp limiter free misc capture stream spatial math ima)
+#   port/sndtest.sh test [name ...]     the offline tests (mailbox resample loop offset pause ramp limiter free misc capture stream spatial math ima)
 #   port/sndtest.sh stress [seconds]
 #   port/sndtest.sh device [frames ...] start -> output, CPU at 0/16/40/96 voices, a restart (silent; 64 and 32)
 #   port/sndtest.sh device3d [frames ...]  the same with headphone 3D (Apple's spatial mixer), 0/16/40/64 voices
@@ -16,13 +16,13 @@ source "$(dirname "$0")/env.sh"
 
 OUT="$OMM_BUILD/sndtest"
 mkdir -p "$OUT"
-SRC=("$OMM_PORT/sndtest.c" "$OMM_ROOT/code/macos/macos_snd.c")
+SRC=("$OMM_PORT/sndtest.c")
 FLAGS=(-std=gnu11 -Wall -Wextra -Wno-unused-parameter -framework AudioToolbox -framework CoreAudio -framework CoreFoundation)
 
 build() {	# name, flags
 	local name=$1
 	shift
-	if [ ! -x "$OUT/$name" ] || [ -n "$(find "${SRC[@]}" "$OMM_ROOT/code/macos/macos_snd.h" \
+	if [ ! -x "$OUT/$name" ] || [ -n "$(find "${SRC[@]}" "$OMM_ROOT/code/macos/macos_snd.c" "$OMM_ROOT/code/macos/macos_snd.h" \
 		"$OMM_ROOT/code/client/snd_native_math.h" "$0" -newer "$OUT/$name")" ]; then
 		clang "${FLAGS[@]}" "$@" "${SRC[@]}" -o "$OUT/$name"
 	fi

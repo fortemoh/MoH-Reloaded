@@ -29,8 +29,6 @@ byte *last_chunk;
 byte *iff_data;
 int   iff_chunk_len;
 
-qboolean S_LoadMP3(const char *fileName, sfx_t *sfx);
-
 /*
 ==============
 GetLittleShort
@@ -443,11 +441,23 @@ qboolean S_LoadSound(const char *fileName, sfx_t *sfx, int streamed, qboolean fo
         Com_Printf("**************S_LoadSound: %s\n", fileName);
     }
 
+    size = FS_FOpenFileRead(fileName, &file_handle, qfalse, qtrue);
     if (strstr(fileName, ".mp3")) {
-        return S_LoadMP3(fileName, sfx);
+        // Preserve the normal file lookup and fallback for missing or empty files.
+        // S_NATIVE_CreateSfx reads the payload through the codec on the game thread.
+        if (file_handle) {
+            FS_FCloseFile(file_handle);
+        }
+        if (size <= 0) {
+            return qfalse;
+        }
+        sfx->info   = {};
+        sfx->length = size;
+        sfx->width  = 1;
+        sfx->iFlags |= SFX_FLAG_MP3;
+        return qtrue;
     }
 
-    size = FS_FOpenFileRead(fileName, &file_handle, qfalse, qtrue);
     if (size <= 0) {
         void *builtin;
 
@@ -529,36 +539,6 @@ qboolean S_LoadSound(const char *fileName, sfx_t *sfx, int streamed, qboolean fo
         sfx->iFlags |= SFX_FLAG_NULL;
         return qtrue;
     }
-
-    return qtrue;
-}
-
-/*
-==============
-S_LoadMP3
-==============
-*/
-qboolean S_LoadMP3(const char *fileName, sfx_t *sfx)
-{
-    int          length;
-    fileHandle_t file_handle;
-
-    length = FS_FOpenFileRead(fileName, &file_handle, 0, 1);
-    if (length <= 0) {
-        if (file_handle) {
-            FS_FCloseFile(file_handle);
-        }
-        return qfalse;
-    }
-
-    memset(&sfx->info, 0, sizeof(sfx->info));
-    sfx->data   = (byte *)Z_TagMalloc(length, TAG_SOUND);
-    sfx->length = length;
-    sfx->width  = 1;
-    FS_Read(sfx->data, length, file_handle);
-    FS_FCloseFile(file_handle);
-
-    sfx->iFlags |= SFX_FLAG_MP3;
 
     return qtrue;
 }
