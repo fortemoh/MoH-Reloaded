@@ -364,12 +364,6 @@ extern "C" {
         vec3_t   sky_axis[3]; // rotation vectors
         float    skyboxSpeed;
 
-        // weapon viewkick recoil
-        float viewkick[2];
-        float viewkickRecenter;
-        float viewkickMinDecay;
-        float viewkickMaxDecay;
-
         // objectives (TAB held: shown)
         float ObjectivesDesiredAlpha;
 

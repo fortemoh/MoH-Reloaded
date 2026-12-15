@@ -30,6 +30,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "cg_local.h"
 #include "cg_radar.h"
 #include "cg_remotepredict.h"
+#include "cg_viewkick.h"
 #include "../corepp/tiki.h"
 
 // Added: the server time of the snapshot before the one being moved to, for
@@ -293,6 +294,7 @@ static void CG_SetNextSnap(snapshot_t *snap)
     entityState_t *es;
     centity_t     *cent;
 
+    CG_ViewKick_Transition(cg.snap);
     cg.nextSnap = snap;
 
     cg_entities[cg.snap->ps.clientNum].interpolate = qtrue;
