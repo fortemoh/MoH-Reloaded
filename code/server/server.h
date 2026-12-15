@@ -566,6 +566,39 @@ void SV_SendClientSnapshot( client_t *client );
 #define SNAPSHOT_DELTA_LIMIT (PACKET_BACKUP - 3)
 #define SNAPSHOT_SILENCE_MSEC 1000
 
+// A stock client keeps the entities of the snapshots it parsed in a ring of
+// 2048 and refuses a delta whose base started more than 1920 entries back
+// ("Delta parseEntitiesNum too old"), even inside the packet window. That
+// happens when its own packets stop reaching us while ours still reach it:
+// the base stays put and every snapshot it parses uses up more of the ring.
+// Count the base and what it may have parsed since, and leave room for this
+// snapshot. A snapshot sent well before its last packet arrived, and still
+// not named by it, never reached the client and used no room.
+// The caller has already checked distance against SNAPSHOT_DELTA_LIMIT.
+#define CLIENT_PARSE_ENTITIES	2048
+#define CLIENT_PARSE_MARGIN		128
+#define CLIENT_ACK_ALLOWANCE	100		// msec on top of the ping
+
+static inline qboolean SV_ClientHasEntityHistory( const client_t *client, int distance, int incoming ) {
+	int remaining = CLIENT_PARSE_ENTITIES - MAX( CLIENT_PARSE_MARGIN, incoming );
+	int heardFrom = client->lastPacketTime - MIN( client->ping, 500 ) - CLIENT_ACK_ALLOWANCE;
+	int i;
+
+	for ( i = 1; i <= distance; i++ ) {
+		const clientSnapshot_t *sent = &client->frames[( client->netchan.outgoingSequence - i ) & PACKET_MASK];
+
+		if ( i < distance && sent->messageSent < heardFrom ) {
+			continue;
+		}
+		remaining -= sent->num_entities;
+		if ( remaining < 0 ) {
+			return qfalse;
+		}
+	}
+
+	return qtrue;
+}
+
 static inline qboolean SV_IsValidSnapshotClient( const client_t *client, const serverStatic_t *server ) {
 	int ack = client->deltaMessage;
 
