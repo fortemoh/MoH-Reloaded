@@ -55,6 +55,7 @@ port/rptest.sh                     # remote prediction's model against bg_pmove 
 port/mttest.sh                     # the mouse's turn, the turn distance and CS Mode (code/client/tests/test_mouseturn.cpp), ~1 s
 port/scopetest.sh                  # the scope lines' width and boxes (code/client/tests/test_scope.cpp), ~1 s
 port/sftest.sh                     # the stufftext filter against the engine's command buffer (code/cgame/tests/test_stufftext_filter.cpp), ~3 s
+port/nettest.sh                    # the network tests that came from openmohaa-server: the Huffman code table, the world sectors' lists, who gets a snapshot and a client's entity history, the shared snapshot states, the send queue (code/qcommon/tests/test_huffman_table.cpp, code/server/tests), ~5 s
 port/tmtest.sh                     # marks on terrain against the patch's true surface (code/renderer_metal/tests/test_terrain_marks.c), ~2 s
 port/run.sh metal +set s_eventLog 1 +map dm/mohdm6   # the sound's tools: s_eventLog 1 (each start), s_capture <name> + s_captureMute 1 (the mix to a WAV, silent)
 ```
