@@ -60,7 +60,6 @@ typedef struct voipServerPacket_s
 
 typedef struct svEntity_s {
 	struct worldSector_s *worldSector;
-	struct svEntity_s *nextEntityInWorldSector;
 	
 	entityState_t	baseline;		// for delta compression of initial sighting
 	int			numClusters;		// if -1, use headnode instead
@@ -600,7 +599,6 @@ int	SV_NumForGentity( gentity_t *ent );
 gentity_t *SV_GentityNum( int num );
 playerState_t *SV_GameClientNum( int num );
 svEntity_t	*SV_SvEntityForGentity( gentity_t *gEnt );
-gentity_t *SV_GEntityForSvEntity( svEntity_t *svEnt );
 void		SV_InitGameProgs ( void );
 void		SV_ShutdownGameProgs ( void );
 qboolean	SV_inPVS (const vec3_t p1, const vec3_t p2);

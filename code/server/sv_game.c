@@ -78,13 +78,6 @@ svEntity_t	*SV_SvEntityForGentity( gentity_t *gEnt ) {
 	return &sv.svEntities[ gEnt->s.number ];
 }
 
-gentity_t *SV_GEntityForSvEntity( svEntity_t *svEnt ) {
-	int		num;
-
-	num = svEnt - sv.svEntities;
-	return SV_GentityNum( num );
-}
-
 // su44: MoHAA cg messages sending
 typedef struct {
 	byte *data;
