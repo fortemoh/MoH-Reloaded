@@ -105,14 +105,8 @@ extern "C" {
 #define MB_POLYGON_OFFSET_FILL			0x8037
 #define MB_DEPTH_CLAMP					0x864F	// GL's depth clamp: only with the full depth range (mbDepthFloor)
 
-// client arrays
-#define MB_VERTEX_ARRAY					0x8074
-#define MB_COLOR_ARRAY					0x8076
-#define MB_TEXTURE_COORD_ARRAY			0x8078
-
-// data types
+// pixel data
 #define MB_UNSIGNED_BYTE				0x1401
-#define MB_FLOAT						0x1406
 
 // pixel and texture formats
 #define MB_STENCIL_INDEX				0x1901
@@ -268,26 +262,21 @@ void	mbTexSubImage2D( int target, int level, int xoffset, int yoffset, int width
 void	mbCompressedTexImage2D( int target, int level, int internalformat, int width, int height, int border, int imageSize, const void *data );
 
 //
-// client arrays and indexed draws. Array data is read at draw time (copied into the frame's buffer ring),
-// so the front end may reuse its memory right after the call returns. Lock/Unlock bracket draws that
-// share the same vertices (one copy for all stages of a shader).
+// Indexed batches use float3 positions, optional RGBA bytes and float2 texture coordinates.
+// A zero color or UV stride means packed. Positions and batch indices stay fixed across
+// stages. The stage arrays are read at draw time and can change in place.
 //
-void	mbEnableClientState( int array );
-void	mbDisableClientState( int array );
-// Start a new batch. Its positions remain unchanged across the stage draws.
-void	mbVertexPointer( int size, int type, int stride, const void *pointer );
-void	mbColorPointer( int size, int type, int stride, const void *pointer );
-void	mbTexCoordPointer( int size, int type, int stride, const void *pointer );
-void	mbDrawTriangles( int numVertexes, int count, const unsigned int *indices );
+void	mbBatchArrays( const void *xyz, int stride, const void *colors, int colorStride, const void *st, int stStride );
+void	mbStageArrays( const void *colors, int colorStride, const void *st, int stStride );
+void	mbSecondaryTexCoords( const void *st, int stride );
+void	mbDrawTriangles( int numVertexes, int count, const unsigned int *indices, qboolean batchIndices );
 void	mbDrawStaticMesh( int count, const short *indices, int baseVertex );
 void	mbArrayElement( int i );
 
 //
 // Static vertex data (the world's faces): copied once into a GPU buffer and kept until mbStaticReset. While
-// mbStaticArrays( qtrue ) is in effect, the pointers given to mbVertexPointer, mbColorPointer and mbTexCoordPointer
-// are byte offsets into that buffer (like arrays in a bound GL vertex buffer object) and the indices of
-// mbDrawTriangles count vertexes from there, so a draw copies only its indices. mbArrayElement and the immediate
-// mode don't read the static buffer.
+// mbStaticArrays( qtrue ) is in effect, nonzero array pointers are byte offsets into that buffer.
+// mbDrawTriangles copies only the indices. Immediate mode never reads the static buffer.
 //
 // Fill the returned range before the next static allocation. Only the offset survives buffer growth.
 void        *mbStaticAlloc( size_t bytes, int *offset );

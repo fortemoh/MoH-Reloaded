@@ -158,7 +158,7 @@ static void R_DrawElements( int numIndexes, const glIndex_t *indexes ) {
 		if ( tess.staticIndexes && indexes == tess.indexes ) {
 			mbDrawStaticMesh( numIndexes, tess.staticIndexes, tess.staticJobs[0].staticBase );
 		} else {
-			mbDrawTriangles( tess.numVertexes, numIndexes, indexes );
+			mbDrawTriangles( tess.numVertexes, numIndexes, indexes, indexes == tess.indexes );
 		}
 		return;
 	}
@@ -237,11 +237,7 @@ static void DrawTris (shaderCommands_t *input, int flags) {
 	}
 
 	if (flags < 3) {
-		mbDisableClientState(MB_COLOR_ARRAY);
-		mbDisableClientState(MB_TEXTURE_COORD_ARRAY);
-
-		mbVertexPointer(3, MB_FLOAT, 16, input->xyz);	// padded for SIMD
-
+		mbBatchArrays( input->xyz, 16, NULL, 0, NULL, 0 );
 		R_DrawElements(input->numIndexes, input->indexes);
 		mbDepthRange(0, 1);
 	}
@@ -339,6 +335,7 @@ void RB_BeginSurface( shader_t *shader ) {
 	tess.currentStageIteratorFunc = shader->optimalStageIteratorFunc;
 	tess.numSkinJobs = 0;
 	tess.numStaticJobs = 0;
+	tess.numStaticVertexes = 0;
 	tess.staticIndexes = NULL;
 	tess.clear2D = 0;
 }
@@ -371,7 +368,6 @@ static void DrawMultitextured( shaderCommands_t *input, int stage ) {
 	//
 	R_SelectTexture( 1 );
 	mbEnable( MB_TEXTURE_2D );
-	mbEnableClientState( MB_TEXTURE_COORD_ARRAY );
 
 	if ( r_lightmap->integer && pStage->bundle[1].isLightmap ) {
 		R_TexEnv( MB_REPLACE );
@@ -379,7 +375,7 @@ static void DrawMultitextured( shaderCommands_t *input, int stage ) {
 		R_TexEnv( pStage->multitextureEnv );
 	}
 
-	mbTexCoordPointer( 2, MB_FLOAT, 0, input->svars.texcoords[1] );
+	mbSecondaryTexCoords( input->svars.texcoords[1], 0 );
 
 	if (!input->dlightMap || !pStage->bundle[1].isLightmap) {
 		R_BindAnimatedImage(&pStage->bundle[1]);
@@ -393,7 +389,7 @@ static void DrawMultitextured( shaderCommands_t *input, int stage ) {
 	//
 	// disable texturing on TEXTURE1, then select TEXTURE0
 	//
-	mbDisableClientState(MB_TEXTURE_COORD_ARRAY);
+	mbSecondaryTexCoords( NULL, 0 );
 
 	R_SelectTexture( 0 );
 }
@@ -545,10 +541,7 @@ static void ProjectDlightTexture( void ) {
 			continue;
 		}
 
-		mbEnableClientState(MB_COLOR_ARRAY);
-		mbEnableClientState(MB_TEXTURE_COORD_ARRAY);
-		mbColorPointer(4, MB_UNSIGNED_BYTE, 0, colorArray);
-		mbTexCoordPointer(2, MB_FLOAT, 0, texCoordsArray[0]);
+		mbStageArrays( colorArray, 0, texCoordsArray[0], 0 );
 
 		R_Bind( tr.dlightImage );
 		// include GLS_DEPTHFUNC_EQUAL so alpha tested surfaces don't add light
@@ -1330,12 +1323,7 @@ void RB_StageIteratorGeneric( void )
 	}
 
 	// Stage computations update these arrays in place.
-	mbEnableClientState( MB_COLOR_ARRAY );
-	mbColorPointer( 4, MB_UNSIGNED_BYTE, colorStride, colors );
-	mbEnableClientState( MB_TEXTURE_COORD_ARRAY );
-	mbTexCoordPointer( 2, MB_FLOAT, stStride, st0 );
-	mbVertexPointer( 3, MB_FLOAT, stride, xyz );
-
+	mbBatchArrays( xyz, stride, colors, colorStride, st0, stStride );
 	RB_IterateStagesGeneric( input, staticVerts );
 	if ( staticVerts ) {
 		mbStaticArrays( qfalse );
@@ -1439,15 +1427,7 @@ void RB_StageIteratorVertexLitTextureUnfogged( void )
 	//
 	R_Cull( input->shader->cullType );
 
-	//
-	// set arrays
-	//
-	mbEnableClientState( MB_COLOR_ARRAY);
-	mbEnableClientState( MB_TEXTURE_COORD_ARRAY);
-
-	mbColorPointer( 4, MB_UNSIGNED_BYTE, colorStride, colors );
-	mbTexCoordPointer( 2, MB_FLOAT, stride, st0 );
-	mbVertexPointer (3, MB_FLOAT, stride, xyz);
+	mbBatchArrays( xyz, stride, colors, colorStride, st0, stride );
 
 	//
 	// call special shade routine
@@ -1504,10 +1484,7 @@ void RB_StageIteratorLightmappedMultitextureUnfogged( void ) {
 	// set color and pointers
 	//
 	R_State( GLS_DEFAULT | (tess.xstages[0]->stateBits & (GLS_ATEST_BITS | GLS_FOG_BITS)));
-	mbVertexPointer( 3, MB_FLOAT, stride, xyz );
-
-	// The base stage uses opaque white for every vertex.
-	mbDisableClientState( MB_COLOR_ARRAY );
+	mbBatchArrays( xyz, stride, NULL, 0, st0, stride );
 	mbColor3f( 1, 1, 1 );
 
 	//
@@ -1515,9 +1492,7 @@ void RB_StageIteratorLightmappedMultitextureUnfogged( void ) {
 	//
 	R_SelectTexture( 0 );
 
-	mbEnableClientState( MB_TEXTURE_COORD_ARRAY );
 	R_BindAnimatedImage( &tess.xstages[0]->bundle[0] );
-	mbTexCoordPointer( 2, MB_FLOAT, stride, st0 );
 
 	//
 	// configure second stage
@@ -1534,9 +1509,7 @@ void RB_StageIteratorLightmappedMultitextureUnfogged( void ) {
 	} else {
 		R_BindAnimatedImage(&tess.xstages[0]->bundle[1]);
 	}
-	mbEnableClientState( MB_TEXTURE_COORD_ARRAY );
-	mbTexCoordPointer( 2, MB_FLOAT, stride, st1 );
-
+	mbSecondaryTexCoords( st1, stride );
 
 	R_DrawElements( input->numIndexes, input->indexes );
 	if ( staticFaces ) {
@@ -1547,7 +1520,7 @@ void RB_StageIteratorLightmappedMultitextureUnfogged( void ) {
 	// disable texturing on TEXTURE1, then select TEXTURE0
 	//
 	mbDisable( MB_TEXTURE_2D );
-	mbDisableClientState( MB_TEXTURE_COORD_ARRAY );
+	mbSecondaryTexCoords( NULL, 0 );
 
 	R_SelectTexture( 0 );
 
@@ -1602,7 +1575,7 @@ void RB_EndSurface( void ) {
 			? iterator == RB_StageIteratorVertexLitTextureUnfogged || ( iterator == RB_StageIteratorGeneric && RB_StaticGenericShader() )
 			: iterator == RB_StageIteratorLightmappedMultitextureUnfogged;
 
-		if ( !iteratorOk || tess.shader == tr.shadowShader || !RB_StaticJobsCover()
+		if ( !iteratorOk || tess.shader == tr.shadowShader || tess.numStaticVertexes != tess.numVertexes
 			|| tess.dlightBits || tess.dlightMap || r_metalStaticWorld->integer == 2
 			|| ( r_primitives->integer != 0 && r_primitives->integer != 2 )
 			|| ( r_developer->integer && ( r_showtris->integer || r_shownormals->integer ) ) ) {
@@ -1658,6 +1631,7 @@ void RB_EndSurface( void ) {
 	tess.numIndexes = 0;
 	tess.numSkinJobs = 0;
 	tess.numStaticJobs = 0;
+	tess.numStaticVertexes = 0;
 	tess.staticIndexes = NULL;
 }
 

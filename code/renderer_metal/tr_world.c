@@ -94,52 +94,30 @@ added to the sorting list.
 This will also allow mirrors on both sides of a model without recursion.
 ================
 */
-static qboolean	R_CullSurface( surfaceType_t *surface, shader_t *shader ) {
-	srfSurfaceFace_t *sface;
-	float			d;
-
+static inline qboolean R_CullSurface( surfaceType_t *surface, shader_t *shader ) {
 	if ( r_nocull->integer ) {
 		return qfalse;
 	}
 
-	if ( *surface == SF_GRID ) {
+	switch ( *surface ) {
+	case SF_GRID:
 		return R_CullGrid( (srfGridMesh_t *)surface );
-	}
-
-	if ( *surface == SF_TRIANGLES ) {
+	case SF_TRIANGLES:
 		return R_CullLocalBox( ((srfTriangles_t *)surface)->bounds ) == CULL_OUT;
-	}
-
-	if ( *surface != SF_FACE ) {
+	case SF_FACE:
+		break;
+	default:
 		return qfalse;
 	}
 
-	if ( shader->cullType == CT_TWO_SIDED ) {
+	if ( !r_facePlaneCull->integer || shader->cullType == CT_TWO_SIDED ) {
 		return qfalse;
 	}
 
-	// face culling
-	if ( !r_facePlaneCull->integer ) {
-		return qfalse;
-	}
-
-	sface = ( srfSurfaceFace_t * ) surface;
-	d = DotProduct (tr.ori.viewOrigin, sface->plane.normal);
-
-	// don't cull exactly on the plane, because there are levels of rounding
-	// through the BSP, ICD, and hardware that may cause pixel gaps if an
-	// epsilon isn't allowed here 
-	if ( shader->cullType == CT_FRONT_SIDED ) {
-		if ( d < sface->plane.dist - 8 ) {
-			return qtrue;
-		}
-	} else {
-		if ( d > sface->plane.dist + 8 ) {
-			return qtrue;
-		}
-	}
-
-	return qfalse;
+	// Keep the tolerance on each side of the plane to avoid gaps from rounding.
+	const cplane_t *plane = &((srfSurfaceFace_t *)surface)->plane;
+	const float d = DotProduct( tr.ori.viewOrigin, plane->normal );
+	return shader->cullType == CT_FRONT_SIDED ? d < plane->dist - 8 : d > plane->dist + 8;
 }
 
 /*
@@ -240,9 +218,6 @@ static int R_FastDlightTerrain(cTerraPatchUnpacked_t* srf, int dlightBits) {
 // lighting uses the surface mask instead. An unlit view reads neither.
 static int R_CheckDlightSurface(msurface_t *surf, int bits)
 {
-	if (!bits) {
-		return 0;
-	}
 	const qboolean first = surf->frameCount != tr.frameCount;
 	surf->frameCount = tr.frameCount;
 	if (*surf->data == SF_FACE) {
@@ -294,14 +269,14 @@ int R_CheckDlightTerrain(cTerraPatchUnpacked_t *surf, int bits)
 R_AddWorldSurface
 ======================
 */
-static void R_AddWorldSurface( msurface_t *surf, int dlightBits ) {
-	surf->viewCount = tr.viewCount;
+static inline void R_AddWorldSurface( msurface_t *surf, int dlightBits, int viewCount ) {
+	surf->viewCount = viewCount;
 	if ( R_CullSurface( surf->data, surf->shader ) ) {
 		return;
 	}
 
 	// check for dlighting
-	const int dlightMap = R_CheckDlightSurface(surf, dlightBits);
+	const int dlightMap = dlightBits ? R_CheckDlightSurface(surf, dlightBits) : 0;
 	if (surf->shader && surf->shader->isPortalSky) {
 		// Sky portal
 		R_Sky_AddSurf(surf);
@@ -344,7 +319,7 @@ void R_AddBrushModelSurfaces ( trRefEntity_t *ent ) {
 	dlightBits = R_DlightBmodel( bmodel );
 
 	for ( i = 0 ; i < bmodel->numSurfaces ; i++ ) {
-		R_AddWorldSurface( bmodel->firstSurface + i, dlightBits );
+		R_AddWorldSurface( bmodel->firstSurface + i, dlightBits, tr.viewCount );
 	}
 }
 
@@ -404,48 +379,34 @@ static void R_RecursiveWorldNode( mnode_t *node, int planeBits, int dlightBits )
 		node = node->children[1];
 	} while ( 1 );
 
-	{
-		// leaf node, so add mark surfaces
-		int			c;
-		msurface_t	*surf, **mark;
+	tr.pc.c_leafs++;
 
-		tr.pc.c_leafs++;
+	// Enlarge the visible bounds with this leaf.
+	for (int i = 0; i < 3; ++i) {
+		if (node->mins[i] < tr.viewParms.visBounds[0][i]) tr.viewParms.visBounds[0][i] = node->mins[i];
+		if (node->maxs[i] > tr.viewParms.visBounds[1][i]) tr.viewParms.visBounds[1][i] = node->maxs[i];
+	}
 
-		// Enlarge the visible bounds with this leaf.
-		for (int i = 0; i < 3; ++i) {
-			if (node->mins[i] < tr.viewParms.visBounds[0][i]) tr.viewParms.visBounds[0][i] = node->mins[i];
-			if (node->maxs[i] > tr.viewParms.visBounds[1][i]) tr.viewParms.visBounds[1][i] = node->maxs[i];
-		}
-
-		if (r_drawbrushes->integer) {
-			// add the individual surfaces
-			mark = node->firstmarksurface;
-			c = node->nummarksurfaces;
-			while (c--) {
-				// the surface may have already been added if it
-				// spans multiple leafs
-				surf = *mark;
-				if (surf->viewCount != tr.viewCount) {
-					R_AddWorldSurface(surf, dlightBits);
-				}
-				mark++;
+	if (r_drawbrushes->integer) {
+		// A surface can belong to several leaves. Visit it once per view.
+		const int viewCount = tr.viewCount;
+		msurface_t **mark = node->firstmarksurface;
+		for (int i = node->nummarksurfaces; i > 0; --i) {
+			msurface_t *surf = *mark++;
+			if (surf->viewCount != viewCount) {
+				R_AddWorldSurface(surf, dlightBits, viewCount);
 			}
 		}
+	}
 
-		if (r_drawterrain->integer && tr.refdef.render_terrain && !tr.viewParms.isPortalSky)
-		{
-			int i;
-
-			for (i = 0; i < node->numTerraPatches; i++) {
-				R_MarkTerrainPatch(tr.world->visTerraPatches[node->firstTerraPatch + i]);
-			}
+	if (node->numTerraPatches && r_drawterrain->integer && tr.refdef.render_terrain && !tr.viewParms.isPortalSky) {
+		for (int i = 0; i < node->numTerraPatches; ++i) {
+			R_MarkTerrainPatch(tr.world->visTerraPatches[node->firstTerraPatch + i]);
 		}
+	}
 
-		if (r_drawstaticdecals->integer) {
-			if (node->pFirstMarkFragment) {
-				R_AddPermanentMarkFragmentSurfaces(node->pFirstMarkFragment, node->iNumMarkFragment);
-			}
-		}
+	if (node->pFirstMarkFragment && r_drawstaticdecals->integer) {
+		R_AddPermanentMarkFragmentSurfaces(node->pFirstMarkFragment, node->iNumMarkFragment);
 	}
 }
 

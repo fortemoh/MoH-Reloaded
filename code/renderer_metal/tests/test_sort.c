@@ -18,6 +18,24 @@ static void checkKey(unsigned key, int shader, int entity, int light, int model)
     assert(key != ~0u);
 }
 
+// Exercise a full list with sparse digits, the top bit and separated runs of equal keys.
+static void checkSparseRuns(drawSurf_t *list)
+{
+    static surfaceType_t ids[MAX_DRAWSURFS];
+    static const unsigned keys[] = { 0x10, 0x8010, 0x00108010, 0x80000010 };
+    for (int i = 0; i < MAX_DRAWSURFS; i++) {
+        list[i].sort = keys[3 - (i / 2) % 4];
+        list[i].surface = &ids[i];
+    }
+    R_RadixSort(list, MAX_DRAWSURFS);
+    for (int i = 0; i < MAX_DRAWSURFS; i++) {
+        const int group = i / (MAX_DRAWSURFS / 4);
+        const int run = (i % (MAX_DRAWSURFS / 4)) / 2;
+        assert(list[i].sort == keys[group]);
+        assert(list[i].surface == &ids[run * 8 + (3 - group) * 2 + i % 2]);
+    }
+}
+
 int main(void)
 {
     static shader_t low, high;
@@ -44,6 +62,7 @@ int main(void)
             assert(list[i].surface == surfaces + (2*i % count) + (i < count/2));
         }
     }
+    checkSparseRuns(list);
     for (int i = 1; i < MAX_SHADERS; ++i) {
         high.sortedIndex = i;
         tr.sortedShaders[i] = &high;

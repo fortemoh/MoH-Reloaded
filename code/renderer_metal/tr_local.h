@@ -812,6 +812,13 @@ typedef struct {
 	surfaceType_t	surfaceType;
 	cplane_t	plane;
 
+	int			staticVertex;	// its first vertex in the world's static vertex data (R_UploadStaticFaces), -1: none
+
+	// triangle definitions (no normals at points)
+	int			numPoints;
+	int			numIndices;
+	int			ofsIndices;
+
 	// dynamic lighting information
     int			dlightBits;
     int			dlightMap;
@@ -826,12 +833,6 @@ typedef struct {
     vec3_t		dlightBounds[2];	// of the positions its dlight texels are computed at, with a margin
 									// (R_SetFaceDlightBounds; empty without a lightmap)
 
-	int			staticVertex;	// its first vertex in the world's static vertex data (R_UploadStaticFaces), -1: none
-
-	// triangle definitions (no normals at points)
-	int			numPoints;
-	int			numIndices;
-	int			ofsIndices;
 	float		points[1][VERTEXSIZE];	// variable sized
 										// there is a variable length list of indices here also
 } srfSurfaceFace_t;
@@ -1456,7 +1457,6 @@ extern cvar_t	*r_ext_multitexture;
 extern cvar_t	*r_ext_texture_env_add;
 extern cvar_t	*r_ext_max_anisotropy;
 extern cvar_t	*r_forceClampToEdge;
-extern cvar_t	*r_reset_tc_array;
 
 extern	cvar_t	*r_nobind;						// turns off binding to appropriate textures
 extern	cvar_t	*r_singleShader;				// make most world faces use default shader
@@ -1856,11 +1856,9 @@ typedef struct {
 typedef struct {
 	void					*surface;		// srfSurfaceFace_t or staticSurface_t
 	cStaticModelUnpacked_t	*staticModel;	// the static model of a staticSurface_t, NULL for a face
-	int						firstVertex;	// the tess vertexes it holds a place for
-	int						numVertexes;
-	int						firstIndex;
-	int						numIndexes;
 	int						staticBase;
+	int						numVertexes;
+	int						numIndexes;
 } staticJob_t;
 
 #define MAX_STATIC_JOBS	( SHADER_MAX_VERTEXES / 3 )
@@ -1898,9 +1896,10 @@ typedef struct shaderCommands_s
 	skinJob_t	skinJobs[MB_SKIN_MAX_JOBS];
 	mbSkinJob_t	skinDraw[MB_SKIN_MAX_JOBS];
 
-	// GPU-resident static geometry: the surfaces drawn from the static vertex buffer, in vertex order from vertex 0;
-	// all faces (the lightmapped iterator) or all static model surfaces (the vertex-lit iterator)
+	// Static faces or model surfaces form a contiguous prefix of the batch.
+	// They can stay on the GPU only if they cover every vertex.
 	int			numStaticJobs;
+	int			numStaticVertexes;
 	staticJob_t	staticJobs[MAX_STATIC_JOBS];
 	const short *staticIndexes; // native indices of a single full-detail static mesh
 } shaderCommands_t;
@@ -2210,7 +2209,6 @@ void RB_SkinMaterialize(void);
 int RB_SkinBegin(void);
 void R_SkinReset(void);
 
-qboolean RB_StaticJobsCover( void );
 qboolean RB_StaticGenericShader( void );
 void RB_StaticMaterialize( void );
 void R_StaticReset( void );

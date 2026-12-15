@@ -1159,12 +1159,9 @@ DRAWSURF SORTING
 ===============
 R_RadixSort
 
-A stable sort of the surfaces by their sort keys: the same order as a radix sort, least significant byte first.
-The surfaces come in runs of equal keys (a BSP leaf's or a model's surfaces with one shader; mohdm5: ~4,700
-surfaces a frame in ~300-600 runs), so the runs are sorted instead: a least significant digit first radix sort of
-(key << 32 | run) over the key bits that vary (8-bit digits for up to 256 runs, else 11-bit), then the surfaces are
-copied back run by run. A radix sort of the surfaces themselves chains each counter's increments through memory
-whenever neighbours share a digit, which they mostly do (~40 us a frame there instead of ~7).
+Surfaces often arrive in runs of equal keys. Sort one (key, run index) pair
+per run, then copy each run back in order. Stable least-significant-digit
+passes preserve the order of separate runs with the same key.
 ===============
 */
 static void R_RadixSort( drawSurf_t *source, int size )
@@ -1172,11 +1169,11 @@ static void R_RadixSort( drawSurf_t *source, int size )
   static drawSurf_t copy[ MAX_DRAWSURFS ];
   static uint64_t   runs[ 2 ][ MAX_DRAWSURFS ];
   static int        start[ MAX_DRAWSURFS + 1 ];
-  static int        count[ 1 << 11 ];
+  static int        count[ 256 ];
   uint64_t          *in, *out, *swap;
   const drawSurf_t  *s, *e;
   unsigned          sort, prev, varying, mask;
-  int               i, numRuns, bits, shift, high, digit, sum, c;
+  int               i, numRuns, shift, digit, sum, c;
 
   if( size < 2 )
     return;
@@ -1205,15 +1202,14 @@ static void R_RadixSort( drawSurf_t *source, int size )
   start[ numRuns ] = size;
 
   // sort the runs by those bits; a stable pass per digit keeps equal keys' runs in their order
-  bits = numRuns <= 256 ? 8 : 11;
   in = runs[ 0 ];
   out = runs[ 1 ];
-  high = 32 - __builtin_clz( varying );
-  for( shift = __builtin_ctz( varying ); shift < high; shift += bits )
+  while( varying )
   {
-    mask = ( 1u << ( high - shift < bits ? high - shift : bits ) ) - 1;
-    if( !( ( varying >> shift ) & mask ) )
-      continue;
+    // Constant bits cannot change ordering. Start each digit at the next differing bit.
+    shift = __builtin_ctz( varying );
+    mask = ( varying >> shift ) & ( ARRAY_LEN( count ) - 1 );
+    varying &= ~( mask << shift );
 
     memset( count, 0, ( mask + 1 ) * sizeof( int ) );
     for( i = 0; i < numRuns; ++i )
@@ -1707,9 +1703,6 @@ void R_DrawDebugLines(void) {
 	} else {
 		R_State(GLS_POLYMODE_LINE);
 	}
-
-    mbDisableClientState(MB_COLOR_ARRAY);
-    mbDisableClientState(MB_TEXTURE_COORD_ARRAY);
 
 	// Metal draws debug lines solid and one pixel wide. Keep them in one batch.
 	mbBegin(MB_LINES);

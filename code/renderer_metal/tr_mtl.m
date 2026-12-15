@@ -453,9 +453,8 @@ enum {
 static unsigned		mb_dirty = MB_DIRTY_ALL;
 
 typedef struct {
-	qboolean		enabled;
-	int				size, type, stride;		// stride: actual bytes between elements
 	const byte		*pointer;
+	int				stride;
 } mbArray_t;
 
 typedef struct {
@@ -510,8 +509,8 @@ static int			mb_clearStencil;
 static mbUnit_t		mb_units[MB_MAX_UNITS];
 static int			mb_activeUnit;
 static mbArray_t	mb_vertexArray, mb_colorArray;
-static int			mb_positionCount;
-static uint32_t		mb_positionOffset;
+static int			mb_positionCount, mb_indexCount;
+static uint32_t		mb_positionOffset, mb_indexOffset;
 
 static int			mb_matrixMode;
 static float		mb_modelview[MB_MATRIX_STACK][16];
@@ -4432,102 +4431,72 @@ CLIENT ARRAYS AND INDEXED DRAWS
 =============================================================
 */
 
-static mbArray_t *MB_Array( int array )
+void mbStageArrays( const void *colors, int colorStride, const void *st, int stStride )
 {
-	switch ( array ) {
-	case MB_VERTEX_ARRAY:			return &mb_vertexArray;
-	case MB_COLOR_ARRAY:			return &mb_colorArray;
-	case MB_TEXTURE_COORD_ARRAY:	return &mb_units[mb_activeUnit].texCoords;
-	default:						return NULL;
-	}
+	mb_colorArray = (mbArray_t){ colors, colorStride ? colorStride : 4 };
+	mb_units[0].texCoords = (mbArray_t){ st, stStride ? stStride : 8 };
 }
 
-void mbEnableClientState( int array )
+void mbBatchArrays( const void *xyz, int stride, const void *colors, int colorStride, const void *st, int stStride )
 {
-	mbArray_t *a = MB_Array( array );
-
-	if ( a ) {
-		a->enabled = qtrue;
-	}
-}
-
-void mbDisableClientState( int array )
-{
-	mbArray_t *a = MB_Array( array );
-
-	if ( a ) {
-		a->enabled = qfalse;
-	}
-}
-
-static void MB_SetPointer( mbArray_t *a, int size, int type, int stride, const void *pointer )
-{
-	a->pointer = pointer;
-	a->stride = stride ? stride : size * ( type == MB_UNSIGNED_BYTE ? 1 : 4 );
-	a->size = size;
-	a->type = type;
-}
-
-void mbVertexPointer( int size, int type, int stride, const void *pointer )
-{
-	// Every batch sets this, even when it reuses the same tessellation buffer.
+	// A new batch may reuse the same address with different positions and indices.
 	mb_positionCount = 0;
-	MB_SetPointer( &mb_vertexArray, size, type, stride, pointer );
+	mb_vertexArray = (mbArray_t){ xyz, stride };
+	mbStageArrays( colors, colorStride, st, stStride );
 }
 
-void mbColorPointer( int size, int type, int stride, const void *pointer )
+void mbSecondaryTexCoords( const void *st, int stride )
 {
-	MB_SetPointer( &mb_colorArray, size, type, stride, pointer );
+	mb_units[1].texCoords = (mbArray_t){ st, stride ? stride : 8 };
 }
 
-void mbTexCoordPointer( int size, int type, int stride, const void *pointer )
+static void MB_IndexedArrays( const mbArray_t *arrays[4], const mbSkinDraw_t *skin )
 {
-	MB_SetPointer( &mb_units[mb_activeUnit].texCoords, size, type, stride, pointer );
-}
-
-static NSUInteger MB_ArrayBytes( const mbArray_t *a, int numVertexes )
-{
-	return (NSUInteger)( numVertexes - 1 ) * a->stride + a->size * ( a->type == MB_UNSIGNED_BYTE ? 1 : 4 );
+	// Skinning computes positions, base UVs and (with lights) colors.
+	arrays[0] = skin ? NULL : &mb_vertexArray;
+	arrays[1] = mb_colorArray.pointer && !( skin && skin->numLights >= 0 ) ? &mb_colorArray : NULL;
+	arrays[2] = ( mb_texMask & 1 ) && mb_units[0].texCoords.pointer && !skin ? &mb_units[0].texCoords : NULL;
+	arrays[3] = ( mb_texMask & 2 ) && mb_units[1].texCoords.pointer ? &mb_units[1].texCoords : NULL;
+	mb_vsu.posSize = 3;
+	mb_vsu.colorFloat = 0;
 }
 
 /*
 ** MB_StreamArrays
 **
-** Copies the arrays this draw reads into the ring (one allocation, so all offsets share one buffer) and
-** fills the stream offsets/strides of the vertex uniforms. extraBytes: room after the vertices (indices).
+** Stream the draw into one ring buffer and return its index offset. Stages can share the
+** batch indices with the positions. Projected lights supply a scratch list that changes in place.
 */
-static byte *MB_StreamArrays( int numVertexes, NSUInteger extraBytes, uint32_t *extraOffset )
+static uint32_t MB_StreamArrays( int numVertexes, int count, const unsigned int *indices, qboolean batchIndices )
 {
-	mbArray_t *arrays[4];
+	static const int elementBytes[4] = { 12, 4, 8, 8 };
+	const mbArray_t *arrays[4];
 	NSUInteger offsets[4], bytes[4];
-	qboolean reusePositions;
+	qboolean reusePositions, reuseIndices;
+	const NSUInteger indexBytes = (NSUInteger)count * sizeof(*indices);
 	NSUInteger total;
 	byte *base;
 	uint32_t baseOffset;
 	unsigned generation;
 	int i;
 
-	// skinning computes the positions, texcoord 0 and (with lights) the colors
-	arrays[0] = mb_skinDraw ? NULL : &mb_vertexArray;
-	arrays[1] = ( mb_colorArray.enabled && mb_colorArray.pointer && !( mb_skinDraw && mb_skinDraw->numLights >= 0 ) ) ? &mb_colorArray : NULL;
-	arrays[2] = ( ( mb_texMask & 1 ) && mb_units[0].texCoords.enabled && mb_units[0].texCoords.pointer && !mb_skinDraw ) ? &mb_units[0].texCoords : NULL;
-	arrays[3] = ( ( mb_texMask & 2 ) && mb_units[1].texCoords.enabled && mb_units[1].texCoords.pointer ) ? &mb_units[1].texCoords : NULL;
+	MB_IndexedArrays( arrays, mb_skinDraw );
 
 	for ( ;; ) {
 		// A ring change invalidates the saved position range in MB_SelectRing.
 		reusePositions = arrays[0] && mb_positionCount == numVertexes;
+		reuseIndices = reusePositions && batchIndices && mb_indexCount == count;
 		total = 0;
 		for ( i = reusePositions ? 1 : 0; i < 4; i++ ) {
-			mbArray_t *a = arrays[i];
+			const mbArray_t *a = arrays[i];
 			bytes[i] = 0;
 			if ( !a ) {
 				continue;
 			}
 			// Lightmapped geometry interleaves the two float2 UVs. Include
 			// the final lightmap pair in the first copy and share its stride.
-			if ( i == 3 && bytes[2] && a->type == MB_FLOAT && arrays[2]->type == MB_FLOAT
-				&& a->size == 2 && arrays[2]->size == 2 && a->stride == 16 && arrays[2]->stride == 16
-				&& a->pointer == (const byte *)arrays[2]->pointer + 8 ) {
+			if ( i == 3 && bytes[2] && a->stride == 16 && arrays[2]->stride == 16
+				&& a->pointer == arrays[2]->pointer + 8 ) {
 				offsets[3] = offsets[2] + 8;
 				// The ring rounds the first UV stream (16*n - 8) up to the full pair.
 				_Static_assert( MB_RING_ALIGN % 16 == 0, "UV pairs require 16-byte alignment" );
@@ -4535,12 +4504,12 @@ static byte *MB_StreamArrays( int numVertexes, NSUInteger extraBytes, uint32_t *
 				continue;
 			}
 			offsets[i] = total;
-			bytes[i] = MB_ArrayBytes( a, numVertexes );
+			bytes[i] = (NSUInteger)( numVertexes - 1 ) * a->stride + elementBytes[i];
 			total += ( bytes[i] + MB_RING_ALIGN - 1 ) & ~(NSUInteger)( MB_RING_ALIGN - 1 );
 		}
 		generation = mb_ringGeneration;
-		base = MB_RingAlloc( total + extraBytes, &baseOffset );
-		if ( generation == mb_ringGeneration ) {
+		base = MB_RingAlloc( total + ( reuseIndices ? 0 : indexBytes ), &baseOffset );
+		if ( !reusePositions || generation == mb_ringGeneration ) {
 			break;
 		}
 		// The ring grew. Allocate space for positions in the new buffer too.
@@ -4554,7 +4523,7 @@ static byte *MB_StreamArrays( int numVertexes, NSUInteger extraBytes, uint32_t *
 		mb_positionCount = numVertexes;
 	}
 	for ( i = reusePositions ? 1 : 0; i < 4; i++ ) {
-		mbArray_t *a = arrays[i];
+		const mbArray_t *a = arrays[i];
 
 		if ( !a ) {
 			mb_vsu.stride[i] = 0;
@@ -4564,11 +4533,14 @@ static byte *MB_StreamArrays( int numVertexes, NSUInteger extraBytes, uint32_t *
 		mb_vsu.offset[i] = baseOffset + (uint32_t)offsets[i];
 		mb_vsu.stride[i] = a->stride;
 	}
-	mb_vsu.posSize = mb_vertexArray.size;
-	mb_vsu.colorFloat = mb_colorArray.type == MB_FLOAT;
 
-	*extraOffset = baseOffset + (uint32_t)total;
-	return base + total;
+	if ( reuseIndices ) {
+		return mb_indexOffset;
+	}
+	memcpy( base + total, indices, indexBytes );
+	mb_indexCount = batchIndices && arrays[0] ? count : 0;
+	mb_indexOffset = baseOffset + (uint32_t)total;
+	return mb_indexOffset;
 }
 
 /*
@@ -4582,11 +4554,7 @@ static void MB_DrawStaticElements( int count, const void *indices, int baseVerte
 	uint32_t indexOffset;
 	int i;
 
-	arrays[0] = &mb_vertexArray;
-	arrays[1] = ( mb_colorArray.enabled && mb_colorArray.pointer ) ? &mb_colorArray : NULL;
-	arrays[2] = ( ( mb_texMask & 1 ) && mb_units[0].texCoords.enabled && mb_units[0].texCoords.pointer ) ? &mb_units[0].texCoords : NULL;
-	arrays[3] = ( ( mb_texMask & 2 ) && mb_units[1].texCoords.enabled && mb_units[1].texCoords.pointer ) ? &mb_units[1].texCoords : NULL;
-
+	MB_IndexedArrays( arrays, NULL );
 	for ( i = 0; i < 4; i++ ) {
 		if ( arrays[i] ) {
 			mb_vsu.offset[i] = (uint32_t)(uintptr_t)arrays[i]->pointer;
@@ -4595,8 +4563,6 @@ static void MB_DrawStaticElements( int count, const void *indices, int baseVerte
 			mb_vsu.stride[i] = 0;
 		}
 	}
-	mb_vsu.posSize = mb_vertexArray.size;
-	mb_vsu.colorFloat = mb_colorArray.type == MB_FLOAT;
 
 	const NSUInteger bytes = (NSUInteger)count * sizeof(uint32_t);
 	uint32_t *out = (uint32_t *)MB_RingAlloc( bytes, &indexOffset );
@@ -4623,12 +4589,11 @@ void mbDrawStaticMesh( int count, const short *indices, int baseVertex )
 	}
 }
 
-void mbDrawTriangles( int numVertexes, int count, const unsigned int *indices )
+void mbDrawTriangles( int numVertexes, int count, const unsigned int *indices, qboolean batchIndices )
 {
 	uint32_t indexOffset;
-	byte *indexDst;
 
-	if ( count <= 0 || numVertexes <= 0 || !mb_vertexArray.enabled || !mb_vertexArray.pointer ) {
+	if ( count <= 0 || numVertexes <= 0 || !mb_vertexArray.pointer ) {
 		return;
 	}
 	if ( !MB_PrepareDraw() ) {
@@ -4645,13 +4610,12 @@ void mbDrawTriangles( int numVertexes, int count, const unsigned int *indices )
 		if ( mb_skinDraw ) {
 			MB_SkinUniforms();
 		}
-		indexDst = MB_StreamArrays( numVertexes, (NSUInteger)count * 4, &indexOffset );
+		indexOffset = MB_StreamArrays( numVertexes, count, indices, batchIndices );
 		if ( !mb_skinDraw || generation == mb_ringGeneration ) {
 			break;
 		}
 		// the ring grew after the skinning uniforms were copied: copy them again
 	}
-	memcpy( indexDst, indices, (size_t)count * 4 );
 
 	MB_BindVertices( mb_ring );
 	[mb_enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:count indexType:MTLIndexTypeUInt32
@@ -5044,27 +5008,23 @@ void mbArrayElement( int i )
 	const float *p;
 	int u;
 
-	if ( !mb_inBegin || !mb_vertexArray.enabled || !mb_vertexArray.pointer ) {
+	if ( !mb_inBegin || !mb_vertexArray.pointer ) {
 		return;
 	}
-	if ( mb_colorArray.enabled && mb_colorArray.pointer ) {
-		if ( mb_colorArray.type == MB_FLOAT ) {
-			memcpy( mb_vsu.color, mb_colorArray.pointer + (size_t)i * mb_colorArray.stride, 4 * sizeof( float ) );
-		} else {
-			mbColor4ubv( mb_colorArray.pointer + (size_t)i * mb_colorArray.stride );
-		}
+	if ( mb_colorArray.pointer ) {
+		mbColor4ubv( mb_colorArray.pointer + (size_t)i * mb_colorArray.stride );
 	}
 	for ( u = 0; u < MB_MAX_UNITS; u++ ) {
 		const mbArray_t *a = &mb_units[u].texCoords;
 
-		if ( a->enabled && a->pointer ) {
+		if ( a->pointer ) {
 			p = (const float *)( a->pointer + (size_t)i * a->stride );
 			mb_vsu.texCoord[u * 2 + 0] = p[0];
 			mb_vsu.texCoord[u * 2 + 1] = p[1];
 		}
 	}
 	p = (const float *)( mb_vertexArray.pointer + (size_t)i * mb_vertexArray.stride );
-	MB_ImmVertex( p[0], p[1], mb_vertexArray.size > 2 ? p[2] : 0.0f );
+	MB_ImmVertex( p[0], p[1], p[2] );
 }
 
 void mbVertex2f( float x, float y )

@@ -892,10 +892,6 @@ void Set2DWindow(int x, int y, int w, int h, float left, float right, float bott
 	mbDisable(MB_FOG);
 	mbFogf(MB_FOG_START, 0);
 
-	if (r_reset_tc_array->integer) {
-		mbDisableClientState(MB_TEXTURE_COORD_ARRAY);
-	}
-
 	if (!backEnd.in2D)
 	{
 		// Both immediate pictures and queued quads start with the UI entity.

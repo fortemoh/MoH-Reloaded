@@ -376,56 +376,38 @@ static void RB_SurfaceFaceVertexes(const srfSurfaceFace_t *surf, int firstVertex
 
 /*
 ==============
-RB_StaticJobsCover
-
-Whether the surfaces left in the static vertex buffer hold every vertex of the batch so far (they can only be
-drawn from there together).
-==============
-*/
-qboolean RB_StaticJobsCover( void ) {
-	const staticJob_t	*last;
-
-	if ( !tess.numStaticJobs ) {
-		return tess.numVertexes == 0;
-	}
-	last = &tess.staticJobs[tess.numStaticJobs - 1];
-	return tess.numVertexes == last->firstVertex + last->numVertexes;
-}
-
-/*
-==============
 RB_StaticMaterialize
 
 The CPU vertexes and indexes of the batch's surfaces left in the static vertex buffer after all.
 ==============
 */
 void RB_StaticMaterialize( void ) {
-	const staticJob_t	*job;
-	unsigned			*tessIndexes;
-	int					i, j;
+	int firstVertex = 0;
+	unsigned *indexes = tess.indexes;
 
-	for ( j = 0, job = tess.staticJobs; j < tess.numStaticJobs; j++, job++ ) {
-		tessIndexes = tess.indexes + job->firstIndex;
-		if ( tess.staticIndexes ) {
+	for (int j = 0; j < tess.numStaticJobs; ++j) {
+		const staticJob_t *job = &tess.staticJobs[j];
+		if (tess.staticIndexes) {
 			// The deferred first surface starts at CPU vertex zero.
-			for ( i = 0; i < job->numIndexes; i++ ) {
-				tessIndexes[i] = tess.staticIndexes[i];
+			for (int i = 0; i < job->numIndexes; ++i) {
+				indexes[i] = tess.staticIndexes[i];
 			}
 			tess.staticIndexes = NULL;
 		} else {
-			for ( i = 0; i < job->numIndexes; i++ ) {
-				tessIndexes[i] = tessIndexes[i] - job->staticBase + job->firstVertex;
+			for (int i = 0; i < job->numIndexes; ++i) {
+				indexes[i] = indexes[i] - job->staticBase + firstVertex;
 			}
 		}
-		if ( job->staticModel ) {
-			RB_StaticMeshVertexes( job->surface, job->staticModel, job->firstVertex, job->numVertexes );
+		if (job->staticModel) {
+			RB_StaticMeshVertexes(job->surface, job->staticModel, firstVertex, job->numVertexes);
 		} else {
-			srfSurfaceFace_t *surf = job->surface;
-
-			RB_SurfaceFaceVertexes( surf, job->firstVertex );
+			RB_SurfaceFaceVertexes(job->surface, firstVertex);
 		}
+		firstVertex += job->numVertexes;
+		indexes += job->numIndexes;
 	}
 	tess.numStaticJobs = 0;
+	tess.numStaticVertexes = 0;
 }
 
 /*
@@ -438,7 +420,7 @@ needs them on the CPU after all gets them from RB_StaticMaterialize.
 ==============
 */
 static qboolean RB_FaceStatic(const srfSurfaceFace_t *surf) {
-	if (surf->staticVertex < 0 || tess.numStaticJobs >= MAX_STATIC_JOBS || !RB_StaticJobsCover()) {
+	if (surf->staticVertex < 0 || tess.numStaticJobs >= MAX_STATIC_JOBS || tess.numStaticVertexes != tess.numVertexes) {
 		return qfalse;
 	}
 	// The shader and lightmap are constant across a batch.
@@ -452,31 +434,27 @@ static qboolean RB_FaceStatic(const srfSurfaceFace_t *surf) {
 }
 
 void RB_SurfaceFace(srfSurfaceFace_t *surf) {
-	RB_CHECKOVERFLOW(surf->numPoints, surf->numIndices);
+	const int numPoints = surf->numPoints;
+	const int numIndices = surf->numIndices;
+	RB_CHECKOVERFLOW(numPoints, numIndices);
 	RB_AddSurfaceLights(surf->dlightBits);
 
 	int base = tess.numVertexes;
 	if (RB_FaceStatic(surf)) {
 		base = surf->staticVertex;
-		staticJob_t *job = &tess.staticJobs[tess.numStaticJobs++];
-		job->surface = surf;
-		job->staticModel = NULL;
-		job->firstVertex = tess.numVertexes;
-		job->numVertexes = surf->numPoints;
-		job->firstIndex = tess.numIndexes;
-		job->numIndexes = surf->numIndices;
-		job->staticBase = base;
+		tess.staticJobs[tess.numStaticJobs++] = (staticJob_t){surf, NULL, base, numPoints, numIndices};
+		tess.numStaticVertexes += numPoints;
 	} else {
 		RB_SurfaceFaceVertexes(surf, base);
 	}
 
-	const unsigned *indices = (const unsigned *)((const byte *)surf + surf->ofsIndices);
+	const unsigned *restrict indices = (const unsigned *)((const byte *)surf + surf->ofsIndices);
 	unsigned *out = tess.indexes + tess.numIndexes;
-	for (int i = 0; i < surf->numIndices; ++i) {
+	for (int i = 0; i < numIndices; ++i) {
 		out[i] = indices[i] + base;
 	}
-	tess.numIndexes += surf->numIndices;
-	tess.numVertexes += surf->numPoints;
+	tess.numIndexes += numIndices;
+	tess.numVertexes += numPoints;
 }
 
 static float	LodErrorForVolume( vec3_t local, float radius ) {

@@ -1905,7 +1905,7 @@ static int RB_StaticMeshBase(const staticSurface_t *staticSurf)
             && (tess.currentStageIteratorFunc != RB_StageIteratorGeneric || !RB_StaticGenericShader()))
         || (r_primitives->integer != 0 && r_primitives->integer != 2)
         || (r_developer->integer && (r_showtris->integer || r_shownormals->integer))
-        || tess.numStaticJobs >= MAX_STATIC_JOBS || !RB_StaticJobsCover()) {
+        || tess.numStaticJobs >= MAX_STATIC_JOBS || tess.numStaticVertexes != tess.numVertexes) {
         return -1;
     }
     return sm->firstVertexData / sizeof(color4ub_t) + staticSurf->ofsStaticData;
@@ -1954,15 +1954,8 @@ void RB_StaticMesh(staticSurface_t *staticSurf)
     }
 
     if (staticBase >= 0) {
-        staticJob_t *job = &tess.staticJobs[tess.numStaticJobs++];
-
-        job->surface     = staticSurf;
-        job->staticModel = backEnd.currentStaticModel;
-        job->firstVertex = baseVertex;
-        job->numVertexes = render_count;
-        job->firstIndex  = baseIndex;
-        job->numIndexes  = indexes;
-        job->staticBase  = staticBase;
+        tess.staticJobs[tess.numStaticJobs++] = {staticSurf, backEnd.currentStaticModel, staticBase, render_count, indexes};
+        tess.numStaticVertexes = tess.numVertexes;
     } else {
         RB_StaticMeshVertexes(staticSurf, backEnd.currentStaticModel, baseVertex, render_count);
     }
@@ -2169,9 +2162,6 @@ void R_DebugSkeleton(void)
 
     R_Bind(tr.whiteImage);
     R_State(GLS_POLYMODE_LINE);
-
-    mbDisableClientState(MB_COLOR_ARRAY);
-    mbDisableClientState(MB_TEXTURE_COORD_ARRAY);
 
     for (i = 0; i < tr.refdef.num_entities; i++) {
         ent = &tr.refdef.entities[i];

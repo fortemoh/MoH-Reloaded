@@ -7,6 +7,7 @@ backEndState_t backEnd;
 trGlobals_t tr;
 refimport_t ri;
 cvar_t *r_lodCurveError;
+cvar_t *r_metalStaticWorld, *r_primitives, *r_developer, *r_showtris, *r_shownormals;
 static int flushed, checkGrid, firstVertex, firstIndex, quads, width;
 
 static void verifyBatch(void)
@@ -71,6 +72,58 @@ static void grid(int size, int verts, int indexes, int map)
     free(g);
 }
 
+void RB_StageIteratorLightmappedMultitextureUnfogged(void) {}
+void RB_StaticMeshVertexes(staticSurface_t *surf, cStaticModelUnpacked_t *model, int base, int count)
+{
+    assert(0 && "unexpected model in face batch");
+}
+
+static void checkStaticFaces(srfTriangles_t *tris)
+{
+    static cvar_t enabled = {.integer = 1}, off = {0};
+    world_t world = {.staticFaces = 1};
+    tr.world = &world;
+    r_metalStaticWorld = &enabled;
+    r_primitives = r_developer = r_showtris = r_shownormals = &off;
+    tess.currentStageIteratorFunc = RB_StageIteratorLightmappedMultitextureUnfogged;
+    RB_BeginSurface(tess.shader);
+    tess.dlightMap = 0;
+
+    const unsigned order[] = {2, 0, 1, 2, 3, 0};
+    const size_t offset = offsetof(srfSurfaceFace_t, points) + 4 * sizeof(float[VERTEXSIZE]);
+    srfSurfaceFace_t *face = calloc(1, offset + sizeof(order));
+    face->ofsIndices = offset;
+    memcpy((byte *)face + offset, order, sizeof(order));
+    face->points[2][0] = 12;
+    face->points[3][0] = 13;
+    face->numPoints = 3;
+    face->numIndices = 3;
+    face->staticVertex = 70000;
+    RB_SurfaceFace(face);
+    srfSurfaceFace_t *quad = malloc(offset + sizeof(order));
+    memcpy(quad, face, offset + sizeof(order));
+    quad->numPoints = 4;
+    quad->numIndices = 6;
+    quad->staticVertex = 100;
+    RB_SurfaceFace(quad);
+    assert(tess.numStaticJobs == 2 && tess.numStaticVertexes == 7);
+    assert(tess.indexes[0] == 70002 && tess.indexes[7] == 103);
+
+    // CPU geometry ends the static prefix, even if another eligible face follows.
+    RB_SurfaceTriangles(tris);
+    RB_SurfaceFace(face);
+    assert(tess.numStaticJobs == 2 && tess.numStaticVertexes == 7);
+    assert(tess.numVertexes == 13 && tess.numIndexes == 15);
+    RB_StaticMaterialize();
+    const unsigned expected[] = {2, 0, 1, 5, 3, 4, 5, 6, 3, 7, 8, 9, 12, 10, 11};
+    assert(!memcmp(tess.indexes, expected, sizeof(expected)));
+    assert(tess.xyz[2][0] == 12 && tess.xyz[6][0] == 13 && tess.xyz[12][0] == 12);
+    assert(!tess.numStaticJobs && !tess.numStaticVertexes);
+    free(quad);
+    free(face);
+    tr.world = NULL;
+}
+
 int main(void)
 {
     shader_t shader = {0}; // Only the queued view needs normals for projected lights.
@@ -107,5 +160,7 @@ int main(void)
     assert(tess.normal[2][0] == -1);
     RB_AddSurfaceLights(4);
     assert(!tess.dlightBits);
+    checkStaticFaces(&tris);
+    puts("Static face batches and mixed CPU fallback passed");
     puts("Grid seams, capacity, lightmap offsets and projected lights after flush passed");
 }

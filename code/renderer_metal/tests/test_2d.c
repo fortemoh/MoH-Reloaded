@@ -4,7 +4,6 @@
 
 backEndState_t backEnd;
 refimport_t ri;
-cvar_t *r_reset_tc_array;
 static int clockReads;
 static int now(void) { ++clockReads; return 1250; }
 static void staleLighting(unsigned char *colors) { abort(); }
@@ -19,14 +18,11 @@ void mbLoadIdentity(void) {}
 void mbOrtho(double l, double r, double b, double t, double n, double f) {}
 void mbEnable(int cap) {}
 void mbDisable(int cap) {}
-void mbDisableClientState(int array) {}
 void mbFogf(int name, float value) {}
 
 int main(void)
 {
     static cStaticModelUnpacked_t model;
-    cvar_t reset = {0};
-    r_reset_tc_array = &reset;
     ri.Milliseconds = now;
     backEnd.currentStaticModel = &model;
     backEnd.currentSphere = &backEnd.hudSphere;

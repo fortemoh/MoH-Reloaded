@@ -84,8 +84,6 @@ cvar_t	*r_ext_texture_env_add;
 
 cvar_t	*r_ext_max_anisotropy;
 cvar_t	*r_forceClampToEdge;
-cvar_t	*r_reset_tc_array;
-
 
 cvar_t	*r_colorbits;
 cvar_t	*r_primitives;
@@ -853,10 +851,6 @@ void R_SetDefaultState( void )
 
 	mbDepthFunc( MB_LEQUAL );
 
-	// the vertex array is always enabled, but the color and texture
-	// arrays are enabled and disabled around the compiled vertex array call
-	mbEnableClientState (MB_VERTEX_ARRAY);
-
 	//
 	// make sure our GL state vector is set correctly
 	//
@@ -1087,7 +1081,6 @@ void R_Register( void )
 #endif
 	r_ext_max_anisotropy = ri.Cvar_Get("r_ext_max_anisotropy", "2", CVAR_ARCHIVE | CVAR_LATCH);
 	r_forceClampToEdge = ri.Cvar_Get("r_forceClampToEdge", "0", CVAR_ROM);
-	r_reset_tc_array = ri.Cvar_Get("r_reset_tc_array", "1", CVAR_ARCHIVE);
 
 	r_picmip = ri.Cvar_Get ("r_picmip", "0", CVAR_ARCHIVE | CVAR_LATCH );
 	r_picmip_cap = ri.Cvar_Get ("r_picmip_cap", "0", CVAR_ARCHIVE | CVAR_LATCH );

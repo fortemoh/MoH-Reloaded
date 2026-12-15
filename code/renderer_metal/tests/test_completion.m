@@ -156,70 +156,135 @@ static void checkVertexBindings(void)
 }
 
 
+// A stand-in for a grown ring. Force allocation during a reused pass.
+@interface TestRing : NSObject
+@property (copy) NSString *label;
+@end
+@implementation TestRing
+- (id)newBufferWithLength:(NSUInteger)size options:(MTLResourceOptions)options {
+    assert(size <= 2048);
+    return [TestRing new];
+}
+- (NSUInteger)length { return 2048; }
+- (void *)contents { static byte bytes[2048]; return bytes; }
+@end
+
 static void checkStreams(void)
 {
-    byte ring[1024];
-    float positions[3][4] = {0};
+    byte ring[2048];
+    float positions[3][4] = {{0}, {0, 0, 7}};
     float uv[3][4] = {{1, 2, 3, 4}, {5, 6, 7, 8}, {9, 10, 11, 12}};
     float alternate[3][4] = {0};
+    unsigned int list[] = {0, 1, 2, 2, 1, 0};
     uint32_t indices;
     mb_ringBase = ring;
     mb_ringSize = sizeof(ring);
     mb_ringUsed = 0;
     mb_texMask = 3;
-    mb_vertexArray.enabled = qtrue;
-    mbVertexPointer(3, MB_FLOAT, 16, positions);
-    for (int i = 0; i < 2; ++i) {
-        mb_units[i].texCoords.enabled = qtrue;
-        MB_SetPointer(&mb_units[i].texCoords, 2, MB_FLOAT, 16, uv[0] + i * 2);
-    }
-    MB_StreamArrays(3, 12, &indices);
+    // The previous immediate draw used float4 positions and colors.
+    mb_vsu.posSize = 4;
+    mb_vsu.colorFloat = 1;
+    mbBatchArrays(positions, 16, NULL, 0, uv, 16);
+    mbSecondaryTexCoords(uv[0] + 2, 16);
+    indices = MB_StreamArrays(3, 3, list, qtrue);
+    assert(!memcmp(ring + indices, list, 12));
+    assert(mb_vsu.posSize == 3 && !mb_vsu.colorFloat && !mb_vsu.stride[1]);
     assert(indices == 96 && mb_vsu.offset[2] == 48 && mb_vsu.offset[3] == 56);
     assert(!memcmp(ring + 48, uv, sizeof(uv)));
 
     // Subsequent stages reuse positions, but rewrite colors and UVs in place.
     byte colors[12] = {0};
-    mb_colorArray.enabled = qtrue;
-    mbColorPointer(4, MB_UNSIGNED_BYTE, 0, colors);
+    mbStageArrays(colors, 0, uv, 16);
     for (int i = 1; i <= 2; ++i) {
         colors[11] = i;
         uv[2][3] = 24 + i;
-        MB_StreamArrays(3, 12, &indices);
+        indices = MB_StreamArrays(3, 3, list, qtrue);
+        assert(indices == 96 && mb_ringUsed == 112 + i * 64);
         assert(mb_vsu.offset[0] == 0 && mb_vsu.stride[0] == 16);
         assert(!memcmp(ring + mb_vsu.offset[1], colors, sizeof(colors)));
         assert(!memcmp(ring + mb_vsu.offset[2], uv, sizeof(uv)));
         assert(mb_vsu.offset[3] == mb_vsu.offset[2] + 8);
     }
-    MB_SetPointer(&mb_units[1].texCoords, 2, MB_FLOAT, 16, alternate);
-    MB_StreamArrays(3, 12, &indices);
+    // Strip fallback reads the same indexed attributes into an immediate vertex.
+    colors[4] = 255;
+    mbBegin(MB_TRIANGLE_STRIP);
+    mbArrayElement(1);
+    assert(mb_immCount == 1 && mb_imm[0].xyz[2] == 7 && mb_imm[0].color[0] == 1);
+    assert(!memcmp(mb_imm[0].st, uv[1], sizeof(uv[1])));
+    mbEnd();
+    free(mb_imm);
+    mb_imm = NULL;
+    mb_immCount = mb_immMax = 0;
+
+    mbSecondaryTexCoords(alternate, 16);
+    indices = MB_StreamArrays(3, 3, list, qtrue);
     assert(mb_vsu.offset[3] == mb_vsu.offset[2] + 48);
     assert(!memcmp(ring + mb_vsu.offset[3], alternate, 40));
 
+    // Projected lights reuse one scratch pointer even when the triangles differ.
+    mbSecondaryTexCoords(NULL, 0);
+    mbStageArrays(colors, 0, uv, 0);
+    unsigned int scratch[3] = {1, 2, 0};
+    uint32_t light = MB_StreamArrays(3, 3, scratch, qfalse);
+    assert(mb_vsu.offset[0] == 0 && mb_vsu.stride[1] == 4);
+    assert(mb_vsu.stride[2] == 8 && !mb_vsu.stride[3]);
+    assert(light != indices && !memcmp(ring + light, scratch, 12));
+    scratch[1] = 0;
+    uint32_t next = MB_StreamArrays(3, 3, scratch, qfalse);
+    assert(next != light && !memcmp(ring + next, scratch, 12));
+    indices = MB_StreamArrays(3, 6, list, qtrue);
+    assert(!memcmp(ring + indices, list, sizeof(list)));
+    assert(MB_StreamArrays(3, 3, list, qtrue) != indices);
+
     // Same address on a new batch must be read again, even across static draws.
+    list[0] = 2;
     positions[2][2] = 42;
     mb_staticArrays = qtrue;
-    mbVertexPointer(3, MB_FLOAT, 16, (void *)16);
+    mbBatchArrays((void *)16, 16, NULL, 0, NULL, 0);
+    const mbArray_t *arrays[4];
+    MB_IndexedArrays(arrays, NULL);
+    assert(arrays[0]->pointer == (void *)16 && !arrays[1] && !arrays[2] && !arrays[3]);
     mb_staticArrays = qfalse;
-    mbVertexPointer(3, MB_FLOAT, 16, positions);
-    MB_StreamArrays(3, 12, &indices);
+    mbBatchArrays(positions, 16, colors, 0, uv, 16);
+    indices = MB_StreamArrays(3, 3, list, qtrue);
+    assert(!memcmp(ring + indices, list, 12));
     assert(mb_vsu.offset[0] && !memcmp(ring + mb_vsu.offset[0], positions, 44));
     uint32_t previous = mb_vsu.offset[0];
     positions[0][0] = 17;
-    mbVertexPointer(3, MB_FLOAT, 16, positions);
-    MB_StreamArrays(3, 12, &indices);
+    mbBatchArrays(positions, 16, colors, 0, uv, 16);
+    indices = MB_StreamArrays(3, 3, list, qtrue);
     assert(mb_vsu.offset[0] != previous && !memcmp(ring + mb_vsu.offset[0], positions, 44));
+
+    mbSkinDraw_t skin = {0};
+    mb_skinDraw = &skin;
+    uint32_t skinned = MB_StreamArrays(3, 3, list, qtrue);
+    assert(!mb_vsu.stride[0] && !mb_vsu.stride[1] && !mb_vsu.stride[2]);
+    skin.numLights = -1;
+    assert(MB_StreamArrays(3, 3, list, qtrue) != skinned);
+    assert(mb_vsu.stride[1] == 4);
+    mb_skinDraw = NULL;
 
     // Switching the ring between passes invalidates the saved range.
     MB_SelectRing(0);
     mb_ringBase = ring;
     mb_ringSize = sizeof(ring);
-    MB_StreamArrays(3, 12, &indices);
+    indices = MB_StreamArrays(3, 3, list, qtrue);
     assert(!mb_vsu.offset[0] && !memcmp(ring, positions, 44));
+    assert(!memcmp(ring + indices, list, 12));
+    assert(MB_StreamArrays(3, 3, list, qtrue) == indices);
+    mb_device = (id)[TestRing new];
+    mb_ringSize = mb_ringUsed;
+    unsigned generation = mb_ringGeneration;
+    indices = MB_StreamArrays(3, 3, list, qtrue);
+    assert(mb_ringGeneration != generation && !memcmp(mb_ringBase + indices, list, 12));
+    assert(!memcmp(mb_ringBase + mb_vsu.offset[0], positions, 44));
+    mb_ringBuffers[0] = mb_ring = nil;
+    mb_device = nil;
     mb_vertexArray = mb_colorArray = (mbArray_t){0};
     mb_units[0].texCoords = mb_units[1].texCoords = (mbArray_t){0};
     mb_texMask = mb_ringSize = mb_ringUsed = mb_positionCount = 0;
     mb_ringBase = NULL;
-    puts("Batch positions, fresh stage colors and UVs, static arrays and ring changes passed");
+    puts("Shared batch positions and indices, fresh lighting, colors and UVs, ring growth and static arrays passed");
 }
 
 int main(void)
