@@ -270,7 +270,7 @@ final class CoreTests: XCTestCase {
 
         var list = listedServers(s, .alliedAssault)
         XCTAssertTrue(list[0].builtin)
-        XCTAssertEqual(list[0].server.label, "MoH Reloaded FFA by FORTE")
+        XCTAssertEqual(list[0].server.label, "MoH Reloaded FFA")
         XCTAssertEqual(list.count, 3)
         s.remember(.alliedAssault, address: "151.80.234.90:12203", password: "x", rcon: "")
         list = listedServers(s, .alliedAssault)
@@ -278,7 +278,7 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(list[0].server.password, "x")
         XCTAssertTrue(listedServers(s, .spearhead).isEmpty)
 
-        // four rows at most, MoH Reloaded FFA by FORTE's among them: a new server isn't kept when they're full, one already there
+        // four rows at most, MoH Reloaded FFA's among them: a new server isn't kept when they're full, one already there
         // and the built-in one still keep their passwords
         XCTAssertEqual(s.rows(.alliedAssault), 3)
         XCTAssertTrue(s.remember(.alliedAssault, address: "third:12203", password: "", rcon: ""))
