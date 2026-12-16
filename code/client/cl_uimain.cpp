@@ -2469,12 +2469,15 @@ static void RL_EachLine(const char *file, F fn)
     FS_FreeFile(text);
 }
 
-// our own actions, after the stock list's (shown last, in its last section), and the key each gets: once in a
-// profile where both are free (RL_DefaultBinds), and from DEFAULTS
+// our own actions, after the stock list's (shown last, in its last section), and the key each gets (NULL: none,
+// only one the player gives it): once in a profile where both are free (RL_DefaultBinds), and from DEFAULTS
 static const struct {
     const char *name, *cmd, *key;
 } rl_ourActs[] = {
     {"Spectator View", "toggle cg_spectatefirstperson", "f"},
+    // a second console key, for a keyboard without the key left of 1 (that one always opens it: cl_keys.cpp).
+    // Its row shows ` at first: stock's default.cfg binds the character's key to the command
+    {"Console", "toggleconsole", NULL},
 };
 
 /*

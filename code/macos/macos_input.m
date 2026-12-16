@@ -284,102 +284,6 @@ static void IN_PrintKey( int virtualKey, int scancode, int sym, keyNum_t key, qb
 	Com_Printf( " Q:0x%02x(%s)\n", key, Key_KeynumToString( key ) );
 }
 
-#define MAX_CONSOLE_KEYS 16
-
-/*
-===============
-IN_IsConsoleKey
-
-TODO: If the SDL_Scancode situation improves, use it instead of
-      both of these methods
-===============
-*/
-static qboolean IN_IsConsoleKey( keyNum_t key, int character )
-{
-	typedef struct consoleKey_s
-	{
-		enum
-		{
-			QUAKE_KEY,
-			CHARACTER
-		} type;
-
-		union
-		{
-			keyNum_t key;
-			int character;
-		} u;
-	} consoleKey_t;
-
-	static consoleKey_t consoleKeys[ MAX_CONSOLE_KEYS ];
-	static int numConsoleKeys = 0;
-	int i;
-
-	// Only parse the variable when it changes
-	if( cl_consoleKeys->modified )
-	{
-		char *text_p;
-		const char *token;
-
-		cl_consoleKeys->modified = qfalse;
-		text_p = cl_consoleKeys->string;
-		numConsoleKeys = 0;
-
-		while( numConsoleKeys < MAX_CONSOLE_KEYS )
-		{
-			consoleKey_t *c = &consoleKeys[ numConsoleKeys ];
-			int charCode = 0;
-
-			token = COM_Parse( &text_p );
-			if( !token[ 0 ] )
-				break;
-
-			charCode = Com_HexStrToInt( token );
-
-			if( charCode > 0 )
-			{
-				c->type = CHARACTER;
-				c->u.character = charCode;
-			}
-			else
-			{
-				c->type = QUAKE_KEY;
-				c->u.key = Key_StringToKeynum( token );
-
-				// 0 isn't a key
-				if( c->u.key <= 0 )
-					continue;
-			}
-
-			numConsoleKeys++;
-		}
-	}
-
-	// If the character is the same as the key, prefer the character
-	if( key == character )
-		key = 0;
-
-	for( i = 0; i < numConsoleKeys; i++ )
-	{
-		consoleKey_t *c = &consoleKeys[ i ];
-
-		switch( c->type )
-		{
-			case QUAKE_KEY:
-				if( key && c->u.key == key )
-					return qtrue;
-				break;
-
-			case CHARACTER:
-				if( c->u.character == character )
-					return qtrue;
-				break;
-		}
-	}
-
-	return qfalse;
-}
-
 /*
 ===============
 IN_TranslateKey
@@ -391,7 +295,14 @@ static keyNum_t IN_TranslateKey( int scancode, int sym )
 {
 	keyNum_t key = 0;
 
-	if( scancode >= SC_1 && scancode <= SC_0 )
+	if( scancode == SC_GRAVE )
+	{
+		// Changed: the key left of 1 is the console key whatever the layout prints on it, as stock (MOHAA.exe
+		// 0x4898d3, 0x4365d7). It was one only where the layout printed no ASCII there: a German ^, a Hungarian
+		// 0 or an Italian \ made it an ordinary key, and the console had none
+		key = K_CONSOLE;
+	}
+	else if( scancode >= SC_1 && scancode <= SC_0 )
 	{
 		// Always map the number keys as such even if they actually map
 		// to other characters (eg, "1" is "&" on an AZERTY keyboard).
@@ -404,12 +315,6 @@ static keyNum_t IN_TranslateKey( int scancode, int sym )
 	{
 		// These happen to match the ASCII chars
 		key = sym;
-	}
-	else if( scancode == SC_GRAVE )
-	{
-		// Added in OPM
-		// so the console can be toggled properly
-		key = '`';
 	}
 	else
 	{
@@ -502,12 +407,6 @@ static keyNum_t IN_TranslateKey( int scancode, int sym )
 		}
 	}
 
-	if( IN_IsConsoleKey( key, 0 ) )
-	{
-		// Console keys can't be bound or generate characters
-		key = K_CONSOLE;
-	}
-
 	return key;
 }
 
@@ -578,7 +477,7 @@ static void IN_SendKey( int virtualKey, int scancode, qboolean down )
 	if( repeat && Key_GetCatcher( ) == 0 )
 		return;
 
-	// A layout or console binding change applies to the next press. Repeats,
+	// A layout change applies to the next press. Repeats,
 	// releases and focus resets belong to the original logical key.
 	if( down && !repeat )
 		in_downKey[ scancode ] = IN_TranslateKey( scancode, sym );
@@ -729,7 +628,8 @@ MacOS_KeyEvent
 
 A key or modifier event from the pump, before AppKit dispatches it (SDL's Cocoa_HandleKeyEvent). While something
 takes what's typed (IN_UpdateTextInput), a key going down then also goes through the text input client, which
-turns it into text (MacOS_InsertText).
+turns it into text (MacOS_InsertText). Never the console key: it types nothing, and as a dead key holds nothing
+for the next letter.
 ===============
 */
 void MacOS_KeyEvent( NSEvent *event )
@@ -753,7 +653,7 @@ void MacOS_KeyEvent( NSEvent *event )
 
 			IN_SendKey( virtualKey, scancode, qtrue );
 
-			if( in_textInput )
+			if( in_textInput && lastKeyDown != K_CONSOLE )
 				[IN_TextClient( ) interpretKeyEvents:@[ event ]];
 			break;
 
@@ -774,8 +674,7 @@ void MacOS_KeyEvent( NSEvent *event )
 ===============
 MacOS_InsertText
 
-Text from the text input client: sdl_input.c's SDL_TEXTINPUT. A console character opens the console instead, and
-the text of the key that toggled the console is dropped.
+Text from the text input client: sdl_input.c's SDL_TEXTINPUT.
 ===============
 */
 void MacOS_InsertText( NSString *text )
@@ -784,9 +683,6 @@ void MacOS_InsertText( NSString *text )
 
 	// no text event for an unprintable character (SDL_SendKeyboardText)
 	if( !c || (unsigned char)*c < ' ' || *c == 127 )
-		return;
-
-	if( lastKeyDown == K_CONSOLE )
 		return;
 
 	// Quick and dirty UTF-8 to UTF-32 conversion
@@ -821,15 +717,7 @@ void MacOS_InsertText( NSString *text )
 		}
 
 		if( utf32 != 0 )
-		{
-			if( IN_IsConsoleKey( 0, utf32 ) )
-			{
-				Com_QueueEvent( in_eventTime, SE_KEY, K_CONSOLE, qtrue, 0, NULL );
-				Com_QueueEvent( in_eventTime, SE_KEY, K_CONSOLE, qfalse, 0, NULL );
-			}
-			else
-				Com_QueueEvent( in_eventTime, SE_CHAR, utf32, 0, 0, NULL );
-		}
+			Com_QueueEvent( in_eventTime, SE_CHAR, utf32, 0, 0, NULL );
 	}
 }
 

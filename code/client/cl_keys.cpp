@@ -1070,23 +1070,16 @@ void CL_KeyEvent(int key, qboolean down, unsigned time)
     }
 
     if (clc.state > CA_DISCONNECTED && cge && !Key_GetCatcher() && cge->CG_CheckCaptureKey(key, down, time)
-        && key != K_ESCAPE) {
-        if (key != K_CONSOLE && (!keys[K_SHIFT].down || key != K_ESCAPE)) {
-            return;
-        }
+        && key != K_ESCAPE && key != K_CONSOLE) {
+        return;
     }
 
-    if (key == K_CONSOLE || (keys[K_SHIFT].down && key == K_ESCAPE)) {
-        if (!down) {
-            return;
-        }
-
-        if (Cvar_VariableIntegerValue("ui_console")) {
+    // Changed: the console key alone opens the console, always, as stock (MOHAA.exe 0x4365d7). Not Shift+Esc
+    // (ioquake3's: stock binds Shift to +speed, so walking and Esc gave the console), no ui_console to turn it off
+    // (the chat it opened instead has F6), and once a press (held, its repeats opened and closed the console)
+    if (key == K_CONSOLE) {
+        if (down && keys[key].repeats == 1) {
             UI_ToggleConsole();
-        } else if (clc.state == CA_ACTIVE) {
-            if (cg_gametype->integer) {
-                UI_ToggleDMConsole(100);
-            }
         }
         return;
     }

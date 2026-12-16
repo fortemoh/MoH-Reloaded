@@ -21,13 +21,9 @@ clientStatic_t cls;
 qboolean in_guimouse;
 static int motionX;
 static cvar_t off;
-cvar_t *cl_consoleKeys = &off;
 static int catcher, presses[MAX_KEYS], releases[MAX_KEYS];
 int Key_GetCatcher(void) { return catcher; }
 const char *Key_KeynumToString(int key) { return ""; }
-int Key_StringToKeynum(const char *name) { return 0; }
-const char *COM_Parse(char **p) { return ""; }
-int Com_HexStrToInt(const char *s) { return 0; }
 void Com_Printf(const char *fmt, ...) {}
 void Cvar_SetValue(const char *name, float value) {}
 NSRect MacOS_GameRect(void) { return NSZeroRect; }
@@ -304,5 +300,12 @@ int main(void)
         assert(!keys['q'].down && releases['q'] == 1);
         assert(presses[K_SHIFT] == 3 && releases[K_SHIFT] == 3);
         puts("Layout switch, repeats, shared modifiers, focus loss and reset passed");
+
+        // The key left of 1 is the console key whatever the layout prints on it (a Hungarian 0 here).
+        in_keymap[SC_GRAVE] = '0';
+        IN_SendKey(kVK_ANSI_Grave, SC_GRAVE, qtrue);
+        IN_SendKey(kVK_ANSI_Grave, SC_GRAVE, qfalse);
+        assert(presses[K_CONSOLE] == 1 && releases[K_CONSOLE] == 1 && !presses['0']);
+        puts("Console key by position passed");
     }
 }
