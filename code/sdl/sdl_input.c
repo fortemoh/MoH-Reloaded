@@ -90,101 +90,6 @@ static void IN_PrintKey( const SDL_KeyboardEvent *keysym, keyNum_t key, qboolean
 	Com_Printf( " Q:0x%02x(%s)\n", key, Key_KeynumToString( key ) );
 }
 
-#define MAX_CONSOLE_KEYS 16
-
-/*
-===============
-IN_IsConsoleKey
-
-TODO: If the SDL_Scancode situation improves, use it instead of
-      both of these methods
-===============
-*/
-static qboolean IN_IsConsoleKey( keyNum_t key, int character )
-{
-	typedef struct consoleKey_s
-	{
-		enum
-		{
-			QUAKE_KEY,
-			CHARACTER
-		} type;
-
-		union
-		{
-			keyNum_t key;
-			int character;
-		} u;
-	} consoleKey_t;
-
-	static consoleKey_t consoleKeys[ MAX_CONSOLE_KEYS ];
-	static int numConsoleKeys = 0;
-	int i;
-
-	// Only parse the variable when it changes
-	if( cl_consoleKeys->modified )
-	{
-		char *text_p, *token;
-
-		cl_consoleKeys->modified = qfalse;
-		text_p = cl_consoleKeys->string;
-		numConsoleKeys = 0;
-
-		while( numConsoleKeys < MAX_CONSOLE_KEYS )
-		{
-			consoleKey_t *c = &consoleKeys[ numConsoleKeys ];
-			int charCode = 0;
-
-			token = COM_Parse( &text_p );
-			if( !token[ 0 ] )
-				break;
-
-			charCode = Com_HexStrToInt( token );
-
-			if( charCode > 0 )
-			{
-				c->type = CHARACTER;
-				c->u.character = charCode;
-			}
-			else
-			{
-				c->type = QUAKE_KEY;
-				c->u.key = Key_StringToKeynum( token );
-
-				// 0 isn't a key
-				if( c->u.key <= 0 )
-					continue;
-			}
-
-			numConsoleKeys++;
-		}
-	}
-
-	// If the character is the same as the key, prefer the character
-	if( key == character )
-		key = 0;
-
-	for( i = 0; i < numConsoleKeys; i++ )
-	{
-		consoleKey_t *c = &consoleKeys[ i ];
-
-		switch( c->type )
-		{
-			case QUAKE_KEY:
-				if( key && c->u.key == key )
-					return qtrue;
-				break;
-
-			case CHARACTER:
-				if( c->u.character == character )
-					return qtrue;
-				break;
-		}
-	}
-
-	return qfalse;
-}
-
 /*
 ===============
 IN_TranslateSDLToQ3Key
@@ -194,7 +99,14 @@ static keyNum_t IN_TranslateSDLToQ3Key( const SDL_KeyboardEvent *keysym, qboolea
 {
 	keyNum_t key = 0;
 
-	if( keysym->scancode >= SDL_SCANCODE_1 && keysym->scancode <= SDL_SCANCODE_0 )
+	if( keysym->scancode == SDL_SCANCODE_GRAVE )
+	{
+		// Changed: the key left of 1 is the console key whatever the layout prints on it, as stock (MOHAA.exe
+		// 0x4898d3, 0x4365d7). It was one only where the layout printed no ASCII there: a German ^, a Hungarian
+		// 0 or an Italian \ made it an ordinary key, and the console had none
+		key = K_CONSOLE;
+	}
+	else if( keysym->scancode >= SDL_SCANCODE_1 && keysym->scancode <= SDL_SCANCODE_0 )
 	{
 		// Always map the number keys as such even if they actually map
 		// to other characters (eg, "1" is "&" on an AZERTY keyboard).
@@ -209,12 +121,6 @@ static keyNum_t IN_TranslateSDLToQ3Key( const SDL_KeyboardEvent *keysym, qboolea
 	{
 		// These happen to match the ASCII chars
 		key = (int)keysym->key;
-	}
-	else if (keysym->scancode == SDL_SCANCODE_GRAVE)
-	{
-		// Added in OPM
-		// so the console can be toggled properly
-		key = '`';
 	}
 	else
 	{
@@ -311,12 +217,6 @@ static keyNum_t IN_TranslateSDLToQ3Key( const SDL_KeyboardEvent *keysym, qboolea
 
 	if( in_keyboardDebug->integer )
 		IN_PrintKey( keysym, key, down );
-
-	if( IN_IsConsoleKey( key, 0 ) )
-	{
-		// Console keys can't be bound or generate characters
-		key = K_CONSOLE;
-	}
 
 	return key;
 }
@@ -1107,15 +1007,7 @@ static void IN_ProcessEvents( void )
 						}
 
 						if( utf32 != 0 )
-						{
-							if( IN_IsConsoleKey( 0, utf32 ) )
-							{
-								Com_QueueEvent( in_eventTime, SE_KEY, K_CONSOLE, qtrue, 0, NULL );
-								Com_QueueEvent( in_eventTime, SE_KEY, K_CONSOLE, qfalse, 0, NULL );
-							}
-							else
-								Com_QueueEvent( in_eventTime, SE_CHAR, utf32, 0, 0, NULL );
-						}
+							Com_QueueEvent( in_eventTime, SE_CHAR, utf32, 0, 0, NULL );
           }
         }
 				break;

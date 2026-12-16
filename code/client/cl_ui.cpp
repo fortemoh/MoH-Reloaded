@@ -69,7 +69,6 @@ cvar_t        *ui_gotmedal;
 cvar_t        *ui_success;
 cvar_t        *ui_failed;
 cvar_t        *ui_drawcoords;
-cvar_t        *ui_console;
 // Added: the lines the ~ console keeps
 static cvar_t *con_scrollback;
 cvar_t        *ui_debugload;
@@ -538,7 +537,7 @@ void UI_PrintConsole(const char *msg)
         }
 
         // Fixed: every message of the UI's start kept until the console is there (only the last one was); after
-        // the start, with no console (ui_console 0), only the last, as before (not a whole session's)
+        // the start, with no console (its window destroyed), only the last, as before (not a whole session's)
         if (cls.uiStarted) {
             *s_intermediateconsole = pszString;
         } else {
@@ -2675,6 +2674,7 @@ void CL_ShutdownUI(void)
     Cmd_RemoveCommand("ui_showmouse");
     Cmd_RemoveCommand("ui_hidemouse");
     Cmd_RemoveCommand("clear");
+    Cmd_RemoveCommand("toggleconsole");
     Cmd_RemoveCommand("ui_hud");
     Cmd_RemoveCommand("centerprint");
     Cmd_RemoveCommand("locationprint");
@@ -2801,8 +2801,6 @@ void CL_InitializeUI(void)
     int    i;
 
     // Register all variables
-    // the console key works by default (MoHAA Reloaded's default, upstream's is 0)
-    ui_console         = Cvar_Get("ui_console", "1", 1);
     con_scrollback     = Cvar_Get("con_scrollback", va("%d", MAX_CONSOLE_ITEMS), CVAR_ARCHIVE);
     ui_debugload       = Cvar_Get("ui_debugload", "0", 0);
     Cvar_Get("ui_compass", "1", 0); // (the Competitive HUD's compass, shown with no radar)
@@ -2863,6 +2861,8 @@ void CL_InitializeUI(void)
     Cmd_AddCommand("ui_showmouse", UI_ShowMouse_f);
     Cmd_AddCommand("ui_hidemouse", UI_HideMouse_f);
     Cmd_AddCommand("clear", UI_ClearConsole_f);
+    // Added: the console on a key of the player's own (Options' KEYS), beside the key left of 1
+    Cmd_AddCommand("toggleconsole", UI_ToggleConsole);
     Cmd_AddCommand("ui_hud", UI_Hud_f);
     Cmd_AddCommand("centerprint", UI_CenterPrint_f);
     Cmd_AddCommand("locationprint", UI_LocationPrint_f);
@@ -2879,10 +2879,9 @@ void CL_InitializeUI(void)
     // Register the loading material
     ui_static_materials.loading = uWinMan.RegisterShader("textures/menu/loading");
 
-    if (ui_console->integer || developer->integer > 0) {
-        // Create the console
-        fakk_console = getNewConsole();
-    }
+    // Create the console. Changed: always (upstream only with ui_console 1 or developer: the console key did
+    // nothing in a config that had saved its 0)
+    fakk_console = getNewConsole();
 
     // Create the dm console
     if (!dm_console) {

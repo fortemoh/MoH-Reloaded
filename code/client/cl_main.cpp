@@ -118,7 +118,6 @@ cvar_t	*wombat;
 
 cvar_t	*cl_r_fullscreen;
 
-cvar_t	*cl_consoleKeys;
 cvar_t	*name;
 cvar_t	*cl_rate;
 
@@ -3390,9 +3389,6 @@ void CL_Init( void ) {
 	} else {
 		Cvar_Set( "m_invert_pitch", "1" );
 	}
-
-	// ~ and `, as keys and characters
-	cl_consoleKeys = Cvar_Get( "cl_consoleKeys", "~ ` 0x7e 0x60", CVAR_ARCHIVE );
 
 	// userinfo
 	name = Cvar_Get ("name", va("UnnamedSoldier#%d", rand() % 100000), CVAR_USERINFO | CVAR_ARCHIVE);

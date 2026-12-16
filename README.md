@@ -150,7 +150,7 @@ Change settings in the console (`seta name value`) or at launch (`+set name valu
 | `cg_remotePrediction` | `1` | Other players drawn where your shot will find them (stock servers have no lag compensation). `cg_remotePredictionMaxLead`, `cg_remotePredictionPush` and `cg_remotePredictionSmooth` tune it. |
 | `cg_viewkickPrediction` | `0` | `1`: learns view kick timing from multiplayer snapshots. New input can change the kick sent to the server before the next frame is drawn. At high ping the view can kick before the sound and flash. `0`: stock timing, also used in single player, demos and while spectating. |
 | `cl_discordPresence` | `0` | `1`: your Discord profile shows what you're playing. |
-| `ui_console` | `1` (`0`) | The console key works. |
+| `toggleconsole` | | The console key is the key left of `1` on every keyboard layout, as stock, and always works (`ui_console` and `cl_consoleKeys` are gone). For a second key: *Console* in Options: Keys, or `bind F10 toggleconsole`. |
 | `g_splean` | `0` | `1`: leaning in the Allied Assault campaign. |
 
 ## Online
