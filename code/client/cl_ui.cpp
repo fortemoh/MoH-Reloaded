@@ -729,6 +729,19 @@ void UI_CharEvent(int ch)
 
 /*
 ====================
+UI_TakesText
+
+Added: whether what's typed goes to a line or a field now (the console's, the chat's, a menu's), as CL_CharEvent
+hands it on: the input code turns the platform's text input on only then
+====================
+*/
+qboolean UI_TakesText(void)
+{
+    return (Key_GetCatcher() & KEYCATCH_UI) && uWinMan.TakesText() ? qtrue : qfalse;
+}
+
+/*
+====================
 UI_ClearBackground
 ====================
 */

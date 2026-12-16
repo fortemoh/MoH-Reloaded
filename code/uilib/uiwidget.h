@@ -350,6 +350,8 @@ public:
     void               LayoutDrawCache(Event *ev);
     virtual qboolean   KeyEvent(int key, unsigned int time);
     virtual void       CharEvent(int ch);
+    // Added: whether CharEvent takes what's typed now (text input is on only then: IN_UpdateTextInput)
+    virtual bool       TakesText(void) { return false; }
     bool               CanActivate(void);
     void               AllowActivate(bool canactivate);
     bool               IsActive(void);

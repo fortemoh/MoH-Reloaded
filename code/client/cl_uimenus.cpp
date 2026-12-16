@@ -1988,7 +1988,7 @@ void UIReloadedMenu::MouseButtons(Event *ev)
 
 void UIReloadedMenu::CharEvent(int ch)
 {
-    if (!m_back && (m_screen == SCR_MAIN || m_screen == SCR_CONNECT || m_screen == SCR_OPTIONS)) {
+    if (TakesText()) {
         MainChar(ch);
     }
 }

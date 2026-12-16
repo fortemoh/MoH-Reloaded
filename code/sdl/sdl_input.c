@@ -1245,6 +1245,28 @@ void IN_PumpEvents( void )
 
 /*
 ===============
+IN_UpdateTextInput
+
+Added: text input is on only while something takes what's typed (UI_TakesText), as SDL means it. On all the time,
+the platform's text system kept a dead key (a German ^, a US-International `) for the letter after it: in play that
+letter was lost, and on X11 the dead key itself gave no key event, the console key among them
+===============
+*/
+static void IN_UpdateTextInput( void )
+{
+	qboolean want = UI_TakesText( );
+
+	if( !want == !SDL_TextInputActive( SDL_window ) )
+		return;
+
+	if( want )
+		SDL_StartTextInput( SDL_window );
+	else
+		SDL_StopTextInput( SDL_window );
+}
+
+/*
+===============
 IN_Frame
 ===============
 */
@@ -1278,6 +1300,7 @@ void IN_Frame( void )
 	else
 		IN_ActivateMouse( cls.glconfig.isFullscreen );
 
+	IN_UpdateTextInput( );
 	IN_ProcessEvents( );
 
 	// Set event time for next frame to earliest possible time an event could happen
@@ -1318,8 +1341,6 @@ void IN_Init( void *windowData )
 
 	in_joystick = Cvar_Get( "in_joystick", "0", CVAR_ARCHIVE|CVAR_LATCH );
 	in_joystickThreshold = Cvar_Get( "joy_threshold", "0.15", CVAR_ARCHIVE );
-
-	SDL_StartTextInput( SDL_window );
 
 	mouseAvailable = ( in_mouse->value != 0 );
 	IN_DeactivateMouse( Cvar_VariableIntegerValue( "r_fullscreen" ) != 0 );

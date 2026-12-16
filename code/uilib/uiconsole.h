@@ -105,6 +105,7 @@ public:
     void     FrameInitialized(void) override;
     void     Draw(void) override;
     void     CharEvent(int ch) override;
+    bool     TakesText(void) override { return true; }
     qboolean KeyEvent(int key, unsigned int time) override;
     void     OnSizeChanged(Event *ev);
 };
