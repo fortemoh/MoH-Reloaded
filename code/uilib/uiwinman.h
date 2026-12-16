@@ -62,6 +62,7 @@ public:
     void              setCursor(const char *string);
     void              showCursor(bool show);
     virtual void      CharEvent(int ch) override;
+    bool              TakesText(void) override { return m_activeControl && m_activeControl->TakesText(); }
     virtual qboolean  KeyEvent(int key, unsigned int time) override;
     void              CreateMenus(void);
     UIReggedMaterial *RegisterShader(const str& name);

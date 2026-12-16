@@ -4690,6 +4690,15 @@ void UIReloadedMenu::MainButtons(int buttons)
     }
 }
 
+// Added: whether MainChar types in a field now: on the screens with one, the connect's password or the field edited
+bool UIReloadedMenu::TakesText(void)
+{
+    if (m_back || (m_screen != SCR_MAIN && m_screen != SCR_CONNECT && m_screen != SCR_OPTIONS)) {
+        return false;
+    }
+    return m_screen == SCR_CONNECT ? rl_cn.end == CE_PASSWORD : RL_Edited() != NULL;
+}
+
 void UIReloadedMenu::MainChar(int ch)
 {
     // the connect's password (what a userinfo value can hold)

@@ -691,6 +691,8 @@ void CL_ShutdownUI( void );
 int Key_GetCatcher( void );
 void Key_SetCatcher( int catcher );
 */
+// whether what's typed goes to a line or a field now (the console, the chat, a menu's field)
+qboolean UI_TakesText( void );
 
 
 //

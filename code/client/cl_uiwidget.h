@@ -99,6 +99,7 @@ public:
     void Draw(void) override;
     qboolean KeyEvent(int key, unsigned int time) override;
     void CharEvent(int ch) override;
+    bool TakesText(void) override;
     // the draw cache: drawn again from its list while DrawKey stays (the data's
     // changes, the hot item, the clock's seconds) and the cvars it read
     bool CacheDraw(void) override { return true; }

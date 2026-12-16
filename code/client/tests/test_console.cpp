@@ -44,6 +44,7 @@ struct UIWidget {
     virtual void FrameInitialized() {}
     virtual void Draw() {}
     virtual void CharEvent(int) {}
+    virtual bool TakesText(void) { return false; }
     virtual bool KeyEvent(int, unsigned) { return false; }
     struct { Size size; } m_frame;
     Font font, *m_font = &font;

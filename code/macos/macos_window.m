@@ -242,9 +242,10 @@ static void MTLimp_HideCovers( void );
 	[self addCursorRect:self.bounds cursor:MacOS_Cursor()];
 }
 
-// The text input client: the pump passes each key-down through interpretKeyEvents: (macos_input.m), so dead keys
-// and input methods compose text as in any text field. It is SDL's (SDLTranslatorResponder), without a subview: the
-// view's only layer stays the CAMetalLayer, which fullscreen needs to go direct to display.
+// The text input client: while something takes what's typed, the pump passes each key-down through
+// interpretKeyEvents: (macos_input.m), so dead keys and input methods compose text as in any text field. It is
+// SDL's (SDLTranslatorResponder), without a subview: the view's only layer stays the CAMetalLayer, which
+// fullscreen needs to go direct to display.
 - (void)insertText:(id)string replacementRange:(NSRange)replacementRange
 {
 	if( [string isKindOfClass:[NSAttributedString class]] )

@@ -132,6 +132,7 @@ static int					in_keymap[ SC_NUM ];	// scancode -> sym, for the current layout
 static int					in_modState;			// KMOD_*
 static TISInputSourceRef	in_keyLayout;			// the layout in_keymap was built from
 static keyNum_t				lastKeyDown = 0;
+static qboolean				in_textInput;			// key presses go through the text input client (IN_UpdateTextInput)
 
 /*
 ===============
@@ -726,8 +727,9 @@ static NSView<NSTextInputClient> *IN_TextClient( void )
 ===============
 MacOS_KeyEvent
 
-A key or modifier event from the pump, before AppKit dispatches it (SDL's Cocoa_HandleKeyEvent). A key going down
-then also goes through the text input client, which turns it into text (MacOS_InsertText).
+A key or modifier event from the pump, before AppKit dispatches it (SDL's Cocoa_HandleKeyEvent). While something
+takes what's typed (IN_UpdateTextInput), a key going down then also goes through the text input client, which
+turns it into text (MacOS_InsertText).
 ===============
 */
 void MacOS_KeyEvent( NSEvent *event )
@@ -751,7 +753,8 @@ void MacOS_KeyEvent( NSEvent *event )
 
 			IN_SendKey( virtualKey, scancode, qtrue );
 
-			[IN_TextClient( ) interpretKeyEvents:@[ event ]];
+			if( in_textInput )
+				[IN_TextClient( ) interpretKeyEvents:@[ event ]];
 			break;
 
 		case NSEventTypeKeyUp:
@@ -1937,6 +1940,30 @@ static void IN_ProcessEvents( void )
 
 /*
 ===============
+IN_UpdateTextInput
+
+Added: key presses go through the text input client only while something takes what's typed (UI_TakesText), as
+sdl_input.c's turns SDL's text input on and off. They all did, and the text system kept a dead key (a German ^, a
+US-International `) for the letter after it: the dead key that opened the console went into the first letter
+typed in it. A change either way drops a dead key still held, as SDL_StartTextInput and SDL_StopTextInput do.
+===============
+*/
+static void IN_UpdateTextInput( void )
+{
+	qboolean want = UI_TakesText( );
+	NSView<NSTextInputClient> *client;
+
+	if( want == in_textInput )
+		return;
+
+	in_textInput = want;
+	client = IN_TextClient( );
+	[client.inputContext discardMarkedText];
+	[client unmarkText];
+}
+
+/*
+===============
 IN_Frame
 ===============
 */
@@ -1971,6 +1998,7 @@ void IN_Frame( void )
 	// GCMouse while captured with in_mouseRaw 1 (in_mouseRaw may change any time)
 	IN_RawMouse( in_captured && in_mouseRaw->integer );
 
+	IN_UpdateTextInput( );
 	IN_ProcessEvents( );
 
 	// Set event time for next frame to earliest possible time an event could happen
