@@ -2274,6 +2274,7 @@ static const rlOpt_t rl_opts[] = {
     O_SEG("Lagometer", "The connection: ping, loss, updates.", "cg_lagometer", "0", rl_oLagometer, NULL, 0),
     O_TOGGLE("Remote Prediction", "Players drawn where your shots will find them.", "cg_remotePrediction", "1", 0),
     O_TOGGLE("Smooth Lagging Players", "A player whose updates come late keeps moving, not freezing.", "cg_remotePredictionPush", "1", OF_RP),
+    O_TOGGLE("View Kick Prediction", "The weapon's kick timed to the server, not a round trip late.", "cg_viewkickPrediction", "0", 0),
     O_TOGGLE("Scoreboard Cursor", "Right-click while TAB is held: a cursor to sort the columns.", "cl_scoreboardcursor", "0", 0),
     // (the models: MULTIPLAYER's profile's, dm_playermodel and dm_playergermanmodel; cg_modelanim.c)
     O_SECTION(OT_GAMEPLAY, "PLAYERS", 0),

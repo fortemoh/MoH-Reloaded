@@ -101,7 +101,7 @@ static struct {
 
 void CG_ViewKick_RegisterCvars(void)
 {
-    cg_viewkickPrediction = cgi.Cvar_Get("cg_viewkickPrediction", "1", CVAR_ARCHIVE);
+    cg_viewkickPrediction = cgi.Cvar_Get("cg_viewkickPrediction", "0", CVAR_ARCHIVE);
     vk_movefps            = cgi.Cvar_Get("cl_movefps", "100", 0);
 }
 

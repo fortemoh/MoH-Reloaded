@@ -148,7 +148,7 @@ Change settings in the console (`seta name value`) or at launch (`+set name valu
 | `s_cinematic` | `0` | `1` mutes the maps' background ambience and loudest set pieces, so steps and shots are clearer. |
 | `cg_tauntsounds` | `1` | `0` mutes other players' taunts. |
 | `cg_remotePrediction` | `1` | Other players drawn where your shot will find them (stock servers have no lag compensation). `cg_remotePredictionMaxLead`, `cg_remotePredictionPush` and `cg_remotePredictionSmooth` tune it. |
-| `cg_viewkickPrediction` | `1` | Learns view kick timing from multiplayer snapshots. New input can change the kick sent to the server before the next frame is drawn. At high ping the view can kick before the sound and flash. Set `0` for stock timing, also used in single player, demos and while spectating. |
+| `cg_viewkickPrediction` | `0` | `1`: learns view kick timing from multiplayer snapshots. New input can change the kick sent to the server before the next frame is drawn. At high ping the view can kick before the sound and flash. `0`: stock timing, also used in single player, demos and while spectating. |
 | `cl_discordPresence` | `0` | `1`: your Discord profile shows what you're playing. |
 | `ui_console` | `1` (`0`) | The console key works. |
 | `g_splean` | `0` | `1`: leaning in the Allied Assault campaign. |
