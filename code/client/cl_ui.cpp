@@ -591,6 +591,12 @@ void UI_OpenConsole(void)
         return;
     }
 
+    // Fixed: the chat closed first. Closed by losing the keys to the console, it handed them to the 3D view before
+    // the console took them (ActivateControl): the console showed, and what was typed in it ran the game's binds
+    if (dm_console && dm_console->getShow()) {
+        UI_CloseDMConsole();
+    }
+
     fakk_console->setShow(true);
     uWinMan.ActivateControl(fakk_console);
     IN_MouseOn();
