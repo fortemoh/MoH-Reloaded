@@ -953,6 +953,12 @@ static void IN_ProcessEvents( void )
 				if( ( key = IN_TranslateSDLToQ3Key( &e.key, qtrue ) ) )
 					Com_QueueEvent( in_eventTime, SE_KEY, key, qtrue, 0, NULL );
 
+				// Fixed: the console key pressed while something takes what's typed (from the chat's line). As a
+				// dead key (a German ^) it was kept for the first letter typed in the console. Text input off
+				// drops it; IN_UpdateTextInput turns it on again at the next frame if a line still takes text
+				if( key == K_CONSOLE && !e.key.repeat && SDL_TextInputActive( SDL_window ) )
+					SDL_StopTextInput( SDL_window );
+
 				if( key == K_BACKSPACE )
 					Com_QueueEvent( in_eventTime, SE_CHAR, CTRL('h'), 0, 0, NULL );
 				else if (key == K_ENTER || key == K_TAB || key == K_ESCAPE) // Added in OPM: mostly used by UINotepad
