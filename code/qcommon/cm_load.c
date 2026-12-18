@@ -607,6 +607,11 @@ CMod_LoadPatches
 =================
 */
 #define	MAX_PATCH_VERTS		1024
+// Added in Reloaded: the finest a curve only bullets collide with is built, and what else
+// a curve can stop (players, monsters, vehicles, triggers)
+#define	SHOT_CURVE_SUBDIVISIONS	4
+#define	CURVE_MOVE_CONTENTS		( CONTENTS_SOLID | CONTENTS_PLAYERCLIP | CONTENTS_MONSTERCLIP | CONTENTS_VEHICLECLIP \
+								| CONTENTS_FENCE | CONTENTS_BBOX | CONTENTS_UNKNOWN2 | CONTENTS_NOBOTCLIP | CONTENTS_TRIGGER )
 void CMod_LoadPatches( gamelump_t *surfs, gamelump_t *verts, int *shaderSubdivisions ) {
 	drawVert_t	*dv, *dv_p;
 	dsurface_t	*in;
@@ -672,7 +677,19 @@ void CMod_LoadPatches( gamelump_t *surfs, gamelump_t *verts, int *shaderSubdivis
 
 		patch->subdivisions = shaderSubdivisions[ shaderNum ];
 		if( patch->subdivisions < MIN_MAP_SUBDIVISIONS ) {
-			patch->subdivisions = MIN_MAP_SUBDIVISIONS;
+			// Changed in Reloaded
+			//  A curve only bullets collide with (weapon clip) is built as finely as its shader
+			//  asks, to SHOT_CURVE_SUBDIVISIONS, when that fits the collision limits: at 16 its
+			//  straight pieces cut up to 13 units inside the curve drawn, and The Bridge's arches
+			//  stopped bullets in the opening they show. Curves that block a player stay stock.
+			const float fine = Q_max( patch->subdivisions, SHOT_CURVE_SUBDIVISIONS );
+
+			if( ( patch->contents & CONTENTS_WEAPONCLIP ) && !( patch->contents & CURVE_MOVE_CONTENTS )
+				&& CM_PatchSubdivisionsFit( width, height, points, fine ) ) {
+				patch->subdivisions = fine;
+			} else {
+				patch->subdivisions = MIN_MAP_SUBDIVISIONS;
+			}
 		}
 
 		// create the internal facet structure

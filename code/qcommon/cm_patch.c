@@ -1137,6 +1137,68 @@ static void CM_PatchCollideFromGrid( cGrid_t *grid, patchCollide_t *pf ) {
 
 
 /*
+=================
+CM_PatchSegmentPoints
+
+Added in Reloaded: at most how many points one direction of a patch gets from
+CM_SubdivideGridColumns. Each split quarters a segment's midpoint distance from
+its chord, so a segment d off splits until d / 4^L is under subdivisions: 2 * 2^L
+points. The other direction's points never bend more than the control rows do.
+=================
+*/
+static int CM_PatchSegmentPoints( int count, int other, int stride, int step, const vec3_t *points, float subdivisions ) {
+	int		total = 1;
+	int		seg, k, n;
+
+	for ( seg = 0 ; seg + 2 < count ; seg += 2 ) {
+		float	dev = 0;
+		int		parts = 1;
+
+		for ( k = 0 ; k < other ; k++ ) {
+			const float	*a = points[ seg * step + k * stride ];
+			const float	*b = points[ ( seg + 1 ) * step + k * stride ];
+			const float	*c = points[ ( seg + 2 ) * step + k * stride ];
+			vec3_t		delta;
+
+			for ( n = 0 ; n < 3 ; n++ ) {
+				delta[n] = 0.5f * ( b[n] - 0.5f * ( a[n] + c[n] ) );
+			}
+			dev = Q_max( dev, VectorLength( delta ) );
+		}
+
+		while ( dev >= subdivisions && parts < MAX_GRID_SIZE ) {
+			dev *= 0.25f;
+			parts *= 2;
+		}
+		total += 2 * parts;
+	}
+
+	return total;
+}
+
+/*
+=================
+CM_PatchSubdivisionsFit
+
+Added in Reloaded: whether a patch this finely subdivided stays inside the grid
+and facet limits, which CM_SubdivideGridColumns doesn't check and
+CM_PatchCollideFromGrid drops the map on. Half the facets, for their planes.
+=================
+*/
+qboolean CM_PatchSubdivisionsFit( int width, int height, const vec3_t *points, float subdivisions ) {
+	int		cols, rows;
+
+	if ( subdivisions <= 0 || width <= 2 || height <= 2 || !( width & 1 ) || !( height & 1 ) ) {
+		return qfalse;
+	}
+
+	cols = CM_PatchSegmentPoints( width, height, width, 1, points, subdivisions );
+	rows = CM_PatchSegmentPoints( height, width, 1, width, points, subdivisions );
+
+	return cols <= MAX_GRID_SIZE && rows <= MAX_GRID_SIZE && 2 * ( cols - 1 ) * ( rows - 1 ) <= MAX_FACETS / 2;
+}
+
+/*
 ===================
 CM_GeneratePatchCollide
 
