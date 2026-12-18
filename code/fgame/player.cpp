@@ -4454,6 +4454,28 @@ void Player::UpdateEnemies(void)
 }
 
 /*
+====================
+G_ClientEyeOffset
+
+Added in Reloaded
+A client sends its camera's offset in whole units as (int)(x + 0.5) (CL_EyeInfo, as
+stock), which rounds a negative x up by 0.5 to 1.5: shots left up to 1.5 units off the
+camera, and hit a corner the camera saw past. n stands for [n - 0.5, n + 0.5) when
+positive, (n - 1.5, n - 0.5] when negative, (-1.5, 0.5) at 0: read as the middle.
+====================
+*/
+static float G_ClientEyeOffset(int n)
+{
+    if (n > 0) {
+        return n;
+    }
+    if (n < 0) {
+        return n - 1.0f;
+    }
+    return -0.5f;
+}
+
+/*
 ==============
 ClientThink
 
@@ -4512,9 +4534,13 @@ void Player::ClientThink(void)
         m_vViewPos = camera->GetOriginWithOffset();
         m_vViewAng = camera->angles;
     } else {
-        m_vViewPos[0] = (float)current_eyeinfo->ofs[0] + origin[0];
-        m_vViewPos[1] = (float)current_eyeinfo->ofs[1] + origin[1];
-        m_vViewPos[2] = (float)current_eyeinfo->ofs[2] + origin[2];
+        // Changed in Reloaded: a client's offset read as the middle of its whole units
+        //  (G_ClientEyeOffset); a bot's is exact
+        const bool bBot = (edict->r.svFlags & SVF_BOT) != 0;
+
+        for (int i = 0; i < 3; i++) {
+            m_vViewPos[i] = (bBot ? current_eyeinfo->ofs[i] : G_ClientEyeOffset(current_eyeinfo->ofs[i])) + origin[i];
+        }
 
         m_vViewAng[0] = current_eyeinfo->angles[0];
         m_vViewAng[1] = current_eyeinfo->angles[1];

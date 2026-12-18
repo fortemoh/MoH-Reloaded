@@ -984,6 +984,7 @@ void CL_EyeInfo(usereyes_t* info) {
 
 	if (cge) {
 		// copy the eye offset
+		//  Rounded as stock: the server reads each value as the middle of what it stands for (G_ClientEyeOffset)
 		cge->CG_EyeOffset(&vOfs);
 
 		for (i = 0; i < 3; i++) {
