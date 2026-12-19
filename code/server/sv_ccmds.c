@@ -200,6 +200,10 @@ static void SV_Map_f( void ) {
 		Com_sprintf( expanded, sizeof( expanded ), "maps/%s_sml.bsp", map );
 	}
 	if( FS_ReadFile( expanded, NULL ) == -1 ) {
+		// Added: with no map to fall back on, a dedicated server would sit deaf
+		if ( com_dedicated->integer && !com_sv_running->integer ) {
+			Com_Error( ERR_FATAL, "Can't find map %s", expanded );
+		}
 		Com_Printf( "Can't find map %s\n", expanded );
 		return;
 	}
