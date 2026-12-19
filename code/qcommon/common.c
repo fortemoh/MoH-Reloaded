@@ -448,6 +448,12 @@ void QDECL Com_Error( int code, const char *fmt, ... ) {
 		code = ERR_FATAL;
 	}
 
+	// Added: a drop leaves a dedicated server with no map, deaf to every
+	// packet, so exit instead and let whatever runs it restart it
+	if ( code == ERR_DROP && com_dedicated && com_dedicated->integer ) {
+		code = ERR_FATAL;
+	}
+
 	// if we are getting a solid stream of ERR_DROP, do an ERR_FATAL
 	currentTime = Sys_Milliseconds();
 	if ( currentTime - lastErrorTime < 100 ) {
