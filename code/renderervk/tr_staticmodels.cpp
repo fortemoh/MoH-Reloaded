@@ -125,6 +125,13 @@ void R_InitStaticModels(void)
                         surf->shader[k], -1, !(surf->flags & TIKI_SURF_NOMIPMAPS), r_picmip->integer, qtrue, qtrue
                     );
                     surf->hShader[k] = sh->index;
+
+                    // Changed in Reloaded: static models don't fade with distance (alphaGen distFade,
+                    //  oneMinusDistFade, tikiDistFade). Their fade starts past any map, so they're drawn
+                    //  as up close and a layer drawn only far away (a tree's flat far sprite) never is.
+                    //  The maps' own fade bushes out by 3500 units at the latest (static_tree4_*):
+                    //  someone hiding in one stood in plain view of a sniper further away.
+                    sh->fDistNear = 2 * WORLD_SIZE;
                 } else {
                     surf->hShader[k] = 0;
                 }
