@@ -1396,7 +1396,6 @@ static void SV_BuildClientSnapshot( client_t *client ) {
 	gentity_t					*ent;
 	svEntity_t					*svEnt;
 	gentity_t					*clent;
-	int							clientNum;
 	int							viewEntNum;
 	playerState_t				*ps;
 
@@ -1450,11 +1449,14 @@ static void SV_BuildClientSnapshot( client_t *client ) {
 	//SV_SvEntityForGentity
 	// never send client's own entity, because it can
 	// be regenerated from the playerstate
-	clientNum = frame->ps.clientNum;
-	if ( clientNum < 0 || clientNum >= MAX_GENTITIES ) {
-		Com_Error( ERR_DROP, "SV_SvEntityForGentity: bad gEnt" );
-	}
-	svEnt = &sv.svEntities[ clientNum ];
+	//
+	// Changed in Reloaded
+	//  Keyed on the entity added below, not ps.clientNum. A client that
+	//  reconnects into its slot has ps.clientNum 0 (G_ClientConnect clears
+	//  it) while its old player is still linked, so that player was added
+	//  twice ("SV_QsortEntityStates: duplicated entity").
+	//
+	svEnt = &sv.svEntities[ viewEntNum ];
 	
 	// su44: that's not done in MoHAA
 	//svEnt->snapshotCounter = sv.snapshotCounter;
