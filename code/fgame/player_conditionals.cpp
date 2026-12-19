@@ -68,7 +68,7 @@ qboolean Player::CondChance(Conditional& condition)
     float percent_chance;
 
     if (!g_deathanims) {
-        g_deathanims = gi.Cvar_Get("g_deathanims", "1", 0);
+        g_deathanims = gi.Cvar_Get("g_deathanims", "0", 0);
     }
 
     percent_chance = atof(condition.getParm(1));
@@ -78,7 +78,7 @@ qboolean Player::CondChance(Conditional& condition)
     //  A percentage, as the state file writes it ("30", "60"). Stock
     //  compares it with a number from 0 to 1, which is always less, so
     //  the first death animation a state lists always plays.
-    //  g_deathanims 0 compares as stock.
+    //  Off by default in Reloaded: g_deathanims 0 compares as stock.
     //
     return (G_Random(g_deathanims->integer ? 100 : 1) < percent_chance);
 }
