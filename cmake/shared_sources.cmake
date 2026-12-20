@@ -11,6 +11,7 @@ set(COMMON_SOURCES
     ${SOURCE_DIR}/qcommon/cm_load.c
     ${SOURCE_DIR}/qcommon/cm_patch.c
     ${SOURCE_DIR}/qcommon/cm_polylib.c
+    ${SOURCE_DIR}/qcommon/cm_staticmodels.cpp
     ${SOURCE_DIR}/qcommon/cm_terrain.c
     ${SOURCE_DIR}/qcommon/cm_test.c
     ${SOURCE_DIR}/qcommon/cm_trace.c
