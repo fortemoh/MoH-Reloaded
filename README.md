@@ -158,6 +158,7 @@ Change settings in the console (`seta name value`) or at launch (`+set name valu
 - It plays on stock MOHAA and OpenMoHAA servers: the network protocol and the server's game code are upstream's.
 - Backpedal and strafe move at the original game's speeds (upstream OpenMoHAA's are 25% and 18% faster). On an upstream OpenMoHAA server, the server corrects you slightly while you do.
 - On a server this build hosts, SMGs and rifles have the original's top speeds and guns are ready to fire on the original's frames. On purpose unlike the original, bullets also reach heads and arms outside a player's box, and a respawn is allowed as soon as the death animation ends ([openmohaa-server](https://github.com/fortemoh/openmohaa-server)'s SD-101 and SD-103). Deaths play as the original's unless the server sets `g_deathanims 1`, which plays the mix of death animations the game's files write (SD-102).
+- On purpose unlike the original, grenades and players meet terrain where they touch it, so grenades don't go through it on a server this build hosts ([openmohaa-server](https://github.com/fortemoh/openmohaa-server)'s SD-107). Your movement is predicted the same way: on a stock or upstream OpenMoHAA server, the server corrects you slightly now and then on terrain.
 - A server receives one command per `cl_movefps` step, as from a stock client at that frame rate.
 
 In full: [`docs/settings.md`](docs/settings.md#online).
