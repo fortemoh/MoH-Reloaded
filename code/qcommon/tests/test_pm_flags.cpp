@@ -18,6 +18,7 @@ or (at your option) any later version.
 #include "../bg_compat.cpp"
 
 #include <cstdio>
+#include <initializer_list>
 
 cvar_t *com_protocol;
 
@@ -77,6 +78,17 @@ int main()
             continue;
         }
         CHECK_FLAGS(CPT_NormalizePlayerStateFlags(CPT_DenormalizePlayerStateFlags(flag)), flag);
+    }
+
+    // Every combination of the low 15 bits, with the high bits both clear
+    // and set. Check each direction against the wire layout independently.
+    for (unsigned high : {0u, 0xffff8000u}) {
+        for (unsigned low = 0; low < (1u << 15); low++) {
+            const unsigned flags = high | low;
+            const unsigned kept  = high | (low & 3u);
+            CHECK_FLAGS(CPT_NormalizePlayerStateFlags(flags), kept | ((low >> 4) << 2));
+            CHECK_FLAGS(CPT_DenormalizePlayerStateFlags(flags), kept | (((low >> 2) & 2047u) << 4));
+        }
     }
 
     if (failures) {
