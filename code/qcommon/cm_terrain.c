@@ -578,6 +578,7 @@ float CM_CheckTerrainTriSphere(pointtrace_t *pt, float x0, float y0, int iPlane)
     float    fMaxFraction;
     float    d1, d2;
     float    fSpherePlane;
+    float    fContact;
     int      eMode;
     qboolean bFitsX, bFitsY;
     qboolean bFitsDiag;
@@ -636,8 +637,22 @@ float CM_CheckTerrainTriSphere(pointtrace_t *pt, float x0, float y0, int iPlane)
         return pt->tw->trace.fraction;
     }
 
-    d1 = (pt->vEnd[0] - pt->vStart[0]) * fSpherePlane + pt->vEnd[0] - sphere.radius * plane[0] - x0;
-    d2 = (pt->vEnd[1] - pt->vStart[1]) * fSpherePlane + pt->vEnd[1] - sphere.radius * plane[1] - y0;
+    //
+    // Fixed in OPM (SD-107)
+    //  The triangle is tested where the sphere touches its plane, as the
+    //  edge test does, along the move from its start. Stock measured from
+    //  the end, one whole move too far, and where the sphere stops short
+    //  of the plane, so a grenade could miss the triangle it hits and go
+    //  through the terrain. Leaving, which stock doesn't test, keeps its
+    //  own point.
+    //
+    fContact = fSpherePlane;
+    if (d1 > d2) { // enter
+        fContact = Com_Clamp(0, 1, (d1 - sphere.radius) / (d1 - d2));
+    }
+
+    d1 = (pt->vEnd[0] - pt->vStart[0]) * fContact + pt->vStart[0] - sphere.radius * plane[0] - x0;
+    d2 = (pt->vEnd[1] - pt->vStart[1]) * fContact + pt->vStart[1] - sphere.radius * plane[1] - y0;
 
     eMode = pt->tc->squares[pt->i][pt->j].eMode;
 
