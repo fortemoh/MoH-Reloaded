@@ -248,7 +248,17 @@ void CM_TestInLeaf( traceWork_t *tw, cLeaf_t *leaf ) {
 			continue;
 		}
 
-		CM_TestBoxInBrush( tw, b );
+		// Changed in Reloaded: a shot is tested against a static model's clip cut down to the model (cm_staticmodels.cpp)
+		if ( b->shotSlices && CM_IsShot( tw->contents ) ) {
+			cshotslicebrush_t	slice;
+
+			slice.slice = -1;
+			while ( CM_NextShotSlice( tw, b, &slice ) && !tw->trace.allsolid ) {
+				CM_TestBoxInBrush( tw, &slice.brush );
+			}
+		} else {
+			CM_TestBoxInBrush( tw, b );
+		}
 		if ( tw->trace.allsolid ) {
 			return;
 		}
@@ -825,7 +835,17 @@ void CM_TraceToLeaf( traceWork_t *tw, cLeaf_t *leaf ) {
 			continue;
 		}
 
-		CM_TraceThroughBrush( tw, b );
+		// Changed in Reloaded: a shot is tested against a static model's clip cut down to the model (cm_staticmodels.cpp)
+		if( b->shotSlices && CM_IsShot( tw->contents ) ) {
+			cshotslicebrush_t	slice;
+
+			slice.slice = -1;
+			while( CM_NextShotSlice( tw, b, &slice ) && tw->trace.fraction ) {
+				CM_TraceThroughBrush( tw, &slice.brush );
+			}
+		} else {
+			CM_TraceThroughBrush( tw, b );
+		}
 		if( !tw->trace.fraction ) {
 			return;
 		}
@@ -1826,7 +1846,17 @@ qboolean CM_SightTraceToLeaf( traceWork_t *tw, cLeaf_t *leaf ) {
 			continue;
 		}
 
-		if( !CM_SightTraceThroughBrush( tw, b ) ) {
+		// Changed in Reloaded: a shot is tested against a static model's clip cut down to the model (cm_staticmodels.cpp)
+		if( b->shotSlices && CM_IsShot( tw->contents ) ) {
+			cshotslicebrush_t	slice;
+
+			slice.slice = -1;
+			while( CM_NextShotSlice( tw, b, &slice ) ) {
+				if( !CM_SightTraceThroughBrush( tw, &slice.brush ) ) {
+					return qfalse;
+				}
+			}
+		} else if( !CM_SightTraceThroughBrush( tw, b ) ) {
 			return qfalse;
 		}
 	}

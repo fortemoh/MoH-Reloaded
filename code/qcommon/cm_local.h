@@ -84,6 +84,13 @@ typedef struct {
 	dsideequation_t		*pEq;
 } cbrushside_t;
 
+// Added in Reloaded: a slice of a static model's clip brush cut down to the model
+// drawn in it, for shots (cm_staticmodels.cpp): how far the model reaches along each
+// of its sides, shotPlanes
+typedef struct {
+	float		dist[10];
+} cshotslice_t;
+
 typedef struct {
 	int			shaderNum;		// the shader that determined the contents
 	int			contents;
@@ -91,7 +98,24 @@ typedef struct {
 	int			numsides;
 	cbrushside_t	*sides;
 	int			checkcount;		// to avoid repeated testings
+
+	// Added in Reloaded: what a shot is tested against instead, if it's a static model's clip, from the bottom up
+	int			numShotSlices;
+	cshotslice_t	*shotSlices;
 } cbrush_t;
+
+// Added in Reloaded: the slices of a clip brush a shot is tested against, one at a time
+// as a brush of its own (CM_NextShotSlice); slice -1 to start. Its sides: a slice's ten,
+// and a clip brush's past its six bounds
+#define	SHOT_SLICE_MAX_SIDES	32
+
+typedef struct {
+	int				slice;
+	float			top;		// the highest the shot is inside the clip brush's bounds
+	cbrush_t		brush;
+	cbrushside_t	sides[ SHOT_SLICE_MAX_SIDES ];
+	cplane_t		planes[ 10 ];
+} cshotslicebrush_t;
 
 
 typedef struct {
@@ -272,6 +296,12 @@ qboolean CM_SightTraceThroughTerrainCollide( traceWork_t *tw, terrainCollide_t *
 // cm_fencemask.c
 cfencemask_t *CM_GetFenceMask( const char *szMaskName );
 qboolean CM_TraceThroughFence( traceWork_t *tw, cbrush_t *brush, cbrushside_t *side, float fTraceFraction );
+
+// cm_staticmodels.cpp
+// Added in Reloaded: a trace that weapon clip stops and player clip doesn't is a shot (MASK_SHOT and the like)
+#define	CM_IsShot( contents )	( ( ( contents ) & CONTENTS_WEAPONCLIP ) && !( ( contents ) & CONTENTS_PLAYERCLIP ) )
+void CMod_LoadStaticModels( gamelump_t *l );
+qboolean CM_NextShotSlice( const traceWork_t *tw, const cbrush_t *b, cshotslicebrush_t *slice );
 
 // cm_trace_obfuscation.cpp
 obfuscation_t* CM_SetupObfuscationMapping();

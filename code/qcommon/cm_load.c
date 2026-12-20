@@ -1014,6 +1014,10 @@ void CM_LoadMap( const char *name, qboolean clientload, int *checksum ) {
 	CMod_LoadTerrainIndexes( &lump );
 	_R( 46 );
 	CM_FreeLump( &lump );
+	// Added in Reloaded
+	CM_LoadLump( h, Q_GetLumpByVersion( &header, LUMP_STATICMODELDEF ), &lump, 0 );
+	CMod_LoadStaticModels( &lump );
+	CM_FreeLump( &lump );
 	_R( 47 );
 	FS_FCloseFile( h );
 	_R( 48 );

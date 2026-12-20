@@ -844,6 +844,9 @@ void SV_SpawnServer( const char *server, qboolean loadgame, qboolean restart, qb
 			Com_sprintf( filename, sizeof( filename ), "maps/%s_sml.bsp", mapname );
 		}
 		CM_LoadMap( filename, qfalse, &checksum );
+		// Added in Reloaded: and the static models CM_LoadMap posed for what shots hit of
+		//  their clip (cm_staticmodels.cpp): the client draws them, the server is done with them
+		TIKI_FreeAll();
 
 		// set checksum
 		Cvar_Set( "sv_mapChecksum", va( "%i", checksum ) );
