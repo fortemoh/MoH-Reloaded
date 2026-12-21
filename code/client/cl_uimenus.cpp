@@ -1147,7 +1147,7 @@ static const struct {
 #define RL_VOTEMENUS "reloaded_options"
 
 // the menu shown for a stock menu's name, NULL: none (the menu of that name)
-static const char *UI_Menus_Alias(const char *name)
+static const char *RL_Alias(const char *name)
 {
     if (!name) {
         return NULL;
@@ -1187,6 +1187,14 @@ static const char *UI_Menus_Alias(const char *name)
         }
     }
     return NULL;
+}
+
+// original HUD: use the stock team and weapon screens while Original is selected.
+static const char *UI_Menus_Alias(const char *name)
+{
+    const char *ours = RL_Alias(name);
+
+    return ours && !UI_CompHud_Active() && (!strcmp(ours, "reloaded_team") || !strcmp(ours, "reloaded_weapon")) ? NULL : ours;
 }
 
 qboolean UI_Menus_Scoreboard(const char *name)
@@ -1246,7 +1254,7 @@ static void RL_Page(int what)
 
 qboolean UI_Menus_Replacing(const char *name)
 {
-    const char *alias = UI_Menus_Alias(name);
+    const char *alias = RL_Alias(name); // original HUD: replace reloaded_esc with stock screens too
     Menu *const up    = menuManager.CurrentMenu();
 
     if (!alias || !up) {

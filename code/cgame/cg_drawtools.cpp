@@ -402,6 +402,174 @@ void CG_InitializeObjectives()
     cg.ObjectivesDesiredAlpha = 0.0;
 }
 
+void CG_DrawPlayerEntInfo()
+{
+    int         iClientNum;
+    const char *pszClientInfo;
+    const char *pszName;
+    float       fX, fY;
+    float       color[4];
+    qhandle_t   handle;
+
+    if (!cg_hud->integer) {
+        return;
+    }
+
+    if (!cg.snap || cg.snap->ps.stats[STAT_INFOCLIENT] == -1) {
+        return;
+    }
+
+    iClientNum    = cg.snap->ps.stats[STAT_INFOCLIENT];
+    handle        = 0;
+    pszClientInfo = CG_ConfigString(iClientNum + CS_PLAYERS);
+    pszName       = Info_ValueForKey(pszClientInfo, "name");
+
+    color[0] = 0.5;
+    color[1] = 1.0;
+    color[2] = 0.5;
+    color[3] = 1.0;
+
+    fX = 56.0;
+    fY = (float)cgs.glconfig.vidHeight * 0.5;
+
+    if (cg.clientinfo[iClientNum].team == TEAM_ALLIES) {
+        handle = cgi.R_RegisterShader("textures/hud/allies");
+    } else if (cg.clientinfo[iClientNum].team == TEAM_AXIS) {
+        handle = cgi.R_RegisterShader("textures/hud/axis");
+    }
+
+    if (handle) {
+        cgi.R_SetColor(0);
+        cgi.R_DrawStretchPic(
+            fX, fY, 16.0 * cgs.uiHiResScale[0], 16.0 * cgs.uiHiResScale[1], 0.0, 0.0, 1.0, 1.0, handle
+        );
+    }
+
+    cgi.R_SetColor(color);
+    cgi.R_DrawString(
+        cgs.media.hudDrawFont,
+        (char *)pszName,
+        fX / cgs.uiHiResScale[0] + 24.0,
+        fY / cgs.uiHiResScale[1],
+        -1,
+        cgs.uiHiResScale
+    );
+    cgi.R_DrawString(
+        cgs.media.hudDrawFont,
+        va("%i", cg.snap->ps.stats[STAT_INFOCLIENT_HEALTH]),
+        fX / cgs.uiHiResScale[0] + 24.0,
+        fY / cgs.uiHiResScale[1] + 20.0,
+        -1,
+        cgs.uiHiResScale
+    );
+}
+
+void CG_UpdateAttackerDisplay()
+{
+    int         iClientNum;
+    const char *pszClientInfo;
+    const char *pszName;
+    float       fX, fY;
+    float       color[4];
+
+    if (!cg_hud->integer) {
+        return;
+    }
+
+    if (!cg.snap || cg.snap->ps.stats[STAT_ATTACKERCLIENT] == -1) {
+        return;
+    }
+
+    iClientNum    = cg.snap->ps.stats[STAT_ATTACKERCLIENT];
+    pszClientInfo = CG_ConfigString(CS_PLAYERS + iClientNum);
+    pszName       = Info_ValueForKey(pszClientInfo, "name");
+
+    color[3] = 1.0;
+    fY       = (float)(cgs.glconfig.vidHeight - 90);
+    fX       = 56.0;
+
+    if (cgs.gametype > GT_FFA) {
+        qhandle_t handle;
+
+        handle = 0;
+        if (cg.clientinfo[iClientNum].team == TEAM_ALLIES) {
+            handle = cgi.R_RegisterShader("textures/hud/allies");
+        } else if (cg.clientinfo[iClientNum].team == TEAM_AXIS) {
+            handle = cgi.R_RegisterShader("textures/hud/axis");
+        }
+
+        if (handle) {
+            cgi.R_SetColor(0);
+            cgi.R_DrawStretchPic(
+                56.0 * cgs.uiHiResScale[0],
+                fY,
+                24.0 * cgs.uiHiResScale[0],
+                24.0 * cgs.uiHiResScale[1],
+                0.0,
+                0.0,
+                1.0,
+                1.0,
+                handle
+            );
+        }
+
+        if ((cg.snap->ps.stats[STAT_TEAM] == TEAM_ALLIES || cg.snap->ps.stats[STAT_TEAM] == TEAM_AXIS)
+            && cg.clientinfo[iClientNum].team == cg.snap->ps.stats[STAT_TEAM]) {
+            color[0] = 0.5;
+            color[1] = 1.0;
+            color[2] = 0.5;
+        } else {
+            color[0] = 1.0;
+            color[1] = 0.5;
+            color[2] = 0.5;
+        }
+
+        fX = 56.0;
+    } else {
+        color[0] = 1.0;
+        color[1] = 0.5;
+        color[2] = 0.5;
+    }
+
+    cgi.R_SetColor(color);
+    cgi.R_DrawString(
+        cgs.media.attackerFont, pszName, fX / cgs.uiHiResScale[0] + 32.0, fY / cgs.uiHiResScale[1], -1, cgs.uiHiResScale
+    );
+}
+
+void CG_UpdateCountdown()
+{
+    const char *message = "";
+
+    if (!cg.snap) {
+        return;
+    }
+
+    if (cg.matchStartTime != -1) {
+        if (cgs.gametype != GT_LIBERATION) {
+            int iSecondsLeft, iMinutesLeft;
+
+            iSecondsLeft = (cgs.matchEndTime - cg.time) / 1000;
+            if (iSecondsLeft >= 0) {
+                iMinutesLeft = iSecondsLeft / 60;
+                message      = va("%s %2i:%02i", cgi.LV_ConvertString("Time Left:"), iMinutesLeft, iSecondsLeft % 60);
+            } else if (!cgs.matchEndTime) {
+                message = "";
+            }
+        } else {
+            // No clock on liberation game mode
+            message = "";
+        }
+    } else {
+        // The match has not started yet
+        message = "Waiting For Players";
+    }
+
+    if (strcmp(ui_timemessage->string, message)) {
+        cgi.Cvar_Set("ui_timemessage", message);
+    }
+}
+
 // The crosshair: its boxes in whole pixels, laid out again on a resolution change and when a setting changes
 static struct : crosshairLayout_t {
     vec4_t color, outlineColor;
@@ -494,6 +662,12 @@ void CG_Draw2D(void)
     // ui_menucover); a scope's mask stays, being the view
     static cvar_t *ui_menucover = cgi.Cvar_Get("ui_menucover", "0", 0);
 
+    // original HUD: the same live cvar drives the client and the cgame.
+    static cvar_t *cg_hudstyle = cgi.Cvar_Get("cg_hudstyle", "1", CVAR_ARCHIVE);
+    const bool original = cg_hudstyle->integer == 0;
+    if (original) {
+        CG_UpdateCountdown();
+    }
     CG_DrawZoomOverlay();
     if (ui_menucover->integer) {
         return;
@@ -501,13 +675,19 @@ void CG_Draw2D(void)
     CG_DrawLagometer();
     CG_HudDrawElements();
     // Added: the player aimed at's tag over their head (the client's, in the HUD's look)
-    CG_DrawTeamTag();
+    if (!original) { // original HUD: the stock name replaces the tag.
+        CG_DrawTeamTag();
+    }
     // Added: a mission's objectives on TAB as the Reloaded menus' card (the
     // client's, at once as their scoreboard; no crosshair over it)
     cgi.UI_DrawObjectives(cg.ObjectivesDesiredAlpha > 0.0f ? qtrue : qfalse);
     CG_DrawIcons();
-    // (the stopwatch, the spectator's keys, the team, the player aimed at, the
-    // attacker and the vote: the Competitive HUD's, the client's cl_uicomp.cpp)
+    // (the stopwatch, the spectator's keys, the team and the vote: the
+    // Competitive HUD's, the client's cl_uicomp.cpp)
+    if (original) { // original HUD: stock player and attacker names.
+        CG_DrawPlayerEntInfo();
+        CG_UpdateAttackerDisplay();
+    }
     CG_DrawInstantMessageMenu();
     if (cg.ObjectivesDesiredAlpha <= 0.0f) {
         CG_Hitmarker_Draw(); // Added: round the crosshair, under it (Project: Omaha's)

@@ -34,6 +34,7 @@ typedef struct {
 //
 extern cvar_t *ui_health_start;
 extern cvar_t *ui_health_end;
+extern cvar_t *ui_compass_scale; // original HUD: chat offset
 
 //
 // initialization
@@ -149,6 +150,7 @@ void     UI_PrintConsole(const char *msg);
 // callbacks
 //
 void UI_Update(void);
+void UI_HideOriginalHUD(void); // original HUD: clear the stock menus on a style change
 void UI_ServerLoaded(void);
 void UI_ResolutionChange(void);
 void UI_KeyEvent(int key, unsigned int time);

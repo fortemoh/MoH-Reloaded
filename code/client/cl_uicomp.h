@@ -30,6 +30,7 @@ void     UI_CompHud_HeadIcons(void);      // the head icons' pictures, made once
 // a file made while the game runs read as one compiled in (name and data kept until the client quits); qfalse: no room
 qboolean UI_CompHud_AddFile(const char *name, const void *data, int size);
 void     UI_CompHud_Init(void);
+qboolean UI_CompHud_Active(void);
 void     UI_CompHud_Frame(void);          // the ui_hud_* cvars, before the menus draw
 void     UI_CompHud_Print(const char *msg); // a console line: the chat, the game messages, the kills
 void     UI_CompHud_Clear(void);          // a new map or server

@@ -2187,8 +2187,9 @@ static const char *const rl_oKhzValues[]   = {"22", "44", "48", NULL};
 static const char *const rl_oWeapon[]      = {"OFF", "WEAPON", "WEAPON & HANDS", NULL};
 static const char *const rl_oMoveRates[]   = {"STOCK", "100", "125", NULL};
 static const char *const rl_oMoveValues[]  = {"0", "100", "125", NULL};
-static const char *const rl_oHudStyles[]   = {"CS:GO", "CS2", "CLASSIC", NULL};
-static const char *const rl_oHudValues[]   = {"1", "2", "3", NULL};
+// original HUD: keep the previous presets in order and expose the stock value.
+static const char *const rl_oHudStyles[]   = {"CS:GO", "CS2", "CLASSIC", "ORIGINAL", NULL};
+static const char *const rl_oHudValues[]   = {"1", "2", "3", "0", NULL};
 static const char *const rl_oClassicKills[] = {"CHAT", "BESIDE", "UNDER", NULL}; // cg_hud_classic_kills 0, 1, 2
 static const char *const rl_oTopLeft[]       = {"MINIMAP", "COMPASS", NULL};
 static const char *const rl_oTopLeftValues[] = {"1", "0", NULL}; // cg_hud_radar 1, 0
@@ -2294,7 +2295,8 @@ static const rlOpt_t rl_opts[] = {
     O_SECTION(OT_GAMEPLAY, "SPECTATING", OF_RIGHT),
     O_TOGGLE("First-Person Spectating", "The player you follow, through their eyes. Any server.", "cg_spectatefirstperson", "0", 0),
     O_SECTION(OT_HUD, "HUD", 0),
-    O_SEG("HUD Style", "Classic: the chat along the top, as the original.", "cg_hudstyle", "1", rl_oHudStyles, rl_oHudValues, 0),
+    // original HUD: styles switch immediately, including during a match.
+    O_SEG("HUD Style", "Classic moves chat to the top. Original uses the stock HUD.", "cg_hudstyle", "1", rl_oHudStyles, rl_oHudValues, 0),
     O_SEG("Classic Kills", "Classic only: in the chat, or beside or under the timer.", "cg_hud_classic_kills", "0", rl_oClassicKills, NULL, 0),
     O_CYCLE("HUD Font", "Chat, messages, kill feed and names.", "cg_hud_font", "oswald", NULL, NULL, OF_FONT),
     O_SLIDER("HUD Scale", "Bigger or smaller, the whole HUD.", "cg_hud_scale", "1", 0.25f, 2, 0.05f, 0),

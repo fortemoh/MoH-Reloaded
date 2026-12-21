@@ -349,6 +349,7 @@ extern "C" {
         qhandle_t     footShadowMarkShader;
         qhandle_t     wakeMarkShader;
         fontheader_t *hudDrawFont;
+        fontheader_t *attackerFont;
         // looked up by name at their first use in the level
         qhandle_t     headIconModels[7]; // CG_PlayerTeamIcon's
     } media_t;
@@ -499,6 +500,7 @@ extern "C" {
     extern cvar_t *voiceChat;
     extern cvar_t *cg_shadowscount;
     extern cvar_t *cg_shadowdebug;
+    extern cvar_t *ui_timemessage;
 
     //
     // Added in OPM

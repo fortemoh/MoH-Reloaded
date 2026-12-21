@@ -41,10 +41,16 @@ static qboolean             ui_hud;
 static UIFloatingConsole   *fakk_console;
 static UIFloatingDMConsole *dm_console;
 static View3D              *view3d;
+static Menu                *hud_weapons;
+static Menu                *hud_health;
+static Menu                *hud_ammo;
 static Menu                *hud_compass;
 qboolean                    server_loading;
 static qboolean             server_loading_waiting;
 static str                 *s_intermediateconsole;
+static int                  ui_lastWeapHudState_Owned;
+static int                  ui_lastWeapHudState_Equipped = 0xFFFF;
+static int                  ui_weapHudTime;
 Menu                       *ui_pLoadingMenu;
 static Menu                *ui_pConnectingMenu;
 
@@ -71,6 +77,8 @@ cvar_t        *ui_gotmedal;
 cvar_t        *ui_success;
 cvar_t        *ui_failed;
 cvar_t        *ui_drawcoords;
+cvar_t        *ui_weaponsbar;
+cvar_t        *ui_weaponsbartime;
 cvar_t        *ui_health_start;
 cvar_t        *ui_health_end;
 // Added: the lines the ~ console keeps
@@ -90,6 +98,7 @@ static const float maxWidthRes  = 1920;
 static const float maxHeightRes = 1080;
 
 static str               ui_sCurrentLoadingMenu;
+static Container<Menu *> hudList;
 
 const UColor UWhiteChatMessageColor(0.75, 0.75, 0.75);
 const UColor URedChatMessageColor(1.0, 0.333, 0.333);
@@ -444,6 +453,62 @@ static void UI_CompHuds(bool show, bool messages)
             }
         }
     }
+}
+
+/*
+====================
+UI_ShowHudList
+====================
+*/
+void UI_ShowHudList(void)
+{
+    for (int i = 1; i <= hudList.NumObjects(); i++) {
+        hudList.ObjectAt(i)->ForceShow();
+    }
+}
+
+/*
+====================
+UI_HideHudList
+====================
+*/
+void UI_HideHudList(void)
+{
+    for (int i = 1; i <= hudList.NumObjects(); i++) {
+        hudList.ObjectAt(i)->ForceHide();
+    }
+}
+
+/*
+====================
+UI_DisplayHudList
+====================
+*/
+void UI_DisplayHudList(void)
+{
+    for (int i = 1; i <= hudList.NumObjects(); i++) {
+        Menu     *pMenu   = hudList.ObjectAt(i);
+        UIWidget *pWidget = pMenu->GetContainerWidget();
+
+        pMenu->ForceShow();
+        pWidget->Display(uWinMan.getFrame(), 1.0);
+    }
+}
+
+// original HUD: hide the stock menus without changing their slot state.
+void UI_HideOriginalHUD(void)
+{
+    if (hud_weapons) {
+        hud_weapons->ForceHide();
+        ui_weapHudTime = 0;
+    }
+    if (hud_health) {
+        hud_health->ForceHide();
+    }
+    if (hud_ammo) {
+        hud_ammo->ForceHide();
+    }
+    UI_HideHudList();
 }
 
 /*
@@ -850,6 +915,30 @@ void UI_Update(void)
         frame = uWinMan.getFrame();
         view3d->Display(frame, 1.0);
 
+        // original HUD: only the stock layout uses the base HUD path.
+        if (!UI_CompHud_Active() && ui_hud && !view3d->LetterboxActive()) {
+            // draw the health hud
+            if (hud_health) {
+                hud_health->ForceShow();
+                frame = uWinMan.getFrame();
+                hud_health->GetContainerWidget()->Display(frame, 1.0);
+            }
+
+            // draw the ammo hud
+            if (hud_ammo) {
+                hud_ammo->ForceShow();
+                frame = uWinMan.getFrame();
+                hud_ammo->GetContainerWidget()->Display(frame, 1.0);
+            }
+
+            // draw the compass hud
+            if (hud_compass) {
+                hud_compass->ForceShow();
+                frame = uWinMan.getFrame();
+                hud_compass->GetContainerWidget()->Display(frame, 1.0);
+            }
+        }
+
         return;
     }
 
@@ -930,16 +1019,231 @@ void UI_Update(void)
     }
 
     // Hide the HUD when necessary
-    if (!ui_hud || covered || clc.state != CA_ACTIVE || view3d->LetterboxActive() || (currentMenu && currentMenu->isFullscreen())
-        || server_loading) {
+    const bool hide = !ui_hud || covered || clc.state != CA_ACTIVE || view3d->LetterboxActive()
+        || (currentMenu && currentMenu->isFullscreen()) || server_loading;
+    const bool messages = (cl.snap.ps.pm_flags & (PMF_NO_HUD | PMF_INTERMISSION)) != 0;
+    if (hide) {
         UI_CompHuds(false, false);
     } else {
         // Changed: the Competitive HUD's menus (cl_uicomp.cpp)
         // Added: through the intermission its messages, chat, kills and vote stay
-        const bool messages = (cl.snap.ps.pm_flags & (PMF_NO_HUD | PMF_INTERMISSION)) != 0;
-
         UI_CompHud_Frame();
         UI_CompHuds(!messages, messages);
+    }
+
+    // original HUD: only run the stock driver while its layout is selected.
+    const bool original = !UI_CompHud_Active();
+    if (original && (hide || messages)) {
+        UI_HideOriginalHUD();
+    } else if (original) {
+        //
+        // show and highlight all weapons that the player holds
+        //
+
+        //
+        // try to show the weapons bar
+        //
+        if (hud_weapons) {
+            if (ui_weaponsbar->integer && !(cl.snap.ps.pm_flags & PMF_NO_WEAPONBAR)) {
+                int iEquippedDiff = 0;
+                int iOwnedDiff    = 0;
+
+                if (ui_weaponsbar->integer == 2) {
+                    ui_weapHudTime = cls.realtime + ui_weaponsbartime->value;
+                }
+
+                if (ui_lastWeapHudState_Owned != cl.snap.ps.stats[STAT_WEAPONS]
+                    || ui_lastWeapHudState_Equipped != cl.snap.ps.stats[STAT_EQUIPPED_WEAPON]) {
+                    iOwnedDiff    = cl.snap.ps.stats[STAT_WEAPONS] ^ ui_lastWeapHudState_Owned & 0x3F;
+                    iEquippedDiff = (ui_lastWeapHudState_Equipped ^ cl.snap.ps.stats[STAT_EQUIPPED_WEAPON]) & 0x3F;
+
+                    // if we have different equipment, reset the weapons hud time
+                    if (iOwnedDiff || iEquippedDiff) {
+                        ui_weapHudTime = cls.realtime + ui_weaponsbartime->integer;
+                    }
+                }
+
+                //
+                // show weapons that the player holds
+                //
+                if (iOwnedDiff) {
+                    if (iOwnedDiff & 1) {
+                        if (cl.snap.ps.stats[STAT_WEAPONS] & 1) {
+                            Event *event = new Event(EV_Widget_Disable);
+                            hud_weapons->PassEventToWidget("pistol_empty", event);
+                        } else {
+                            Event *event = new Event(EV_Widget_Enable);
+                            hud_weapons->PassEventToWidget("pistol_empty", event);
+                        }
+                    }
+                    if (iOwnedDiff & 2) {
+                        if (cl.snap.ps.stats[STAT_WEAPONS] & 2) {
+                            Event *event = new Event(EV_Widget_Disable);
+                            hud_weapons->PassEventToWidget("rifle_empty", event);
+                        } else {
+                            Event *event = new Event(EV_Widget_Enable);
+                            hud_weapons->PassEventToWidget("rifle_empty", event);
+                        }
+                    }
+                    if (iOwnedDiff & 4) {
+                        if (cl.snap.ps.stats[STAT_WEAPONS] & 4) {
+                            Event *event = new Event(EV_Widget_Disable);
+                            hud_weapons->PassEventToWidget("smg_empty", event);
+                        } else {
+                            Event *event = new Event(EV_Widget_Enable);
+                            hud_weapons->PassEventToWidget("smg_empty", event);
+                        }
+                    }
+                    if (iOwnedDiff & 8) {
+                        if (cl.snap.ps.stats[STAT_WEAPONS] & 8) {
+                            Event *event = new Event(EV_Widget_Disable);
+                            hud_weapons->PassEventToWidget("mg_empty", event);
+                        } else {
+                            Event *event = new Event(EV_Widget_Enable);
+                            hud_weapons->PassEventToWidget("mg_empty", event);
+                        }
+                    }
+                    if (iOwnedDiff & 16) {
+                        if (cl.snap.ps.stats[STAT_WEAPONS] & 16) {
+                            Event *event = new Event(EV_Widget_Disable);
+                            hud_weapons->PassEventToWidget("grenade_empty", event);
+                        } else {
+                            Event *event = new Event(EV_Widget_Enable);
+                            hud_weapons->PassEventToWidget("grenade_empty", event);
+                        }
+                    }
+                    if (iOwnedDiff & 32) {
+                        if (cl.snap.ps.stats[STAT_WEAPONS] & 32) {
+                            Event *event = new Event(EV_Widget_Disable);
+                            hud_weapons->PassEventToWidget("heavy_empty", event);
+                        } else {
+                            Event *event = new Event(EV_Widget_Enable);
+                            hud_weapons->PassEventToWidget("heavy_empty", event);
+                        }
+                    }
+                    ui_lastWeapHudState_Owned =
+                        cl.snap.ps.stats[STAT_WEAPONS] & 0x3F | ui_lastWeapHudState_Owned & ~0x3F;
+                }
+                //
+                // highlight currently equipped weapons
+                //
+                if (iEquippedDiff) {
+                    if (iEquippedDiff & 1) {
+                        if (cl.snap.ps.stats[STAT_EQUIPPED_WEAPON] & 1) {
+                            Event *event = new Event(EV_Widget_Enable);
+                            hud_weapons->PassEventToWidget("pistol_equipped", event);
+                        } else {
+                            Event *event = new Event(EV_Widget_Disable);
+                            hud_weapons->PassEventToWidget("pistol_equipped", event);
+                        }
+                    }
+                    if (iEquippedDiff & 2) {
+                        if (cl.snap.ps.stats[STAT_EQUIPPED_WEAPON] & 2) {
+                            Event *event = new Event(EV_Widget_Enable);
+                            hud_weapons->PassEventToWidget("rifle_equipped", event);
+                        } else {
+                            Event *event = new Event(EV_Widget_Disable);
+                            hud_weapons->PassEventToWidget("rifle_equipped", event);
+                        }
+                    }
+                    if (iEquippedDiff & 4) {
+                        if (cl.snap.ps.stats[STAT_EQUIPPED_WEAPON] & 4) {
+                            Event *event = new Event(EV_Widget_Enable);
+                            hud_weapons->PassEventToWidget("smg_equipped", event);
+                        } else {
+                            Event *event = new Event(EV_Widget_Disable);
+                            hud_weapons->PassEventToWidget("smg_equipped", event);
+                        }
+                    }
+                    if (iEquippedDiff & 8) {
+                        if (cl.snap.ps.stats[STAT_EQUIPPED_WEAPON] & 8) {
+                            Event *event = new Event(EV_Widget_Enable);
+                            hud_weapons->PassEventToWidget("mg_equipped", event);
+                        } else {
+                            Event *event = new Event(EV_Widget_Disable);
+                            hud_weapons->PassEventToWidget("mg_equipped", event);
+                        }
+                    }
+                    if (iEquippedDiff & 16) {
+                        if (cl.snap.ps.stats[STAT_EQUIPPED_WEAPON] & 16) {
+                            Event *event = new Event(EV_Widget_Enable);
+                            hud_weapons->PassEventToWidget("grenade_equipped", event);
+                        } else {
+                            Event *event = new Event(EV_Widget_Disable);
+                            hud_weapons->PassEventToWidget("grenade_equipped", event);
+                        }
+                    }
+                    if (iEquippedDiff & 32) {
+                        if (cl.snap.ps.stats[STAT_EQUIPPED_WEAPON] & 32) {
+                            Event *event = new Event(EV_Widget_Enable);
+                            hud_weapons->PassEventToWidget("heavy_equipped", event);
+                        } else {
+                            Event *event = new Event(EV_Widget_Disable);
+                            hud_weapons->PassEventToWidget("heavy_equipped", event);
+                        }
+                    }
+                    ui_lastWeapHudState_Equipped =
+                        cl.snap.ps.stats[STAT_EQUIPPED_WEAPON] & 0x3F | ui_lastWeapHudState_Equipped & ~0x3F;
+                }
+
+                if (!ui_weapHudTime) {
+                    if (hud_weapons->isVisible()) {
+                        hud_weapons->ProcessEvent(EV_HideMenu);
+                    }
+                } else if (ui_weapHudTime < cls.realtime) {
+                    ui_weapHudTime = 0;
+
+                    if (hud_weapons->isVisible()) {
+                        hud_weapons->ProcessEvent(EV_HideMenu);
+                    }
+                } else if (!hud_weapons->isVisible()) {
+                    Event *event = new Event(EV_ShowMenu);
+                    event->AddInteger(false);
+                    hud_weapons->ProcessEvent(event);
+                }
+            } else {
+                hud_weapons->ForceHide();
+                ui_weapHudTime = 0;
+            }
+        }
+
+        if (hud_health) {
+            hud_health->ForceShow();
+        }
+
+        //
+        // show the ammo hud
+        //
+        str ammo = "hud_ammo_";
+        ammo += CL_ConfigString(CS_WEAPONS + cl.snap.ps.activeItems[ITEM_WEAPON]);
+
+        if (!hud_ammo || hud_ammo->m_name.icmp(ammo)) {
+            Menu *ammoMenu = menuManager.FindMenu(ammo);
+            if (ammoMenu) {
+                if (ammoMenu != hud_ammo) {
+                    if (hud_ammo) {
+                        hud_ammo->ForceHide();
+                    }
+                    hud_ammo = ammoMenu;
+                }
+            } else {
+                ammoMenu = menuManager.FindMenu("hud_ammo_");
+                if (ammoMenu) {
+                    if (ammoMenu != hud_ammo) {
+                        if (hud_ammo) {
+                            hud_ammo->ForceHide();
+                        }
+                        hud_ammo = ammoMenu;
+                    }
+                }
+            }
+        }
+
+        if (hud_ammo) {
+            hud_ammo->ForceShow();
+        }
+
+        UI_ShowHudList();
     }
 
     // Added: the scoreboard's cursor off once it's gone, or a menu, the console or the chat took the mouse, or it was
@@ -2594,6 +2898,37 @@ void UI_Hud_f(void)
 
     ui_hud = atoi(Cmd_Argv(1));
 
+    // original HUD: apply the existing command to the stock menus only in their style.
+    if (!UI_CompHud_Active()) {
+        qboolean hide = !ui_hud;
+
+        if (hud_weapons && hide) {
+            hud_weapons->ForceHide();
+            ui_weapHudTime = 0;
+        }
+
+        if (hud_health) {
+            if (hide) {
+                hud_health->ForceHide();
+            } else {
+                hud_health->ForceShow();
+            }
+        }
+        if (hud_ammo) {
+            if (hide) {
+                hud_ammo->ForceHide();
+            } else {
+                hud_ammo->ForceShow();
+            }
+        }
+
+        if (hide) {
+            UI_HideHudList();
+        } else {
+            UI_ShowHudList();
+        }
+    }
+
     if (ui_hud) {
         Cvar_Set("cg_hud", "1");
     } else {
@@ -2616,6 +2951,44 @@ void UI_ClearConsole_f(void)
         dm_console->Clear();
     }
 
+}
+
+/*
+====================
+UI_AddHud_f
+====================
+*/
+void UI_AddHud_f(void)
+{
+    Menu *hud = menuManager.FindMenu(Cmd_Argv(1));
+
+    if (hud) {
+        if (!hudList.ObjectInList(hud)) {
+            hudList.AddObject(hud);
+        }
+
+        // original HUD: remember the list in every style, show it only in Original.
+        if (!UI_CompHud_Active()) {
+            hud->ShowMenu(NULL);
+        }
+    } else {
+        Com_DPrintf("Hud %s not found in menu system.\n", Cmd_Argv(1));
+    }
+}
+
+/*
+====================
+UI_RemoveHud_f
+====================
+*/
+void UI_RemoveHud_f(void)
+{
+    Menu *hud = menuManager.FindMenu(Cmd_Argv(1));
+
+    if (hud && hudList.ObjectInList(hud)) {
+        hud->ForceHide();
+        hudList.RemoveObject(hud);
+    }
 }
 
 /*
@@ -2651,6 +3024,8 @@ void CL_ShutdownUI(void)
     Cmd_RemoveCommand("clear");
     Cmd_RemoveCommand("toggleconsole");
     Cmd_RemoveCommand("ui_hud");
+    Cmd_RemoveCommand("ui_addhud");
+    Cmd_RemoveCommand("ui_removehud");
     Cmd_RemoveCommand("centerprint");
     Cmd_RemoveCommand("locationprint");
     Cmd_RemoveCommand("finishloadingscreen");
@@ -2672,6 +3047,12 @@ void CL_ShutdownUI(void)
         delete dm_console;
         dm_console = NULL;
     }
+
+    // original HUD: discard every reference before the menu manager deletes the menus.
+    hudList.FreeObjectList();
+    hud_weapons = NULL;
+    hud_health  = NULL;
+    hud_ammo    = NULL;
 
     if (hud_compass) {
         hud_compass = NULL;
@@ -2703,23 +3084,8 @@ tools' menus
 static qboolean UI_StockMenuGone(const char *file)
 {
     static const char *const gone[] = {
-        // the stock HUD's (the URC HUD in its place)
-        "hud_ammo_15cmc36", "hud_ammo_aagun", "hud_ammo_abturretmain", "hud_ammo_abturretmini", "hud_ammo_bar",
-        "hud_ammo_bazooka", "hud_ammo_beretta", "hud_ammo_bohler", "hud_ammo_bomba", "hud_ammo_bombabreda",
-        "hud_ammo_breda", "hud_ammo_carcano", "hud_ammo_colt45", "hud_ammo_delisle", "hud_ammo_empty",
-        "hud_ammo_flak88", "hud_ammo_g43", "hud_ammo_garand", "hud_ammo_granatwerfer", "hud_ammo_kar98",
-        "hud_ammo_kar98mortar", "hud_ammo_kar98sniper", "hud_ammo_l42a1", "hud_ammo_landmineallies",
-        "hud_ammo_landmineaxis", "hud_ammo_lee-enfield", "hud_ammo_m2grenade", "hud_ammo_mg42",
-        "hud_ammo_mills_grenade", "hud_ammo_minedetector", "hud_ammo_minedetector_axis", "hud_ammo_modello",
-        "hud_ammo_moschetto", "hud_ammo_mosinnagantrifle", "hud_ammo_mp40", "hud_ammo_mp44",
-        "hud_ammo_nagantrevolver", "hud_ammo_nebelhandgranate", "hud_ammo_nebelwerfer", "hud_ammo_p38",
-        "hud_ammo_panzercannon", "hud_ammo_panzerschreck", "hud_ammo_piat", "hud_ammo_portableturret",
-        "hud_ammo_ppsh", "hud_ammo_pzb41", "hud_ammo_rdg-1smokegrenade", "hud_ammo_russian_f1_grenade",
-        "hud_ammo_shotgun", "hud_ammo_silencedpistol", "hud_ammo_smokegrenade", "hud_ammo_springfield",
-        "hud_ammo_steilhandgranate", "hud_ammo_sten", "hud_ammo_svt", "hud_ammo_t34_dtm", "hud_ammo_t34cannon",
-        "hud_ammo_thompson", "hud_ammo_vickers", "hud_ammo_webleyrevolver", "hud_fraglimit",
-        "hud_fuse", "hud_fuse_wet", "hud_health", "hud_items", "hud_score", "hud_stopwatch", "hud_timelimit",
-        "hud_weapons",
+        // the stock HUD's items bar, stopwatch and fuses
+        "hud_fuse", "hud_fuse_wet", "hud_items", "hud_stopwatch",
         // the main menu's pages, Options' and the old Campaign's (the Reloaded menus' screens; Training's end, its
         // briefing room, Campaign's missions)
         "main", "options_main", "advancedoptions", "audio options", "video options", "controls", "calibrate_monitor",
@@ -2732,10 +3098,8 @@ static qboolean UI_StockMenuGone(const char *file)
         "multiplayerstart_obj", "multiplayerstart_round", "multiplayerstart_team", "multiplayerstart_tow",
         "joingame", "joininternetgame", "joinlangame", "joinnetgame", "filtermenu", "map_rotation_setup",
         "instant_action_menu",
-        // a game's: the Esc menu, the team and weapon menus, the scoreboards, the votes
-        "dm_main", "dm_teamselect", "obj_teamselect", "dm_ffamodelselect", "dm_primaryselect",
-        "dm_primaryselect_british", "dm_primaryselect_german", "dm_primaryselect_italian",
-        "dm_primaryselect_russian", "dm_scoreboard", "dm_round_scoreboard", "obj_scoreboard", "tow_scoreboard",
+        // a game's: the Esc menu, the scoreboards, the votes
+        "dm_main", "dm_scoreboard", "dm_round_scoreboard", "obj_scoreboard", "tow_scoreboard",
         "lib_scoreboard", "votemain", "votecast", "votesubclient", "votesubfloat", "votesubinteger", "votesublist",
         "votesubtext",
         // the connect's boxes
@@ -2782,6 +3146,8 @@ void CL_InitializeUI(void)
 
     // Register all variables
     con_scrollback     = Cvar_Get("con_scrollback", va("%d", MAX_CONSOLE_ITEMS), CVAR_ARCHIVE);
+    ui_weaponsbar      = Cvar_Get("ui_weaponsbar", "1", 1);
+    ui_weaponsbartime  = Cvar_Get("ui_weaponsbartime", "2500", 1);
     ui_debugload       = Cvar_Get("ui_debugload", "0", 0);
     Cvar_Get("ui_compass", "1", 0); // (the Competitive HUD's compass, shown with no radar)
     ui_drawcoords          = Cvar_Get("ui_drawcoords", "0", 0);
@@ -2848,6 +3214,8 @@ void CL_InitializeUI(void)
     Cmd_AddCommand("ui_hud", UI_Hud_f);
     Cmd_AddCommand("centerprint", UI_CenterPrint_f);
     Cmd_AddCommand("locationprint", UI_LocationPrint_f);
+    Cmd_AddCommand("ui_addhud", UI_AddHud_f);
+    Cmd_AddCommand("ui_removehud", UI_RemoveHud_f);
     Cmd_AddCommand("finishloadingscreen", UI_FinishLoadingScreen_f);
     Cmd_AddCommand("ui_getplayermodel", UI_GetPlayerModel_f);
 
@@ -2889,6 +3257,15 @@ void CL_InitializeUI(void)
 
     uWinMan.CreateMenus();
 
+    // original HUD: reset the masks only for fresh widgets.
+    ui_lastWeapHudState_Owned = 0;
+    ui_lastWeapHudState_Equipped = 0xFFFF;
+    ui_weapHudTime = 0;
+
+    // find weapons hud
+    hud_weapons = menuManager.FindMenu("hud_weapons");
+    // find the health hud
+    hud_health = menuManager.FindMenu("hud_health");
     // find the compass hud
     hud_compass = menuManager.FindMenu("hud_compass");
 
