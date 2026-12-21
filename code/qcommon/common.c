@@ -2402,15 +2402,13 @@ void Com_Frame( void ) {
 
 	int		msec, minMsec, remMsec, maxfps;
 	static int	lastTime = 0;
-	static int	lastMaxfps = 0;
 	static int64_t	nextFrameNs;	// the frame rate cap's phase-locked deadline
-	static int64_t	nextFrameRem;	// sub-nanosecond remainder (1000000000 % maxfps)
 #ifndef DEDICATED
 	static int64_t	com_fpsStartNs;
 	static int		com_fpsCount;
 	int64_t			frameStartNs;
 #endif
-	int64_t	periodNs, remNs, stepNs, deadlineNs, nowNs;
+	int64_t	periodNs, deadlineNs, nowNs;
 
 	int		timeBeforeFirstEvents;
 	int		timeBeforeServer;
@@ -2475,7 +2473,6 @@ void Com_Frame( void ) {
     minMsec = 1;
     maxfps = 0;
     periodNs = 0;
-    remNs = 0;
     if (!com_timedemo->integer)
     {
         if (com_dedicated->integer)
@@ -2496,8 +2493,7 @@ void Com_Frame( void ) {
 
             if (maxfps > 0)
             {
-                periodNs = 1000000000LL / maxfps;
-                remNs = 1000000000LL % maxfps;
+                periodNs = (1000000000LL + maxfps - 1) / maxfps; // rounded up: never above the cap
                 if (maxfps > 1000 && com_timescale->value == 1.0f)
                     minMsec = 0;
             }
@@ -2508,11 +2504,10 @@ void Com_Frame( void ) {
 
     // Sys_Milliseconds() == Sys_Nanoseconds() / 1000000 on every platform, so
     // minMsec and the cap share one nanosecond deadline. The cap's deadline
-    // advances on a phase-locked grid (exact to the nanosecond across
-    // non-dividing caps via nextFrameRem): a frame late by less than a period
-    // does not drift the rate, while a stall past a period resets without a
-    // catch-up burst. Caps dividing 1000 snap to the millisecond tick so every
-    // frame has exact whole-millisecond game time.
+    // advances by one period: a frame late by less than a period is made up by
+    // the next one, while a stall past a period resets without a catch-up
+    // burst. Caps dividing 1000 snap to the millisecond tick so every frame
+    // has exact whole-millisecond game time.
     nowNs = Sys_Nanoseconds();
     deadlineNs = 0;
     if (minMsec > 0)
@@ -2524,38 +2519,15 @@ void Com_Frame( void ) {
 
     if (periodNs > 0)
     {
-        if (maxfps != lastMaxfps)
-        {
-            lastMaxfps = maxfps;
-            nextFrameRem = 0;
-        }
-        stepNs = periodNs;
-        nextFrameRem += remNs;
-        if (nextFrameRem >= maxfps)
-        {
-            nextFrameRem -= maxfps;
-            stepNs++;
-        }
-        nextFrameNs += stepNs;
-        if (nextFrameNs - nowNs > stepNs)
-        {
-            nextFrameNs = nowNs + stepNs;
-            nextFrameRem = 0;
-        }
-        if (nowNs - nextFrameNs > stepNs)
-        {
+        nextFrameNs += periodNs;
+        if (nextFrameNs - nowNs > periodNs)
+            nextFrameNs = nowNs + periodNs;
+        if (nowNs - nextFrameNs > periodNs)
             nextFrameNs = nowNs;
-            nextFrameRem = 0;
-        }
-        if (remNs == 0 && periodNs % 1000000 == 0)
+        if (maxfps <= 1000 && 1000 % maxfps == 0)
             nextFrameNs -= nextFrameNs % 1000000;
         if (deadlineNs < nextFrameNs)
             deadlineNs = nextFrameNs;
-    }
-    else
-    {
-        lastMaxfps = 0;
-        nextFrameRem = 0;
     }
 
 #ifndef DEDICATED
