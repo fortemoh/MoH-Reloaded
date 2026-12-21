@@ -120,7 +120,7 @@ void View3D::OnDeactivate(Event *ev)
 
 void View3D::DrawFPS(void)
 {
-    // Changed: the frame rate alone and whole (Com_PresentMark counts it four times a second, slow enough to read), in
+    // Changed: the frame rate alone and whole (Com_Frame counts it four times a second, slow enough to read), in
     // the bottom left corner: on the Competitive HUD's left line, in the gap under the health's bar (32 in, 13 up to its
     // middle, of 1920x1080). Any fps on draws this (no fps_location, no fps 2 counts, no fps 3 band); the font made
     // once, not each frame (it loads itself again after a restart)

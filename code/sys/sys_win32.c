@@ -258,22 +258,38 @@ char* Sys_MicrosoftStorePath(void)
 
 /*
 ================
-Sys_Milliseconds
+Sys_Nanoseconds
+
+The one clock behind Sys_Nanoseconds, Sys_Microseconds and Sys_Milliseconds:
+monotonic (QueryPerformanceCounter), so all three agree:
+Sys_Milliseconds() == Sys_Microseconds() / 1000 == Sys_Nanoseconds() / 1000000.
+The base is the whole second before the first call, which main() makes before
+any other thread starts, so Sys_Milliseconds starts at 0-999 as it always has.
+Only differences of these values mean anything.
 ================
 */
-int sys_timeBase;
-int Sys_Milliseconds (void)
+int64_t Sys_Nanoseconds (void)
 {
-	int             sys_curtime;
-	static qboolean initialized = qfalse;
+	static LARGE_INTEGER frequency;
+	static int64_t timeBase = -1;
+	LARGE_INTEGER counter;
+	int64_t now;
 
-	if (!initialized) {
-		sys_timeBase = timeGetTime();
-		initialized = qtrue;
+	if (!frequency.QuadPart) {
+		QueryPerformanceFrequency(&frequency);
 	}
-	sys_curtime = timeGetTime() - sys_timeBase;
+	QueryPerformanceCounter(&counter);
 
-	return sys_curtime;
+	// whole seconds and the rest apart: counter * 1000000000 would overflow
+	// within minutes of uptime
+	now = counter.QuadPart / frequency.QuadPart * 1000000000LL
+		+ counter.QuadPart % frequency.QuadPart * 1000000000LL / frequency.QuadPart;
+
+	if (timeBase < 0) {
+		timeBase = now - now % 1000000000LL;
+	}
+
+	return now - timeBase;
 }
 
 /*
@@ -283,39 +299,19 @@ Sys_Microseconds
 */
 int64_t Sys_Microseconds (void)
 {
-	static LARGE_INTEGER frequency;
-	LARGE_INTEGER counter;
-
-	if (!frequency.QuadPart) {
-		QueryPerformanceFrequency(&frequency);
-	}
-	QueryPerformanceCounter(&counter);
-
-	// whole seconds and the rest apart: counter * 1000000 would overflow
-	// after a few days of uptime
-	return counter.QuadPart / frequency.QuadPart * 1000000
-		+ counter.QuadPart % frequency.QuadPart * 1000000 / frequency.QuadPart;
+	return Sys_Nanoseconds() / 1000;
 }
 
 /*
 ================
-Sys_Nanoseconds
+Sys_Milliseconds
+
+Wraps after about 24 days, as it always has.
 ================
 */
-int64_t Sys_Nanoseconds (void)
+int Sys_Milliseconds (void)
 {
-	static LARGE_INTEGER frequency;
-	LARGE_INTEGER counter;
-
-	if (!frequency.QuadPart) {
-		QueryPerformanceFrequency(&frequency);
-	}
-	QueryPerformanceCounter(&counter);
-
-	// whole seconds and the rest apart: counter * 1000000000 would overflow
-	// within minutes of uptime
-	return counter.QuadPart / frequency.QuadPart * 1000000000
-		+ counter.QuadPart % frequency.QuadPart * 1000000000 / frequency.QuadPart;
+	return (int)(Sys_Nanoseconds() / 1000000);
 }
 
 /*

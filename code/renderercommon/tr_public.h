@@ -28,7 +28,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 extern "C" {
 #endif
 
-#define	REF_API_VERSION		24	// 15: DrawBoxes, 16: FrameToken, PresentGate, 17: RegisterImage2D, 18: 2D lists, 19: DrawPolygon2D, 20: RegisterTexture2D, 21: refdef_t viewmodel_fov_x/_y, 22: RegisterRadar2D, Radar2DHeight, 23: no SavePerformanceCounters, SetPerformanceCounters, 24: RegisterMask2D
+#define	REF_API_VERSION		25	// 15: DrawBoxes, 17: RegisterImage2D, 18: 2D lists, 19: DrawPolygon2D, 20: RegisterTexture2D, 21: refdef_t viewmodel_fov_x/_y, 22: RegisterRadar2D, Radar2DHeight, 23: no SavePerformanceCounters, SetPerformanceCounters, 24: RegisterMask2D, 25: no FrameToken, PresentGate, PresentMark
 
 typedef struct dtiki_s dtiki_t;
 typedef struct skelAnimFrame_s skelAnimFrame_t;
@@ -400,16 +400,6 @@ typedef struct {
     //
     int (*SKEL_GetMorphWeightFrame)(void *skeletor, int index, float time, int *data);
     int (*SKEL_GetBoneParent)(void *skeletor, int boneIndex);
-
-    // the frame limiter's present gate (Com_PresentGate): the renderer names
-    // each frame by the token it takes at the frame's end (FrameToken, its
-    // number) and gives it back before presenting the frame, on whichever
-    // thread presents: PresentGate waits until one period of the cap after
-    // the previous present (outside any lock the present needs), PresentMark
-    // right before the present call says this is it
-    uint64_t    (*FrameToken)(void);
-    void        (*PresentGate)(uint64_t token);
-    void        (*PresentMark)(uint64_t token);
 } refimport_t;
 
 

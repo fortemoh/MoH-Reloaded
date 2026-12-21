@@ -172,7 +172,7 @@ static char	*rd_buffer;
 static int	rd_buffersize;
 static void	(*rd_flush)( char *buffer );
 
-float currentfps;	// presents a second (Com_PresentGate counts them)
+float currentfps;	// frames a second, counted over COM_FPS_WINDOW_NS (Com_Frame)
 
 void Com_BeginRedirect (char *buffer, int buffersize, void (*flush)( char *) )
 {
@@ -2268,47 +2268,30 @@ int Com_TimeVal(int minMsec)
 =================
 Com_FrameWait
 
-Waits until the next frame may start: until Sys_Milliseconds has passed
-com_frameTime by minMsec and Sys_Nanoseconds has reached deadlineNs (0:
-none), and returns the time it saw both, the frame's start. The network is
-read as packets come (NET_SleepUs, at least once a frame: nothing else
-reads it) and the local server sends its queued packets when they are due.
+Waits until Sys_Nanoseconds reaches deadlineNs (0: none), with at least one
+look at the network (NET_SleepUs: nothing else reads it) and sending queued
+local-server packets when due, and returns the frame's start timestamp.
 
-Both are waited for the same way: asleep until pollNs before, then
-spinning. Sleeps end late, by up to 0.9 ms on a Ryzen 7 8700GE when the
-core reached its deepest idle state; shorter sleeps instead of the
-spinning used less CPU but let the core clock down, and the frame's work
-(input read to present) took longer. pollNs is COM_POLL_NS at least and
-grows when a sleep ends later than that (a loaded machine, a coarser
-timer), to COM_POLL_PAD_NS over the lateness, up to COM_POLL_MAX_NS; it
-shrinks back by a millisecond a minute. The spinning polls the network
-until the last COM_SPIN_NS, which it spins on the clocks alone: the
-deadline is then seen within a clock read (tens of ns), where a select()
-per iteration saw it 1 to 2 us late, and the next frame's deadline (one
-period after this frame's start, Com_Frame) would carry that forward.
+Sleeps until pollNs before the deadline, then spins. Sleeps can wake late
+when a core enters a deep idle state or on a coarser OS timer; pollNs starts
+at COM_POLL_NS, grows to COM_POLL_PAD_NS over any late wake-up (up to
+COM_POLL_MAX_NS), and shrinks back by a millisecond a minute. On Windows,
+a client sleeps in a high-resolution waitable timer (Sys_SleepNs, sliced so
+long background waits still poll the network) and a dedicated server sleeps
+whole milliseconds in select() so incoming packets wake it immediately.
 
-The millisecond clock is waited for in whole milliseconds, its last one
-spun (when it ticks is not known); with a cap it never binds, since its
-deadline is at least a period after the previous start. The spinning
-notes when it ticks (com_tickNs): the phase of the millisecond clock
-against the deadlines, for the whole-millisecond periods (Com_Frame). On
-Windows, where Sys_Milliseconds follows the timer interrupts and a
-select() ends on one of them, up to 1 ms late, the whole milliseconds
-but two are slept in select() (packets wake it) and the rest to pollNs in
-a waitable timer (Sys_SleepNs: high resolution on Windows 10 1803 and
-later), and the millisecond clock, when a deadline wakes the frame on
-time anyway, is slept for a millisecond less.
-
-When the spinning starts after a sleep, the window system's events are
-handled once (IN_PumpEvents), so the next frame's input read has only what
-came after.
+When spinning starts after a sleep, window events are pumped once
+(IN_PumpEvents) so the frame's input read handles only what arrived after.
+The last COM_SPIN_NS spin on the clock alone so the deadline is seen within
+tens of nanoseconds.
 =================
 */
-#define COM_POLL_NS		1000000LL	// the sleeping stops this long before a deadline, at least
-#define COM_POLL_MAX_NS	4000000LL	// and at most, after late wake-ups
-#define COM_POLL_PAD_NS	250000LL	// what a late wake-up grows it by, over its lateness
-#define COM_SPIN_NS		50000LL		// the last of a deadline, spun on the clocks alone
-#define COM_TICK_GUARD_NS	50000LL		// a start this close before a millisecond tick moves to the tick (Com_Frame)
+#define COM_POLL_NS			1000000LL	// the sleeping stops this long before a deadline, at least
+#define COM_POLL_MAX_NS		4000000LL	// and at most, after late wake-ups
+#define COM_POLL_PAD_NS		250000LL	// what a late wake-up grows it by, over its lateness
+#define COM_SPIN_NS			50000LL		// the last of a deadline, spun on the clock alone
+#define COM_SLICE_NS		10000000LL	// longest timer sleep on Windows before polling the network
+#define COM_FPS_WINDOW_NS	250000000LL	// quarter-second window for currentfps
 
 #if defined( _WIN32 )
 #define Com_SpinPause()	YieldProcessor()
@@ -2320,191 +2303,22 @@ came after.
 #define Com_SpinPause()	( (void)0 )
 #endif
 
-/*
-=================
-Com_PresentGate
-
-The frame limiter's hold before a present. Com_Frame records each frame's
-start (the time its wait ended) under the frame's number, which the
-renderer takes as a token at the frame's end (Com_FrameToken, carried
-through its command stream to whichever thread presents) and gives back
-before presenting the frame: to Com_PresentGate, which holds until one
-period of the cap after the previous present, outside any lock the present
-needs (the submit thread's queue lock, which the main thread's submissions
-take too), and to Com_PresentMark right before the present call, inside
-it, which is the present's moment the next gate counts from: no two
-presents are closer than the period, whatever the frames' work did and
-whatever delayed the call after the gate. The frame starts alone, paced
-one period apart, let a frame whose work was shorter than the previous
-frame's present early by the difference, and the frame after a long one by
-most of a period.
-
-It also measures each frame's work, its start to its arrival here (not
-the hold: that is not work), and keeps the 90th percentile of the last
-COM_LEAD_SAMPLES as the lead (com_leadNs): how long before its present a
-frame should start. Com_Frame starts a frame no earlier than the lead
-before the gate of its own present (one period after the previous
-present), so that a frame after a long one is not started at once to then
-wait here for most of a period, and the time from input to present stays
-the lead, or the work when that is longer. And it counts the presents: the
-fps counter (currentfps), presents a second counted over a quarter of a
-second (COM_FPS_WINDOW_NS: a number that holds still long enough to read),
-which no present interval below the period can push above the cap.
-
-Runs on the thread that presents (the main thread, the render thread with
-r_smp, the submit thread with r_vkSubmitThread), one at a time; Com_Frame
-reads what it leaves. The shared words are 64-bit and aligned: read and
-written whole on the platforms this builds for.
-=================
-*/
-#define COM_FRAME_RING		16
-#define COM_LEAD_SAMPLES	64
-#define COM_FPS_WINDOW_NS	250000000
-
-typedef struct {
-	uint64_t	number;		// the frame (com_frameNumber)
-	int64_t		startNs;	// when its wait ended
-	int64_t		presentNs;	// when its present was released, 0: not yet
-} comFrame_t;
-
-static volatile comFrame_t	com_frames[COM_FRAME_RING];	// by number
-static volatile int64_t	com_presentPeriodNs;	// the cap's period for the gate, 0: none
-static volatile int64_t	com_lastPresentNs;		// the last gate's release
-static volatile int64_t	com_leadNs;				// the lead (above), 0: unknown yet
-static int64_t	com_leadSamples[COM_LEAD_SAMPLES];	// the presenting thread's
-static int		com_leadIndex, com_numLeadSamples;
-static int64_t	com_fpsStartNs;		// the present the fps count runs from, 0: none yet
-static int		com_fpsCount;		// the presents since
-
-uint64_t Com_FrameToken( void )
+static int64_t Com_FrameWait( int64_t deadlineNs )
 {
-	return (uint64_t)com_frameNumber;
-}
-
-static int Com_CompareNs( const void *a, const void *b )
-{
-	int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
-
-	return x < y ? -1 : x > y;
-}
-
-void Com_PresentGate( uint64_t token )
-{
-	volatile comFrame_t	*frame = &com_frames[token % COM_FRAME_RING];
-	int64_t	nowNs, periodNs, gateNs;
-	int		n;
-
-	nowNs = Sys_Nanoseconds();
-
-	// the frame's work, for the lead
-	if ( frame->number == token && frame->startNs && nowNs > frame->startNs ) {
-		com_leadSamples[com_leadIndex] = nowNs - frame->startNs;
-		com_leadIndex = ( com_leadIndex + 1 ) % COM_LEAD_SAMPLES;
-		if ( com_numLeadSamples < COM_LEAD_SAMPLES ) {
-			com_numLeadSamples++;
-		}
-		if ( com_numLeadSamples < 8 || ( com_leadIndex & 7 ) == 0 ) {
-			int64_t sorted[COM_LEAD_SAMPLES];
-
-			n = com_numLeadSamples;
-			Com_Memcpy( sorted, com_leadSamples, n * sizeof( sorted[0] ) );
-			qsort( sorted, n, sizeof( sorted[0] ), Com_CompareNs );
-			com_leadNs = sorted[n * 9 / 10];
-		}
-	}
-
-	// the hold
-	periodNs = com_presentPeriodNs;
-	if ( periodNs ) {
-		gateNs = com_lastPresentNs + periodNs;
-		while ( nowNs < gateNs ) {
-			Com_SpinPause();
-			nowNs = Sys_Nanoseconds();
-		}
-	}
-}
-
-void Com_PresentMark( uint64_t token )
-{
-	volatile comFrame_t	*frame = &com_frames[token % COM_FRAME_RING];
-	int64_t	nowNs;
-
-	nowNs = Sys_Nanoseconds();
-	com_lastPresentNs = nowNs;
-	if ( frame->number == token ) {
-		frame->presentNs = nowNs;
-	}
-
-	// the fps counter
-	if ( fps && fps->integer ) {
-		com_fpsCount++;
-		if ( nowNs - com_fpsStartNs >= COM_FPS_WINDOW_NS ) {
-			if ( com_fpsStartNs ) {
-				currentfps = com_fpsCount * 1000000000.0 / ( nowNs - com_fpsStartNs );
-			}
-			com_fpsStartNs = nowNs;
-			com_fpsCount = 0;
-		}
-	} else {
-		com_fpsStartNs = 0;
-	}
-}
-
-// when a frame's present was released, 0: not yet, or not that frame
-static int64_t Com_FramePresentNs( int number )
-{
-	volatile comFrame_t	*frame;
-
-	if ( number < 0 ) {
-		return 0;
-	}
-	frame = &com_frames[number % COM_FRAME_RING];
-	return frame->number == (uint64_t)number ? frame->presentNs : 0;
-}
-
-static int64_t	com_tickNs;		// when Sys_Milliseconds last ticked while a wait spun, 0: never seen
-
-static int64_t Com_FrameWait( int minMsec, int64_t deadlineNs )
-{
-	static int64_t	pollNs = COM_POLL_NS;	// how long before a deadline the sleeping stops
-	static int64_t	lastNs;		// the last frame's start
-	int64_t	nowNs, waitNs, sleepNs, msWaitNs, msSleepNs, wakeNs, lateNs;
-	int		ms, lastMs = 0, timeVal, timeValSV;
+	static int64_t	pollNs = COM_POLL_NS;
+	static int64_t	lastNs;
+	int64_t		nowNs, waitNs, sleepNs, wakeNs, lateNs;
+	int			timeValSV;
 	qboolean	slept = qfalse, pumped = qfalse, polled = qfalse;
 
 	for ( ;; ) {
 		nowNs = Sys_Nanoseconds();
-		ms = Sys_Milliseconds();
-		if ( lastMs && ms != lastMs ) {
-			// a tick, seen while spinning (lastMs is 0 after a sleep)
-			com_tickNs = nowNs;
-		}
-		lastMs = ms;
-		timeVal = ms - com_frameTime;	// whole milliseconds of Sys_Milliseconds to go, 0: passed (Com_TimeVal)
-		timeVal = timeVal >= minMsec ? 0 : minMsec - timeVal;
-		if ( polled && !timeVal && nowNs >= deadlineNs ) {
+		if ( polled && nowNs >= deadlineNs ) {
 			break;
 		}
 
-		// the sleep ends pollNs before the later of the deadline and the
-		// tick, which is timeVal - 1 to timeVal ms away
-		waitNs = deadlineNs ? deadlineNs - nowNs : 0;
+		waitNs = deadlineNs > nowNs ? deadlineNs - nowNs : 0;
 		sleepNs = waitNs - pollNs;
-		if ( timeVal ) {
-			msSleepNs = ( timeVal - 1 ) * 1000000LL;
-			msWaitNs = msSleepNs + 1000000;
-#ifdef _WIN32
-			if ( deadlineNs ) {
-				msSleepNs -= 1000000;
-			}
-#endif
-			if ( waitNs < msWaitNs ) {
-				waitNs = msWaitNs;
-			}
-			if ( sleepNs < msSleepNs ) {
-				sleepNs = msSleepNs;
-			}
-		}
 
 		if ( sleepNs > 0 && com_sv_running->integer ) {
 			timeValSV = SV_SendQueuedPackets();
@@ -2516,33 +2330,31 @@ static int64_t Com_FrameWait( int minMsec, int64_t deadlineNs )
 			sleepNs = 0;
 		}
 #ifdef _WIN32
-		if ( !deadlineNs ) {
-			// a server's frame has no deadline to be on time for: whole
-			// milliseconds in select(), the last one spun
+		if ( sleepNs > 0 && com_dedicated->integer ) {
 			sleepNs -= sleepNs % 1000000;
 		}
 #endif
 
-		if ( sleepNs > 0 ) {
+		if ( sleepNs >= 1000 ) {
 			slept = qtrue;
-			lastMs = 0;
-			wakeNs = nowNs + sleepNs;
 #ifdef _WIN32
-			// select() ends on a tick of the system timer, up to 1 ms late:
-			// the whole milliseconds but two in it (packets wake it), the
-			// rest in a timer
-			if ( !deadlineNs || sleepNs >= 3000000 ) {
-				NET_SleepUs( deadlineNs ? ( sleepNs / 1000000 - 2 ) * 1000 : sleepNs / 1000 );
+			if ( com_dedicated->integer ) {
+				NET_SleepUs( sleepNs / 1000 );
 				polled = qtrue;
 				continue;
 			}
+			if ( sleepNs > COM_SLICE_NS ) {
+				sleepNs = COM_SLICE_NS;
+			}
+			wakeNs = nowNs + sleepNs;
 			Sys_SleepNs( sleepNs );
+			NET_SleepUs( 0 );
+			polled = qtrue;
 #else
+			wakeNs = nowNs + sleepNs;
 			NET_SleepUs( sleepNs / 1000 );
 			polled = qtrue;
 #endif
-			// a wake-up later than the margin would start the frame late:
-			// the margin grows to cover the next one
 			lateNs = Sys_Nanoseconds() - wakeNs;
 			if ( lateNs + COM_POLL_PAD_NS > pollNs ) {
 				pollNs = lateNs + COM_POLL_PAD_NS;
@@ -2588,11 +2400,17 @@ Com_Frame
 */
 void Com_Frame( void ) {
 
-	int		msec, minMsec;
+	int		msec, minMsec, remMsec, maxfps;
 	static int	lastTime = 0;
-	static int64_t	frameStartNs;	// when the last frame's wait ended: its start
-	int64_t	periodNs, deadlineNs, nowNs, gateNs, phaseNs;
-	int		periodMs, maxfps;
+	static int	lastMaxfps = 0;
+	static int64_t	nextFrameNs;	// the frame rate cap's phase-locked deadline
+	static int64_t	nextFrameRem;	// sub-nanosecond remainder (1000000000 % maxfps)
+#ifndef DEDICATED
+	static int64_t	com_fpsStartNs;
+	static int		com_fpsCount;
+	int64_t			frameStartNs;
+#endif
+	int64_t	periodNs, remNs, stepNs, deadlineNs, nowNs;
 
 	int		timeBeforeFirstEvents;
 	int		timeBeforeServer;
@@ -2655,8 +2473,9 @@ void Com_Frame( void ) {
     // cl_movefps 0 every frame makes a command, so caps above 1000 and
     // uncapped are 1000 (a frame per tick), as stock
     minMsec = 1;
+    maxfps = 0;
     periodNs = 0;
-    periodMs = 0;
+    remNs = 0;
     if (!com_timedemo->integer)
     {
         if (com_dedicated->integer)
@@ -2677,70 +2496,91 @@ void Com_Frame( void ) {
 
             if (maxfps > 0)
             {
-                periodNs = (1000000000LL + maxfps - 1) / maxfps; // rounded up: never above the cap
-                if (maxfps > 1000)
-                {
-                    if (com_timescale->value == 1.0f)
-                        minMsec = 0;
-                }
-                else if (1000 % maxfps == 0)
-                    periodMs = 1000 / maxfps;
+                periodNs = 1000000000LL / maxfps;
+                remNs = 1000000000LL % maxfps;
+                if (maxfps > 1000 && com_timescale->value == 1.0f)
+                    minMsec = 0;
             }
             else if (com_timescale->value == 1.0f)
                 minMsec = 0;
         }
     }
 
-    // The next frame starts one period after this one started, never
-    // sooner: no interval between two frame starts is below the period,
-    // and a frame late by any amount (its work ran past the period, a late
-    // wake-up) moves every frame after it by as much. What the rate loses
-    // is how late the wait sees each deadline, tens of ns (Com_FrameWait).
-    // The presents are held apart by the period too (Com_PresentGate), and
-    // a frame starts no earlier than the lead (the time a frame takes from
-    // its start to its present, com_leadNs) before the gate of its own
-    // present, one period after the previous frame's: a frame after a long
-    // one isn't started at once to then wait at the gate for most of a
-    // period, and the time from input to present stays the lead, or the
-    // work when that is longer. The thread that presents may not have
-    // presented the previous frame yet: then two periods after the one
-    // before it.
+    // Sys_Milliseconds() == Sys_Nanoseconds() / 1000000 on every platform, so
+    // minMsec and the cap share one nanosecond deadline. The cap's deadline
+    // advances on a phase-locked grid (exact to the nanosecond across
+    // non-dividing caps via nextFrameRem): a frame late by less than a period
+    // does not drift the rate, while a stall past a period resets without a
+    // catch-up burst. Caps dividing 1000 snap to the millisecond tick so every
+    // frame has exact whole-millisecond game time.
     nowNs = Sys_Nanoseconds();
-    com_presentPeriodNs = periodNs;
     deadlineNs = 0;
-    if (periodNs)
+    if (minMsec > 0)
     {
-        deadlineNs = frameStartNs + periodNs;
-        gateNs = Com_FramePresentNs(com_frameNumber - 1);
-        if (gateNs)
-            gateNs += periodNs;
-        else if ((gateNs = Com_FramePresentNs(com_frameNumber - 2)) != 0)
-            gateNs += 2 * periodNs;
-        if (gateNs && deadlineNs < gateNs - com_leadNs)
-            deadlineNs = gateNs - com_leadNs;
+        remMsec = minMsec - (int)((uint32_t)(int)(nowNs / 1000000) - (uint32_t)com_frameTime);
+        if (remMsec > 0)
+            deadlineNs = nowNs - (nowNs % 1000000) + (int64_t)remMsec * 1000000LL;
     }
 
-    // Whole-millisecond periods keep every frame the same whole milliseconds
-    // of game time: com_frameTime, read 7 to 14 us after the start, must
-    // fall in the same millisecond relative to the start each frame (else 3
-    // and 5 ms frames instead of 4 at 250, see the README), so a start
-    // within COM_TICK_GUARD_NS before a tick of Sys_Milliseconds (whole
-    // milliseconds after the last tick a wait's spinning saw) moves to the
-    // tick. The starts drift forward only (a late frame, a long one), so
-    // this happens once per millisecond of drift.
-    if (periodMs && com_tickNs && nowNs - com_tickNs < 10000000)
+    if (periodNs > 0)
     {
-        phaseNs = (deadlineNs - com_tickNs) % 1000000;
-        if (phaseNs < 0)
-            phaseNs += 1000000;
-        if (phaseNs > 1000000 - COM_TICK_GUARD_NS)
-            deadlineNs += 1000000 - phaseNs;
+        if (maxfps != lastMaxfps)
+        {
+            lastMaxfps = maxfps;
+            nextFrameRem = 0;
+        }
+        stepNs = periodNs;
+        nextFrameRem += remNs;
+        if (nextFrameRem >= maxfps)
+        {
+            nextFrameRem -= maxfps;
+            stepNs++;
+        }
+        nextFrameNs += stepNs;
+        if (nextFrameNs - nowNs > stepNs)
+        {
+            nextFrameNs = nowNs + stepNs;
+            nextFrameRem = 0;
+        }
+        if (nowNs - nextFrameNs > stepNs)
+        {
+            nextFrameNs = nowNs;
+            nextFrameRem = 0;
+        }
+        if (remNs == 0 && periodNs % 1000000 == 0)
+            nextFrameNs -= nextFrameNs % 1000000;
+        if (deadlineNs < nextFrameNs)
+            deadlineNs = nextFrameNs;
+    }
+    else
+    {
+        lastMaxfps = 0;
+        nextFrameRem = 0;
     }
 
-    frameStartNs = Com_FrameWait(minMsec, deadlineNs);
-    com_frames[com_frameNumber % COM_FRAME_RING].presentNs = 0;
-    com_frames[com_frameNumber % COM_FRAME_RING].startNs = frameStartNs;
-    com_frames[com_frameNumber % COM_FRAME_RING].number = (uint64_t)com_frameNumber;
+#ifndef DEDICATED
+    frameStartNs = Com_FrameWait(deadlineNs);
+    if (!com_dedicated->integer)
+    {
+        if (fps && fps->integer)
+        {
+            com_fpsCount++;
+            if (frameStartNs - com_fpsStartNs >= COM_FPS_WINDOW_NS)
+            {
+                if (com_fpsStartNs)
+                    currentfps = com_fpsCount * 1000000000.0 / (frameStartNs - com_fpsStartNs);
+                com_fpsStartNs = frameStartNs;
+                com_fpsCount = 0;
+            }
+        }
+        else
+        {
+            com_fpsStartNs = 0;
+        }
+    }
+#else
+    Com_FrameWait(deadlineNs);
+#endif
 
     IN_Frame();
 

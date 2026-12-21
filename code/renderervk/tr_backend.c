@@ -1554,14 +1554,12 @@ const void	*RB_SwapBuffers( const void *data ) {
 	RB_TakePendingScreenshots();
 
 	cmd = (const swapBuffersCommand_t *)data;
-	backEnd.pc.token = cmd->frameToken;
 
 	// we measure overdraw by reading back the stencil buffer and
 	// counting up the number of increments that have happened: recorded
 	// here, summed by the readback writer once the GPU has done it
 	// (tr_init.c), nothing waits for it
 	vk_probe_input( cmd->inputUs );
-	vk_frame_token( cmd->frameToken );
 
 	if ( r_measureOverdraw->integer ) {
 		int size[2] = { glConfig.vidWidth, glConfig.vidHeight };

@@ -974,12 +974,6 @@ int QDECL	Com_strCompare( const void *a, const void *b );
 
 
 extern	float currentfps;
-// the frame limiter's present gate: the frame being built, as a token for
-// the renderer (its number), the hold before that frame's present and the
-// present itself (any thread; see Com_PresentGate in common.c)
-uint64_t Com_FrameToken( void );
-void	Com_PresentGate( uint64_t token );
-void	Com_PresentMark( uint64_t token );
 extern	cvar_t	*paused;
 extern	cvar_t	*config;
 extern	cvar_t	*fps;

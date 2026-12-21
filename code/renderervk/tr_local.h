@@ -1438,7 +1438,7 @@ typedef struct {
 typedef struct {
 	int		c_surfaces, c_shaders, c_vertexes, c_indexes, c_totalIndexes, c_characterlights;
 	int		c_draws, c_draws2D, c_vertexes2D;	// GPU draws (vk_draw), those in 2D and their vertexes: r_speeds 7
-	uint64_t token, texels;
+	uint64_t texels;
 	
 	int		c_dlightVertexes;
 	int		c_dlightIndexes;
@@ -2850,7 +2850,6 @@ typedef struct {
 typedef struct {
 	int			commandId;
 	uint64_t	inputUs;		// r_vkLatency: when the frame's input was read after (vk_probe_input_time)
-	uint64_t	frameToken;		// the engine's name for the frame (ri.FrameToken), for its present gate
 } swapBuffersCommand_t;
 
 typedef struct {

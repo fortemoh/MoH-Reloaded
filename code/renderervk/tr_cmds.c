@@ -70,8 +70,8 @@ void R_PerformanceCounters( void ) {
 	else if (r_speeds->integer == 7 )
 	{
 		// the frame's draws, those of 2D (the HUD, the UI, the console) apart
-		ri.Printf( PRINT_ALL, "draws:%i 2d draws:%i 2d verts:%i token:%llu\n",
-			done->c_draws, done->c_draws2D, done->c_vertexes2D, (unsigned long long)done->token );
+		ri.Printf( PRINT_ALL, "draws:%i 2d draws:%i 2d verts:%i\n",
+			done->c_draws, done->c_draws2D, done->c_vertexes2D );
 	}
 
 	if ( glConfig.smpActive && r_speeds->integer ) {
@@ -577,7 +577,6 @@ static ID_INLINE void R_EndFrame( int *frontEndMsec, int *backEndMsec, renderCom
 	}
 	cmd->commandId = swap;
 	cmd->inputUs = vk_probe_input_time();
-	cmd->frameToken = ri.FrameToken();
 
 	R_IssueRenderCommands( qtrue );
 	// the window's part of the frame's end (VKimp_EndFrame: the gamma ramp
