@@ -410,6 +410,7 @@ public:
     bool               SendSignal(Event& event);
     void               ShowCommand(Event *ev);
     void               HideCommand(Event *ev);
+    void               AddFlag(int flag);
     void               SetHovermaterialActive(bool a);
     void               SetPressedmaterialActive(bool a);
     int                getOrderNum(void);

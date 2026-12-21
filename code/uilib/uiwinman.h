@@ -64,7 +64,7 @@ public:
     virtual void      CharEvent(int ch) override;
     bool              TakesText(void) override { return m_activeControl && m_activeControl->TakesText(); }
     virtual qboolean  KeyEvent(int key, unsigned int time) override;
-    void              CreateMenus(void);
+    void              CreateMenus(class UILayout *layout = NULL); // stock compass: optional incremental load
     UIReggedMaterial *RegisterShader(const str& name);
     void              CleanupShadersFromList(void);
     void              RefreshShadersFromList(void);

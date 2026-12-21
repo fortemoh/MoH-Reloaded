@@ -83,7 +83,8 @@ Menu::Menu()
 
 Menu::Menu(str name)
 {
-    setName(name);
+    // (not setName: a menu added isn't one renamed, MenuManager::Generation)
+    m_name       = name;
     m_fullscreen = qfalse;
     menuManager.AddMenu(this);
 }
@@ -365,8 +366,8 @@ void MenuManager::RealignMenus(void)
 
 void MenuManager::AddMenu(Menu *m)
 {
+    // stock compass: appending a menu cannot invalidate earlier matches or their layout.
     m_menulist.AddObject(m);
-    m_generation++;
 }
 
 void MenuManager::DeleteAllMenus(void)
@@ -387,8 +388,9 @@ void MenuManager::DeleteAllMenus(void)
 }
 
 /*
-Changes whenever FindMenu's answers can: a menu added, deleted or renamed (not
-when an alias changes with ui_classicmenus: nothing cached by it is aliased)
+Changes when a menu FindMenu found before can be gone or another: the menus
+deleted or one renamed (not when one is added at the list's end, by loadmenu,
+or when an alias changes with ui_classicmenus: nothing cached by it is aliased)
 */
 int MenuManager::Generation(void)
 {

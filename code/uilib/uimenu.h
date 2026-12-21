@@ -65,7 +65,7 @@ class MenuManager : public Listener
     Stack<Menu *>     m_showmenustack;
     Stack<Menu *>     m_menustack;
     bool              m_lock;
-    int               m_generation; // changes with the list and the menus' names
+    int               m_generation; // changes on a rebuild or a rename
 
 public:
     CLASS_PROTOTYPE(MenuManager);

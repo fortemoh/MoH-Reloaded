@@ -26,7 +26,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // number or width has a widget: the kill feed, the chat and the game
 // messages (HudFeed), the players' cards (HudCards), the player followed
 // (HudFollow), the weapons carried (HudWeapons), the radar's map (HudRadar)
-// and, with no radar, the compass's tracker (HudMates).
+// and the player's teammates.
 
 #include "client.h"
 #include "cl_ui.h"
@@ -45,9 +45,6 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define COMP_PICTURES "ui/competitive/"
 #define COMP_OUTLINES "ui/outlines/weapons/"
 
-// the teammates the cgame tracks (CL_InitRadar), and the player's own place in them
-static radarClient_t *g_radarClients;
-static int            g_radarClientNum;
 #define COMP_CARD_H   52 // a team card's height: the score box's (hud_comp_score.urc)
 #define COMP_CARD_W   52 // its most width (square; narrower for a bigger team)
 #define COMP_LINES    8
@@ -89,7 +86,7 @@ static const char *const comp_menuCvars[] = {
     "ui_hud_acc", "ui_hud_acc_line", "ui_hud_acc_ring",
     "ui_hud_allies", "ui_hud_ammo", "ui_hud_ammo_on", "ui_hud_arc0_alpha", "ui_hud_arc0_angle", "ui_hud_arc1_alpha",
     "ui_hud_arc1_angle", "ui_hud_arc2_alpha", "ui_hud_arc2_angle", "ui_hud_axis", "ui_hud_badge_on", "ui_hud_charge",
-    "ui_hud_charge_on", "ui_hud_clip", "ui_hud_compass_on", "ui_hud_compass_ring", "ui_hud_corners", "ui_hud_count_allies",
+    "ui_hud_charge_on", "ui_hud_clip", "ui_hud_compass_on", "ui_hud_corners", "ui_hud_count_allies",
     "ui_hud_count_axis", "ui_hud_count_on", "ui_hud_dmg_alpha", "ui_hud_dmg_angle", "ui_hud_follow",
     "ui_hud_follow_col", "ui_hud_follow_on", "ui_hud_health", "ui_hud_health_col", "ui_hud_health_frac",
     "ui_hud_health_on", "ui_hud_hurt", "ui_hud_hurt_on", "ui_hud_jail_allies", "ui_hud_jail_axis",
@@ -1091,6 +1088,9 @@ static void Comp_ClassicPlace(void)
     static std::vector<UIWidget *> widgets;
     static std::vector<UIRect2D>   urc;
     static UIWidget               *bar, *chat;
+    // stock compass: the alternate message feed is below the game's own compass.
+    static UIWidget               *messages, *compass;
+    static float                   messageY;
     static UIRect2D                barUrc, chatUrc;
     // the bar's shift across and down, the chat's left and width, the bar's menu's width
     static float                   placed[5] = {-1.0f, -1.0f, -1.0f, -1.0f, -1.0f};
@@ -1105,7 +1105,13 @@ static void Comp_ClassicPlace(void)
         Menu     *score = menuManager.FindMenu("hud_comp_score");
         Menu     *top   = menuManager.FindMenu("hud_comp_chattop");
         UIWidget *c     = score ? score->GetContainerWidget() : NULL;
+        // stock compass: refresh both containers when the menus change.
+        Menu     *feeds = menuManager.FindMenu("hud_comp_topleft_compass");
+        Menu     *hud   = menuManager.FindMenu("hud_compass");
 
+        messages = feeds ? feeds->GetNamedWidget("messagesc") : NULL;
+        compass  = hud ? hud->GetContainerWidget() : NULL;
+        messageY = -1.0f;
         generation = menuManager.Generation();
         bar        = c;
         if (bar) {
@@ -1147,7 +1153,21 @@ static void Comp_ClassicPlace(void)
     if (Comp_Int("ui_hud_radar_on")) {
         x = 25.0f + 248.0f * Com_Clamp(0.5f, 1.5f, Comp_Cvar("cg_hud_radar_size")->value) + 25.0f;
     } else {
-        x = Comp_Int("ui_hud_compass_on") ? 141.0f + 25.0f : 25.0f;
+        // stock compass: convert the game's pixel rect to the feeds' design units.
+        UIWidget *disc = Comp_Int("ui_hud_compass_on") ? compass : NULL;
+        const float scale = UI_DesignScale(1920, 1080);
+
+        x = disc ? ceilf(disc->getFrame().size.width / scale) + COMP_CLASSIC_MARGIN : COMP_CLASSIC_MARGIN;
+        if (disc && messages) {
+            const float bottom = Q_max(disc->getFrame().size.height / scale, classic && chat ? chatUrc.getMaxY() : 0.0f);
+            const float y = ceilf(bottom) + 16.0f; // stock compass: same gap as below the minimap
+            if (y != messageY) {
+                messageY = y;
+                UIRect2D r = messages->DesignRect();
+                r.pos.y = y;
+                messages->SetDesignRect(r);
+            }
+        }
     }
     // its right 25 short of the bar's left (the file's 923, moved, from its menu's left on the screen: the chat's
     // menu's left is the screen's), or of the kill feed's box shown by it
@@ -1172,7 +1192,7 @@ static void Comp_ClassicPlace(void)
 
 static const char *const comp_arcAlpha[3] = {"ui_hud_arc0_alpha", "ui_hud_arc1_alpha", "ui_hud_arc2_alpha"};
 static const char *const comp_arcAngle[3] = {"ui_hud_arc0_angle", "ui_hud_arc1_angle", "ui_hud_arc2_angle"};
-// the teammates the radar and the tracker show (g_radarClients, the
+// the teammates the minimap shows (g_radarClients, the
 // cgame's: never enemies): not oneself nor the player watched (through
 // their eyes the entry is the view's own place, from behind the camera's
 // ahead: STAT_INFOCLIENT, which playing is the player aimed at), not the
@@ -1200,37 +1220,15 @@ static bool Comp_MateShown(const compMates_t& m, int i)
         && cl.snap.serverTime - c->time < m.fresh;
 }
 
-// what the stock compass points at (the compass with no radar, HudMates; the
-// radar where it's a teammate): shown, an objective (not a teammate), its
-// place in the world (x and y) and its distance from the player
+// what the stock compass points at (the minimap where it's a teammate):
+// shown, an objective (not a teammate), its place in the world (x and y)
+// and its distance from the player
 static struct {
     qboolean on, objective;
     qboolean close;  // 4.3 m or nearer (the compass's least)
     qboolean behind; // within 15 degrees of straight behind the view
-    float    half;   // its balls each side of it (degrees): 60 less atan(300 / distance), 7 at the least
     float    at[2], units;
 } comp_mate;
-
-// the stock compass redrawn (HudNeedle), in units: the disc's radius (hud_comp_topleft_compass: 112 across) and
-// the width of its edge, its ring, with that style (ui_hud_compass_ring; the tracker's 1.127): the line is that
-// ring's part, on its pixels; the bead's size; the box (the tracker's, 140 across)
-#define NEEDLE_DISC   56.0f
-#define NEEDLE_RING   2.0f
-#define NEEDLE_BEAD   7.6f
-#define NEEDLE_LINE_R (NEEDLE_DISC - NEEDLE_RING * 0.5f)
-#define NEEDLE_BOX    140.0f
-
-// cg_hud_compass_style: the compass (no radar) the stock compass redrawn (1, the
-// default: HudNeedle) or a tracker (0: HudMates)
-static int Comp_CompassStyle(void)
-{
-    static cvar_t *style;
-
-    if (!style) {
-        style = Cvar_Get("cg_hud_compass_style", "1", CVAR_ARCHIVE);
-    }
-    return style->integer;
-}
 
 // the compass's least distance: 300 / tan(60 - 7 degrees) units, 4.3 m
 #define COMP_NEEDLE_LEAST 226.1f
@@ -1243,7 +1241,7 @@ static bool Comp_AtNeedle(float x, float y)
         && Square(x - comp_mate.at[0]) + Square(y - comp_mate.at[1]) < Square(Q_max(260.0f, 0.3f * comp_mate.units));
 }
 
-// the stock compass points at a teammate the radar and the tracker show:
+// the stock compass points at a teammate the minimap shows:
 // the nearest living one wherever they are, 4.3 m or nearer too (a teammate
 // behind a closed door or a floor isn't in the snapshot). Not a reading of
 // 4.3 m or nearer straight behind the view: a stock Freeze-Tag server's
@@ -1253,8 +1251,8 @@ static bool Comp_NeedleMate(void)
     return comp_mate.on && !comp_mate.objective && !(comp_mate.close && comp_mate.behind);
 }
 
-// the teammate the stock compass points at is one the radar and the tracker
-// already show: a teammate of the snapshot (the needle's own moment) the
+// the teammate the stock compass points at is one the minimap
+// already shows: a teammate of the snapshot (the needle's own moment) the
 // server would read so, the bearing to them at their distance in 3D (the
 // server's, centroid to centroid: the origins', a centroid straight over its
 // origin; 4.3 m at the least), within the reading's error (a tenth of a
@@ -1574,7 +1572,7 @@ void UI_CompHud_Frame(void)
     }
 
     // the damage: three crescents round the crosshair, a hit renewing the one
-    // within 30 degrees or the oldest, 1.5 s each; the radar's and compass's
+    // within 30 degrees or the oldest, 1.5 s each; the radar's
     // wedge. cg_hud_damage 0 (Options' HUD tab): no crescents, in every
     // frame (the wedge stays)
     {
@@ -1636,8 +1634,6 @@ void UI_CompHud_Frame(void)
 
         flag("ui_hud_radar_on", radar && show);
         flag("ui_hud_compass_on", !radar && Comp_Int("ui_compass") && show);
-        // the compass's edge (its disc's ring): the stock compass redrawn's wider, its line that ring's part (HudNeedle)
-        Comp_Set("ui_hud_compass_ring", Comp_CompassStyle() == 1 ? va("%g", NEEDLE_RING) : "1.127");
         flag("ui_hud_msgs_r", msgs && radar);
         flag("ui_hud_msgs_c", msgs && !radar);
         flag("ui_hud_score_on", Comp_Int("cg_hud_score") && gametype != GT_SINGLE_PLAYER);
@@ -1684,7 +1680,7 @@ void UI_CompHud_Frame(void)
     // from the server's: the snapshot's place and view. The radar shows the
     // teammate too (the server measures it to every one: the snapshot has
     // only those in sight, roughly)
-    if (Comp_Int("ui_hud_compass_on") || Comp_Int("ui_hud_radar_on")) {
+    if (Comp_Int("ui_hud_radar_on")) {
         const int center = ps->stats[STAT_OBJECTIVECENTER], left = ps->stats[STAT_OBJECTIVELEFT], right = ps->stats[STAT_OBJECTIVERIGHT];
 
         comp_mate.on = !(center == 1800 && left == 1730 && right == 1870);
@@ -1699,7 +1695,6 @@ void UI_CompHud_Frame(void)
             comp_mate.units     = units;
             comp_mate.close     = half < 7.05f;
             comp_mate.behind    = abs(center - 1800) > 1650;
-            comp_mate.half      = half;
             comp_mate.objective = com_target_game->integer >= TG_MOHTA
                                || (obj >= 0 && obj < MAX_OBJECTIVES && !VectorCompare(cs.objLoc[obj], vec3_origin));
         }
@@ -1912,9 +1907,6 @@ void UI_CompHud_Init(void)
     Cvar_CheckRange(Cvar_Get("cg_hud_radar_size", "1", CVAR_ARCHIVE), 0.5f, 1.5f, qfalse);
     // how much of the map the radar shows: its reach RM_RANGE over this (RM_Range; CS2's Radar Map Zoom, 0.25 to 1)
     Cvar_CheckRange(Cvar_Get("cg_hud_radar_zoom", "0.5", CVAR_ARCHIVE), 0.25f, 1.0f, qfalse);
-    // the compass with the radar off (the options' Radar: COMPASS): 1 the stock compass redrawn (HudNeedle), 0 the
-    // tracker (HudMates, the console's alone)
-    Cvar_CheckRange(Cvar_Get("cg_hud_compass_style", "1", CVAR_ARCHIVE), 0, 1, qtrue);
     // the radar's middle the player (CS2's Radar Centers The Player), else moved in from the map's edges
     // (RM_View)
     Cvar_Get("cg_hud_radar_centered", "1", CVAR_ARCHIVE);
@@ -3692,12 +3684,6 @@ void UI_CompHud_LoadEnd(void)
     }
 }
 
-void CL_InitRadar(radarClient_t *radars, int clientNum)
-{
-    g_radarClients   = radars;
-    g_radarClientNum = clientNum;
-}
-
 /*
 ================
 UIHudRadar
@@ -4030,189 +4016,6 @@ void UIHudRadar::Draw(void)
         place(eye[0], eye[1], &x, &y);
         uii.Rend_DrawPicStretched(floorf(r + x - d * 0.5f), floorf(r + y - d * 0.5f), d, d, 0, 0, 1, 1, sh);
     }
-}
-
-/*
-================
-UIHudMates
-
-With no radar, the compass's tracker: a radar with no map (the ring's line
-15 units inside this box, you a white dot in its middle). Each teammate
-the radar shows (Comp_MateShown) a gold dot in its direction, the nearer
-the middle the nearer it is (the line at 60 m and on, 25 m at 0.7 of it,
-10 m at 0.43, 5 m at 0.27); what the stock compass points at too where
-none of them is (the nearest teammate out of sight; an objective as the
-radar's white diamond)
-================
-*/
-class UIHudMates : public UIWidget
-{
-public:
-    CLASS_PROTOTYPE(UIHudMates);
-    void Draw(void) override;
-};
-
-CLASS_DECLARATION(UIWidget, UIHudMates, NULL) {
-    {NULL, NULL}
-};
-
-// a teammate's dot: the accent, dark edged, 12 units across
-static qhandle_t Comp_MateShader(float s, int *d)
-{
-    static compMark_t kept;
-    static int        accent = -1;
-
-    if (accent == comp_accentStamp && Comp_MarkKept(&kept, 1.0f, s, d)) {
-        return kept.h;
-    }
-    char        dot[64];
-    const char *layers[2] = {"circle 0.047 0.055 0.071 0.9 1", dot};
-
-    Com_sprintf(dot, sizeof(dot), "circle %g %g %g 1 0.8", comp_accent[ACC_MAIN][0], comp_accent[ACC_MAIN][1], comp_accent[ACC_MAIN][2]);
-    accent = comp_accentStamp;
-    *d     = (int)(12.0f * s + 0.5f);
-    return Comp_MarkKeep(&kept, 1.0f, s, *d, UI_BakeShape("comp_mate", layers, 2, *d, *d, s));
-}
-
-void UIHudMates::Draw(void)
-{
-    const float  s = m_vVirtualScale[0], r = m_frame.size.width * 0.5f, reach = r - 19.0f * s;
-    const vec4_t white = {1, 1, 1, 1};
-    vec3_t       angles, eye;
-    qboolean     shown = qfalse; // the compass's teammate among them (Comp_NeedleSeen)
-    int          d;
-
-    if (!cl.snap.valid || Comp_CompassStyle() == 1) {
-        return;
-    }
-    cge->CG_EyeAngles(&angles);
-    cge->CG_EyePosition(&eye);
-    // sh at a place right and ahead of the view (units)
-    auto mark = [&](float right, float ahead, qhandle_t sh) {
-        const float units = sqrtf(right * right + ahead * ahead) + 0.001f;
-        const float f     = reach * Q_min(1.0f, logf(1.0f + units / (52.0f * 5.0f)) / logf(13.0f)) / units;
-
-        uii.Rend_DrawPicStretched(floorf(r + right * f - d * 0.5f), floorf(r - ahead * f - d * 0.5f), d, d, 0, 0, 1, 1, sh);
-    };
-    const qhandle_t dot = Comp_MateShader(s, &d);
-    const float     sn = sinf(DEG2RAD(angles[YAW])), cn = cosf(DEG2RAD(angles[YAW]));
-
-    uii.Rend_SetColor(white);
-    if (g_radarClients && g_radarClientNum >= 0) {
-        const compMates_t mates = Comp_Mates();
-
-        for (int i = 0; i < MAX_CLIENTS; i++) {
-            if (!Comp_MateShown(mates, i)) {
-                continue;
-            }
-            const float dx = g_radarClients[i].origin[0] - eye[0], dy = g_radarClients[i].origin[1] - eye[1];
-
-            mark(dx * sn - dy * cn, dx * cn + dy * sn, dot);
-        }
-        shown = Comp_NeedleMate() && Comp_NeedleSeen(mates);
-    }
-    if (comp_mate.on && !shown && (comp_mate.objective || Comp_NeedleMate())) {
-        const qhandle_t sh = comp_mate.objective ? Comp_ObjectiveShader(qtrue, 0.85f, s, &d) : dot;
-        const float     dx = comp_mate.at[0] - eye[0], dy = comp_mate.at[1] - eye[1];
-
-        mark(dx * sn - dy * cn, dx * cn + dy * sn, sh);
-    }
-}
-
-/*
-================
-UIHudNeedle
-
-With no radar and cg_hud_compass_style 1, the stock compass redrawn as
-little as it can be, on the compass's disc: what it points at, the
-nearest living teammate or an objective (comp_mate), as a line in the
-HUD's accent along the disc's own edge, as long as the stock compass's
-two balls are apart (comp_mate.half each side: 60 degrees less
-atan(300 / distance), 7 at 4.3 m and nearer: long far away, short
-near), its ends round, and a bead on the edge at its middle, toward it
-(the stock compass's arrow). No face, no north. The way from the eye as
-it looks now (cge->CG_EyeAngles), to the needle's place. Its box is the
-tracker's (the disc and 14 units round it: the bead half out of the
-disc); the disc, the white dot in its middle and the damage wedge are
-the menu's own
-================
-*/
-class UIHudNeedle : public UIWidget
-{
-public:
-    CLASS_PROTOTYPE(UIHudNeedle);
-    void Draw(void) override;
-};
-
-CLASS_DECLARATION(UIWidget, UIHudNeedle, NULL) {
-    {NULL, NULL}
-};
-
-
-// the line: the disc's edge ring, half degrees each side of the top (a whole number of them, 7 to 60), its
-// ends round, the accent, in a box d pixels square: one shape, turned to the way as one (each length baked once)
-static qhandle_t Needle_LineShader(int half, float s, int d)
-{
-    static compMark_t kept[61];
-    static int        accent[61];
-    int               kd;
-
-    half = Com_Clamp(1, 60, half);
-    if (accent[half] == comp_accentStamp + 1 && Comp_MarkKept(&kept[half], 1.0f, s, &kd) && kd == d) {
-        return kept[half].h;
-    }
-    const float *c = comp_accent[ACC_MAIN];
-    char         line[128];
-    const char  *layers[1] = {line};
-
-    Com_sprintf(line, sizeof(line), "arc %g %g %g 1 %g %g %d", c[0], c[1], c[2], NEEDLE_DISC / (NEEDLE_BOX * 0.5f), NEEDLE_RING, half);
-    accent[half] = comp_accentStamp + 1;
-    return Comp_MarkKeep(&kept[half], 1.0f, s, d, UI_BakeShape("comp_ndl_line", layers, 1, d, d, s));
-}
-
-// the bead: the accent, a fine dark edge (half of it is out of the disc), NEEDLE_BEAD units across
-static qhandle_t Needle_BeadShader(float s, int *d)
-{
-    static compMark_t kept;
-    static int        accent = -1;
-
-    if (accent == comp_accentStamp && Comp_MarkKept(&kept, 1.0f, s, d)) {
-        return kept.h;
-    }
-    char        bead[64];
-    const char *layers[2] = {"circle 0.047 0.055 0.071 0.6 1", bead};
-
-    Com_sprintf(bead, sizeof(bead), "circle %g %g %g 1 0.84", comp_accent[ACC_MAIN][0], comp_accent[ACC_MAIN][1], comp_accent[ACC_MAIN][2]);
-    accent = comp_accentStamp;
-    *d     = (int)((NEEDLE_BEAD + 1.4f) * s + 0.5f);
-    return Comp_MarkKeep(&kept, 1.0f, s, *d, UI_BakeShape("comp_ndl_bead", layers, 2, *d, *d, s));
-}
-
-void UIHudNeedle::Draw(void)
-{
-    const float  s = m_vVirtualScale[0], r = m_frame.size.width * 0.5f, line = NEEDLE_LINE_R * s;
-    const int    d = (int)(m_frame.size.width + 0.5f);
-    const vec4_t white = {1, 1, 1, 1};
-    vec3_t       angles, eye;
-    int          b;
-
-    if (!cl.snap.valid || Comp_CompassStyle() != 1 || !comp_mate.on || d <= 0) {
-        return;
-    }
-    cge->CG_EyeAngles(&angles);
-    cge->CG_EyePosition(&eye);
-    uii.Rend_SetColor(white);
-    // the needle's way from the eye, clockwise from the top (HudMates' right and ahead)
-    const float dx = comp_mate.at[0] - eye[0], dy = comp_mate.at[1] - eye[1];
-    const float sn = sinf(DEG2RAD(angles[YAW])), cn = cosf(DEG2RAD(angles[YAW]));
-    const float way = atan2f(dx * sn - dy * cn, dx * cn + dy * sn);
-
-    // the line, turned to the way; the bead at its middle, toward it
-    uii.Rend_DrawPicStretched2(0, 0, d, d, 0, 0, 1, 1, cosf(way), sinf(way), Needle_LineShader((int)(comp_mate.half + 0.5f), s, d));
-    const qhandle_t bead = Needle_BeadShader(s, &b);
-
-    uii.Rend_DrawPicStretched(floorf(r + sinf(way) * line - b * 0.5f + 0.5f), floorf(r - cosf(way) * line - b * 0.5f + 0.5f), b, b, 0, 0, 1, 1,
-                              bead);
 }
 
 // a menu's widgets: their shapes and faces (the widgets' own faces too)
