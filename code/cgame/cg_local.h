@@ -981,7 +981,6 @@ qboolean CG_LightStyleColor(int style, int realtime, vec4_t color, qboolean clam
     void CG_MessageMode_f(void);
     void CG_MessageSingleAll_f(void);
     void CG_MessageSingleTeam_f(void);
-    void CG_MessageSingleClient_f(void);
     void CG_InstaMessageMain_f(void);
     void CG_InstaMessageGroupA_f(void);
     void CG_InstaMessageGroupB_f(void);

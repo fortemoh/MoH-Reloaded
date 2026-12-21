@@ -27,7 +27,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../corepp/str.h"
 #include "../client/keycodes.h"
 
-// Changed: the chat window (F6) to All alone; team and private lines are say's
+// Changed: the chat window (F6) to All alone; team lines are sayteam's
 void CG_MessageMode_f(void)
 {
     if (!cgs.gametype) {
@@ -60,39 +60,6 @@ void CG_MessageSingleTeam_f(void)
         cgi.SendClientCommand(va("dmmessage -1 %s\n", cgi.Args()));
     } else {
         cgi.UI_ToggleDMMessageConsole(-200);
-    }
-}
-
-void CG_MessageSingleClient_f(void)
-{
-    int clientNum;
-
-    if (!cgs.gametype) {
-        return;
-    }
-
-    clientNum = atoi(cgi.Argv(1));
-    if (clientNum < 1 || clientNum > MAX_CLIENTS) {
-        cgi.Printf(HUD_MESSAGE_CHAT_WHITE "Message Error: %s is a bad client number\n", cgi.Argv(1));
-        return;
-    }
-
-    if (cgi.Argc() > 2) {
-        int i;
-        str sString;
-
-        sString = "dmmessage ";
-        sString += va("%i", clientNum);
-
-        // copy the rest
-        for (i = 2; i < cgi.Argc(); i++) {
-            sString += va(" %s", cgi.Argv(i));
-        }
-
-        sString += "\n";
-        cgi.SendClientCommand(sString.c_str());
-    } else {
-        cgi.UI_ToggleDMMessageConsole(-clientNum);
     }
 }
 
