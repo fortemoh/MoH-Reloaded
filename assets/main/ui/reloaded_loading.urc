@@ -5,7 +5,7 @@ fgcolor 1.00 1.00 1.00 1.00
 bgcolor 0.00 0.00 0.00 0.00
 borderstyle NONE
 fullscreen 1
-virtualres 1
+virtualres 2
 
 resource
 ReloadedMenu

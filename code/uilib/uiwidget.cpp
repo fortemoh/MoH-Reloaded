@@ -275,6 +275,7 @@ Event EV_Layout_VirtualRes
     "usevirtualres design_width design_height",
     "Set the widget to be modified horizontally or vertically across the screen to account for resolutions != 640x480"
     " (Added: with a design's size, scaled alike both ways to fit the screen, on whole pixels)"
+    " (Added: virtualres 1 scales 640x480 uniformly by height. virtualres 2 fills the viewport.)"
 );
 
 Event EV_Layout_Direction
@@ -1468,7 +1469,7 @@ void UIWidget::LayoutStretch(Event *ev)
 void UIWidget::LayoutVirtualRes(Event *ev)
 {
     if (ev->GetInteger(1)) {
-        m_bVirtual = true;
+        m_bVirtual = ev->GetInteger(1); // widescreen: preserve virtualres 2
         // Added: a design's size
         if (ev->NumArgs() >= 3) {
             m_designSize[0] = ev->GetFloat(2);
@@ -3023,9 +3024,11 @@ void UIWidget::SetVirtualScale(vec2_t out)
 
         out[0] = uid.vidWidth / minWidth * m_scaleCvar->value;
         out[1] = uid.vidHeight / minHeight * m_scaleCvar->value;
-    } else {
+    } else if (m_bVirtual == 2) { // widescreen: fullscreen layers
         out[0] = uid.vidWidth / 640.0;
         out[1] = uid.vidHeight / 480.0;
+    } else {
+        out[0] = out[1] = uid.vidHeight / 480.0; // widescreen: uniform stock scale
     }
 }
 
