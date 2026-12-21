@@ -66,6 +66,33 @@ bool UConnection::AddListener
 	return true;
 }
 
+bool UConnection::RemoveListener
+	(
+	Listener *object
+	)
+
+{
+	int i;
+	ListenerPtr ptr;
+
+	if( !object )
+		return false;
+
+	ptr = object;
+
+	if( !m_listeners.ObjectInList( ptr ) )
+	{
+		return false;
+	}
+
+	i = m_listeners.IndexOfObject( ptr );
+	delete m_events.ObjectAt( i );
+	m_events.RemoveObjectAt( i );
+	m_listeners.RemoveObjectAt( i );
+
+	return true;
+}
+
 bool UConnection::SendEvent
 	(
 	Listener *object,
@@ -168,3 +195,26 @@ bool USignal::Connect
 	return c->AddListener( object, outevent );
 }
 
+bool USignal::Disconnect
+	(
+	Listener *object,
+	Event& ev
+	)
+
+{
+	int i;
+	int n;
+	UConnection *c;
+
+	n = m_connections.NumObjects();
+	for( i = 1; i <= n; i++ )
+	{
+		c = m_connections.ObjectAt( i );
+		if( c->TypeIs( ev ) )
+		{
+			return c->RemoveListener( object );
+		}
+	}
+
+	return false;
+}

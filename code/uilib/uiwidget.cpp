@@ -114,6 +114,15 @@ Event W_RealignWidget
     "Specifies that the widget has been realigned." 
 );
 
+Event EV_Layout_Size
+(
+    "size",
+    EV_DEFAULT,
+    "ffff",
+    "x y width height",
+    "Set the size of the widget" 
+);
+
 Event EV_Layout_Rect
 (
     "rect",
@@ -177,6 +186,15 @@ Event EV_Layout_Borderstyle
     "Set the borderstyle of the widget(NONE, 3D_BORDER, INDENT_BORDER) "
 );
 
+Event EV_Layout_BorderColor
+(
+    "bordercolor",
+    EV_DEFAULT,
+    "ffff",
+    "red green blue alpha",
+    "Set the border color of the widget"
+);
+
 Event EV_Layout_Shader
 (
     "shader",
@@ -184,6 +202,15 @@ Event EV_Layout_Shader
     "s",
     "shaderName",
     "Set the shader to draw on the background of the widget"
+);
+
+Event EV_Layout_TileShader
+(
+    "tileshader",
+    EV_DEFAULT,
+    "s",
+    "shaderName",
+    "Set the shader to draw tiled on the background of the widget"
 );
 
 Event EV_Layout_HoverShader
@@ -195,6 +222,15 @@ Event EV_Layout_HoverShader
     "Set the shader to on the background of the widget when the mouse is over the widget"
 );
 
+Event EV_Layout_PressedShader
+(
+    "pressedshader",
+    EV_DEFAULT,
+    "s",
+    "shaderName",
+    "Set the shader to on the background of the widget when it is pressed in"
+);
+
 Event EV_Layout_FadeIn
 (
     "fadein",
@@ -202,6 +238,15 @@ Event EV_Layout_FadeIn
     "f",
     "fadetime",
     "Set the amount of time it takes for the widget to fade in"
+);
+
+Event EV_Layout_StopSound
+(
+    "stopsound",
+    EV_DEFAULT,
+    "s",
+    "soundName",
+    "Set the sound to be played when the widget stops moving"
 );
 
 Event EV_Layout_ClickSound
@@ -213,6 +258,15 @@ Event EV_Layout_ClickSound
     "Set the sound to be played when the widget is clicked"
 );
 
+Event EV_Layout_Stretch
+(
+    "stretch",
+    EV_DEFAULT,
+    "s",
+    "stretchdir",
+    "Set the widget to be stretched horizontally or vertically across the screen"
+);
+
 Event EV_Layout_VirtualRes
 (
     "virtualres",
@@ -221,6 +275,15 @@ Event EV_Layout_VirtualRes
     "usevirtualres design_width design_height",
     "Set the widget to be modified horizontally or vertically across the screen to account for resolutions != 640x480"
     " (Added: with a design's size, scaled alike both ways to fit the screen, on whole pixels)"
+);
+
+Event EV_Layout_Direction
+(
+    "direction",
+    EV_DEFAULT,
+    "sF",
+    "direction time",
+    "Set the direction the widget will appear from on the screen\n(from_top, from_bottom, from_left, or from_right)\nTime is specified to determine how fast the widget will scroll in\n"
 );
 
 Event EV_Layout_Align
@@ -250,6 +313,42 @@ Event EV_Layout_LinkCvar
     "Set the cvar that will be updated when the widget is changed"
 );
 
+Event EV_Layout_NoParentClipping
+(
+    "noparentclip",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "Set the widget to not be clipped by the parent widget"
+);
+
+Event EV_Layout_NoParentAdjustment
+(
+    "noparentadjust",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "Set the widget to not be adjusted by the parent widget"
+);
+
+Event EV_Widget_HideCommand
+(
+    "hidecommand",
+    EV_DEFAULT,
+    "s",
+    "command",
+    "Set a command to be executed when the widget is hidden"
+);
+
+Event EV_Widget_ShowCommand
+(
+    "showcommand",
+    EV_DEFAULT,
+    "s",
+    "command",
+    "Set a command to be executed when the widget is shown"
+);
+
 Event EV_Widget_OrderNumber
 (
     "ordernumber",
@@ -275,6 +374,33 @@ Event EV_Widget_EnabledCvar
     "s",
     "cvar_name",
     "Set the cvar to check to see if this button is enabled or not"
+);
+
+Event EV_Widget_ScaleCvar
+(
+    "scalecvar",
+    EV_DEFAULT,
+    "s",
+    "cvar_name",
+    "Set the cvar to check to scale this component"
+);
+
+Event EV_Layout_AliasCache
+(
+    "aliascache",
+    EV_DEFAULT,
+    "ssSSSSSS",
+    "alias realPath arg1 arg2 arg3 arg4 arg5 arg6",
+    "Create an alias to the specified path and cache the resource"
+);
+
+Event EV_Layout_DontLocalize
+(
+    "dontlocalize",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "Disables localization for this widget"
 );
 
 // Added
@@ -435,6 +561,7 @@ Event EV_Layout_Fullscreen
 CLASS_DECLARATION(USignal, UIWidget, NULL) {
     {&EV_Widget_Hide,               &UIWidget::Hide                    },
     {&EV_Widget_Activate,           &UIWidget::Activate                },
+    {&EV_Layout_Size,               &UIWidget::LayoutSize              },
     {&EV_Layout_Rect,               &UIWidget::LayoutRect              },
     {&EV_Layout_Name,               &UIWidget::LayoutName              },
     {&EV_Layout_Title,              &UIWidget::LayoutTitle             },
@@ -442,24 +569,37 @@ CLASS_DECLARATION(USignal, UIWidget, NULL) {
     {&EV_Layout_BGColor,            &UIWidget::LayoutBgColor           },
     {&EV_Layout_FGColor,            &UIWidget::LayoutFgColor           },
     {&EV_Layout_Borderstyle,        &UIWidget::LayoutBorderStyle       },
+    {&EV_Layout_BorderColor,        &UIWidget::LayoutBorderColor       },
     {&EV_Layout_Shader,             &UIWidget::LayoutShader            },
+    {&EV_Layout_TileShader,         &UIWidget::LayoutTileShader        },
     {&EV_Layout_HoverShader,        &UIWidget::LayoutHoverShader       },
+    {&EV_Layout_PressedShader,      &UIWidget::LayoutPressedShader     },
     {&EV_Layout_FadeIn,             &UIWidget::LayoutFadeIn            },
+    {&EV_Layout_StopSound,          &UIWidget::LayoutStopSound         },
     {&EV_Layout_ClickSound,         &UIWidget::LayoutClickSound        },
+    {&EV_Layout_Stretch,            &UIWidget::LayoutStretch           },
     {&EV_Layout_VirtualRes,         &UIWidget::LayoutVirtualRes        },
+    {&EV_Layout_Direction,          &UIWidget::LayoutDirection         },
     {&EV_Layout_Align,              &UIWidget::LayoutAlign             },
+    {&EV_Layout_NoParentClipping,   &UIWidget::LayoutNoParentClipping  },
+    {&EV_Layout_NoParentAdjustment, &UIWidget::LayoutNoParentAdjustment},
     {&EV_Layout_StuffCommand,       &UIWidget::LayoutStuffCommand      },
     {&EV_Layout_LinkCvar,           &UIWidget::LayoutLinkCvar          },
+    {&EV_Layout_AliasCache,         &UIWidget::LayoutAliasCache        },
+    {&EV_Widget_ShowCommand,        &UIWidget::ShowCommand             },
+    {&EV_Widget_HideCommand,        &UIWidget::HideCommand             },
     {&EV_Widget_OrderNumber,        &UIWidget::LayoutOrderNumber       },
     {&EV_Widget_TextAlignment,      &UIWidget::TextAlignment           },
     {&EV_Widget_Enable,             &UIWidget::EnableEvent             },
     {&EV_Widget_Disable,            &UIWidget::DisableEvent            },
     {&EV_Widget_EnabledCvar,        &UIWidget::SetEnabledCvar          },
+    {&EV_Widget_ScaleCvar,          &UIWidget::SetScaleCvar            },
 
     //
     // Added in 2.0
     //
 
+    {&EV_Layout_DontLocalize,       &UIWidget::SetDontLocalize         },
     {&EV_Layout_FadeSequence,       &UIWidget::EventFadeSequence       },
 
     // Added
@@ -650,11 +790,15 @@ UIWidget::UIWidget()
     m_font                     = NULL;
     m_material                 = NULL;
     m_hovermaterial            = NULL;
+    m_pressedmaterial          = NULL;
     m_hovermaterial_active     = false;
+    m_pressedmaterial_active   = false;
+    m_direction                = D_NONE;
     m_fadetime                 = 0.0f;
     m_alpha                    = 1.0f;
     m_motiontime               = 0.0f;
     m_starttime                = 0.0f;
+    m_direction_orig           = D_NONE;
     m_motiontype               = MOTION_IN;
     m_align                    = 0;
     m_flags                    = 0;
@@ -663,6 +807,7 @@ UIWidget::UIWidget()
     m_iFontAlignmentHorizontal = FONT_JUSTHORZ_CENTER;
     m_iFontAlignmentVertical   = FONT_JUSTVERT_CENTER;
     m_bVirtual                 = false;
+    m_scaleCvar                = NULL;
     m_enabledCvar              = "";
     m_numEnabled               = -1;
     m_drawCache                = false;
@@ -754,6 +899,12 @@ void UIWidget::PropogateCoordinateSystem(void)
     int       i;
     int       n;
     UIWidget *subview;
+
+    if (m_parent) {
+        if (m_parent->m_scaleCvar) {
+            m_scaleCvar = m_parent->m_scaleCvar;
+        }
+    }
 
     if (!m_parent || (m_flags & WF_NOPARENTADJUST)) {
         m_screenorigin  = m_origin;
@@ -873,6 +1024,8 @@ void UIWidget::Motion(void)
 {
     float t;
     float frac;
+    int   i;
+    float nx, ny;
 
     t = uid.time / 1000.0;
 
@@ -936,6 +1089,102 @@ void UIWidget::Motion(void)
             m_alpha = 1.0 - m_alpha;
         }
     }
+
+    if (m_direction) {
+        frac = (t - m_starttime) / m_motiontime;
+
+        if (m_motiontype == MOTION_OUT) {
+            frac = 1.0 - frac;
+            if (frac <= 0.0) {
+                switch (m_direction) {
+                case D_FROM_BOTTOM:
+                    setFrame(UIRect2D(m_frame.pos.x, uid.vidHeight, m_frame.size.width, m_frame.size.height));
+                    break;
+                case D_FROM_TOP:
+                    setFrame(UIRect2D(
+                        m_frame.pos.x,
+                        -m_frame.size.height - m_parent->m_screenorigin.y,
+                        m_frame.size.width,
+                        m_frame.size.height
+                    ));
+                    break;
+                case D_FROM_LEFT:
+                    setFrame(UIRect2D(
+                        -m_frame.size.width - m_parent->m_screenorigin.x,
+                        m_frame.pos.y,
+                        m_frame.size.width,
+                        m_frame.size.height
+                    ));
+                    break;
+                case D_FROM_RIGHT:
+                    setFrame(UIRect2D(uid.vidWidth, m_frame.pos.y, m_frame.size.width, m_frame.size.height));
+                    break;
+                default:
+                    setFrame(UIRect2D(m_frame.pos.x, m_frame.pos.y, m_frame.size.width, m_frame.size.height));
+                    break;
+                }
+
+                m_direction = D_NONE;
+            }
+        } else {
+            if (frac >= 1.0) {
+                // done moving
+                setFrame(UIRect2D(m_startingpos, m_frame.size));
+                FrameInitialized();
+
+                for (i = 1; i <= m_children.NumObjects(); i++) {
+                    m_children.ObjectAt(i)->FrameInitialized();
+                }
+
+                m_direction = D_NONE;
+            }
+        }
+    }
+
+    switch (m_direction) {
+    case D_FROM_LEFT:
+        nx = 0;
+        if (m_parent) {
+            nx = m_frame.size.width + m_parent->m_screenorigin.x;
+        }
+        nx = (m_startingpos.x + nx) * frac - nx;
+        ny = m_frame.pos.y;
+
+        setFrame(UIRect2D(nx, ny, m_frame.size.width, m_frame.size.height));
+        break;
+    case D_FROM_RIGHT:
+        nx = uid.vidWidth - (uid.vidWidth - m_startingpos.x) * frac;
+        ny = m_frame.pos.y;
+
+        setFrame(UIRect2D(nx, ny, m_frame.size.width, m_frame.size.height));
+        break;
+    case D_FROM_BOTTOM:
+        nx = m_frame.pos.x;
+        ny = uid.vidHeight - (uid.vidHeight - m_startingpos.y) * frac;
+
+        setFrame(UIRect2D(nx, ny, m_frame.size.width, m_frame.size.height));
+        break;
+    case D_FROM_TOP:
+        nx = m_frame.pos.y;
+        ny = 0;
+        if (m_parent) {
+            ny = m_frame.size.height + m_parent->m_screenorigin.y;
+        }
+        ny = (m_startingpos.y + ny) * frac - ny;
+
+        setFrame(UIRect2D(nx, ny, m_frame.size.width, m_frame.size.height));
+        break;
+    default:
+        break;
+    }
+
+    if (m_direction == D_NONE) {
+        //
+        // play a sound to indicate the motion has finished
+        if (m_stopsound.length()) {
+            uii.Snd_PlaySound(m_stopsound);
+        }
+    }
 }
 
 void UIWidget::AlignPosition(void)
@@ -953,6 +1202,15 @@ void UIWidget::AlignPosition(void)
     } else {
         vec2_t vNewVirtualScale = {1.0, 1.0};
         scaleFrameVirtualRes(m_frame, m_vVirtualScale, vNewVirtualScale);
+    }
+
+    if (m_flags & WF_STRETCH_VERTICAL) {
+        m_frame.pos.y       = 0;
+        m_frame.size.height = uid.vidHeight;
+    }
+    if (m_flags & WF_STRETCH_HORIZONTAL) {
+        m_frame.pos.x      = 0;
+        m_frame.size.width = uid.vidWidth;
     }
 
     if (m_align & WA_CENTERX) {
@@ -1071,6 +1329,8 @@ void UIWidget::InitFrame(
         setParent(&uWinMan);
     }
 
+    m_startingpos = m_frame.pos;
+
     setFont(fontname);
 
     FrameInitialized();
@@ -1079,6 +1339,11 @@ void UIWidget::InitFrame(
 void UIWidget::InitFrame(UIWidget *parentview, const UIRect2D& r, int border, const char *fontname)
 {
     InitFrame(parentview, r.pos.x, r.pos.y, r.size.width, r.size.height, border, fontname);
+}
+
+void UIWidget::LayoutSize(Event *ev)
+{
+    LayoutRect(ev);
 }
 
 void UIWidget::LayoutRect(Event *ev)
@@ -1093,6 +1358,8 @@ void UIWidget::LayoutRect(Event *ev)
         size.height = ev->GetFloat(4);
 
         setFrame(UIRect2D(pos, size));
+
+        m_startingpos = pos;
     }
 }
 
@@ -1134,14 +1401,31 @@ void UIWidget::LayoutBorderStyle(Event *ev)
     }
 }
 
+void UIWidget::LayoutBorderColor(Event *ev)
+{
+    setBorderColor(UColor(ev->GetFloat(1), ev->GetFloat(2), ev->GetFloat(3), ev->GetFloat(4)));
+}
+
 void UIWidget::LayoutShader(Event *ev)
 {
     setMaterial(uWinMan.RegisterShader(ev->GetString(1)));
+    m_flags &= ~WF_TILESHADER;
+}
+
+void UIWidget::LayoutTileShader(Event *ev)
+{
+    setMaterial(uWinMan.RegisterShader(ev->GetString(1)));
+    m_flags |= WF_TILESHADER;
 }
 
 void UIWidget::LayoutHoverShader(Event *ev)
 {
     setHoverMaterial(uWinMan.RegisterShader(ev->GetString(1)));
+}
+
+void UIWidget::LayoutPressedShader(Event *ev)
+{
+    setPressedMaterial(uWinMan.RegisterShader(ev->GetString(1)));
 }
 
 void UIWidget::LayoutFadeIn(Event *ev)
@@ -1152,10 +1436,31 @@ void UIWidget::LayoutFadeIn(Event *ev)
     }
 }
 
+void UIWidget::LayoutStopSound(Event *ev)
+{
+    m_stopsound = ev->GetString(1);
+    uii.Snd_RegisterSound(m_stopsound, false);
+}
+
 void UIWidget::LayoutClickSound(Event *ev)
 {
     m_clicksound = ev->GetString(1);
     uii.Snd_RegisterSound(m_clicksound, false);
+}
+
+void UIWidget::LayoutStretch(Event *ev)
+{
+    str stretch = ev->GetString(1);
+
+    if (!stricmp(stretch, "vertical")) {
+        m_flags |= WF_STRETCH_VERTICAL;
+    } else if (!stricmp(stretch, "horizontal")) {
+        m_flags |= WF_STRETCH_HORIZONTAL;
+    } else if (!stricmp(stretch, "both")) {
+        m_flags |= WF_STRETCH_VERTICAL | WF_STRETCH_HORIZONTAL;
+    }
+
+    m_flags |= WF_NOPARENTADJUST | WF_DIRECTED;
 }
 
 void UIWidget::LayoutVirtualRes(Event *ev)
@@ -1521,6 +1826,29 @@ void UIWidget::BakeShapes(void)
     }
 }
 
+void UIWidget::LayoutDirection(Event *ev)
+{
+    str direction = ev->GetString(1);
+
+    if (!stricmp(direction, "from_bottom")) {
+        setDirection(D_FROM_BOTTOM);
+    } else if (!stricmp(direction, "from_top")) {
+        setDirection(D_FROM_TOP);
+    } else if (!stricmp(direction, "from_left")) {
+        setDirection(D_FROM_LEFT);
+    } else if (!stricmp(direction, "from_right")) {
+        setDirection(D_FROM_RIGHT);
+    } else {
+        setDirection(D_NONE);
+    }
+
+    if (ev->NumArgs() > 1) {
+        setMotionTime(ev->GetFloat(2));
+    }
+
+    m_flags |= WF_DIRECTED;
+}
+
 void UIWidget::LayoutAlign(Event *ev)
 {
     for (int i = 1; i <= ev->NumArgs(); i++) {
@@ -1556,6 +1884,16 @@ void UIWidget::LayoutLinkCvar(Event *ev)
     LinkCvar(ev->GetString(1));
 }
 
+void UIWidget::LayoutNoParentClipping(Event *ev)
+{
+    m_flags |= WF_DIRECTED;
+}
+
+void UIWidget::LayoutNoParentAdjustment(Event *ev)
+{
+    m_flags |= WF_NOPARENTADJUST;
+}
+
 void UIWidget::LayoutOrderNumber(Event *ev)
 {
     m_ordernum = ev->GetInteger(1);
@@ -1579,6 +1917,30 @@ void UIWidget::TextAlignment(Event *ev)
         } else if (!stricmp(align, "centery")) {
             setFontVerticalAlignment(FONT_JUSTVERT_CENTER);
         }
+    }
+}
+
+void UIWidget::LayoutAliasCache(Event *ev)
+{
+    int i;
+    str parms;
+    str realSound;
+
+    if (ev->NumArgs() <= 1) {
+        return;
+    }
+
+    for (i = 3; i <= ev->NumArgs(); i++) {
+        parms += ev->GetToken(i);
+        parms += " ";
+    }
+
+    realSound = ev->GetString(2);
+
+    uii.Alias_Add(parms, realSound, parms);
+
+    if (strstr(realSound, ".wav") || strstr(realSound, ".mp3")) {
+        uii.Snd_RegisterSound(realSound, false);
     }
 }
 
@@ -1893,6 +2255,12 @@ const char *UIWidget::getTitle(void)
     return m_title;
 }
 
+void UIWidget::setDirection(direction_t dir)
+{
+    m_direction      = dir;
+    m_direction_orig = dir;
+}
+
 motion_t UIWidget::getMotionType(void)
 {
     return m_motiontype;
@@ -1921,6 +2289,11 @@ UIReggedMaterial *UIWidget::getMaterial(void)
 void UIWidget::setHoverMaterial(UIReggedMaterial *mat)
 {
     m_hovermaterial = mat;
+}
+
+void UIWidget::setPressedMaterial(UIReggedMaterial *mat)
+{
+    m_pressedmaterial = mat;
 }
 
 void UIWidget::setBackgroundAlpha(float f)
@@ -2156,7 +2529,7 @@ void UIWidget::DisplayNow(const UIRect2D& drawframe, float parent_alpha)
         return;
     }
 
-    if (m_fadetime || m_fadeSequenceState != fadesequence_t::SEQUENCE_NONE) {
+    if (m_direction || m_fadetime || m_fadeSequenceState != fadesequence_t::SEQUENCE_NONE) {
         UI_DrawLive();
         Motion();
     }
@@ -2216,12 +2589,31 @@ void UIWidget::DisplayNow(const UIRect2D& drawframe, float parent_alpha)
         col[3] = m_foreground_color.a * m_local_alpha;
         uii.Rend_SetColor(col);
 
-        uii.Rend_DrawPicStretched(
-            0, 0, m_frame.size.width, m_frame.size.height, 0, 0, 1, 1, m_material->GetMaterial()
-        );
+        if (m_flags & WF_TILESHADER) {
+            if (m_bVirtual) {
+                float fvWidth =
+                    m_frame.size.width / m_vVirtualScale[0] / uii.Rend_GetShaderWidth(m_material->GetMaterial());
+                float fvHeight =
+                    m_frame.size.height / m_vVirtualScale[1] / uii.Rend_GetShaderHeight(m_material->GetMaterial());
+
+                uii.Rend_DrawPicStretched(
+                    0, 0, m_frame.size.width, m_frame.size.height, 0, 0, fvWidth, fvHeight, m_material->GetMaterial()
+                );
+            } else {
+                uii.Rend_DrawPicTiled(0, 0, m_frame.size.width, m_frame.size.height, m_material->GetMaterial());
+            }
+        } else {
+            uii.Rend_DrawPicStretched(
+                0, 0, m_frame.size.width, m_frame.size.height, 0, 0, 1, 1, m_material->GetMaterial()
+            );
+        }
     }
 
-    if (m_hovermaterial_active && m_hovermaterial != NULL) {
+    if (m_pressedmaterial_active && m_pressedmaterial != NULL) {
+        uii.Rend_DrawPicStretched(
+            0, 0, m_frame.size.width, m_frame.size.height, 0, 0, 1, 1, m_pressedmaterial->GetMaterial()
+        );
+    } else if (m_hovermaterial_active && m_hovermaterial != NULL) {
         uii.Rend_DrawPicStretched(
             0, 0, m_frame.size.width, m_frame.size.height, 0, 0, 1, 1, m_hovermaterial->GetMaterial()
         );
@@ -2246,6 +2638,15 @@ qboolean UIWidget::KeyEvent(int key, unsigned int time)
 }
 
 void UIWidget::CharEvent(int ch) {}
+
+void UIWidget::UpdateData(void) {}
+
+void UIWidget::UpdateUIElement(void) {}
+
+float UIWidget::getTitleHeight(void)
+{
+    return m_font->getHeight(getVirtualScale());
+}
 
 bool UIWidget::CanActivate(void)
 {
@@ -2287,6 +2688,26 @@ void UIWidget::LinkCommand(str cmd)
     m_command = cmd;
 }
 
+void UIWidget::ExecuteShowCommands(void)
+{
+    for (int i = 1; i <= m_showcommands.NumObjects(); i++) {
+        //uii.Cmd_Stuff( m_showcommands.ObjectAt( i )->c_str() );
+        // Fixed in 2.0
+        Event event(m_showcommands.ObjectAt(i)->c_str());
+        ProcessEvent(event);
+    }
+}
+
+void UIWidget::ExecuteHideCommands(void)
+{
+    for (int i = 1; i <= m_hidecommands.NumObjects(); i++) {
+        //uii.Cmd_Stuff( m_hidecommands.ObjectAt( i )->c_str() );
+        // Fixed in 2.0
+        Event event(m_hidecommands.ObjectAt(i)->c_str());
+        ProcessEvent(event);
+    }
+}
+
 UIWidget *UIWidget::FindWidget(str name)
 {
     int i;
@@ -2312,11 +2733,26 @@ void UIWidget::ResetMotion(motion_t type)
 {
     AlignPosition();
 
+    m_direction  = m_direction_orig;
     m_motiontype = type;
 
     if (type == MOTION_IN) {
-        setFrame(m_frame);
-        FrameInitialized();
+        if (m_direction == D_FROM_BOTTOM) {
+            UIPoint2D point(m_frame.pos.x, uid.vidHeight);
+            setFrame(UIRect2D(point, m_frame.size));
+        } else if (m_direction == D_FROM_TOP) {
+            UIPoint2D point(m_frame.pos.x, -m_frame.size.height - m_parent->m_screenorigin.y);
+            setFrame(UIRect2D(point, m_frame.size));
+        } else if (m_direction == D_FROM_LEFT) {
+            UIPoint2D point(-m_frame.size.width - m_parent->m_screenorigin.x, m_frame.pos.y);
+            setFrame(UIRect2D(point, m_frame.size));
+        } else if (m_direction == D_FROM_RIGHT) {
+            UIPoint2D point(uid.vidWidth, m_frame.pos.y);
+            setFrame(UIRect2D(point, m_frame.size));
+        } else {
+            setFrame(m_frame);
+            FrameInitialized();
+        }
     }
 
     m_starttime = uid.time / 1000.0;
@@ -2346,6 +2782,15 @@ void UIWidget::Realign(void)
         bScaled                 = scaleFrameVirtualRes(m_frame, m_vVirtualScale, vNewVirtualScale);
     }
 
+    if (m_flags & WF_STRETCH_VERTICAL) {
+        m_frame.pos.y       = 0;
+        m_frame.size.height = uid.vidHeight;
+    }
+    if (m_flags & WF_STRETCH_HORIZONTAL) {
+        m_frame.pos.x      = 0;
+        m_frame.size.width = uid.vidWidth;
+    }
+
     if (m_align & WA_CENTERX) {
         m_frame.pos.x = uid.vidWidth * 0.5 - m_frame.size.width * 0.5;
     }
@@ -2366,8 +2811,9 @@ void UIWidget::Realign(void)
         m_frame.pos.y = 0;
     }
 
-    if ((m_align & WA_FULL) || bScaled) {
+    if ((m_align & WA_FULL) || (m_flags & (WF_STRETCH_HORIZONTAL | WF_STRETCH_VERTICAL)) || bScaled) {
         setFrame(m_frame);
+        m_startingpos = m_frame.pos;
     }
 }
 
@@ -2441,9 +2887,38 @@ bool UIWidget::SendSignal(Event& event)
     }
 }
 
+void UIWidget::ShowCommand(Event *ev)
+{
+    int  i;
+    str *command = new str;
+
+    for (i = 1; i <= ev->NumArgs(); i++) {
+        *command += ev->GetToken(i);
+    }
+
+    m_showcommands.AddObject(command);
+}
+
+void UIWidget::HideCommand(Event *ev)
+{
+    int  i;
+    str *command = new str;
+
+    for (i = 1; i <= ev->NumArgs(); i++) {
+        *command += ev->GetToken(i);
+    }
+
+    m_hidecommands.AddObject(command);
+}
+
 void UIWidget::SetHovermaterialActive(bool a)
 {
     m_hovermaterial_active = a;
+}
+
+void UIWidget::SetPressedmaterialActive(bool a)
+{
+    m_pressedmaterial_active = a;
 }
 
 int UIWidget::getOrderNum(void)
@@ -2526,11 +3001,28 @@ void UIWidget::SetEnabledCvar(Event *ev)
     m_numEnabled  = -1;
 }
 
+void UIWidget::SetScaleCvar(Event *ev)
+{
+    m_scaleCvar = uii.Cvar_Find(ev->GetString(1).c_str());
+}
+
 void UIWidget::SetVirtualScale(vec2_t out)
 {
-    out[0] = uid.vidWidth / 640.0;
-    out[1] = uid.vidHeight / 480.0;
+    if (m_scaleCvar) {
+        const float vidRatio  = (float)uid.vidWidth / (float)uid.vidHeight;
+        const float minHeight = 480;
+        const float minWidth  = minHeight * vidRatio;
+
+        out[0] = uid.vidWidth / minWidth * m_scaleCvar->value;
+        out[1] = uid.vidHeight / minHeight * m_scaleCvar->value;
+    } else {
+        out[0] = uid.vidWidth / 640.0;
+        out[1] = uid.vidHeight / 480.0;
+    }
 }
+
+// (accepted, as by the games: nothing reads what it set)
+void UIWidget::SetDontLocalize(Event *ev) {}
 
 void UIWidget::EventFadeSequence(Event *ev)
 {
@@ -2599,6 +3091,7 @@ void UIWidgetContainer::AlignPosition(void)
     }
 
     setFrame(m_frame);
+    m_startingpos = m_frame.pos;
 }
 
 void UIWidgetContainer::Draw(void)
@@ -2659,6 +3152,7 @@ void UIWidgetContainer::SetActiveWidgetOrderNum(int num)
             uWinMan.ActivateControl(wid);
         } else {
             wid->SetHovermaterialActive(false);
+            wid->SetPressedmaterialActive(false);
         }
     }
 }

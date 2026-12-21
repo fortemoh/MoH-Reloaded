@@ -207,6 +207,127 @@ void UIFont::PrintJustified(
     }
 }
 
+void UIFont::PrintOutlinedJustified(
+    const UIRect2D&   rect,
+    fonthorzjustify_t horz,
+    fontvertjustify_t vert,
+    const char       *text,
+    const UColor&     outlineColor,
+    const float      *vVirtualScale
+)
+{
+    float       newx, newy;
+    float       textwidth;
+    int         textheight;
+    UIRect2D    sizedRect;
+    const char *source;
+    char       *dest;
+    char        string[2048];
+    UColor      originalColor;
+    bool        bVirtual;
+
+    textwidth = 0;
+
+    if (vVirtualScale) {
+        sizedRect.pos.x       = rect.pos.x / vVirtualScale[0];
+        sizedRect.pos.y       = rect.pos.y / vVirtualScale[1];
+        sizedRect.size.width  = rect.size.width / vVirtualScale[0];
+        sizedRect.size.height = rect.size.height / vVirtualScale[1];
+    } else {
+        sizedRect = rect;
+    }
+
+    if (horz == FONT_JUSTHORZ_LEFT && vert == FONT_JUSTVERT_TOP) {
+        // no need to justify
+        Print(sizedRect.pos.x, sizedRect.pos.y, text, -1, vVirtualScale);
+        return;
+    }
+
+    textheight = getHeight(text, -1);
+
+    switch (vert) {
+    case FONT_JUSTVERT_TOP:
+        newy = sizedRect.pos.y + 2.0;
+        break;
+    case FONT_JUSTVERT_CENTER:
+        newy = sizedRect.pos.y + (sizedRect.size.height - textheight) * 0.5;
+        break;
+    case FONT_JUSTVERT_BOTTOM:
+        newy = sizedRect.pos.y + sizedRect.size.height - textheight - 2.0;
+        break;
+    default:
+        newy = 0;
+        break;
+    }
+
+    originalColor = color;
+    bVirtual      = vVirtualScale != NULL;
+    source        = text;
+    while (*source) {
+        // skip new lines
+        while (*source == '\n') {
+            source++;
+        }
+
+        if (!*source) {
+            // don't print an empty string
+            return;
+        }
+
+        dest = string;
+
+        do {
+            *dest++ = *source++;
+        } while (*source && *source != '\n');
+
+        *dest = 0;
+
+        if (textwidth != FONT_JUSTHORZ_LEFT) {
+            textwidth = getWidth(string, -1);
+        }
+
+        switch (horz) {
+        case FONT_JUSTHORZ_CENTER:
+            newx = sizedRect.pos.x + (sizedRect.size.width - textwidth) * 0.5;
+            break;
+        case FONT_JUSTHORZ_LEFT:
+            newx = sizedRect.pos.x + 2.0;
+            break;
+        case FONT_JUSTHORZ_RIGHT:
+            newx = sizedRect.pos.x + sizedRect.size.width - textwidth - 2.0;
+            break;
+        default:
+            newx = 0;
+            break;
+        }
+
+        //
+        // draw the outline
+        //
+        setColor(outlineColor);
+        Print(newx + 1, newy + 2, string, -1, vVirtualScale);
+        Print(newx + 2, newy + 1, string, -1, vVirtualScale);
+        Print(newx - 1, newy + 2, string, -1, vVirtualScale);
+        Print(newx - 2, newy + 1, string, -1, vVirtualScale);
+        Print(newx - 1, newy - 2, string, -1, vVirtualScale);
+        Print(newx - 2, newy - 1, string, -1, vVirtualScale);
+        Print(newx + 1, newy - 2, string, -1, vVirtualScale);
+        Print(newx + 2, newy - 1, string, -1, vVirtualScale);
+        Print(newx + 2, newy, string, -1, vVirtualScale);
+        Print(newx - 2, newy, string, -1, vVirtualScale);
+        Print(newx, newy + 2, string, -1, vVirtualScale);
+        Print(newx, newy - 2, string, -1, vVirtualScale);
+        //
+        // draw the text
+        //
+        setColor(originalColor);
+        Print(newx, newy, string, -1, vVirtualScale);
+
+        // expand for newline
+        newy += getHeight(" ", -1);
+    }
+}
+
 float UIFont::FitScale(const char *text, float width)
 {
     float w;
