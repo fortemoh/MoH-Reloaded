@@ -11074,7 +11074,9 @@ void Player::EventDMMessage(Event *ev)
 
     Q_strncpyz(szPrintString, "print \"" HUD_MESSAGE_CHAT_WHITE, sizeof(szPrintString));
 
-    if (m_bSpectator) {
+    // Fixed in Reloaded
+    //  A dead player spectating until the next round is marked (spectator), not (dead), as in 1.11
+    if (IsSpectator()) {
         if (iMode <= 0) {
             Q_strcat(szPrintString, sizeof(szPrintString), gi.CL_LV_ConvertString("(spectator)"));
             Q_strcat(szPrintString, sizeof(szPrintString), " ");
@@ -11095,7 +11097,7 @@ void Player::EventDMMessage(Event *ev)
                 return;
             }
         }
-    } else if (IsDead() || m_bTempSpectator) {
+    } else if (IsDead()) {
         if (iMode <= 0) {
             Q_strcat(szPrintString, sizeof(szPrintString), gi.CL_LV_ConvertString("(dead)"));
             Q_strcat(szPrintString, sizeof(szPrintString), " ");
