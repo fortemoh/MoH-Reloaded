@@ -11122,13 +11122,9 @@ void Player::EventDMMessage(Event *ev)
     } else if (iMode > 0) {
         Q_strcat(szPrintString, sizeof(szPrintString), gi.CL_LV_ConvertString("(private)"));
         Q_strcat(szPrintString, sizeof(szPrintString), " ");
-    } else {
-        // Added in OPM
-        //  Specify that the client is talking to everyone
-        //  This was also a feature of Daven's fixes
-        Q_strcat(szPrintString, sizeof(szPrintString), gi.CL_LV_ConvertString("(all)"));
-        Q_strcat(szPrintString, sizeof(szPrintString), " ");
     }
+    // Removed in Reloaded
+    //  OpenMoHAA's "(all)" before a message to everyone, which 1.11 leaves unmarked
 
     Q_strcat(szPrintString, sizeof(szPrintString), client->pers.netname);
 
