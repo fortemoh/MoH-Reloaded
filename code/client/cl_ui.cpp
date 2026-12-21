@@ -491,6 +491,11 @@ void UI_PrintConsole(const char *msg)
 
         pszString++;
 
+        // Added: without OpenMoHAA servers' "(all) ", as in the Competitive HUD (UI_CompHud_Print)
+        if (bDMMessage && !strncmp(pszString, "(all) ", 6)) {
+            pszString += 6;
+        }
+
         //
         // print to the deathmatch console
         //
