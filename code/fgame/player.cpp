@@ -11050,6 +11050,21 @@ void Player::EventDMMessage(Event *ev)
             return;
         }
 
+        if (ev->GetInteger(1) > 0) {
+            // Removed in Reloaded
+            //  Private messages (a client's number as the mode): to everyone and to the team are enough
+            str errorString  = gi.LV_ConvertString("Message Error");
+            str reasonString = gi.LV_ConvertString("Private messages are disabled on this server");
+
+            gi.SendServerCommand(
+                edict - g_entities,
+                "print \"" HUD_MESSAGE_CHAT_WHITE "%s: %s.\n\"",
+                errorString.c_str(),
+                reasonString.c_str()
+            );
+            return;
+        }
+
         if (g_textmsg_minDelay->integer > 0 && level.inttime < m_iTextChatTime + g_textmsg_minDelay->integer) {
             // Added in OPM
             return;
@@ -11074,52 +11089,13 @@ void Player::EventDMMessage(Event *ev)
     // Fixed in Reloaded
     //  A dead player spectating until the next round is marked (spectator), not (dead), as in 1.11
     if (IsSpectator()) {
-        if (iMode <= 0) {
-            Q_strcat(szPrintString, sizeof(szPrintString), gi.CL_LV_ConvertString("(spectator)"));
-            Q_strcat(szPrintString, sizeof(szPrintString), " ");
-        } else if (iMode <= game.maxclients) {
-            ent = &g_entities[iMode - 1];
-
-            if (ent->inuse && ent->entity && !static_cast<Player *>(ent->entity)->IsSpectator()) {
-                str errorString = gi.LV_ConvertString("Message Error");
-                str reasonString =
-                    gi.LV_ConvertString("Spectators are not allowed to send private messages to non-spectators");
-
-                gi.SendServerCommand(
-                    edict - g_entities,
-                    "print \"" HUD_MESSAGE_CHAT_WHITE "%s: %s.\n\"",
-                    errorString.c_str(),
-                    reasonString.c_str()
-                );
-                return;
-            }
-        }
+        Q_strcat(szPrintString, sizeof(szPrintString), gi.CL_LV_ConvertString("(spectator)"));
+        Q_strcat(szPrintString, sizeof(szPrintString), " ");
     } else if (IsDead()) {
-        if (iMode <= 0) {
-            Q_strcat(szPrintString, sizeof(szPrintString), gi.CL_LV_ConvertString("(dead)"));
-            Q_strcat(szPrintString, sizeof(szPrintString), " ");
-        } else if (iMode <= game.maxclients) {
-            ent = &g_entities[iMode - 1];
-
-            if (ent->inuse && ent->entity && !static_cast<Player *>(ent->entity)->IsSpectator()) {
-                str errorString = gi.LV_ConvertString("Message Error");
-                str reasonString =
-                    gi.LV_ConvertString("Dead players are not allowed to send private messages to active players");
-
-                gi.SendServerCommand(
-                    edict - g_entities,
-                    "print \"" HUD_MESSAGE_CHAT_WHITE "%s: %s.\n\"",
-                    errorString.c_str(),
-                    reasonString.c_str()
-                );
-                return;
-            }
-        }
+        Q_strcat(szPrintString, sizeof(szPrintString), gi.CL_LV_ConvertString("(dead)"));
+        Q_strcat(szPrintString, sizeof(szPrintString), " ");
     } else if (iMode < 0) {
         Q_strcat(szPrintString, sizeof(szPrintString), gi.CL_LV_ConvertString("(team)"));
-        Q_strcat(szPrintString, sizeof(szPrintString), " ");
-    } else if (iMode > 0) {
-        Q_strcat(szPrintString, sizeof(szPrintString), gi.CL_LV_ConvertString("(private)"));
         Q_strcat(szPrintString, sizeof(szPrintString), " ");
     }
     // Removed in Reloaded
@@ -11333,53 +11309,6 @@ void Player::EventDMMessage(Event *ev)
                 }
             }
         }
-    } else if (iMode <= game.maxclients) {
-        ent = &g_entities[iMode - 1];
-
-        if (!ent->inuse || !ent->entity) {
-            str errorString  = gi.LV_ConvertString("Message Error");
-            str reasonString = gi.LV_ConvertString("is not a connected client");
-
-            gi.SendServerCommand(
-                edict - g_entities,
-                "print \"" HUD_MESSAGE_CHAT_WHITE "%s: %i %s.\n\"",
-                errorString.c_str(),
-                iMode,
-                reasonString.c_str()
-            );
-            return;
-        }
-
-        // Added in OPM
-        if (bInstaMessage) {
-            G_PrintfClient(edict, "shouts @#%d: %s\n", iMode - 1, pStartMessage);
-        } else {
-            G_PrintfClient(edict, "says @#%d: %s\n", iMode - 1, pStartMessage);
-        }
-
-        gi.SendServerCommand(iMode - 1, "%s\n", szPrintString);
-
-        if (ent->entity != this) {
-            gi.SendServerCommand(
-                edict - g_entities,
-                "print \"" HUD_MESSAGE_CHAT_WHITE "%s %i:\n\"",
-                gi.LV_ConvertString("Message to player"),
-                iMode
-            );
-            gi.SendServerCommand(edict - g_entities, "%s\n", szPrintString);
-        }
-    } else {
-        str errorString  = gi.LV_ConvertString("Message Error");
-        str reasonString = gi.LV_ConvertString("is a bad client number");
-
-        gi.SendServerCommand(
-            edict - g_entities,
-            "print \"" HUD_MESSAGE_CHAT_WHITE "%s: %i %s.\n\"",
-            errorString.c_str(),
-            iMode,
-            reasonString.c_str()
-        );
-        return;
     }
 }
 

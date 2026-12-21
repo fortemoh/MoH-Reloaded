@@ -297,12 +297,8 @@ static void UI_SetDMConsoleMode(int iMode)
     if (bQuickMessage) {
         if (iMode == 100) {
             dm_console->setTitle(Sys_LV_CL_ConvertString("Quick Chat (Press Enter to send) : Messaging to All"));
-        } else if (iMode == 200) {
-            dm_console->setTitle(Sys_LV_CL_ConvertString("Quick Chat (Press Enter to send) : Messaging to Team"));
         } else {
-            dm_console->setTitle(
-                va("%s %i", Sys_LV_CL_ConvertString("Quick Chat (Press Enter to send) : Messaging to Client"), iMode)
-            );
+            dm_console->setTitle(Sys_LV_CL_ConvertString("Quick Chat (Press Enter to send) : Messaging to Team"));
         }
     } else {
         // Changed: the chat window (F6) is All's alone, its history's: no modes typed in it
@@ -315,15 +311,7 @@ static void DMConsoleCommandHandler(const char *txt)
     int  iMode;
     char szStringOut[1024];
 
-    iMode = 0;
-
-    if (dm_console->GetMessageMode() != 100) {
-        if (dm_console->GetMessageMode() == 200) {
-            iMode = -1;
-        } else {
-            iMode = dm_console->GetMessageMode();
-        }
-    }
+    iMode = dm_console->GetMessageMode() == 200 ? -1 : 0;
 
     Com_sprintf(szStringOut, sizeof(szStringOut), "dmmessage %i %s\n", iMode, txt);
     CL_AddReliableCommand(szStringOut, qfalse);
