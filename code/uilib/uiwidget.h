@@ -52,7 +52,10 @@ public:
 };
 
 // widget flags
+#define WF_STRETCH_VERTICAL   (1 << 0)
+#define WF_STRETCH_HORIZONTAL (1 << 1)
 #define WF_DIRECTED           (1 << 2)
+#define WF_TILESHADER         (1 << 3)
 #define WF_ALWAYS_BOTTOM      (1 << 4)
 #define WF_NOPARENTADJUST     (1 << 6)
 
@@ -73,6 +76,14 @@ typedef enum {
     border_indent,
     border_outline
 } borderstyle_t;
+
+typedef enum {
+    D_NONE,
+    D_FROM_LEFT,
+    D_FROM_RIGHT,
+    D_FROM_BOTTOM,
+    D_FROM_TOP
+} direction_t;
 
 typedef enum {
     MOTION_IN,
@@ -104,6 +115,7 @@ class UIWidget : public USignal
 protected:
     UIRect2D              m_frame;
     vec2_t                m_vVirtualScale;
+    UIPoint2D             m_startingpos;
     UIPoint2D             m_origin;
     UIRect2D              m_screenframe;
     UIPoint2D             m_screenorigin;
@@ -126,12 +138,18 @@ protected:
     str                   m_cvarname;
     str                   m_cvarvalue;
     str                   m_command;
+    Container<str *>      m_showcommands;
+    Container<str *>      m_hidecommands;
     str                   m_title;
     float                 m_indent;
     float                 m_bottomindent;
     UIReggedMaterial     *m_material;
     UIReggedMaterial     *m_hovermaterial;
+    UIReggedMaterial     *m_pressedmaterial;
     bool                  m_hovermaterial_active;
+    bool                  m_pressedmaterial_active;
+    direction_t           m_direction;
+    direction_t           m_direction_orig;
     motion_t              m_motiontype;
     float                 m_starttime;
     float                 m_fadetime;
@@ -145,6 +163,7 @@ protected:
     float                 m_fadeSequenceRemainingTime;
     float                 m_fadeSequenceLastTime;
     int                   m_fadeSequenceState;
+    str                   m_stopsound;
     str                   m_clicksound;
     int                   m_align;
     int                   m_flags;
@@ -158,6 +177,11 @@ protected:
     str                   m_enabledNames[8];
     cvar_t               *m_enabledVars[8];
     int                   m_numEnabled; // -1: not split yet
+    //
+    // Added in 2.0
+    //
+    cvar_t *m_scaleCvar;
+
     //
     // Added in OPM
     //
@@ -246,6 +270,7 @@ public:
         const char *fontname = "verdana-12"
     );
     void InitFrame(UIWidget *parentview, const UIRect2D& r, int border, const char *fontname = "verdana-12");
+    void LayoutSize(Event *ev);
     void LayoutRect(Event *ev);
     void LayoutName(Event *ev);
     void LayoutTitle(Event *ev);
@@ -253,17 +278,27 @@ public:
     void LayoutBgColor(Event *ev);
     void LayoutFgColor(Event *ev);
     void LayoutBorderStyle(Event *ev);
+    void LayoutBorderColor(Event *ev);
     void LayoutShader(Event *ev);
+    void LayoutTileShader(Event *ev);
     void LayoutHoverShader(Event *ev);
+    void LayoutPressedShader(Event *ev);
     void LayoutFadeIn(Event *ev);
+    void LayoutStopSound(Event *ev);
     void LayoutClickSound(Event *ev);
+    void LayoutStretch(Event *ev);
     void LayoutVirtualRes(Event *ev);
+    void LayoutDirection(Event *ev);
     void LayoutAlign(Event *ev);
     void LayoutStuffCommand(Event *ev);
     void LayoutLinkCvar(Event *ev);
+    void LayoutNoParentClipping(Event *ev);
+    void LayoutNoParentAdjustment(Event *ev);
     void LayoutOrderNumber(Event *ev);
     void TextAlignment(Event *ev);
+    void LayoutAliasCache(Event *ev);
     void SetEnabledCvar(Event *ev);
+    void SetScaleCvar(Event *ev);
     // Added
     void LayoutShape(Event *ev);
     void LayoutRotateCvar(Event *ev);
@@ -294,6 +329,7 @@ public:
 
     // Added in 2.0
     //====
+    void SetDontLocalize(Event *ev);
     void EventFadeSequence(Event *ev);
     //====
 
@@ -331,12 +367,14 @@ public:
     const char        *getName(void);
     void               setTitle(str title);
     const char        *getTitle(void);
+    void               setDirection(direction_t dir);
     motion_t           getMotionType(void);
     void               setMotionTime(float time);
     float              getMotionTime(void);
     void               setMaterial(UIReggedMaterial *mat);
     UIReggedMaterial  *getMaterial(void);
     void               setHoverMaterial(UIReggedMaterial *mat);
+    void               setPressedMaterial(UIReggedMaterial *mat);
     virtual void       setBackgroundAlpha(float f);
     void               Display(const UIRect2D& drawframe, float parent_alpha);
     void               DisplayNow(const UIRect2D& drawframe, float parent_alpha);
@@ -352,12 +390,17 @@ public:
     virtual void       CharEvent(int ch);
     // Added: whether CharEvent takes what's typed now (text input is on only then: IN_UpdateTextInput)
     virtual bool       TakesText(void) { return false; }
+    virtual void       UpdateData(void);
+    virtual void       UpdateUIElement(void);
+    float              getTitleHeight(void);
     bool               CanActivate(void);
     void               AllowActivate(bool canactivate);
     bool               IsActive(void);
     bool               IsVisible(void);
     virtual void       LinkCvar(str cvarname);
     void               LinkCommand(str cmd);
+    void               ExecuteShowCommands(void);
+    void               ExecuteHideCommands(void);
     class UIWidget    *FindWidget(str name);
     void               ResetMotion(motion_t type);
     virtual void       Realign(void);
@@ -368,7 +411,10 @@ public:
     void               setAlwaysOnBottom(bool b);
     bool               getAlwaysOnBottom(void);
     bool               SendSignal(Event& event);
+    void               ShowCommand(Event *ev);
+    void               HideCommand(Event *ev);
     void               SetHovermaterialActive(bool a);
+    void               SetPressedmaterialActive(bool a);
     int                getOrderNum(void);
     void               ActivateOrder(void);
     void               EnableEvent(Event *ev);
@@ -418,6 +464,7 @@ extern Event EV_Widget_Hide;
 extern Event EV_Widget_Enable;
 extern Event EV_Widget_Disable;
 extern Event W_RealignWidget;
+extern Event EV_Layout_Size;
 extern Event EV_Layout_Rect;
 extern Event EV_Layout_Name;
 extern Event EV_Layout_Title;
@@ -425,18 +472,29 @@ extern Event EV_Layout_Font;
 extern Event EV_Layout_BGColor;
 extern Event EV_Layout_FGColor;
 extern Event EV_Layout_Borderstyle;
+extern Event EV_Layout_BorderColor;
 extern Event EV_Layout_AlphaCvar; // Added
 extern Event EV_Layout_Shader;
+extern Event EV_Layout_TileShader;
 extern Event EV_Layout_HoverShader;
+extern Event EV_Layout_PressedShader;
 extern Event EV_Layout_FadeIn;
+extern Event EV_Layout_StopSound;
 extern Event EV_Layout_ClickSound;
+extern Event EV_Layout_Stretch;
 extern Event EV_Layout_VirtualRes;
+extern Event EV_Layout_Direction;
 extern Event EV_Layout_Align;
 extern Event EV_Layout_StuffCommand;
 extern Event EV_Layout_LinkCvar;
+extern Event EV_Layout_NoParentClipping;
+extern Event EV_Layout_NoParentAdjustment;
+extern Event EV_Widget_HideCommand;
+extern Event EV_Widget_ShowCommand;
 extern Event EV_Widget_OrderNumber;
 extern Event EV_Widget_TextAlignment;
 extern Event EV_Widget_EnabledCvar;
+extern Event EV_Layout_AliasCache;
 extern Event EV_Layout_BGFill;
 extern Event EV_Layout_Fullscreen;
 

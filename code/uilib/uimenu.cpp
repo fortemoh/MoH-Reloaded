@@ -121,6 +121,9 @@ void Menu::ShowMenu(Event *ev)
         if (wid->isEnabled()) {
             wid->setShow(true);
             wid->ResetMotion(MOTION_IN);
+            wid->UpdateUIElement();
+            wid->UpdateData();
+            wid->ExecuteShowCommands();
         }
     }
 
@@ -196,6 +199,7 @@ void Menu::ForceHide(void)
     for (i = 1; i <= n; i++) {
         UIWidget *wid = m_itemlist.ObjectAt(i);
 
+        wid->ExecuteHideCommands();
         wid->setShow(false);
     }
 }

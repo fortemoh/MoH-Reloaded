@@ -393,6 +393,7 @@ void UIWindowManager::ActivateControl(UIWidget *control)
                 m_activeControl = NULL;
                 active->SendSignal(W_Deactivated);
                 active->SetHovermaterialActive(false);
+                active->SetPressedmaterialActive(false);
             }
 
             if (!active || !ActiveControl()) {
@@ -627,6 +628,41 @@ void UIWindowManager::DeactiveFloatingWindows(void)
 
         if (pWidg->isSubclassOf(UIFloatingWindow)) {
             pWidg->SendSignal(W_Deactivated);
+        }
+
+        if (pWidg->isSubclassOf(UIPopupMenu)) {
+            pWidg->ProcessEvent(W_Deactivated);
+        }
+    }
+}
+
+bool UIWindowManager::DialogExists(void)
+{
+    int       i;
+    UIWidget *pWidg;
+
+    for (i = 1; i <= m_children.NumObjects(); i++) {
+        pWidg = m_children.ObjectAt(i);
+        if (pWidg->isSubclassOf(UIDialog)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void UIWindowManager::RemoveAllDialogBoxes(void)
+{
+    int       i;
+    UIWidget *pWidg;
+
+    for (i = m_children.NumObjects(); i > 0; i--) {
+        pWidg = m_children.ObjectAt(i);
+        if (pWidg->isSubclassOf(UIDialog)) {
+            UIDialog *pDlg = (UIDialog *)pWidg;
+
+            pDlg->m_cancel->m_command += "\n";
+            uii.Cmd_Stuff(pDlg->m_cancel->m_command);
         }
     }
 }

@@ -1075,6 +1075,11 @@ void UI_PopMenu(qboolean restore_cvars)
     //
     UI_DeactiveFloatingWindows();
 
+    if (uWinMan.DialogExists()) {
+        uWinMan.RemoveAllDialogBoxes();
+        return;
+    }
+
     if (menuManager.CurrentMenu()) {
         menuManager.PopMenu(restore_cvars);
     }
@@ -1466,6 +1471,11 @@ void UI_MenuEscape(const char *name)
                 UI_OpenConsole();
             }
         }
+        return;
+    }
+
+    if (uWinMan.DialogExists()) {
+        uWinMan.RemoveAllDialogBoxes();
         return;
     }
 
@@ -2142,6 +2152,41 @@ void CL_EndRegistration(void)
 
 /*
 ====================
+UI_CreateDialog
+====================
+*/
+void UI_CreateDialog(
+    const char *title,
+    char       *cvarname,
+    const char *command,
+    const char *cancelCommand,
+    int         width,
+    int         height,
+    const char *shader,
+    const char *okshader,
+    const char *cancelshader
+)
+{
+    UIDialog *dlg     = new UIDialog;
+    UIRect2D  rect    = UIRect2D((uid.vidWidth - width) / 2, (uid.vidHeight - height) / 2, width, height);
+    UColor    bgColor = UWindowColor;
+
+    dlg->Create(NULL, rect, title, bgColor, UHudColor);
+    dlg->LinkCvar(cvarname);
+    dlg->SetOKCommand(command);
+    dlg->SetCancelCommand(cancelCommand);
+    dlg->SetLabelMaterial(uWinMan.RegisterShader(shader));
+    dlg->SetOkMaterial(uWinMan.RegisterShader(okshader));
+
+    if (cancelshader) {
+        dlg->SetCancelMaterial(uWinMan.RegisterShader(cancelshader));
+    }
+
+    uWinMan.ActivateControl(dlg);
+}
+
+/*
+====================
 UI_ResolutionChange
 ====================
 */
@@ -2767,11 +2812,11 @@ static qboolean UI_StockMenuGone(const char *file)
         // the developer tools whose button only ran a removed file picker: the animation viewer's (viewspawnlist), the
         // LOD tool's (lod_spawnlist)
         "animate2", "lodtool",
-        // the developer tools made of the stock pull-down menus (removed): the decal, emitter and smoke editors, the
-        // sound editor (its soundpicker removed too)
+        // the developer tools no game opens: the decal, emitter and smoke editors, the sound editor (its soundpicker
+        // removed)
         "decals", "emitter", "smoke", "zound",
-        // the last developer tools, the only users of the stock field, checkbox, list and list box (removed): the
-        // camera tool and its quick menu, the level designers' F1 menu, a test page
+        // the camera tool and its quick menu, the level designers' F1 menu, a test page (the stock widgets stay for a
+        // mod's or a map's menus)
         "cinematicmenu", "cinemaquickmenu", "leveldesign", "greytest",
     };
     char name[MAX_QPATH];
