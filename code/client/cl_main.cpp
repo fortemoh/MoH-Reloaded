@@ -109,6 +109,7 @@ cvar_t	*cl_conXOffset;
 
 cvar_t	*cl_serverStatusResendTime;
 cvar_t	*cl_trn;
+cvar_t	*cl_radar_icon_size;
 
 cvar_t	*cl_lanForcePackets;
 
@@ -3368,6 +3369,7 @@ void CL_Init( void ) {
 
 	cl_motdString = Cvar_Get( "cl_motdString", "", CVAR_ROM );
 
+	cl_radar_icon_size = Cvar_Get("cl_radar_icon_size", "10", CVAR_ARCHIVE);
 	cg_gametype = Cvar_Get( "cg_gametype", "0", 0 );
 
 	cl_lanForcePackets = Cvar_Get ("cl_lanForcePackets", "1", CVAR_ARCHIVE);

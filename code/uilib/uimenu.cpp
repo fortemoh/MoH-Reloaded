@@ -365,8 +365,8 @@ void MenuManager::RealignMenus(void)
 
 void MenuManager::AddMenu(Menu *m)
 {
+    // stock compass: appending a menu cannot invalidate earlier matches or their layout.
     m_menulist.AddObject(m);
-    m_generation++;
 }
 
 void MenuManager::DeleteAllMenus(void)

@@ -1,82 +1,14 @@
-// The Competitive HUD (cg_hudstyle 1): top left, the compass (no radar),
+// The Competitive HUD (cg_hudstyle 1): top left,
 // the game messages under the radar (hud_comp_topleft; moved down with its
-// size, cg_hud_radar_size) or under the compass, as wide as the chat (520: a
-// join line's longest name whole, a server's notices less often wrapped); the
-// menu wide enough for them
+// size, cg_hud_radar_size) or under the compass (hud_compass.urc), as wide as
+// the chat (520: a join line's longest name whole, a server's notices less
+// often wrapped); the menu wide enough for them
 menu "hud_comp_topleft_compass" 570 560 NONE 0
 virtualres 1 1920 1080
 drawcache 1
 align left top
 bgcolor 0 0 0 0
 borderstyle NONE
-
-// the compass (no radar): a tracker, a radar with no map (HudMates), its
-// disc the radar's (no accent ring: the disc's own edge): you a white dot in
-// the middle, each teammate a gold dot in its direction, the nearer the
-// middle the nearer (the edge at 60 m and on), the nearest out of sight too
-// (the stock compass's); the damage wedge. Its edge ui_hud_compass_ring wide:
-// 1.127, 2 with the stock compass redrawn (cg_hud_compass_style 1)
-resource
-Label
-{
-name "compass"
-rect 29 29 112 112
-bgcolor 0 0 0 0
-borderstyle NONE
-enabledcvar ui_hud_compass_on
-shape circle 0.047 0.055 0.071 0.45
-shape ring $ui_hud_compass_ring 1 1 1 0.102
-shadow
-}
-
-resource
-Label
-{
-name "you"
-rect 82 82 6 6
-bgcolor 0 0 0 0
-borderstyle NONE
-enabledcvar ui_hud_compass_on
-shape circle 1 1 1 0.9
-shadow
-}
-
-resource
-HudMates
-{
-name "mates"
-rect 15 15 140 140
-bgcolor 0 0 0 0
-borderstyle NONE
-enabledcvar ui_hud_compass_on
-}
-
-// or (cg_hud_compass_style 1) the stock compass redrawn as little as it
-// can be (HudNeedle): toward what it points at, the nearest teammate, a
-// line in the accent along the disc's edge (long far away, short near)
-// and a bead on the edge at its middle; its box the tracker's
-resource
-HudNeedle
-{
-name "needle"
-rect 15 15 140 140
-bgcolor 0 0 0 0
-borderstyle NONE
-enabledcvar ui_hud_compass_on
-}
-
-resource
-Label
-{
-name "compasswedge"
-rect 29 29 112 112
-bgcolor 0 0 0 0
-borderstyle NONE
-enabledcvar ui_hud_compass_on
-shape poly 0.753 0.188 0.129 1 0.5 0.38 0.64 0.02 0.6056 0.0113 0.5707 0.005 0.5354 0.0013 0.5 0 0.4646 0.0013 0.4293 0.005 0.3944 0.0113 0.36 0.02
-rotatecvar ui_hud_dmg_angle
-alphacvar ui_hud_dmg_alpha
-}
 
 // the game messages under the radar, or under the compass
 resource

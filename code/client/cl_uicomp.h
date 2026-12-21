@@ -39,7 +39,9 @@ void     UI_CompHud_MapLoaded(void);      // the radar's walk and the pictures, 
 void     UI_CompHud_LoadEnd(void);        // the radar's picture to the renderer, at the load's end
 void     UI_CompHud_PreBake(qboolean ahead); // the pictures (after the renderer's restart); ahead: their texels begun
 // the cgame's teammates (cg.radars, the radar's), the player's place in them; NULL none
-void     CL_InitRadar(radarClient_t *radars, int clientNum);
+// stock compass: the minimap reads the same contacts as the radar widget.
+extern radarClient_t *g_radarClients;
+extern int            g_radarClientNum;
 // a weapon's outline (ui/outlines/weapons/) by its name (its configstring's, its item name), NULL none
 const char *UI_CompHud_WeaponOutline(const char *name);
 // the player aimed at's tag (the cgame's cgi.UI_DrawTeamTag): their name, health (1 to 100) and an arrow, its tip at

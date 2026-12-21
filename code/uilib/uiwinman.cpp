@@ -458,19 +458,25 @@ qboolean UIWindowManager::KeyEvent(int key, unsigned int time)
     return true;
 }
 
-void UIWindowManager::CreateMenus(void)
+void UIWindowManager::CreateMenus(UILayout *layout)
 {
     int i;
     int n;
 
-    menuManager.DeleteAllMenus();
+    // stock compass: loadmenu adds one layout without invalidating live Menu pointers.
+    if (!layout) {
+        menuManager.DeleteAllMenus();
+    }
 
     n = uWinMan.m_children.NumObjects();
     for (i = 1; i <= n; i++) {
         UIWidget *w = uWinMan.m_children.ObjectAt(i);
         if (w->isSubclassOf(UIWidgetContainer)) {
             UIWidgetContainer *wid = (UIWidgetContainer *)w;
-            Menu              *m   = new Menu(w->getName());
+            if (layout && wid->m_layout != layout) {
+                continue;
+            }
+            Menu *m = new Menu(w->getName());
 
             m->setFullscreen(wid->isFullscreen());
             m->AddMenuItem(w);

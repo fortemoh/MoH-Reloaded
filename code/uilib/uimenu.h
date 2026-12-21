@@ -65,7 +65,7 @@ class MenuManager : public Listener
     Stack<Menu *>     m_showmenustack;
     Stack<Menu *>     m_menustack;
     bool              m_lock;
-    // FindMenu's cache: the menus found by name, dropped when the list changes
+    // FindMenu's cache: the menus found by name, dropped when menus are deleted
     struct {
         Menu *menu;
         int   generation;
@@ -85,7 +85,7 @@ public:
     void  AddMenu(Menu *m);
     void  DeleteAllMenus(void);
     Menu *FindMenu(str name);
-    int   Generation(void) const { return m_generation; } // changes when the list does
+    int   Generation(void) const { return m_generation; } // changes on a rebuild
     // Added: replace, the menu on top taken off the stack, this one in its place (one menu opening another in one step,
     // no frame without a menu between them)
     bool  PushMenu(str name, bool replace = false);

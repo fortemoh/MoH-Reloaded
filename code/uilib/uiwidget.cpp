@@ -2920,6 +2920,11 @@ void UIWidget::HideCommand(Event *ev)
     m_hidecommands.AddObject(command);
 }
 
+void UIWidget::AddFlag(int flag)
+{
+    m_flags |= flag;
+}
+
 void UIWidget::SetHovermaterialActive(bool a)
 {
     m_hovermaterial_active = a;

@@ -40,6 +40,7 @@ static qboolean             ui_hud;
 static UIFloatingConsole   *fakk_console;
 static UIFloatingDMConsole *dm_console;
 static View3D              *view3d;
+static Menu                *hud_compass;
 qboolean                    server_loading;
 static qboolean             server_loading_waiting;
 static str                 *s_intermediateconsole;
@@ -69,9 +70,12 @@ cvar_t        *ui_gotmedal;
 cvar_t        *ui_success;
 cvar_t        *ui_failed;
 cvar_t        *ui_drawcoords;
+cvar_t        *ui_health_start;
+cvar_t        *ui_health_end;
 // Added: the lines the ~ console keeps
 static cvar_t *con_scrollback;
 cvar_t        *ui_debugload;
+cvar_t        *ui_compass_scale;
 
 static char          server_mapname[64];
 static Menu         *scoreboard_menu;
@@ -400,6 +404,16 @@ static void UI_CompHuds(bool show, bool messages)
     static UIWidget *containers[UI_COMPHUD_MENUS]; // (asked if shown every frame: the widget, not through the menu)
     static bool      kept[UI_COMPHUD_MENUS];       // shown with the messages only
     static int       generation = -1;
+
+    // stock compass: show the game menu separately from the feed layouts.
+    static cvar_t *compassOn = Cvar_Get("ui_hud_compass_on", "", 0);
+    if (hud_compass && (show && compassOn->integer) != hud_compass->isVisible()) {
+        if (show && compassOn->integer) {
+            hud_compass->ForceShow();
+        } else {
+            hud_compass->ForceHide();
+        }
+    }
 
     // found again when the menus change
     if (generation != menuManager.Generation()) {
@@ -1849,8 +1863,7 @@ void UI_LoadMenu(const char *name)
     COM_StripExtension(buffer, buffer, sizeof(buffer));
     Q_strcat(buffer, 256, ".urc");
 
-    new UILayout(buffer);
-    uWinMan.CreateMenus();
+    uWinMan.CreateMenus(new UILayout(buffer)); // stock compass: keep existing menus alive.
     UI_FocusMenuIfExists();
 }
 
@@ -2193,6 +2206,13 @@ UI_ResolutionChange
 void UI_ResolutionChange(void)
 {
     UIRect2D frame;
+
+    if (com_target_game->integer >= TG_MOHTA) {
+        ui_compass_scale = Cvar_Get("ui_compass_scale", "0.75", CVAR_ARCHIVE | CVAR_LATCH);
+    } else {
+        // Older version doesn't have an adjustable compass, so assume 0.5 by default
+        ui_compass_scale = Cvar_Get("ui_compass_scale", "0.55", CVAR_ARCHIVE | CVAR_LATCH);
+    }
 
     CL_FillUIImports();
     CL_FillUIDef();
@@ -2741,6 +2761,10 @@ void CL_ShutdownUI(void)
         dm_console = NULL;
     }
 
+    if (hud_compass) {
+        hud_compass = NULL;
+    }
+
     // shutdown the UI
     uie.Shutdown();
 
@@ -2781,7 +2805,7 @@ static qboolean UI_StockMenuGone(const char *file)
         "hud_ammo_ppsh", "hud_ammo_pzb41", "hud_ammo_rdg-1smokegrenade", "hud_ammo_russian_f1_grenade",
         "hud_ammo_shotgun", "hud_ammo_silencedpistol", "hud_ammo_smokegrenade", "hud_ammo_springfield",
         "hud_ammo_steilhandgranate", "hud_ammo_sten", "hud_ammo_svt", "hud_ammo_t34_dtm", "hud_ammo_t34cannon",
-        "hud_ammo_thompson", "hud_ammo_vickers", "hud_ammo_webleyrevolver", "hud_compass", "hud_fraglimit",
+        "hud_ammo_thompson", "hud_ammo_vickers", "hud_ammo_webleyrevolver", "hud_fraglimit",
         "hud_fuse", "hud_fuse_wet", "hud_health", "hud_items", "hud_score", "hud_stopwatch", "hud_timelimit",
         "hud_weapons",
         // the main menu's pages, Options' and the old Campaign's (the Reloaded menus' screens; Training's end, its
@@ -2849,6 +2873,8 @@ void CL_InitializeUI(void)
     ui_debugload       = Cvar_Get("ui_debugload", "0", 0);
     Cvar_Get("ui_compass", "1", 0); // (the Competitive HUD's compass, shown with no radar)
     ui_drawcoords          = Cvar_Get("ui_drawcoords", "0", 0);
+    ui_health_start        = Cvar_Get("ui_health_start", "0", 0);
+    ui_health_end          = Cvar_Get("ui_health_end", "0", 0);
     cl_scoreboardcursor    = Cvar_Get("cl_scoreboardcursor", "0", CVAR_ARCHIVE);
     ui_GunneryEvaluation   = Cvar_Get("ui_GunneryEvaluation", "0", 0);
     ui_GroinShots          = Cvar_Get("ui_GroinShots", "0", 0);
@@ -2950,6 +2976,9 @@ void CL_InitializeUI(void)
     FS_FreeFileList(filenames);
 
     uWinMan.CreateMenus();
+
+    // find the compass hud
+    hud_compass = menuManager.FindMenu("hud_compass");
 
     // find the connection menu
     ui_pConnectingMenu = menuManager.FindMenu("connecting");
