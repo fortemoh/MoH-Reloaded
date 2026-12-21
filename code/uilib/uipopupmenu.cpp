@@ -177,9 +177,8 @@ void UIPopupMenu::Create(
     setFont("verdana-12");
 
     if (bVirtualSize) {
-        m_bVirtual         = qtrue;
-        m_vVirtualScale[0] = (float)uid.vidWidth / SCREEN_WIDTH;
-        m_vVirtualScale[1] = (float)uid.vidHeight / SCREEN_HEIGHT;
+        m_bVirtual = bVirtualSize; // widescreen: keep virtualres mode
+        SetVirtualScale(m_vVirtualScale);
     }
 
     if (!(m_describe && m_listener)) {

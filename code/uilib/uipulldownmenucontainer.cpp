@@ -273,7 +273,7 @@ void UIPulldownMenuContainer::PulldownVirtualRes(Event *ev)
 
     if (m_bVirtual) {
         Event *newEv = new Event(EV_Layout_VirtualRes);
-        newEv->AddInteger(1);
+        newEv->AddInteger(m_bVirtual); // widescreen: pass virtualres mode
         m_menu->ProcessEvent(newEv);
     }
 }

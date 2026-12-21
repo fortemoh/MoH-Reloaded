@@ -107,8 +107,7 @@ UIRect2D UIPulldownMenu::getAlignmentRect(UIWidget *parent)
 
     UIRect2D parentRect = parent->getClientFrame();
     if (m_bVirtual) {
-        m_vVirtualScale[0] = (float)uid.vidWidth / SCREEN_WIDTH;
-        m_vVirtualScale[1] = (float)uid.vidHeight / SCREEN_HEIGHT;
+        SetVirtualScale(m_vVirtualScale); // widescreen: uniform stock scale
     }
 
     int maxheight = m_font->getHeight(m_bVirtual ? m_vVirtualScale : NULL);

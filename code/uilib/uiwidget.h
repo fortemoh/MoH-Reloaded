@@ -171,7 +171,7 @@ protected:
     int                   m_ordernum;
     fonthorzjustify_t     m_iFontAlignmentHorizontal;
     fontvertjustify_t     m_iFontAlignmentVertical;
-    qboolean              m_bVirtual;
+    int                   m_bVirtual; // widescreen: 1 uniform, 2 full viewport
     str                   m_enabledCvar;
     // Added: enabledcvar's terms (a&b&!c), their cvars found once
     str                   m_enabledNames[8];
