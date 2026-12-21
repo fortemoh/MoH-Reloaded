@@ -125,6 +125,7 @@ cvar_t *cg_righthand;
 cvar_t *voiceChat;
 cvar_t *cg_shadowscount;
 cvar_t *cg_shadowdebug;
+cvar_t *ui_timemessage;
 
 //
 // Added in OPM
@@ -235,6 +236,7 @@ void CG_RegisterCvars(void)
     cg_righthand                  = cgi.Cvar_Get("cg_righthand", "1", CVAR_ARCHIVE);
     voiceChat                     = cgi.Cvar_Get("cg_voicechat", "1", 0);
 
+    ui_timemessage = cgi.Cvar_Get("ui_timemessage", "", 0);
 
     // see if we are also running the server on this machine
     temp            = cgi.Cvar_Get("sv_running", "0", 0);
@@ -879,6 +881,8 @@ static void CG_PrecacheMatch(void)
 
     if (cg_precache->integer & 4) {
         cgi.R_RegisterShader("blastmark");
+        cgi.R_RegisterShader("textures/hud/allies");
+        cgi.R_RegisterShader("textures/hud/axis");
         for (i = 0; i < ARRAY_LEN(sprites); i++) {
             cgi.R_RegisterModel(sprites[i]);
         }
@@ -925,6 +929,7 @@ void CG_PrepRefresh(void)
     cgs.media.wakeMarkShader           = cgi.R_RegisterShader("ripple.spr");
     cgs.media.backTileShader           = cgi.R_RegisterShader("gfx/2d/backtile");
     cgs.media.hudDrawFont              = cgi.R_LoadFont("verdana-14");
+    cgs.media.attackerFont             = cgi.R_LoadFont("facfont-20");
 
     // go through all the configstrings and process them
     for (i = CS_SYSTEMINFO + 1; i < MAX_CONFIGSTRINGS; i++) {

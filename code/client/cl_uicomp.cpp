@@ -61,13 +61,18 @@ const char *const ui_compHudMenus[UI_COMPHUD_MENUS] = {
 // (the default), 2 CS2's strip along the middle (the team's badge between
 // them), 3 Classic: CS:GO's with the chat along the top as the stock HUD's
 // and the top bar in the top right corner; each menu's presets (a bit each,
-// 1 << (preset - 1); 0 all's). The others' menus are hidden (cl_ui.cpp
+// 1 << style, 0 Original). The others' menus are hidden (cl_ui.cpp
 // UI_CompHuds), not drawn; all are baked (a change of preset bakes nothing)
-#define COMP_CSGO    1
-#define COMP_CS2     2
-#define COMP_CLASSIC 4
+#define COMP_ORIGINAL 1
+#define COMP_CSGO     2
+#define COMP_CS2      4
+#define COMP_CLASSIC  8
+#define COMP_RELOADED (COMP_CSGO | COMP_CS2 | COMP_CLASSIC)
+#define COMP_ALL      (COMP_RELOADED | COMP_ORIGINAL)
 static const signed char comp_menuLayout[UI_COMPHUD_MENUS] = {
-    0, 0, 0, 0, 0, COMP_CS2, 0, 0, 0, 0, COMP_CSGO | COMP_CLASSIC, COMP_CSGO | COMP_CLASSIC, 0, COMP_CLASSIC,
+    COMP_RELOADED, COMP_ALL, COMP_RELOADED, COMP_RELOADED, COMP_RELOADED,
+    COMP_CS2, COMP_RELOADED, COMP_ALL, COMP_ALL, COMP_ALL,
+    COMP_CSGO | COMP_CLASSIC, COMP_CSGO | COMP_CLASSIC, COMP_RELOADED, COMP_CLASSIC | COMP_ORIGINAL,
 };
 
 bool ui_compHudInLayout[UI_COMPHUD_MENUS];
@@ -783,19 +788,22 @@ static const char *Comp_AliveCount(void)
     return cg_hudstyle->integer == 2 || cg_hudstyle->integer == 3 ? "cg_hud_alivecount" : "cg_hud_csgo_alivecount";
 }
 
-// cg_hudstyle's menus shown (2 CS2's, 3 Classic's, else CS:GO's); the chat
-// above the health in CS:GO's corners (ui_hud_corners), Classic's along the
+// cg_hudstyle's menus shown (0 Original, 2 CS2's, 3 Classic's, else CS:GO's); the chat
+// above the health in CS:GO's corners (ui_hud_corners), Classic's and Original's along the
 // top (ui_hud_classic: the bottom's hidden, ui_hud_chat_low)
 static void Comp_Layout(void)
 {
-    const int layout = cg_hudstyle->integer == 2 || cg_hudstyle->integer == 3 ? cg_hudstyle->integer : 1;
+    const int layout = cg_hudstyle->integer;
 
+    if (layout != 0) { // original HUD: clear the stock menus on a style change.
+        UI_HideOriginalHUD();
+    }
     for (size_t i = 0; i < UI_COMPHUD_MENUS; i++) {
-        ui_compHudInLayout[i] = !comp_menuLayout[i] || (comp_menuLayout[i] & (1 << (layout - 1)));
+        ui_compHudInLayout[i] = comp_menuLayout[i] & (1 << layout);
     }
     Comp_Set("ui_hud_corners", layout != 2 ? "1" : "0");
-    Comp_Set("ui_hud_classic", layout == 3 ? "1" : "0");
-    Comp_Set("ui_hud_chat_low", layout != 3 ? "1" : "0");
+    Comp_Set("ui_hud_classic", layout == 3 || layout == 0 ? "1" : "0");
+    Comp_Set("ui_hud_chat_low", layout != 3 && layout != 0 ? "1" : "0");
 }
 
 // who is alive and the cards (round modes), and the silent score requests:
@@ -1101,6 +1109,9 @@ static void Comp_ClassicPlace(void)
     const float                    menuW     = classic ? Q_max(1920.0f, screenW) : 1920.0f;
     const float                    left      = (screenW - menuW) * 0.5f;
     float                          dx, dy, x, width;
+    // original HUD: the clock bounds the top chat.
+    static UIWidget               *timer;
+    static float                   placedY = -1.0f;
 
     if (generation != menuManager.Generation()) {
         Menu     *score = menuManager.FindMenu("hud_comp_score");
@@ -1109,9 +1120,11 @@ static void Comp_ClassicPlace(void)
         // stock compass: refresh both containers when the menus change.
         Menu     *feeds = menuManager.FindMenu("hud_comp_topleft_compass");
         Menu     *hud   = menuManager.FindMenu("hud_compass");
+        Menu     *clock = menuManager.FindMenu("hud_timelimit"); // original HUD: refresh with the other menus.
 
         messages = feeds ? feeds->GetNamedWidget("messagesc") : NULL;
         compass  = hud ? hud->GetContainerWidget() : NULL;
+        timer    = clock ? clock->GetContainerWidget() : NULL;
         messageY = -1.0f;
         generation = menuManager.Generation();
         bar        = c;
@@ -1184,10 +1197,22 @@ static void Comp_ClassicPlace(void)
     } else {
         width = chatUrc.size.width;
     }
-    if (chat && (x != placed[2] || width != placed[3])) {
+    // original HUD: 0.2 and 192 are the stock getDefaultDMBoxRectangle offsets.
+    float y = chat ? chatUrc.pos.y : 0.0f;
+    if (cg_hudstyle->integer == 0) {
+        const float scale = UI_DesignScale(1920, 1080);
+        const float gap = 8.0f * uid.scaleRes[0];
+        const float right = uid.vidWidth - (timer ? timer->getFrame().size.width : 192.0f * uid.scaleRes[0]) - gap;
+
+        x = ceilf(Q_max(uid.vidWidth * ui_compass_scale->value * 0.2f, compass ? compass->getFrame().size.width + gap : gap) / scale);
+        y = ceilf(gap / scale);
+        width = Q_max(1.0f, floorf(Q_min(1920.0f, right / scale)) - x);
+    }
+    if (chat && (x != placed[2] || width != placed[3] || y != placedY)) {
+        placedY = y;
         placed[2] = x;
         placed[3] = width;
-        chat->SetDesignRect(UIRect2D(x, chatUrc.pos.y, width, chatUrc.size.height));
+        chat->SetDesignRect(UIRect2D(x, y, width, chatUrc.size.height));
     }
 }
 
@@ -1387,6 +1412,8 @@ void UI_CompHud_Frame(void)
         if (cg_hudstyle->modificationCount != read) {
             read = cg_hudstyle->modificationCount;
             Comp_Layout();
+            // original HUD: refresh every visibility flag immediately, even on a frozen snapshot.
+            lastChange = -1;
             // (the zoom overlays' masks begun, unless made: turned on mid-match)
             UI_Extras_PreBake(qtrue);
         }
@@ -1629,7 +1656,9 @@ void UI_CompHud_Frame(void)
         // chat, the kills and the vote (cl_ui.cpp: the other menus hidden)
         const qboolean show  = !(ps->pm_flags & (PMF_NO_HUD | PMF_INTERMISSION));
         const qboolean strip = (!spectating || following) && show;
-        const qboolean radar = Comp_Int("cg_hud_radar") != 0;
+        // original HUD: keep the saved minimap choice for the other styles.
+        const bool     original = cg_hudstyle->integer == 0;
+        const qboolean radar = !original && Comp_Int("cg_hud_radar") != 0;
         const qboolean msgs  = Comp_Int("cg_hud_messages") != 0;
         auto           flag  = [](const char *name, qboolean on) { Comp_Set(name, on ? "1" : "0"); };
 
@@ -1641,7 +1670,8 @@ void UI_CompHud_Frame(void)
         // Classic's kills (cg_hud_classic_kills): 0 the stock HUD's lines in the chat, 1 the feed beside the
         // top bar, 2 under it; else the feed in its place
         const qboolean classic = Comp_Int("ui_hud_classic") != 0;
-        const int      kills   = classic ? Comp_Int("cg_hud_classic_kills") : -1;
+        // original HUD: deaths always belong in the text feed.
+        const int      kills   = original ? 0 : classic ? Comp_Int("cg_hud_classic_kills") : -1;
 
         flag("ui_hud_kf_text", kills == 0);
         flag("ui_hud_kf_cs", kills != 0);
@@ -1660,7 +1690,7 @@ void UI_CompHud_Frame(void)
         flag("ui_hud_ammo_on", strip && ammo && Comp_Int("cg_hud_ammo"));
         flag("ui_hud_clip_on", !total);
         flag("ui_hud_weapons_on", strip && Comp_Int("cg_hud_ammo"));
-        flag("ui_hud_follow_on", following && Comp_Int("cg_hud_following") && show);
+        flag("ui_hud_follow_on", !original && following && Comp_Int("cg_hud_following") && show); // original HUD: no follow plate
         flag("ui_hud_hurt_on", Comp_Cvar("ui_hud_hurt")->string[0] && Comp_Int("cg_hud_attacker") && show);
         flag("ui_hud_charge_on", comp.charging && Comp_Int("cg_hud_grenadecharge"));
         flag("ui_hud_vote_on", atoi(CL_ConfigString(CS_VOTE_TIME)) && Comp_Int("cg_hud_vote"));
@@ -1891,10 +1921,9 @@ void UI_CompHud_HeadIcons(void)
 void UI_CompHud_Init(void)
 {
     // the HUD: 1 as CS:GO's (the default), 2 as CS2's, 3 Classic (CS:GO's, the
-    // chat along the top: Comp_Layout) (an old config's 0, the stock HUD's,
-    // made 1)
+    // chat along the top: Comp_Layout), 0 Original (the stock HUD)
     cg_hudstyle = Cvar_Get("cg_hudstyle", "1", CVAR_ARCHIVE);
-    Cvar_CheckRange(cg_hudstyle, 1, 3, qtrue);
+    Cvar_CheckRange(cg_hudstyle, 0, 3, qtrue); // original HUD: style 0
     for (size_t i = 0; i < ARRAY_LEN(comp_toggles); i++) {
         Cvar_Get(comp_toggles[i], "1", CVAR_ARCHIVE);
     }
@@ -1931,6 +1960,11 @@ void UI_CompHud_Init(void)
     Comp_Accent();
     Comp_Layout();
     UI_CompHud_Clear();
+}
+
+qboolean UI_CompHud_Active(void)
+{
+    return cg_hudstyle && cg_hudstyle->integer > 0;
 }
 
 /*

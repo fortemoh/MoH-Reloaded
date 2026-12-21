@@ -385,6 +385,7 @@ extern "C" {
         qhandle_t     footShadowMarkShader;
         qhandle_t     wakeMarkShader;
         fontheader_t *hudDrawFont;
+        fontheader_t *attackerFont;
     } media_t;
 
     // The client game static (cgs) structure hold everything
@@ -534,6 +535,7 @@ extern "C" {
     extern cvar_t *voiceChat;
     extern cvar_t *cg_shadowscount;
     extern cvar_t *cg_shadowdebug;
+    extern cvar_t *ui_timemessage;
 
     //
     // Added in OPM
