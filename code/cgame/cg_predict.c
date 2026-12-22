@@ -401,6 +401,9 @@ static void CG_InterpolatePlayerState(qboolean grabAngles)
     prev = cg.snap;
     next = cg.nextSnap;
 
+    VectorClear(cg.predictedError);
+    cg.lastPredicted.commandTime = 0;
+
     *out = cg.snap->ps;
 
     // interpolate the camera if necessary
@@ -441,6 +444,250 @@ static void CG_InterpolatePlayerState(qboolean grabAngles)
 
 /*
 =================
+CG_SpeedSlot
+
+Where the top speed for this way of moving is remembered, NULL if it isn't
+=================
+*/
+static int *CG_SpeedSlot(const playerState_t *ps, qboolean run, qboolean crouched)
+{
+    const int weapon = ps->activeItems[ITEM_WEAPON] + 1;
+
+    // the tick before a jump has crouching speed without crouching
+    if (ps->pm_type != PM_NORMAL || (ps->pm_flags & PMF_VIEW_JUMP_START)) {
+        return NULL;
+    }
+    if (ps->groundEntityNum == ENTITYNUM_NONE) {
+        return &cg.topSpeed.air;
+    }
+    if (weapon < 0 || weapon > MAX_WEAPONS) {
+        return NULL;
+    }
+    return &cg.topSpeed.ground[weapon][ps->stats[STAT_INZOOM] != 0][run][crouched];
+}
+
+/*
+=================
+CG_LearnSpeed
+
+Remembers the top speed of a new snapshot for the keys of the command it answers
+=================
+*/
+static void CG_LearnSpeed(const playerState_t *ps, int current, int latestTime)
+{
+    const int        weapon   = ps->activeItems[ITEM_WEAPON] + 1;
+    const qboolean   crouched = (ps->pm_flags & PMF_DUCKED) != 0;
+    const usercmd_t *used     = NULL;
+    usercmd_t        cmd, next;
+    int              cmdNum;
+    int             *slot = NULL;
+    qboolean         run  = qfalse;
+
+    if (ps->commandTime == cg.topSpeed.lastTime) {
+        return;
+    }
+    cg.topSpeed.lastTime = ps->commandTime;
+
+    memset(&next, 0, sizeof(next));
+    for (cmdNum = current; cmdNum > current - CMD_BACKUP; cmdNum--) {
+        if (!cgi.GetUserCmd(cmdNum, &cmd) || cmd.serverTime <= 0 || cmd.serverTime > latestTime) {
+            break;
+        }
+        if (cmd.serverTime <= ps->commandTime) {
+            if (cmd.serverTime == ps->commandTime) {
+                used = &cmd;
+            } else if (!cg_pmove.pmove_fixed && cmdNum < current && next.serverTime > ps->commandTime) {
+                used = &next;
+            }
+            if (used) {
+                run  = (used->buttons & BUTTON_RUN) != 0;
+                slot = CG_SpeedSlot(ps, run, crouched);
+            }
+            break;
+        }
+        next = cmd;
+    }
+
+    // The speed is from before the command's move, the rest from after it:
+    // they belong together once two snapshots in a row agree
+    if (slot && slot == cg.topSpeed.lastSlot) {
+        const qboolean canSprint = cg_protocol >= PROTOCOL_MOHTA_MIN && used && run && !crouched
+                                && !ps->stats[STAT_INZOOM] && ps->groundEntityNum != ENTITYNUM_NONE
+                                && used->forwardmove && !used->rightmove && !used->upmove;
+
+        if (canSprint && *slot && ps->speed > *slot) {
+            cg.topSpeed.sprint[weapon] = ps->speed;
+            cg.topSpeed.sprinting      = qtrue;
+        } else {
+            cg.topSpeed.sprinting = qfalse;
+            if (*slot && *slot != ps->speed) {
+                if (cg_protocol < PROTOCOL_MOHTA_MIN || !run || crouched || ps->stats[STAT_INZOOM] || ps->speed > *slot) {
+                    memset(cg.topSpeed.ground, 0, sizeof(cg.topSpeed.ground));
+                    memset(cg.topSpeed.sprint, 0, sizeof(cg.topSpeed.sprint));
+                    cg.topSpeed.air = 0;
+                }
+            }
+            *slot = ps->speed;
+        }
+    } else if (!slot || !used || !run || crouched || ps->stats[STAT_INZOOM] || ps->groundEntityNum == ENTITYNUM_NONE
+               || !used->forwardmove || used->rightmove || used->upmove) {
+        cg.topSpeed.sprinting = qfalse;
+    }
+    cg.topSpeed.lastSlot = slot;
+}
+
+/*
+=================
+CG_ErrorLeft
+
+How much of cg.predictedError is still to fade, 1 to 0
+=================
+*/
+static float CG_ErrorLeft(void)
+{
+    const int t = cg.time - cg.predictedErrorTime;
+
+    if (!(cg_errorDecay->value > 0) || t < 0 || t >= cg_errorDecay->value) {
+        return 0;
+    }
+    return 1.0f - t / cg_errorDecay->value;
+}
+
+/*
+=================
+CG_AddPredictedError
+
+Shifts a first-person view sideways by what is left of the last corrections.
+CG_EyeOffset sends it along, so shots start where the view is
+=================
+*/
+void CG_AddPredictedError(vec3_t origin)
+{
+    VectorMA(origin, CG_ErrorLeft(), cg.predictedError, origin);
+}
+
+/*
+=================
+CG_CheckPredictionError
+
+The replay is at the command the last frame ended with: when it is somewhere
+else now, the server corrected us. Height has its own filter
+(CG_OffsetFirstPersonView)
+=================
+*/
+static void CG_CheckPredictionError(void)
+{
+    const playerState_t *ps = &cg.predicted_player_state;
+    vec3_t               delta;
+    float                len;
+
+    if (cg.thisFrameTeleport || cg.nextFrameTeleport) {
+        VectorClear(cg.predictedError);
+        cg.lastPredicted.commandTime = 0;
+        return;
+    }
+    if (!cg.lastPredicted.commandTime || ps->commandTime != cg.lastPredicted.commandTime) {
+        return;
+    }
+
+    VectorSubtract(cg.lastPredicted.origin, ps->origin, delta);
+    delta[2] = 0;
+    len      = VectorLength(delta);
+    VectorCopy(ps->origin, cg.lastPredicted.origin);
+
+    if (len > 32) {
+        VectorClear(cg.predictedError);
+        return;
+    }
+    // positions come in 1/16 units. A mover carries us along, that is no error
+    if (len <= 0.1f || (ps->groundEntityNum != ENTITYNUM_WORLD && ps->groundEntityNum != ENTITYNUM_NONE)) {
+        return;
+    }
+    if (cg_showmiss->integer) {
+        cgi.Printf("prediction miss: %.1f\n", len);
+    }
+
+    VectorMA(delta, CG_ErrorLeft(), cg.predictedError, cg.predictedError);
+    len = VectorLength(cg.predictedError);
+    if (len > 15) {
+        // stay within our own width: shots start there
+        VectorScale(cg.predictedError, 15 / len, cg.predictedError);
+    }
+    cg.predictedErrorTime = cg.time;
+}
+
+/*
+=================
+CG_PredictMove
+
+One Pmove at the top speed the server will use for these keys
+=================
+*/
+static void CG_PredictMove(
+    int snapSpeed, qboolean *crouched, qboolean *crouchHeld, qboolean *crouchPending, qboolean *sprinting
+)
+{
+    const usercmd_t *cmd    = &cg_pmove.cmd;
+    const qboolean   down   = cmd->upmove < 0;
+    const qboolean   edge   = down && !*crouchHeld;
+    const qboolean   run    = (cmd->buttons & BUTTON_RUN) != 0;
+    const int        weapon = cg_pmove.ps->activeItems[ITEM_WEAPON] + 1;
+    const vec3_t     eye    = {
+        cg_pmove.ps->origin[0], cg_pmove.ps->origin[1], cg_pmove.ps->origin[2] + CROUCH_VIEWHEIGHT
+    };
+    const int *slot;
+
+    *crouchHeld = down;
+    if (cmd->serverTime > cg.physicsTime) {
+        *crouchPending = qfalse;
+    }
+
+    // global/mike_legs.st: +CROUCH toggles crouch on dry ground and stands up
+    // when CHECK_HEIGHT "stand" passes; JUMP and water at eye height stand up too
+    if (!*crouched) {
+        if (*crouchPending && (edge || cmd->upmove > 0)) {
+            *crouchPending = qfalse;
+        } else if (edge && cg_pmove.ps->groundEntityNum != ENTITYNUM_NONE
+                   && !(cg_pmove.pointcontents(eye, cg_pmove.ps->clientNum) & MASK_WATER)) {
+            *crouched = qtrue;
+        }
+    } else if (*crouchPending && edge) {
+        *crouchPending = qfalse;
+    } else if ((edge || cmd->upmove > 0 || (cg_pmove.pointcontents(eye, cg_pmove.ps->clientNum) & MASK_WATER))
+               && cg_pmove.ps->pm_type == PM_NORMAL) {
+        const vec3_t mins = {MINS_X, MINS_Y, MINS_Z};
+        const vec3_t maxs = {MAXS_X, MAXS_Y, MAXS_Z};
+        trace_t      trace;
+
+        cg_pmove.trace(
+            &trace,
+            cg_pmove.ps->origin,
+            mins,
+            maxs,
+            cg_pmove.ps->origin,
+            cg_pmove.ps->clientNum,
+            cg_pmove.tracemask,
+            qtrue,
+            qfalse
+        );
+        *crouched = trace.startsolid || trace.allsolid;
+    }
+
+    if (!run || *crouched || cg_pmove.ps->stats[STAT_INZOOM] || !cmd->forwardmove || cmd->rightmove || cmd->upmove) {
+        *sprinting = qfalse;
+    }
+
+    slot = CG_SpeedSlot(cg_pmove.ps, run, *crouched);
+    if (*sprinting && slot && weapon >= 0 && weapon <= MAX_WEAPONS && cg.topSpeed.sprint[weapon]) {
+        cg_pmove.ps->speed = cg.topSpeed.sprint[weapon];
+    } else {
+        cg_pmove.ps->speed = slot && *slot ? *slot : snapSpeed;
+    }
+    Pmove(&cg_pmove);
+}
+
+/*
+=================
 CG_PredictPlayerState
 
 Generates cg.predicted_player_state for the current cg.time
@@ -471,6 +718,8 @@ void CG_PredictPlayerState(void)
     playerState_t oldPlayerState;
     qboolean      moved;
     usercmd_t     latestCmd;
+    int           snapSpeed;
+    qboolean      before, crouched, crouchHeld, crouchPending, sprinting;
 
     cg.hyperspace = qfalse; // will be set if touching a trigger_teleport
 
@@ -571,6 +820,15 @@ void CG_PredictPlayerState(void)
     cg_pmove.pmove_fixed = pmove_fixed->integer;
     cg_pmove.pmove_msec  = pmove_msec->integer;
 
+    CG_LearnSpeed(&cg.predicted_player_state, current, latestCmd.serverTime);
+    snapSpeed     = cg.predicted_player_state.speed;
+    before        = (cg.predicted_player_state.pm_flags & PMF_DUCKED) != 0;
+    crouched      = cg.predicted_player_state.viewheight == CROUCH_VIEWHEIGHT
+                 || cg.predicted_player_state.viewheight == CROUCH_RUN_VIEWHEIGHT;
+    crouchPending = crouched != before;
+    crouchHeld    = qfalse;
+    sprinting     = cg.topSpeed.sprinting;
+
     // run cmds
     moved = qfalse;
     for (cmdNum = current - CMD_BACKUP + 1; cmdNum <= current; cmdNum++) {
@@ -583,6 +841,15 @@ void CG_PredictPlayerState(void)
 
         // don't do anything if the time is before the snapshot player time
         if (cg_pmove.cmd.serverTime <= cg.predicted_player_state.commandTime) {
+            if (cg_pmove.cmd.serverTime > 0 && cg_pmove.cmd.serverTime <= latestCmd.serverTime) {
+                const qboolean down = cg_pmove.cmd.upmove < 0;
+
+                if (cg_pmove.cmd.serverTime > cg.predicted_player_state.commandTime - 50
+                    && ((down && !crouchHeld) || (before && cg_pmove.cmd.upmove > 0))) {
+                    crouchPending = qfalse;
+                }
+                crouchHeld = down;
+            }
             continue;
         }
 
@@ -590,6 +857,8 @@ void CG_PredictPlayerState(void)
         if (cg_pmove.cmd.serverTime > latestCmd.serverTime) {
             continue;
         }
+
+        CG_CheckPredictionError();
 
         // check for a prediction error from last frame
         // on a lan, this will often be the exact value
@@ -618,13 +887,15 @@ void CG_PredictPlayerState(void)
                 pmove_msec->integer * ((cg_pmove.cmd.serverTime + pmove_msec->integer - 1) / pmove_msec->integer);
         }
 
-        Pmove(&cg_pmove);
+        CG_PredictMove(snapSpeed, &crouched, &crouchHeld, &crouchPending, &sprinting);
 
         moved = qtrue;
 
         // add push trigger movement effects
         // CG_TouchTriggerPrediction();
     }
+
+    CG_CheckPredictionError();
 
     if (cg_showmiss->integer > 1) {
         cgi.Printf("[%i : %i] ", cg_pmove.cmd.serverTime, cg.time);
@@ -637,6 +908,8 @@ void CG_PredictPlayerState(void)
     if (moved) {
         cg_lastPredicted    = cg.predicted_player_state;
         cg_lastPredictedCmd = current;
+        VectorCopy(cg.predicted_player_state.origin, cg.lastPredicted.origin);
+        cg.lastPredicted.commandTime = cg.predicted_player_state.commandTime;
     } else if (current == cg_lastPredictedCmd && !cg.thisFrameTeleport && !cg.nextFrameTeleport
                && cg.predicted_player_state.commandTime == cg_lastPredicted.commandTime) {
         cg.predicted_player_state.walking     = cg_lastPredicted.walking;
@@ -682,7 +955,7 @@ void CG_PredictPlayerState(void)
 
             cg_pmove.ps  = &end;
             cg_pmove.cmd = cmd;
-            Pmove(&cg_pmove);
+            CG_PredictMove(snapSpeed, &crouched, &crouchHeld, &crouchPending, &sprinting);
             cg_pmove.ps = &cg.predicted_player_state;
 
             t = (float)elapsed + cgi.GetRenderTimeFraction();
