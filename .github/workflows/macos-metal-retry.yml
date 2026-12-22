@@ -1,0 +1,51 @@
+##########################
+#
+# metal's "macOS Metal build", started again when GitHub had no Mac for it
+#
+# GitHub asks for a Mac three times in 15 minutes, then cancels the build before its first step, and the release keeps
+# the old Mac download. This starts it again, 10 minutes later, up to 8 times. Nothing else is started again: not a
+# build that ran and failed, nor one a newer push to metal replaced.
+#
+# On main because GitHub runs workflow_run workflows from the default branch only. One job waits for every try: a run
+# started again with the job's own token doesn't trigger workflows.
+##########################
+name: "macOS Metal build: retry when no Mac was free"
+
+on:
+  workflow_run:
+    workflows: ["macOS Metal build"]
+    types: [completed]
+    branches: [metal]
+
+permissions:
+  actions: write
+
+concurrency: ${{ github.workflow }}
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+    - name: Start it again until it gets a Mac
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        RUN: ${{ github.event.workflow_run.id }}
+        COMMIT: ${{ github.event.workflow_run.head_sha }}
+      run: |
+        set -euo pipefail
+        run="repos/$GH_REPO/actions/runs/$RUN"
+        while [ "$(gh api "$run" --jq .run_attempt)" -le 8 ]; do
+          # no Mac: the job was cancelled before its first step
+          no_mac=$(gh api "$run/jobs" --jq 'any(.jobs[]; .conclusion == "cancelled" and .steps == [])')
+          [ "$no_mac" = true ] || { echo "Nothing to start again"; exit 0; }
+          sleep 600
+          [ "$(gh api "repos/$GH_REPO/commits/metal" --jq .sha)" = "$COMMIT" ] || { echo "metal has moved on"; exit 0; }
+          gh run rerun "$RUN" --failed
+          sleep 60
+          until [ "$(gh api "$run" --jq .status)" = completed ]; do sleep 60; done
+        done
+        echo "::error::No Mac in 9 tries: start the build again by hand"
+        exit 1
