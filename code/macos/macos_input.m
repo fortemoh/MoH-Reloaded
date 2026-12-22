@@ -1573,23 +1573,20 @@ static void IN_ActivateMouse( qboolean isFullscreen )
 
 	if( !mouseActive )
 	{
+		// Fixed: active before the pump, not after it: the focus lost and got back in there releases the mouse, which
+		// then counted as captured, and in fullscreen stayed free (the cursor showed, the view didn't turn)
+		mouseActive = qtrue;
 		IN_Capture( isFullscreen || !in_nograb->integer );
 
 		IN_GobbleMotionEvents( );
 	}
-
 	// in_nograb makes no sense in fullscreen mode
-	if( !isFullscreen )
+	else if( !isFullscreen && in_nograb->modified )
 	{
-		if( in_nograb->modified || !mouseActive )
-		{
-			IN_Capture( !in_nograb->integer );
+		IN_Capture( !in_nograb->integer );
 
-			in_nograb->modified = qfalse;
-		}
+		in_nograb->modified = qfalse;
 	}
-
-	mouseActive = qtrue;
 }
 
 /*
