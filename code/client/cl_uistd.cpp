@@ -1148,17 +1148,18 @@ void UIFakkLabel::DrawStatCompass(float frac)
         fYawOffset     = 0;
         fYawSpeed      = 0;
         iLastTimeDelta = 0;
+        fNeedleOffset  = 0;
+        fNeedleSpeed   = 0;
     }
 
     fLastPitch       = vViewAngles[0];
     fLastYaw         = vViewAngles[1];
     iLastCompassTime = uid.time;
 
+    // Fixed: every turn counts, also under 0.1 degrees a frame, and a frame in the same millisecond no longer puts
+    // the needle straight on the view: it jumped at high frame rates
+    fNeedleOffset -= fLastYawDelta;
     if (iLastTimeDelta) {
-        if (fabs(fLastYawDelta) > 0.1) {
-            fNeedleOffset -= fLastYawDelta;
-        }
-
         iTimeCount = iLastTimeDelta;
         while (iTimeCount > 0) {
             iTimeDelta = iTimeCount;
@@ -1194,14 +1195,10 @@ void UIFakkLabel::DrawStatCompass(float frac)
                     }
                 }
             } else {
-                iTimeCount    = 0;
-                fNeedleOffset = 0.0;
-                fNeedleSpeed  = 0.0;
+                iTimeCount   = 0;
+                fNeedleSpeed = 0.0;
             }
         }
-    } else {
-        fNeedleOffset = 0.0;
-        fNeedleSpeed  = 0.0;
     }
 
     fSinVal = sin(anglemod(fNeedleOffset + fLastYaw) / (180 / M_PI));
