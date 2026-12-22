@@ -2909,7 +2909,7 @@ qboolean UI_ScoreboardKey(int key, qboolean down, unsigned time)
         || !UI_ScoreboardShown()) {
         return qfalse;
     }
-    // the other buttons held let go (a shot held stops), not the keys (IN_MouseOn's): TAB and moving go on
+    // the other buttons held let go (a shot held stops), not the keys: TAB and moving go on
     for (int k = K_MOUSE1; k <= K_MOUSE5; k++) {
         if (k != key && keys[k].down) {
             CL_KeyEvent(k, qfalse, time);
