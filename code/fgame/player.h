@@ -24,6 +24,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #pragma once
 
 #include "g_local.h"
+#include "g_playermove.h"
 #include "../corepp/vector.h"
 #include "entity.h"
 #include "weapon.h"
@@ -363,6 +364,9 @@ public:
     float m_fLastSprintTime;
     bool  m_bHasJumped;
     bool  m_bJumpPressed = false; // multiplayer input since the last Think, never saved
+    playerMoveClock_t m_moveClock {};
+    int               m_lastEyeOfs[3] {};
+    bool              m_bHasEyeInfo = false;
     float m_fLastInvulnerableTime;
     int   m_iInvulnerableTimeRemaining;
     float m_fInvulnerableTimeElapsed;
@@ -602,6 +606,12 @@ public:
     void     GetMoveInfo(pmove_t *pm);
     void     SetMoveInfo(pmove_t *pm, usercmd_t *ucmd);
     pmtype_t GetMovePlayerMoveType(void);
+    bool     UseServerMoveClock(void) const;
+    bool     ActiveOnMoveClock(void);
+    void     ResetMoveClock(int spawnTime, bool forgetDelay);
+    void     UpdateSmoothTrajectory(void);
+    void     RefreshClockEyePos(int clock, int frameMsec, bool ranStep);
+    void     MoveOnServerClock(int frameMsec);
     void     ClientMove(usercmd_t *ucmd);
     void     VehicleMove(usercmd_t *ucmd);
     void     TurretMove(usercmd_t *ucmd);

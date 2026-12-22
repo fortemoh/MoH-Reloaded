@@ -1,0 +1,286 @@
+/*
+===========================================================================
+Copyright (C) 2026 the OpenMoHAA team
+
+This file is part of OpenMoHAA source code.
+
+OpenMoHAA source code is free software; you can redistribute it
+and/or modify it under the terms of the GNU General Public License as
+published by the Free Software Foundation; either version 2 of the License,
+or (at your option) any later version.
+===========================================================================
+*/
+
+// g_playermove.h: step each multiplayer player by one server frame per tick at
+// their own usual command delay, so players with an uneven connection move
+// evenly for everyone else. Kept pure so a unit test can check it.
+
+#pragma once
+
+#include "../qcommon/q_shared.h"
+
+#include <string.h>
+
+#define PLAYERMOVE_DELAY_SAMPLES    20
+#define PLAYERMOVE_DELAY_HYSTERESIS 20
+#define PLAYERMOVE_HOLD_KEYS_MSEC   250
+#define PLAYERMOVE_SMOOTH_LEAD_MSEC 100
+#define PLAYERMOVE_CMD_CAP          128
+#define PLAYERMOVE_MAX_STEPS        (PLAYERMOVE_CMD_CAP + 2)
+
+typedef struct {
+    int       spawnTime;
+    int       lastCmdTime;
+    int       heldDelay;
+    qboolean  hasDelay;
+    qboolean  hasUpdate;
+    int       delayHead;
+    int       delayCount;
+    int       delays[PLAYERMOVE_DELAY_SAMPLES];
+    int       cmdHead;
+    int       cmdCount;
+    usercmd_t cmds[PLAYERMOVE_CMD_CAP];
+    usercmd_t lastCmd;
+} playerMoveClock_t;
+
+static inline void PlayerMove_Reset(playerMoveClock_t *c, int spawnTime, qboolean forgetDelay)
+{
+    if (forgetDelay) {
+        memset(c, 0, sizeof(*c));
+    } else {
+        c->hasUpdate = qfalse;
+        c->cmdHead   = 0;
+        c->cmdCount  = 0;
+        memset(&c->lastCmd, 0, sizeof(c->lastCmd));
+    }
+    c->spawnTime   = spawnTime;
+    c->lastCmdTime = spawnTime;
+}
+
+static inline qboolean PlayerMove_AcceptCmd(const playerMoveClock_t *c, int serverTime)
+{
+    return (serverTime > c->spawnTime && serverTime > c->lastCmdTime) ? qtrue : qfalse;
+}
+
+static inline void PlayerMove_ClearWaiting(playerMoveClock_t *c, const usercmd_t *cmd)
+{
+    c->lastCmdTime = cmd->serverTime;
+    c->lastCmd     = *cmd;
+    c->hasUpdate   = qtrue;
+    c->cmdHead     = 0;
+    c->cmdCount    = 0;
+}
+
+static inline void PlayerMove_PushCmd(playerMoveClock_t *c, const usercmd_t *cmd)
+{
+    c->cmds[c->cmdHead] = *cmd;
+    c->cmdHead          = (c->cmdHead + 1) % PLAYERMOVE_CMD_CAP;
+    if (c->cmdCount < PLAYERMOVE_CMD_CAP) {
+        c->cmdCount++;
+    }
+    c->lastCmdTime = cmd->serverTime;
+    c->lastCmd     = *cmd;
+    c->hasUpdate   = qtrue;
+}
+
+static inline void PlayerMove_ReleaseKeys(usercmd_t *cmd)
+{
+    cmd->forwardmove = 0;
+    cmd->rightmove   = 0;
+    if (cmd->upmove > 0) {
+        cmd->upmove = 0;
+    }
+    cmd->buttons &= BUTTON_TALK;
+}
+
+static inline int PlayerMove_TargetDelay(const playerMoveClock_t *c)
+{
+    int sorted[PLAYERMOVE_DELAY_SAMPLES];
+    int i, j, idx;
+
+    if (c->delayCount <= 0) {
+        return 0;
+    }
+
+    for (i = 0; i < c->delayCount; i++) {
+        int v = c->delays[i];
+        for (j = i - 1; j >= 0 && sorted[j] > v; j--) {
+            sorted[j + 1] = sorted[j];
+        }
+        sorted[j + 1] = v;
+    }
+
+    idx = (c->delayCount * 4 + 4) / 5 - 1;
+    if (idx < 0) {
+        idx = 0;
+    } else if (idx >= c->delayCount) {
+        idx = c->delayCount - 1;
+    }
+    return sorted[idx];
+}
+
+static inline void PlayerMove_UpdateDelay(playerMoveClock_t *c, int svsTime, qboolean standingStill)
+{
+    int delay, target, diff;
+
+    if (!c->hasUpdate) {
+        return;
+    }
+    c->hasUpdate = qfalse;
+
+    delay = svsTime - c->lastCmdTime;
+    if (delay < 0) {
+        delay = 0;
+    } else if (delay > 1000) {
+        delay = 1000;
+    }
+
+    c->delays[c->delayHead] = delay;
+    c->delayHead            = (c->delayHead + 1) % PLAYERMOVE_DELAY_SAMPLES;
+    if (c->delayCount < PLAYERMOVE_DELAY_SAMPLES) {
+        c->delayCount++;
+    }
+
+    target = PlayerMove_TargetDelay(c);
+    diff   = target - c->heldDelay;
+    if (diff < 0) {
+        diff = -diff;
+    }
+
+    if (!c->hasDelay || standingStill || diff > PLAYERMOVE_DELAY_HYSTERESIS) {
+        c->heldDelay = target;
+        c->hasDelay  = qtrue;
+    }
+}
+
+static inline int PlayerMove_BuildTickSteps(
+    const playerMoveClock_t *c,
+    int                      svsTime,
+    int                      frameMsec,
+    usercmd_t                outSteps[PLAYERMOVE_MAX_STEPS],
+    int                     *outStartTime,
+    int                     *outClock,
+    qboolean                *outReleasedKeys
+)
+{
+    int clock, start, curTime, oldest, n, k, holdUntil;
+
+    *outReleasedKeys = qfalse;
+    if (!c->hasDelay || frameMsec <= 0) {
+        *outStartTime = c->spawnTime;
+        *outClock     = c->spawnTime;
+        return 0;
+    }
+
+    clock = svsTime - c->heldDelay;
+    if (clock <= c->spawnTime) {
+        *outStartTime = c->spawnTime;
+        *outClock     = c->spawnTime;
+        return 0;
+    }
+
+    start = clock - frameMsec;
+    if (start < c->spawnTime) {
+        start = c->spawnTime;
+    }
+
+    *outStartTime = start;
+    *outClock     = clock;
+
+    curTime = start;
+    n       = 0;
+    oldest  = (c->cmdHead - c->cmdCount + PLAYERMOVE_CMD_CAP) % PLAYERMOVE_CMD_CAP;
+
+    for (k = 0; k < c->cmdCount; k++) {
+        const usercmd_t *src = &c->cmds[(oldest + k) % PLAYERMOVE_CMD_CAP];
+        usercmd_t        step;
+
+        if (src->serverTime <= curTime) {
+            continue;
+        }
+        step = *src;
+        if (step.serverTime > clock) {
+            step.serverTime = clock;
+        }
+        outSteps[n++] = step;
+        curTime       = step.serverTime;
+        if (curTime >= clock) {
+            break;
+        }
+    }
+
+    if (curTime < clock) {
+        holdUntil = (c->lastCmdTime > c->spawnTime) ? (c->lastCmdTime + PLAYERMOVE_HOLD_KEYS_MSEC) : c->spawnTime;
+
+        if (curTime < holdUntil) {
+            usercmd_t guess = c->lastCmd;
+            guess.serverTime = (clock < holdUntil) ? clock : holdUntil;
+            outSteps[n++]    = guess;
+            curTime          = guess.serverTime;
+        }
+
+        if (curTime < clock) {
+            usercmd_t coast = c->lastCmd;
+            PlayerMove_ReleaseKeys(&coast);
+            coast.serverTime = clock;
+            outSteps[n++]    = coast;
+            curTime          = clock;
+            *outReleasedKeys = qtrue;
+        }
+    }
+
+    return n;
+}
+
+static inline int PlayerMove_BuildPreviewSteps(
+    const playerMoveClock_t *c,
+    int                      clock,
+    int                      maxAheadMsec,
+    usercmd_t                outSteps[PLAYERMOVE_CMD_CAP]
+)
+{
+    int endTime, curTime, oldest, n, k;
+
+    if (!c->hasDelay || maxAheadMsec <= 0 || c->lastCmdTime <= clock) {
+        return 0;
+    }
+
+    endTime = clock + maxAheadMsec;
+    curTime = clock;
+    n       = 0;
+    oldest  = (c->cmdHead - c->cmdCount + PLAYERMOVE_CMD_CAP) % PLAYERMOVE_CMD_CAP;
+
+    for (k = 0; k < c->cmdCount; k++) {
+        const usercmd_t *src = &c->cmds[(oldest + k) % PLAYERMOVE_CMD_CAP];
+        usercmd_t        step;
+
+        if (src->serverTime <= curTime) {
+            continue;
+        }
+        step = *src;
+        if (step.serverTime > endTime) {
+            step.serverTime = endTime;
+        }
+        outSteps[n++] = step;
+        curTime       = step.serverTime;
+        if (curTime >= endTime) {
+            break;
+        }
+    }
+
+    return n;
+}
+
+static inline int PlayerMove_TrTime(const playerMoveClock_t *c, int svsTime, int fallbackCommandTime)
+{
+    int lead;
+
+    if (!c->hasDelay) {
+        return fallbackCommandTime;
+    }
+    lead = c->heldDelay < PLAYERMOVE_SMOOTH_LEAD_MSEC ? c->heldDelay : PLAYERMOVE_SMOOTH_LEAD_MSEC;
+    if (lead < 0) {
+        lead = 0;
+    }
+    return svsTime - lead;
+}

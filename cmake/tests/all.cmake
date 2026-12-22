@@ -19,6 +19,7 @@ include(tests/masks_aa)
 include(tests/crate)
 include(tests/ladder)
 include(tests/stufftext_filter)
+include(tests/playermove)
 
 add_executable(test_snapshot_store ${SOURCE_DIR}/server/tests/test_snapshot_store.c)
 add_test(NAME test_snapshot_store COMMAND test_snapshot_store)
