@@ -2187,9 +2187,9 @@ static const char *const rl_oKhzValues[]   = {"22", "44", "48", NULL};
 static const char *const rl_oWeapon[]      = {"OFF", "WEAPON", "WEAPON & HANDS", NULL};
 static const char *const rl_oMoveRates[]   = {"STOCK", "100", "125", NULL};
 static const char *const rl_oMoveValues[]  = {"0", "100", "125", NULL};
-// original HUD: keep the previous presets in order and expose the stock value.
-static const char *const rl_oHudStyles[]   = {"CS:GO", "CS2", "CLASSIC", "ORIGINAL", NULL};
-static const char *const rl_oHudValues[]   = {"1", "2", "3", "0", NULL};
+// cg_hudstyle's values, in the order the row shows them
+static const char *const rl_oHudStyles[]   = {"ORIGINAL", "CLASSIC", "CS:GO", "CS2", NULL};
+static const char *const rl_oHudValues[]   = {"0", "3", "1", "2", NULL};
 static const char *const rl_oClassicKills[] = {"CHAT", "BESIDE", "UNDER", NULL}; // cg_hud_classic_kills 0, 1, 2
 static const char *const rl_oTopLeft[]       = {"MINIMAP", "COMPASS", NULL};
 static const char *const rl_oTopLeftValues[] = {"1", "0", NULL}; // cg_hud_radar 1, 0
