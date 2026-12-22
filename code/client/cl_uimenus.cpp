@@ -232,7 +232,8 @@ static void RL_Info(rlInfo_t *in)
 static void RL_WantScores(void)
 {
     // (not in a demo: nothing acknowledges the commands there, and 64 unacknowledged drop the client)
-    if (clc.state == CA_ACTIVE && !clc.demoplaying && (!rl_sb.requested || (unsigned)(cls.realtime - rl_sb.requested) >= 2000)) {
+    if (clc.state == CA_ACTIVE && !clc.demoplaying
+        && (!rl_sb.requested || (unsigned)(cls.realtime - rl_sb.requested) >= 2000) && CL_CanSendCommand()) {
         rl_sb.requested = cls.realtime;
         CL_AddReliableCommand("score", qfalse);
     }
@@ -2125,6 +2126,7 @@ void UIReloadedMenu::Tick(void)
     // shown again: nothing hot this frame (its hits are the last show's until it is drawn), from the next what the
     // mouse rests on, as when it moves (CS's: a side under the cursor lit as the team page opens)
     if (opened) {
+        m_scores   = rl_sb.stamp;
         m_focus    = -1;
         m_mouse[0] = m_mouse[1] = -1;
         if (!m_back) {
@@ -2143,8 +2145,9 @@ void UIReloadedMenu::Tick(void)
         m_focus = rl_hot[m_screen];
         return;
     }
-    if (m_screen == SCR_SCOREBOARD || m_screen == SCR_TEAM) {
-        // (the teams' players on stock servers, the scores)
+    if (m_screen == SCR_SCOREBOARD || (m_screen == SCR_TEAM && (m_scores == rl_sb.stamp || !CL_FloodProtected()))) {
+        // (the teams' players on stock servers, the scores; the team page's once with flood protection, as a side
+        // clicked waits for each)
         RL_WantScores();
     }
     if (m_screen == SCR_SCOREBOARD) {

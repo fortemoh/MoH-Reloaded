@@ -86,8 +86,9 @@ public:
     int                  m_cols;     // the items a row (left and right)
 
     int                  m_tick;     // the frame Tick ran (-2: none, nor the frame before the first)
+    int                  m_scores;   // the scores' stamp as it opened
 
-    UIReloadedMenu() : m_screen(SCR_WEAPON), m_back(0), m_focus(-1), m_cols(1), m_tick(-2)
+    UIReloadedMenu() : m_screen(SCR_WEAPON), m_back(0), m_focus(-1), m_cols(1), m_tick(-2), m_scores(0)
     {
         m_mouse[0] = m_mouse[1] = -1;
         AllowActivate(true);

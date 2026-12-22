@@ -371,7 +371,6 @@ PLAYERS
 static struct {
     int      changes, parsed;
     int      gametype;
-    qboolean floodProtect;
     char     map[MAX_QPATH];
     char     name[MAX_CLIENTS][MAX_NAME_LENGTH];
     int      team[MAX_CLIENTS]; // the "team" key's, -1 none (stock servers)
@@ -393,9 +392,8 @@ static void Comp_ConfigStrings(void)
     if (cs.parsed == cs.changes) {
         return;
     }
-    cs.parsed       = cs.changes;
-    cs.gametype     = atoi(Info_ValueForKey(info, "g_gametype"));
-    cs.floodProtect = atoi(Info_ValueForKey(info, "sv_floodProtect")) != 0;
+    cs.parsed   = cs.changes;
+    cs.gametype = atoi(Info_ValueForKey(info, "g_gametype"));
     Q_strncpyz(cs.map, Info_ValueForKey(info, "mapname"), sizeof(cs.map));
     for (int i = 0; i < MAX_CLIENTS; i++) {
         const char *team = Info_ValueForKey(CL_ConfigString(CS_PLAYERS + i), "team");
@@ -868,8 +866,8 @@ static void Comp_Roster(int gametype)
         comp.wantScores = qtrue;
     }
     comp.wasPlaying = playing;
-    if (gametype >= GT_TEAM && (comp.wantScores || !cs.floodProtect)
-        && (unsigned)(cls.realtime - comp.scoreTime) >= 2000) {
+    if (gametype >= GT_TEAM && (unsigned)(cls.realtime - comp.scoreTime) >= 2000
+        && (comp.wantScores || !CL_FloodProtected()) && CL_CanSendCommand()) {
         comp.wantScores = qfalse;
         comp.scoreTime  = cls.realtime;
         CL_AddReliableCommand("score", qfalse);

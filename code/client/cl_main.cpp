@@ -254,6 +254,63 @@ void CL_AddReliableCommand( const char *cmd, qboolean isDisconnectCmd ) {
 }
 
 /*
+======================
+CL_FloodProtected
+
+The server ignores a command within a second of the last one, ignored or not (SV_ClientCommand; not in its own process)
+======================
+*/
+qboolean CL_FloodProtected( void ) {
+	return !com_sv_running->integer && atoi( Info_ValueForKey( CL_ConfigString( CS_SERVERINFO ), "sv_floodProtect" ) );
+}
+
+/*
+======================
+CL_CanSendCommand
+
+A command sent now isn't ignored. The second counts from the last one's acknowledgement, as it may have reached the
+server late, and has a server frame more, the steps the server's clock moves in
+======================
+*/
+qboolean CL_CanSendCommand( void ) {
+	return !CL_FloodProtected()
+		|| ( clc.reliableAcknowledge == clc.reliableSequence && cls.realtime - clc.reliableAcknowledgeTime >= 1050 );
+}
+
+/*
+======================
+CL_HoldChoice
+
+A side, a weapon or a vote waits until the server takes it, in place of one waiting; qfalse: another command
+======================
+*/
+static qboolean CL_HoldChoice( const char *name, const char *cmd ) {
+	char	*held;
+
+	if ( !Q_stricmp( name, "join_team" ) || !Q_stricmp( name, "auto_join_team" ) || !Q_stricmp( name, "spectator" ) ) {
+		held = cl.heldSide;
+		cl.heldWeapon[0] = 0;	// the last side's
+	} else if ( !Q_stricmp( name, "primarydmweapon" ) || !Q_stricmp( name, "pickweapon" ) ) {
+		held = cl.heldWeapon;
+	} else if ( !Q_stricmp( name, "callvote" ) || !Q_stricmp( name, "vote" ) ) {
+		held = cl.heldVote;
+	} else {
+		return qfalse;
+	}
+	Q_strncpyz( held, cmd, MAX_STRING_CHARS );
+	return qtrue;
+}
+
+static void CL_SendHeldChoices( void ) {
+	for ( char *held : { cl.heldSide, cl.heldWeapon, cl.heldVote } ) {
+		if ( held[0] && CL_CanSendCommand() ) {
+			CL_AddReliableCommand( held, qfalse );
+			held[0] = 0;
+		}
+	}
+}
+
+/*
 =======================================================================
 
 CLIENT SIDE DEMO RECORDING
@@ -1002,10 +1059,11 @@ void CL_ForwardCommandToServer( const char *string ) {
 		return;
 	}
 
-	if ( Cmd_Argc() > 1 ) {
+	if ( Cmd_Argc() <= 1 ) {
+		string = cmd;
+	}
+	if ( !CL_FloodProtected() || !CL_HoldChoice( cmd, string ) ) {
 		CL_AddReliableCommand( string, qfalse );
-	} else {
-		CL_AddReliableCommand( cmd, qfalse );
 	}
 }
 
@@ -2585,6 +2643,9 @@ void CL_Frame ( int msec ) {
 
 	// see if we need to update any userinfo
 	CL_CheckUserinfo();
+
+	// after the userinfo: the server picks the weapon page by the soldier in it
+	CL_SendHeldChoices();
 
 	// if we haven't gotten a packet in a long time,
 	// drop the connection
