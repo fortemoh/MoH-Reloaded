@@ -37,11 +37,11 @@ Your **game folder** is the folder that has a folder named `main` in it. Inside 
 
 ### Steps
 
-1. Download `mohreloaded-1.0.0-mac.zip` from [Releases](https://github.com/fortemoh/MoH-Reloaded/releases/latest). (`1.0.0` is the version: a newer download has a higher number.)
-2. Double-click the zip. You get a folder named `mohreloaded-1.0.0-mac`.
-3. **Unblock it, once.** The apps aren't notarized by Apple, so macOS blocks them until you do this. Open **Terminal** (in Applications → Utilities). Type `xattr -dr com.apple.quarantine ` with a space at the end, drag the `mohreloaded-1.0.0-mac` folder onto the Terminal window (that types its path), and press Return. Nothing is shown when it works. The line looks like this:
+1. Download `mohreloaded-1.0.1-mac.zip` from [Releases](https://github.com/fortemoh/MoH-Reloaded/releases/latest). (`1.0.1` is the version: a newer download has a higher number.)
+2. Double-click the zip. You get a folder named `mohreloaded-1.0.1-mac`.
+3. **Unblock it, once.** The apps aren't notarized by Apple, so macOS blocks them until you do this. Open **Terminal** (in Applications → Utilities). Type `xattr -dr com.apple.quarantine ` with a space at the end, drag the `mohreloaded-1.0.1-mac` folder onto the Terminal window (that types its path), and press Return. Nothing is shown when it works. The line looks like this:
    ```bash
-   xattr -dr com.apple.quarantine ~/Downloads/mohreloaded-1.0.0-mac
+   xattr -dr com.apple.quarantine ~/Downloads/mohreloaded-1.0.1-mac
    ```
 4. Copy `mohreloaded.app` and `mohlauncher.app` from that folder into your game folder, next to `main`.
 5. Double-click `mohlauncher.app` in your game folder. This is [MoHAA Launcher](#mohaa-launcher). If macOS asks whether it may access files, click **Allow**.
@@ -151,7 +151,7 @@ Change settings in the console (`seta name value`) or at launch (`open mohreload
 - On purpose unlike the original, grenades and players meet terrain where they touch it, so grenades don't go through it on a server this build hosts ([openmohaa-server](https://github.com/fortemoh/openmohaa-server)'s SD-107). Your movement is predicted the same way: on a stock or upstream OpenMoHAA server, the server corrects you slightly now and then on terrain.
 - A server receives one command per `cl_movefps` step, as from a stock client at that frame rate.
 - No GUID: this client sends no `cl_guid`, as the original game's clients don't.
-- **A dedicated server** is its own download, `mohreloaded-server-1.0.0-mac.zip`: `mohreloaded-server` and `game.dylib`, to copy into the game folder next to `main` (clear the download's quarantine first, as in step 3). Its `INSTALL.txt` has the commands; the settings are in upstream's [server guide](docs/markdown/02-running/02-running-server.md). It hasn't been played on a Mac yet.
+- **A dedicated server** is its own download, `mohreloaded-server-1.0.1-mac.zip`: `mohreloaded-server` and `game.dylib`, to copy into the game folder next to `main` (clear the download's quarantine first, as in step 3). Its `INSTALL.txt` has the commands; the settings are in upstream's [server guide](docs/markdown/02-running/02-running-server.md). It hasn't been played on a Mac yet.
 
 In full: [`docs/settings.md`](docs/settings.md#online).
 
