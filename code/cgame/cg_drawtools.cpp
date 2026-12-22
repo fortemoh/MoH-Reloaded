@@ -837,6 +837,38 @@ void CG_DrawCrosshair()
 
 /*
 ==============
+CG_DrawTargetInfo
+
+Added in Reloaded: the player aimed at (the server's STAT_INFOCLIENT: a team
+mate, or anyone while spectating free; kept 1.5 s after looking away) as
+CG_DrawPlayerEntInfo, in the Competitive HUD's look. Not while following a
+player (the HUD names them)
+==============
+*/
+static void CG_DrawTargetInfo(void)
+{
+    static cvar_t *cg_hud_targetinfo = cgi.Cvar_Get("cg_hud_targetinfo", "1", CVAR_ARCHIVE);
+
+    if (!cg_hud->integer || !cg_hud_targetinfo->integer || !cg.snap) {
+        return;
+    }
+
+    const playerState_t *ps   = &cg.snap->ps;
+    const int            info = ps->stats[STAT_INFOCLIENT];
+
+    if ((ps->pm_flags & PMF_NO_HUD) || info < 0 || info >= MAX_CLIENTS || info == ps->clientNum
+        || ps->stats[STAT_INFOCLIENT_HEALTH] <= 0) {
+        return;
+    }
+    // following: from behind, or through their eyes (the snapshot is theirs)
+    if ((ps->pm_flags & PMF_SPECTATING) && ((ps->pm_flags & PMF_CAMERA_VIEW) || ps->clientNum != cg.clientNum)) {
+        return;
+    }
+    cgi.UI_DrawTargetInfo(info, ps->stats[STAT_INFOCLIENT_HEALTH]);
+}
+
+/*
+==============
 CG_Draw2D
 ==============
 */
@@ -858,9 +890,8 @@ void CG_Draw2D(void)
     }
     CG_DrawLagometer();
     CG_HudDrawElements();
-    // Added: the player aimed at's tag over their head (the client's, in the HUD's look)
-    if (!original) { // original HUD: the stock name replaces the tag.
-        CG_DrawTeamTag();
+    if (!original) {
+        CG_DrawTargetInfo();
     }
     // Added: a mission's objectives on TAB as the Reloaded menus' card (the
     // client's, at once as their scoreboard; no crosshair over it)

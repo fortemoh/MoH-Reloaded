@@ -866,7 +866,7 @@ void CL_InitCGameDLL( clientGameImport_t *cgi, clientGameExport_t **cge ) {
 	cgi->UI_DrawStatusIcon			= UI_DrawStatusIcon;
 	cgi->UI_DrawLagometer			= UI_DrawLagometer;
 	cgi->Lagometer_Prediction		= CL_Lagometer_Prediction;
-	cgi->UI_DrawTeamTag				= UI_DrawTeamTag;
+	cgi->UI_DrawTargetInfo			= UI_DrawTargetInfo;
 	// FIXME
 	//cgi->pUnknownVar				= NULL;
 

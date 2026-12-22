@@ -45,9 +45,8 @@ extern radarClient_t *g_radarClients;
 extern int            g_radarClientNum;
 // a weapon's outline (ui/outlines/weapons/) by its name (its configstring's, its item name), NULL none
 const char *UI_CompHud_WeaponOutline(const char *name);
-// the player aimed at's tag (the cgame's cgi.UI_DrawTeamTag): their name, health (1 to 100) and an arrow, its tip at
-// x, y (screen pixels: over their head)
-void        UI_DrawTeamTag(int client, float x, float y, int health);
+// the player aimed at (the cgame's cgi.UI_DrawTargetInfo): their team's icon, name and health at the middle left
+void        UI_DrawTargetInfo(int client, int health);
 
 // the HUD's menus (ui/hud_comp_*.urc), in the order they are baked (the atlas is filled in it)
 #define UI_COMPHUD_MENUS 14

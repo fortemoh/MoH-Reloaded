@@ -426,9 +426,10 @@ static void UI_CompHuds(bool show, bool messages)
 
     // found again when the menus change
     if (generation != menuManager.Generation()) {
-        // (messages only: the menus with the game messages, the chat, the kills and the vote)
+        // (messages only: the menus with the game messages, the chat, the kills, the vote and the player followed)
         static const char *const messageMenus[] = {
-            "hud_comp_topleft_compass", "hud_comp_killfeed", "hud_comp_chat", "hud_comp_vote", "hud_comp_chattop"
+            "hud_comp_topleft_compass", "hud_comp_killfeed", "hud_comp_chat",        "hud_comp_vote",
+            "hud_comp_chattop",         "hud_comp_strip",    "hud_comp_csgo_health", "hud_comp_follow"
         };
 
         generation = menuManager.Generation();
@@ -444,7 +445,7 @@ static void UI_CompHuds(bool show, bool messages)
     for (size_t i = 0; i < UI_COMPHUD_MENUS; i++) {
         Menu      *hud = menus[i];
         // (the bottom's health and ammo: cg_hudstyle's preset's)
-        const bool on  = (show && ui_compHudInLayout[i]) || (messages && kept[i]);
+        const bool on  = ui_compHudInLayout[i] && (show || (messages && kept[i]));
 
         if (containers[i] && on != containers[i]->IsVisible()) {
             if (on) {
@@ -1096,7 +1097,7 @@ void UI_Update(void)
         UI_CompHuds(false, false);
     } else {
         // Changed: the Competitive HUD's menus (cl_uicomp.cpp)
-        // Added: through the intermission its messages, chat, kills and vote stay
+        // Added: through the intermission its messages, chat, kills, vote and the player followed stay
         UI_CompHud_Frame();
         UI_CompHuds(!messages, messages);
     }
