@@ -185,7 +185,7 @@ jobs:
         -DFLEX_EXECUTABLE='${{github.workspace}}/thirdparties/winflexbison-install/win_flex.exe' `
         -DBUILD_RENDERER_VULKAN=ON `
         -DVulkanHeaders_DIR='${{github.workspace}}/thirdparties/Vulkan-Headers/install/share/cmake/VulkanHeaders' `
-        ${{ inputs.release-tag != '' && format('-DPRODUCT_RELEASE_TAG={0}', inputs.release-tag) || '' }}".Replace("`r", "").Replace("`n", "") >> $env:GITHUB_ENV
+        ${{ inputs.release-tag != '' && format('-DPRODUCT_RELEASE_TAG=''{0}''', inputs.release-tag) || '' }}".Replace("`r", "").Replace("`n", "") >> $env:GITHUB_ENV
 
     - name: Configure CMake
       working-directory: ${{github.workspace}}
