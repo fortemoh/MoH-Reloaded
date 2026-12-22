@@ -24,11 +24,11 @@ You need your own copy of the original game: the download doesn't include the ga
 
 | Your computer | Download | Steps |
 |---|---|---|
-| Windows 10 or 11, 64-bit | [`mohreloaded-1.0.0-windows.zip`](https://github.com/fortemoh/MoH-Reloaded/releases/latest/download/mohreloaded-1.0.0-windows.zip) | [Windows](#windows) |
-| Linux, 64-bit PC | [`mohreloaded-1.0.0-linux.tar.gz`](https://github.com/fortemoh/MoH-Reloaded/releases/latest/download/mohreloaded-1.0.0-linux.tar.gz) | [Linux](#linux) |
-| Mac with Apple Silicon (M1 or later) | [`mohreloaded-1.0.0-mac.zip`](https://github.com/fortemoh/MoH-Reloaded/releases/latest/download/mohreloaded-1.0.0-mac.zip) | [Mac](#mac) |
+| Windows 10 or 11, 64-bit | [`mohreloaded-1.0.1-windows.zip`](https://github.com/fortemoh/MoH-Reloaded/releases/latest/download/mohreloaded-1.0.1-windows.zip) | [Windows](#windows) |
+| Linux, 64-bit PC | [`mohreloaded-1.0.1-linux.tar.gz`](https://github.com/fortemoh/MoH-Reloaded/releases/latest/download/mohreloaded-1.0.1-linux.tar.gz) | [Linux](#linux) |
+| Mac with Apple Silicon (M1 or later) | [`mohreloaded-1.0.1-mac.zip`](https://github.com/fortemoh/MoH-Reloaded/releases/latest/download/mohreloaded-1.0.1-mac.zip) | [Mac](#mac) |
 
-`1.0.0` is the version: a newer download has a higher number. The `mohreloaded-server-…` downloads are only for running a server.
+`1.0.1` is the version: a newer download has a higher number. The `mohreloaded-server-…` downloads are only for running a server.
 
 ### First, find your game folder
 
@@ -46,9 +46,9 @@ Your **game folder** is the folder that has a folder named `main` in it. Inside 
 
 You need a graphics driver with Vulkan (any current AMD, NVIDIA or Intel driver has it).
 
-1. Download `mohreloaded-1.0.0-windows.zip` from [Releases](https://github.com/fortemoh/MoH-Reloaded/releases/latest).
+1. Download `mohreloaded-1.0.1-windows.zip` from [Releases](https://github.com/fortemoh/MoH-Reloaded/releases/latest).
 2. Right-click the zip, choose **Extract All**, then click **Extract**.
-3. Open the extracted folders until you see `mohlauncher.exe` and `mohreloaded.exe`. They are in a folder named `mohreloaded-1.0.0-windows`.
+3. Open the extracted folders until you see `mohlauncher.exe` and `mohreloaded.exe`. They are in a folder named `mohreloaded-1.0.1-windows`.
 4. Select everything there (**Ctrl+A**) and copy it (**Ctrl+C**).
 5. Open your game folder and paste (**Ctrl+V**). The files go next to `main`, not inside it. The download's own small `main` folder (sounds for headphones and hit markers) merges with yours. If Windows asks about files that are already there, replace them.
 6. Install the [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe). Most PCs with games already have it; installing it again does no harm.
@@ -62,9 +62,9 @@ Next time, start `mohlauncher.exe` again. For a desktop shortcut, right-click it
 
 You need Ubuntu 22.04, Debian 12, Fedora 36 or newer, and a Vulkan driver (Mesa's, or NVIDIA's).
 
-1. Download `mohreloaded-1.0.0-linux.tar.gz` from [Releases](https://github.com/fortemoh/MoH-Reloaded/releases/latest).
-2. Extract it: right-click it in your file manager and extract it there, or type `tar xf mohreloaded-1.0.0-linux.tar.gz` in a terminal. You get a folder named `mohreloaded-1.0.0-linux`.
-3. Copy everything inside `mohreloaded-1.0.0-linux` into your game folder, next to `main`. The download's own small `main` folder (sounds for headphones and hit markers) merges with yours: if asked, merge the folders and replace the files. In a terminal: `cp -r mohreloaded-1.0.0-linux/. /path/to/your/game/folder/`
+1. Download `mohreloaded-1.0.1-linux.tar.gz` from [Releases](https://github.com/fortemoh/MoH-Reloaded/releases/latest).
+2. Extract it: right-click it in your file manager and extract it there, or type `tar xf mohreloaded-1.0.1-linux.tar.gz` in a terminal. You get a folder named `mohreloaded-1.0.1-linux`.
+3. Copy everything inside `mohreloaded-1.0.1-linux` into your game folder, next to `main`. The download's own small `main` folder (sounds for headphones and hit markers) merges with yours: if asked, merge the folders and replace the files. In a terminal: `cp -r mohreloaded-1.0.1-linux/. /path/to/your/game/folder/`
 4. Start `mohlauncher` in your game folder: double-click it, or open a terminal in the game folder and type `./mohlauncher`. This is MoHAA Launcher.
 5. Pick the game: **AA** (Allied Assault), **SH** (Spearhead) or **BT** (Breakthrough).
 6. Click **Single player** to start at the game's main menu, or type a server's address and click **Connect**.
@@ -73,11 +73,11 @@ You need Ubuntu 22.04, Debian 12, Fedora 36 or newer, and a Vulkan driver (Mesa'
 
 You need macOS 26 or later.
 
-1. Download `mohreloaded-1.0.0-mac.zip` from [Releases](https://github.com/fortemoh/MoH-Reloaded/releases/latest).
-2. Double-click the zip. You get a folder named `mohreloaded-1.0.0-mac`.
-3. **Unblock it, once.** The apps aren't notarized by Apple, so macOS blocks them until you do this. Open **Terminal** (in Applications → Utilities). Type `xattr -dr com.apple.quarantine ` with a space at the end, drag the `mohreloaded-1.0.0-mac` folder onto the Terminal window (that types its path), and press Return. Nothing is shown when it works. The line looks like this:
+1. Download `mohreloaded-1.0.1-mac.zip` from [Releases](https://github.com/fortemoh/MoH-Reloaded/releases/latest).
+2. Double-click the zip. You get a folder named `mohreloaded-1.0.1-mac`.
+3. **Unblock it, once.** The apps aren't notarized by Apple, so macOS blocks them until you do this. Open **Terminal** (in Applications → Utilities). Type `xattr -dr com.apple.quarantine ` with a space at the end, drag the `mohreloaded-1.0.1-mac` folder onto the Terminal window (that types its path), and press Return. Nothing is shown when it works. The line looks like this:
    ```bash
-   xattr -dr com.apple.quarantine ~/Downloads/mohreloaded-1.0.0-mac
+   xattr -dr com.apple.quarantine ~/Downloads/mohreloaded-1.0.1-mac
    ```
 4. Copy `mohreloaded.app` and `mohlauncher.app` from that folder into your game folder, next to `main`.
 5. Double-click `mohlauncher.app` in your game folder. This is MoHAA Launcher. If macOS asks whether it may access files, click **Allow**.
