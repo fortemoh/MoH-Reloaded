@@ -5467,7 +5467,9 @@ void CG_ClientCommands(refEntity_t *ent, centity_t *cent, int slot)
             for (i = iStartFrame; i < iEndFrame; i++) {
                 CG_ProcessEntityCommands(i, iAnim, iEntNumber, ent, cent);
             }
-        } else {
+        } else if (iAnim != lastAnim || !((cent->animLastWeight >> slot) & 1)) {
+            // Fixed: only as the animation starts, not on every frame drawn in its first 10 ms
+            // (a frag grenade's throw sound restarted on each and buzzed)
             CG_ProcessEntityCommands(TIKI_FRAME_FIRST, iAnim, iEntNumber, ent, cent);
         }
     }
