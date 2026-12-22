@@ -1745,7 +1745,7 @@ icon, their name and their health under it, in the HUD's accent
 ====================================================================
 */
 
-#define TI_X    32.0f  // the left edge: CS:GO's health's
+#define TI_X    56.0f  // the left edge: the stock HUD's, in pixels at any scale
 #define TI_ICON 38.0f  // the team's icon (the followed player's plate's: FP_ICON)
 #define TI_TEXT 22.0f  // the name's and the health's size (bold)
 #define TI_LINE 26.0f  // from the name's top to the health's
@@ -1775,7 +1775,7 @@ void UI_DrawTargetInfo(int client, int health)
     const std::string name = RL_Ellipsize(v, Comp_Name(client), TI_TEXT, true, TI_MAXW);
     const int         side = Comp_Side(client);
     const float       y    = v.dh * 0.5f;
-    float             x    = TI_X;
+    float             x    = TI_X / v.s;
 
     if (side) {
         RL_TeamIcon(v, side == TEAM_AXIS, x + TI_ICON * 0.5f, y + (TI_LINE + TI_TEXT * 0.81f) * 0.5f, TI_ICON);
