@@ -1529,6 +1529,11 @@ void Level::ServerSpawned(void)
 
     for (i = 0, client = game.clients; i < game.maxclients; i++, client++) {
         client->ps.commandTime = svsTime;
+
+        ent = &g_entities[i];
+        if (ent->inuse && ent->entity && ent->entity->IsSubclassOfPlayer()) {
+            static_cast<Player *>(ent->entity)->ResetMoveClock(svsTime, true);
+        }
     }
 
     if (!Spawned()) {

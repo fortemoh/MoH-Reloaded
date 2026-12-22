@@ -1999,6 +1999,7 @@ Player::Player()
     m_iTextChatTime       = 0;
 
     voteUpload = NULL;
+    ResetMoveClock(level.svsTime, true);
     //====
 
     if (LoadingSavegame) {
@@ -2341,6 +2342,7 @@ void Player::InitClient(void)
     client->ps.clientNum   = client - game.clients;
     client->lastActiveTime = level.inttime;
     client->ps.commandTime = level.svsTime;
+    ResetMoveClock(level.svsTime, false);
 
     SetStopwatch(0);
 
@@ -3948,6 +3950,38 @@ float Player::CheckMoveDist(Vector& move)
     return endpos.length();
 }
 
+bool Player::UseServerMoveClock(void) const
+{
+    return g_gametype->integer != GT_SINGLE_PLAYER && !(edict->r.svFlags & SVF_BOT);
+}
+
+bool Player::ActiveOnMoveClock(void)
+{
+    return UseServerMoveClock() && !level.intermissiontime && !m_pTurret && !m_pVehicle && !IsSpectator();
+}
+
+void Player::ResetMoveClock(int spawnTime, bool forgetDelay)
+{
+    PlayerMove_Reset(&m_moveClock, spawnTime, forgetDelay ? qtrue : qfalse);
+    memset(m_lastEyeOfs, 0, sizeof(m_lastEyeOfs));
+    m_bHasEyeInfo = false;
+}
+
+void Player::UpdateSmoothTrajectory(void)
+{
+    if (g_gametype->integer != GT_SINGLE_PLAYER && g_smoothClients->integer) {
+        VectorCopy(client->ps.velocity, edict->s.pos.trDelta);
+        if (ActiveOnMoveClock()) {
+            edict->s.pos.trTime = PlayerMove_TrTime(&m_moveClock, level.svsTime, client->ps.commandTime);
+        } else {
+            edict->s.pos.trTime = client->ps.commandTime;
+        }
+    } else {
+        VectorClear(edict->s.pos.trDelta);
+        edict->s.pos.trTime = 0;
+    }
+}
+
 void Player::ClientMove(usercmd_t *ucmd)
 {
     pmove_t pm;
@@ -4046,7 +4080,7 @@ void Player::ClientMove(usercmd_t *ucmd)
     }
 
     if (movetype == MOVETYPE_NOCLIP) {
-        if (!(last_ucmd.buttons & BUTTON_RUN)) {
+        if (!(ucmd->buttons & BUTTON_RUN)) {
             client->ps.speed = GetWalkSpeed();
         } else {
             client->ps.speed = sv_runspeed->value;
@@ -4056,7 +4090,7 @@ void Player::ClientMove(usercmd_t *ucmd)
     } else {
         Weapon *pWeap;
 
-        if ((last_ucmd.buttons & BUTTON_RUN)
+        if ((ucmd->buttons & BUTTON_RUN)
             // AA 1.11 also runs in the prone posture (0x28887f), which no
             // stock state file sets
             || (g_protocol < PROTOCOL_MOHTA_MIN && (m_iMovePosFlags & MPF_POSITION_PRONE))) {
@@ -4497,7 +4531,12 @@ void Player::ClientThink(void)
         current_ucmd->serverTime = level.svsTime - 1000;
     }
 
-    if ((current_ucmd->serverTime - client->ps.commandTime) < 1) {
+    const bool useMoveClock = UseServerMoveClock();
+    if (useMoveClock) {
+        if (!PlayerMove_AcceptCmd(&m_moveClock, current_ucmd->serverTime)) {
+            return;
+        }
+    } else if ((current_ucmd->serverTime - client->ps.commandTime) < 1) {
         return;
     }
 
@@ -4539,8 +4578,10 @@ void Player::ClientThink(void)
         const bool bBot = (edict->r.svFlags & SVF_BOT) != 0;
 
         for (int i = 0; i < 3; i++) {
-            m_vViewPos[i] = (bBot ? current_eyeinfo->ofs[i] : G_ClientEyeOffset(current_eyeinfo->ofs[i])) + origin[i];
+            m_lastEyeOfs[i] = current_eyeinfo->ofs[i];
+            m_vViewPos[i]   = (bBot ? current_eyeinfo->ofs[i] : G_ClientEyeOffset(current_eyeinfo->ofs[i])) + origin[i];
         }
+        m_bHasEyeInfo = true;
 
         m_vViewAng[0] = current_eyeinfo->angles[0];
         m_vViewAng[1] = current_eyeinfo->angles[1];
@@ -4565,10 +4606,21 @@ void Player::ClientThink(void)
         moveresult = MOVERESULT_NONE;
 
         if (m_pTurret) {
+            if (useMoveClock) {
+                PlayerMove_ClearWaiting(&m_moveClock, current_ucmd);
+            }
             TurretMove(current_ucmd);
         } else if (m_pVehicle) {
+            if (useMoveClock) {
+                PlayerMove_ClearWaiting(&m_moveClock, current_ucmd);
+            }
             VehicleMove(current_ucmd);
+        } else if (ActiveOnMoveClock()) {
+            PlayerMove_PushCmd(&m_moveClock, current_ucmd);
         } else {
+            if (useMoveClock) {
+                PlayerMove_ClearWaiting(&m_moveClock, current_ucmd);
+            }
             ClientMove(current_ucmd);
         }
 
@@ -4577,13 +4629,7 @@ void Player::ClientThink(void)
         client->cmd_angles[1] = SHORT2ANGLE(current_ucmd->angles[1]);
         client->cmd_angles[2] = SHORT2ANGLE(current_ucmd->angles[2]);
 
-        if (g_gametype->integer != GT_SINGLE_PLAYER && g_smoothClients->integer) {
-            VectorCopy(client->ps.velocity, edict->s.pos.trDelta);
-            edict->s.pos.trTime = client->ps.commandTime;
-        } else {
-            VectorClear(edict->s.pos.trDelta);
-            edict->s.pos.trTime = 0;
-        }
+        UpdateSmoothTrajectory();
 
         ClientInactivityTimer();
     } else {
@@ -4670,6 +4716,9 @@ void Player::ClientThink(void)
         client->cmd_angles[0]  = SHORT2ANGLE(current_ucmd->angles[0]);
         client->cmd_angles[1]  = SHORT2ANGLE(current_ucmd->angles[1]);
         client->cmd_angles[2]  = SHORT2ANGLE(current_ucmd->angles[2]);
+        if (useMoveClock) {
+            PlayerMove_ClearWaiting(&m_moveClock, current_ucmd);
+        }
         client->ps.commandTime = current_ucmd->serverTime;
     }
 
@@ -4683,6 +4732,94 @@ void Player::ClientThink(void)
             voteUpload = NULL;
         }
     }
+}
+
+void Player::RefreshClockEyePos(int clock, int frameMsec, bool ranStep)
+{
+    if (camera) {
+        m_vViewPos = camera->GetOriginWithOffset();
+        m_vViewAng = camera->angles;
+    } else if (m_bHasEyeInfo) {
+        Vector    eyeBody = origin;
+        usercmd_t previewSteps[PLAYERMOVE_CMD_CAP];
+        int       pn = ranStep ? PlayerMove_BuildPreviewSteps(&m_moveClock, clock, frameMsec, previewSteps) : 0;
+
+        if (pn > 0 && !IsDead() && !(client->ps.pm_flags & (PMF_FROZEN | PMF_NO_MOVE))
+            && movecontrol != MOVECONTROL_ABSOLUTE && movecontrol != MOVECONTROL_PUSH
+            && movecontrol != MOVECONTROL_CLIMBWALL) {
+            playerState_t savedPs = client->ps;
+            pmove_t       pm;
+
+            SetMoveInfo(&pm, &previewSteps[0]);
+            for (int k = 0; k < pn; k++) {
+                pm.cmd = previewSteps[k];
+                Pmove(&pm);
+            }
+            eyeBody    = Vector(pm.ps->origin[0], pm.ps->origin[1], pm.ps->origin[2]);
+            client->ps = savedPs;
+        }
+
+        for (int i = 0; i < 3; i++) {
+            m_vViewPos[i] = G_ClientEyeOffset(m_lastEyeOfs[i]) + eyeBody[i];
+        }
+    } else {
+        m_vViewPos = origin;
+        m_vViewPos[2] += client->ps.viewheight;
+    }
+
+    VectorCopy(m_vViewPos, client->ps.vEyePos);
+}
+
+void Player::MoveOnServerClock(int frameMsec)
+{
+    usercmd_t steps[PLAYERMOVE_MAX_STEPS];
+    int       startTime = 0;
+    int       clock     = 0;
+    qboolean  released  = qfalse;
+    qboolean  standingStill;
+    int       n;
+
+    if (!ActiveOnMoveClock() || EventPending(EV_Player_Respawn)) {
+        return;
+    }
+
+    standingStill = (velocity == vec_zero && !m_moveClock.lastCmd.forwardmove && !m_moveClock.lastCmd.rightmove
+                     && !m_moveClock.lastCmd.upmove)
+                      ? qtrue
+                      : qfalse;
+    PlayerMove_UpdateDelay(&m_moveClock, level.svsTime, standingStill);
+    if (!m_moveClock.hasDelay) {
+        return;
+    }
+
+    n = PlayerMove_BuildTickSteps(&m_moveClock, level.svsTime, frameMsec, steps, &startTime, &clock, &released);
+
+    const Vector frameOldOrigin = origin;
+    moveresult                  = MOVERESULT_NONE;
+    client->ps.commandTime      = startTime;
+    for (int k = 0; k < n; k++) {
+        ClientMove(&steps[k]);
+    }
+    if (n > 0) {
+        oldorigin = frameOldOrigin;
+    }
+    client->ps.commandTime = clock;
+
+    if (released) {
+        PlayerMove_ReleaseKeys(&last_ucmd);
+        TickSprint();
+    }
+
+    if (m_moveClock.lastCmdTime > m_moveClock.spawnTime
+        && (deadflag == DEAD_NO || getMoveType() == MOVETYPE_NOCLIP)
+        && !(client->ps.pm_flags & PMF_FROZEN)
+        && movecontrol != MOVECONTROL_ABSOLUTE && movecontrol != MOVECONTROL_PUSH) {
+        PM_UpdateViewAngles(&client->ps, &m_moveClock.lastCmd);
+        v_angle = client->ps.viewangles;
+    }
+
+    UpdateSmoothTrajectory();
+    RefreshClockEyePos(clock, frameMsec, n > 0);
 }
 
 void Player::Think(void)
@@ -7198,13 +7335,7 @@ void Player::FinishMove(void)
     DamageFeedback();
     CalcBlend();
 
-    if (g_gametype->integer != GT_SINGLE_PLAYER && g_smoothClients->integer) {
-        VectorCopy(client->ps.velocity, edict->s.pos.trDelta);
-        edict->s.pos.trTime = client->ps.commandTime;
-    } else {
-        VectorClear(edict->s.pos.trDelta);
-        edict->s.pos.trTime = 0;
-    }
+    UpdateSmoothTrajectory();
 }
 
 void Player::CopyStats(Player *player)

@@ -531,6 +531,8 @@ void G_RunFrame(int levelTime, int frameTime)
         g_bBeforeThinks = true;
         Director.AllowPause(false);
 
+        G_MovePlayersServerClock(frameTime);
+
         // Process most of the events before the physics are run
         // so that we can affect the physics immediately
         L_ProcessPendingEvents();
@@ -1759,6 +1761,27 @@ extern "C" game_export_t *GetGameAPI(game_import_t *import)
 G_ClientEndServerFrames
 =================
 */
+void G_MovePlayersServerClock(int frameMsec)
+{
+    int        i;
+    gentity_t *ent;
+
+    if (g_gametype->integer == GT_SINGLE_PLAYER) {
+        return;
+    }
+
+    for (i = 0; i < game.maxclients; i++) {
+        ent = g_entities + i;
+        if (!ent->inuse || !ent->client || !ent->entity || (ent->r.svFlags & SVF_BOT)) {
+            continue;
+        }
+
+        if (ent->entity->IsSubclassOfPlayer()) {
+            static_cast<Player *>(ent->entity)->MoveOnServerClock(frameMsec);
+        }
+    }
+}
+
 void G_ClientEndServerFrames(void)
 {
     int        i;

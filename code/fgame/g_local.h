@@ -429,6 +429,7 @@ void        G_PrintfClient(gentity_t *ent, const char *fmt, ...);
 // g_active.c
 //
 void G_ClientThink(gentity_t *ent, usercmd_t *cmd, usereyes_t *eyeinfo);
+void G_MovePlayersServerClock(int frameMsec);
 void ClientEndFrame(gentity_t *ent);
 void G_ClientEndServerFrames(void);
 void G_ClientDoBlends(void);
