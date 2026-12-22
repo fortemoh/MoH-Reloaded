@@ -1,0 +1,792 @@
+/*
+===========================================================================
+Copyright (C) 2026 the OpenMoHAA team
+
+This file is part of OpenMoHAA source code.
+
+OpenMoHAA source code is free software; you can redistribute it
+and/or modify it under the terms of the GNU General Public License as
+published by the Free Software Foundation; either version 2 of the License,
+or (at your option) any later version.
+===========================================================================
+*/
+
+// Local player prediction must remember the top speed the server gave for each
+// movement mode (including across MoveOnServerClock split commands), check
+// standing clearance under low ceilings, fade remaining lateral misses over
+// cg_errordecay into the eye offset, stop at walls, and never glide across
+// teleports, movers, or non-predicted states.
+
+#include "../cg_local.h"
+#include "../../fgame/bg_speed.h"
+#include "../../fgame/g_playermove.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+extern "C" {
+
+static cvar_t g_zeroCvar;
+cvar_t       *developer = &g_zeroCvar;
+
+cgs_t              cgs;
+cg_t               cg;
+clientGameImport_t cgi;
+target_game_e      cg_target_game;
+int                cg_protocol;
+centity_t          cg_entities[MAX_GENTITIES];
+
+cvar_t *cg_cmNoCurves                 = &g_zeroCvar;
+cvar_t *cg_errorDecay                 = &g_zeroCvar;
+cvar_t *cg_fov                        = &g_zeroCvar;
+cvar_t *cg_nopredict                  = &g_zeroCvar;
+cvar_t *cg_showmiss                   = &g_zeroCvar;
+cvar_t *cg_synchronousClients         = &g_zeroCvar;
+cvar_t *cg_traceinfo                  = &g_zeroCvar;
+cvar_t *pmove_fixed                   = &g_zeroCvar;
+cvar_t *pmove_msec                    = &g_zeroCvar;
+cvar_t *cg_3rd_person                 = &g_zeroCvar;
+cvar_t *cg_acidtrip                   = &g_zeroCvar;
+cvar_t *cg_cameradist                 = &g_zeroCvar;
+cvar_t *cg_cameraheight               = &g_zeroCvar;
+cvar_t *cg_cameraverticaldisplacement = &g_zeroCvar;
+cvar_t *cg_hidetempmodels             = &g_zeroCvar;
+cvar_t *cg_stats                      = &g_zeroCvar;
+cvar_t *cg_viewmodel_movedrop         = &g_zeroCvar;
+cvar_t *cg_viewsize                   = &g_zeroCvar;
+cvar_t *r_lerpmodels                  = &g_zeroCvar;
+cvar_t *vss_draw                      = &g_zeroCvar;
+
+void CG_TransitionPlayerState(playerState_t *, playerState_t *) {}
+void CG_CalcViewModelMovement(float, float, vec_t *, vec_t *vMovement) { VectorClear(vMovement); }
+void CG_ViewKick_Eyes(vec3_t) {}
+void CG_ViewKick_Frame(float kick[2]) { kick[0] = kick[1] = 0; }
+void CG_ProcessSnapshots(void) {}
+void CG_RP_BeginFrame(void) {}
+void CG_ScoresDown_f(void) {}
+void CG_ScoresUp_f(void) {}
+void CG_ProcessPlayerModel(void) {}
+void CG_AddPacketEntities(void) {}
+void CG_AddMarks(void) {}
+void CG_UpdateTestEmitter(void) {}
+void CG_AddPendingEffects(void) {}
+void CG_AddTempModels(void) {}
+void CG_AddVSSSources(void) {}
+void CG_AddBulletTracers(void) {}
+void CG_AddBulletImpacts(void) {}
+void CG_AddBeams(void) {}
+void CG_DrawActive(stereoFrame_t) {}
+
+} // extern "C"
+
+static int g_failures;
+
+#define CHECK(cond)                                                         \
+    do {                                                                    \
+        if (!(cond)) {                                                      \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+            g_failures++;                                                   \
+        }                                                                   \
+    } while (0)
+
+static float g_ceilingZ    = 0.0f;
+static float g_ceilingEndX = 1e9f;
+static float g_wallY       = 0.0f;
+static float g_waterZ      = 0.0f;
+
+static void BoxTrace(
+    trace_t     *r,
+    const vec3_t s,
+    const vec3_t mi,
+    const vec3_t ma,
+    const vec3_t e,
+    int,
+    int
+)
+{
+    const vec3_t zero = {0, 0, 0};
+    const float *mins = mi ? mi : zero;
+    const float *maxs = ma ? ma : zero;
+
+    memset(r, 0, sizeof(*r));
+    r->fraction  = 1.0f;
+    r->entityNum = ENTITYNUM_NONE;
+    VectorCopy(e, r->endpos);
+
+    if (g_ceilingZ > 0.0f && s[0] <= g_ceilingEndX && s[2] + maxs[2] > g_ceilingZ) {
+        r->startsolid = qtrue;
+        r->allsolid   = qtrue;
+        r->fraction   = 0.0f;
+        r->entityNum  = ENTITYNUM_WORLD;
+        r->contents   = CONTENTS_SOLID;
+        return;
+    }
+
+    if (g_wallY != 0.0f) {
+        const float y0 = s[1] + maxs[1];
+        const float y1 = e[1] + maxs[1];
+        if (y0 > g_wallY) {
+            r->startsolid = qtrue;
+            r->fraction   = 0.0f;
+            r->entityNum  = ENTITYNUM_WORLD;
+            r->contents   = CONTENTS_SOLID;
+            return;
+        }
+        if (y1 > g_wallY && y1 > y0) {
+            const float t = (g_wallY - y0) / (y1 - y0);
+            if (t >= 0.0f && t < r->fraction) {
+                r->fraction = t;
+                for (int i = 0; i < 3; i++) {
+                    r->endpos[i] = s[i] + t * (e[i] - s[i]);
+                }
+                r->plane.normal[1] = -1.0f;
+                r->entityNum       = ENTITYNUM_WORLD;
+                r->contents        = CONTENTS_SOLID;
+            }
+        }
+    }
+
+    const float z0 = s[2] + mins[2];
+    const float z1 = e[2] + mins[2];
+    const float d  = 0.125f;
+    if (z1 < z0 && z1 < d) {
+        const float t = std::max(0.0f, (z0 - d) / (z0 - z1));
+        if (t <= 1.0f && t < r->fraction) {
+            r->fraction = t;
+            for (int i = 0; i < 3; i++) {
+                r->endpos[i] = s[i] + t * (e[i] - s[i]);
+            }
+            r->plane.normal[2] = 1.0f;
+            r->plane.type      = PLANE_Z;
+            r->entityNum       = ENTITYNUM_WORLD;
+            r->contents        = CONTENTS_SOLID;
+        }
+    }
+}
+
+static void ServerPmoveTrace(
+    trace_t     *r,
+    const vec3_t s,
+    const vec3_t mi,
+    const vec3_t ma,
+    const vec3_t e,
+    int,
+    int,
+    int,
+    qboolean
+)
+{
+    BoxTrace(r, s, mi, ma, e, 0, 0);
+}
+
+static int PointContentsStub(const vec3_t p, int)
+{
+    return (g_waterZ > 0.0f && p[2] <= g_waterZ) ? CONTENTS_WATER : 0;
+}
+
+static void RunServerPmove(playerState_t &ps, const usercmd_t &c)
+{
+    pmove_t p;
+    memset(&p, 0, sizeof(p));
+    p.ps               = &ps;
+    p.cmd              = c;
+    p.trace            = ServerPmoveTrace;
+    p.pointcontents    = PointContentsStub;
+    p.tracemask        = MASK_PLAYERSOLID;
+    p.pmove_msec       = 8;
+    p.protocol         = cg_protocol;
+    p.leanMax          = 40.0f;
+    p.leanAdd          = 10.0f;
+    p.leanRecoverSpeed = 15.0f;
+    p.leanSpeed        = 4.0f;
+    p.alwaysAllowLean  = qtrue;
+    Pmove(&p);
+}
+
+struct Input {
+    float f      = 0.0f;
+    float r      = 0.0f;
+    bool  run    = true;
+    bool  crouch = false;
+    bool  jump   = false;
+    int   gun    = 0;
+};
+
+struct Snap {
+    int           at;
+    int           svTime;
+    playerState_t ps;
+};
+
+struct ShotBody {
+    int   cmdTime;
+    float y;
+};
+
+struct World {
+    std::vector<usercmd_t> cmds;
+    std::vector<Snap>      snaps;
+    std::vector<ShotBody>  shots;
+    int                    cmdStep    = 10;
+    int                    movefpsVal = 100;
+};
+
+static cvar_t       g_msecCvar, g_decayCvar;
+static const World *g_world;
+static int          g_cmdNow;
+static int          g_movefpsVal;
+
+static void QuietPrintf(const char *, ...) {}
+
+static void SetupCgameHooks(int movefpsVal, float decayMs, int protocol = 8)
+{
+    static bool initialized = false;
+    g_movefpsVal            = movefpsVal;
+    g_msecCvar.integer      = 8;
+    g_msecCvar.value        = 8.0f;
+    g_decayCvar.integer     = (int)decayMs;
+    g_decayCvar.value       = decayMs;
+    cg_protocol             = protocol;
+    cgs.gametype            = GT_TEAM;
+
+    if (initialized) {
+        return;
+    }
+    initialized             = true;
+    pmove_msec              = &g_msecCvar;
+    cg_errorDecay           = &g_decayCvar;
+    cgi.Printf              = QuietPrintf;
+    cgi.DPrintf             = QuietPrintf;
+    cgi.GetCurrentCmdNumber = []() -> int { return g_cmdNow; };
+    cgi.GetUserCmd          = [](int n, usercmd_t *c) -> qboolean {
+        if (n < 0 || !g_world || g_world->cmds.empty()) {
+            memset(c, 0, sizeof(*c));
+            return qfalse;
+        }
+        *c = g_world->cmds[std::min((int)g_world->cmds.size() - 1, n)];
+        return qtrue;
+    };
+    cgi.GetLiveUserCmd = [](usercmd_t *c, float *phase) -> qboolean {
+        if (g_movefpsVal <= 0 || cg.thisFrameTeleport || cg.nextFrameTeleport) {
+            return qfalse;
+        }
+        const usercmd_t &cur = g_world->cmds[g_cmdNow];
+        *c                   = g_world->cmds[std::min((int)g_world->cmds.size() - 1, g_cmdNow + 1)];
+        const int interval   = c->serverTime > cur.serverTime ? (c->serverTime - cur.serverTime) : g_world->cmdStep;
+        c->serverTime        = cur.serverTime + interval;
+        *phase               = std::min(1.0f, std::max(0.0f, (float)(cg.time - cur.serverTime) / (float)interval));
+        return qtrue;
+    };
+    cgi.GetRenderTimeFraction = []() -> float { return 0.0f; };
+    cgi.CM_BoxTrace           = [](
+        trace_t     *r,
+        const vec3_t a,
+        const vec3_t b,
+        const vec3_t mi,
+        const vec3_t ma,
+        clipHandle_t,
+        int          mask,
+        int          cyl
+    ) { BoxTrace(r, a, mi, ma, b, mask, cyl); };
+    cgi.CM_PointContents  = [](const vec3_t p, clipHandle_t) -> int { return PointContentsStub(p, 0); };
+    cgi.R_Model_GetHandle = [](qhandle_t) -> dtiki_t * { return nullptr; };
+    cgi.Tag_NumForName    = [](dtiki_t *, const char *) -> int { return -1; };
+}
+
+static bool ServerCanStand(const playerState_t &sv)
+{
+    const vec3_t mins = {(float)MINS_X, (float)MINS_Y, (float)MINS_Z};
+    const vec3_t maxs = {(float)MAXS_X, (float)MAXS_Y, (float)MAXS_Z};
+    trace_t      tr;
+    BoxTrace(&tr, sv.origin, mins, maxs, sv.origin, MASK_PLAYERSOLID, qtrue);
+    return !tr.startsolid && !tr.allsolid;
+}
+
+static World Simulate(
+    Input (*inFn)(int t, int t0),
+    int  t0,
+    int  ping,
+    int  phase,
+    bool card15,
+    int  cmdStep,
+    int  movefpsVal,
+    bool subgridWarmup,
+    bool shSprint
+)
+{
+    static const float gunSpeed[] = {0.96f, 0.80f};
+    World              w;
+    w.cmdStep    = cmdStep;
+    w.movefpsVal = movefpsVal;
+
+    playerState_t sv;
+    memset(&sv, 0, sizeof(sv));
+    sv.gravity            = 800;
+    sv.viewheight         = DEFAULT_VIEWHEIGHT;
+    sv.origin[2]          = 0.125f;
+    sv.groundEntityNum    = ENTITYNUM_WORLD;
+    sv.speed              = 262;
+    sv.commandTime        = 1;
+    sv.stats[STAT_HEALTH] = 100;
+    sv.walking            = qtrue;
+
+    playerMoveClock_t mc;
+    PlayerMove_Reset(&mc, 1, qtrue);
+
+    size_t    next            = 0;
+    bool      duck            = false;
+    bool      prevThinkCrouch = false;
+    bool      prevThinkJump   = false;
+    bool      jumpQueued      = false;
+    bool      jumpHeld        = false;
+    int       jumpStart       = 0;
+    int       sprintStart     = 0;
+    int       nextCmdAt       = cmdStep;
+    usercmd_t lastUcmd        = {};
+
+    auto calcSpeed = [&](const usercmd_t &c, int svTime) -> int {
+        const int gun     = inFn(c.serverTime, t0).gun;
+        sv.activeItems[1] = gun;
+        if (sv.groundEntityNum == ENTITYNUM_NONE) {
+            return BG_SpeedTimes(200, 1.1f);
+        }
+        const bool sprinting = shSprint && (c.buttons & BUTTON_RUN) && sprintStart && (svTime - sprintStart) > 5000;
+        int        sp        = (c.buttons & BUTTON_RUN) ? (sprinting ? 300 : 250) : 150;
+        if (duck || jumpStart) {
+            sp = BG_SpeedTimes(sp, 0.6f);
+        }
+        sp = BG_SpeedTimes(sp, gunSpeed[gun]);
+        return BG_SpeedTimes(sp, 1.1f);
+    };
+
+    for (int t = 1; t < t0 + 750; t++) {
+        const Input in = inFn(t, t0);
+        if (t == nextCmdAt) {
+            usercmd_t c;
+            memset(&c, 0, sizeof(c));
+            c.serverTime  = t;
+            c.forwardmove = (signed char)(in.f * 127.0f);
+            c.rightmove   = (signed char)(in.r * 127.0f);
+            if (in.run) {
+                c.buttons |= BUTTON_RUN;
+            }
+            c.upmove = in.crouch ? -127 : (in.jump ? 127 : 0);
+            w.cmds.push_back(c);
+            if (subgridWarmup && cmdStep == 10 && t < 1400) {
+                usercmd_t half  = c;
+                half.serverTime = t + 5;
+                w.cmds.push_back(half);
+            }
+            nextCmdAt += cmdStep;
+        }
+
+        for (; next < w.cmds.size() && w.cmds[next].serverTime + ping / 2 <= t; next++) {
+            const usercmd_t &c = w.cmds[next];
+            if (c.upmove < 0) {
+                jumpQueued = false;
+            } else if (c.upmove > 0 && !jumpHeld) {
+                jumpQueued = true;
+            }
+            jumpHeld = c.upmove > 0;
+            lastUcmd = c;
+            if (shSprint) {
+                if ((c.buttons & BUTTON_RUN) && c.forwardmove && !c.rightmove && !c.upmove) {
+                    if (!sprintStart) {
+                        sprintStart = t;
+                    }
+                } else {
+                    sprintStart = 0;
+                }
+            }
+            if (card15) {
+                if (PlayerMove_AcceptCmd(&mc, c.serverTime)) {
+                    PlayerMove_PushCmd(&mc, &c);
+                }
+            } else {
+                sv.speed    = calcSpeed(c, t);
+                sv.pm_flags = (sv.pm_flags & ~(PMF_DUCKED | PMF_VIEW_JUMP_START))
+                            | (duck ? PMF_DUCKED : 0)
+                            | (jumpStart ? PMF_VIEW_JUMP_START : 0);
+                RunServerPmove(sv, c);
+                w.shots.push_back({sv.commandTime, sv.origin[1]});
+            }
+        }
+
+        if ((t + phase) % 50 == 0) {
+            if (card15) {
+                const qboolean still = (sv.velocity[0] == 0.0f && sv.velocity[1] == 0.0f
+                                        && !mc.lastCmd.forwardmove && !mc.lastCmd.rightmove && !mc.lastCmd.upmove)
+                                         ? qtrue
+                                         : qfalse;
+                PlayerMove_UpdateDelay(&mc, t, still);
+                if (mc.hasDelay) {
+                    usercmd_t steps[PLAYERMOVE_MAX_STEPS];
+                    int       st = 0, clk = 0;
+                    qboolean  rel = qfalse;
+                    const int n   = PlayerMove_BuildTickSteps(&mc, t, 50, steps, &st, &clk, &rel);
+                    sv.commandTime = st;
+                    for (int k = 0; k < n; k++) {
+                        sv.speed    = calcSpeed(steps[k], t);
+                        sv.pm_flags = (sv.pm_flags & ~(PMF_DUCKED | PMF_VIEW_JUMP_START))
+                                    | (duck ? PMF_DUCKED : 0)
+                                    | (jumpStart ? PMF_VIEW_JUMP_START : 0);
+                        RunServerPmove(sv, steps[k]);
+                    }
+                    sv.commandTime = clk;
+
+                    playerState_t eyePs = sv;
+                    usercmd_t     preview[PLAYERMOVE_CMD_CAP];
+                    const int     pn = n > 0 ? PlayerMove_BuildPreviewSteps(&mc, clk, 50, preview) : 0;
+                    for (int k = 0; k < pn; k++) {
+                        RunServerPmove(eyePs, preview[k]);
+                    }
+                    w.shots.push_back({pn > 0 ? preview[pn - 1].serverTime : clk, eyePs.origin[1]});
+                }
+            }
+
+            const bool   condCrouch = lastUcmd.upmove < 0;
+            const bool   plusCrouch = condCrouch && !prevThinkCrouch;
+            const bool   condJump   = jumpQueued || lastUcmd.upmove > 0;
+            const bool   plusJump   = condJump && !prevThinkJump;
+            const vec3_t duckEye    = {sv.origin[0], sv.origin[1], sv.origin[2] + (float)CROUCH_VIEWHEIGHT};
+            const bool   eyeInWater = (PointContentsStub(duckEye, 0) & MASK_WATER) != 0;
+            prevThinkCrouch         = condCrouch;
+            prevThinkJump           = condJump;
+
+            if (jumpStart && ++jumpStart > 5) {
+                jumpStart = 0;
+            }
+            if (!duck) {
+                if (plusCrouch && sv.groundEntityNum != ENTITYNUM_NONE && !eyeInWater) {
+                    duck = true;
+                } else if (plusJump && !jumpStart && sv.groundEntityNum != ENTITYNUM_NONE && !eyeInWater) {
+                    jumpStart = 1;
+                }
+            } else if ((plusCrouch || condJump || eyeInWater) && ServerCanStand(sv)) {
+                duck = false;
+            }
+            jumpQueued = false;
+
+            if (jumpStart == 2) {
+                sv.velocity[2] += sqrtf(2.0f * 800.0f * 56.0f);
+                sv.walking = qfalse;
+            }
+            sv.viewheight = duck ? CROUCH_VIEWHEIGHT
+                                 : (jumpStart && cg_protocol < PROTOCOL_MOHTA_MIN ? JUMP_START_VIEWHEIGHT
+                                                                                  : DEFAULT_VIEWHEIGHT);
+
+            Snap sn = {t + ping - ping / 2, t, sv};
+            for (int i = 0; i < 3; i++) {
+                sn.ps.origin[i]   = truncf(sn.ps.origin[i] * 16.0f) / 16.0f;
+                sn.ps.velocity[i] = truncf(sn.ps.velocity[i] * 8.0f) / 8.0f;
+            }
+            w.snaps.push_back(sn);
+        }
+    }
+    return w;
+}
+
+struct Metrics {
+    double beside;
+    double jerk;
+    double gunDrift;
+};
+
+static Metrics Measure(const World &w, int t0, float decayMs = 100.0f, int protocol = 8)
+{
+    SetupCgameHooks(w.movefpsVal, decayMs, protocol);
+    g_world = &w;
+    memset(&cg, 0, sizeof(cg));
+
+    static snapshot_t snap;
+    snap    = {};
+    snap.ps = w.snaps[0].ps;
+    cg.snap = &snap;
+
+    size_t              have = 0, shIdx = 0;
+    const int           step = 4;
+    std::vector<double> eyes;
+    std::vector<int>    times;
+    double              maxBeside = 0.0, maxGunDrift = 0.0;
+
+    for (int t = 250; t < t0 + 700; t += step) {
+        while (have < w.snaps.size() && w.snaps[have].at <= t) {
+            snap.ps         = w.snaps[have].ps;
+            snap.serverTime = w.snaps[have].svTime;
+            have++;
+        }
+        g_cmdNow = 0;
+        while (g_cmdNow + 1 < (int)w.cmds.size() && w.cmds[g_cmdNow + 1].serverTime <= t) {
+            g_cmdNow++;
+        }
+        cg.time      = t;
+        cg.frametime = step;
+        CG_PredictPlayerState();
+
+        const playerState_t &p = cg.predicted_player_state;
+        VectorCopy(p.origin, cg.refdef.vieworg);
+        VectorClear(cg.refdefViewAngles);
+
+        refEntity_t gun;
+        memset(&gun, 0, sizeof(gun));
+        AxisClear(gun.axis);
+        VectorCopy(p.origin, gun.origin);
+        CG_OffsetFirstPersonView(&gun, qfalse);
+
+        vec3_t ofs;
+        CG_EyeOffset(&ofs);
+
+        if (t >= t0 && t <= t0 + 680) {
+            maxGunDrift       = std::max(maxGunDrift, (double)fabs(gun.origin[1] - cg.refdef.vieworg[1]));
+            const int cmdTime = w.cmds[g_cmdNow].serverTime;
+            while (shIdx < w.shots.size() && w.shots[shIdx].cmdTime < cmdTime) {
+                shIdx++;
+            }
+            if (shIdx < w.shots.size() && w.shots[shIdx].cmdTime == cmdTime && abs(t - cmdTime) < step) {
+                const double shotStart = w.shots[shIdx].y + ofs[1];
+                maxBeside              = std::max(maxBeside, fabs(shotStart - cg.refdef.vieworg[1]));
+            }
+        }
+        eyes.push_back(cg.refdef.vieworg[1]);
+        times.push_back(t - t0);
+    }
+
+    double maxJerk = 0.0;
+    for (size_t i = 2; i < eyes.size(); i++) {
+        if (times[i] < 0 || times[i] > 680) {
+            continue;
+        }
+        maxJerk = std::max(maxJerk, fabs(eyes[i] - 2.0 * eyes[i - 1] + eyes[i - 2]));
+    }
+    return {maxBeside, maxJerk, maxGunDrift};
+}
+
+static Input ActWalk(int t, int t0)
+{
+    Input i;
+    i.r   = 1.0f;
+    i.run = !(t >= t0 || (t >= t0 - 1200 && t < t0 - 600));
+    return i;
+}
+
+static Input ActCrouchToggle(int t, int t0)
+{
+    Input i;
+    i.r      = 1.0f;
+    i.crouch = (t >= t0 - 1200 && t < t0 - 1120) || (t >= t0 - 600 && t < t0 - 520) || (t >= t0 && t < t0 + 80);
+    return i;
+}
+
+static Input ActStandByCrouchTap(int t, int t0)
+{
+    Input i;
+    i.r      = 1.0f;
+    i.crouch = (t >= t0 - 1000 && t < t0 - 920) || (t >= t0 && t < t0 + 80);
+    return i;
+}
+
+static Input ActStandByJump(int t, int t0)
+{
+    Input i;
+    i.r      = 1.0f;
+    i.crouch = (t >= t0 - 1000 && t < t0 - 920);
+    i.jump   = (t >= t0 && t < t0 + 80);
+    return i;
+}
+
+static Input ActJumpThenWalk(int t, int t0)
+{
+    Input i;
+    i.r    = 1.0f;
+    i.jump = (t >= t0 - 1300 && t < t0 - 1240);
+    i.run  = !(t >= t0 || (t >= t0 - 2300 && t < t0 - 1800));
+    return i;
+}
+
+static Input ActJump(int t, int t0)
+{
+    Input i;
+    i.r    = 1.0f;
+    i.jump = (t >= t0 && t < t0 + 60);
+    return i;
+}
+
+static Input ActLowCeilingUncrouch(int t, int t0)
+{
+    Input i;
+    i.r      = 1.0f;
+    i.crouch = (t >= 300 && t < 380) || (t >= t0 && t < t0 + 80);
+    i.jump   = (t >= t0 + 250 && t < t0 + 330);
+    return i;
+}
+
+static Input ActShSprintPeek(int t, int t0)
+{
+    Input i;
+    i.run = true;
+    if (t >= 200 && t < 700) {
+        i.r = 1.0f;
+    } else if (t >= 700 && t < t0) {
+        i.f = 1.0f;
+    } else {
+        i.r = 1.0f;
+    }
+    return i;
+}
+
+static Input ActShSprintCycle(int t, int t0)
+{
+    Input i;
+    if (t >= 200 && t < 800) {
+        i.r   = 1.0f;
+        i.run = false;
+    } else if (t >= 800 && t < 6400) {
+        i.f   = 1.0f;
+        i.run = true;
+    } else if (t >= 6400 && t < t0) {
+        i.r   = 1.0f;
+        i.run = true;
+    } else {
+        i.r   = 1.0f;
+        i.run = false;
+    }
+    return i;
+}
+
+int main()
+{
+    g_ceilingZ = 0.0f;
+    g_wallY    = 0.0f;
+    g_waterZ   = 0.0f;
+
+    {
+        const Metrics pre100 = Measure(Simulate(ActWalk, 3600, 60, 15, false, 10, 100, false, false), 3600);
+        CHECK(pre100.beside < 0.35 && pre100.jerk < 0.25 && pre100.gunDrift < 0.01);
+
+        const Metrics c15_100 = Measure(Simulate(ActWalk, 3600, 60, 15, true, 10, 100, false, false), 3600);
+        CHECK(c15_100.beside < 0.35 && c15_100.jerk < 0.25 && c15_100.gunDrift < 0.01);
+
+        const int     subPhase = (50 - ((5 + 30) % 50)) % 50;
+        const Metrics c15_sub  = Measure(Simulate(ActWalk, 3600, 60, subPhase, true, 10, 100, true, false), 3600);
+        CHECK(c15_sub.beside < 0.35 && c15_sub.jerk < 0.25);
+
+        const Metrics c15_125 = Measure(Simulate(ActWalk, 3600, 60, 17, true, 8, 125, false, false), 3600);
+        CHECK(c15_125.beside < 0.35 && c15_125.jerk < 0.25);
+
+        const Metrics c15_raw = Measure(Simulate(ActWalk, 3600, 60, 11, true, 4, 0, false, false), 3600);
+        CHECK(c15_raw.beside < 0.35 && c15_raw.jerk < 0.25);
+    }
+
+    {
+        for (int phase : {0, 15, 32, 45}) {
+            const Metrics cr = Measure(Simulate(ActCrouchToggle, 3600, 60, phase, true, 10, 100, false, false), 3600);
+            CHECK(cr.beside < 3.5 && cr.jerk < 0.35 && cr.gunDrift < 0.01);
+
+            const Metrics sc =
+                Measure(Simulate(ActStandByCrouchTap, 3200, 60, phase, true, 10, 100, false, false), 3200);
+            CHECK(sc.beside < 3.5 && sc.jerk < 0.35 && sc.gunDrift < 0.01);
+
+            const Metrics sj = Measure(Simulate(ActStandByJump, 3200, 60, phase, true, 10, 100, false, false), 3200);
+            CHECK(sj.beside < 3.5 && sj.jerk < 0.35 && sj.gunDrift < 0.01);
+        }
+
+        const Metrics jw = Measure(Simulate(ActJumpThenWalk, 3800, 60, 15, true, 10, 100, false, false), 3800);
+        CHECK(jw.beside < 0.35 && jw.jerk < 0.25);
+
+        const Metrics jp = Measure(Simulate(ActJump, 2400, 60, 15, true, 10, 100, false, false), 2400);
+        CHECK(jp.jerk < 1.25 && jp.gunDrift < 0.01);
+    }
+
+    {
+        g_ceilingZ        = 62.0f;
+        g_ceilingEndX     = 1e9f;
+        const Metrics low = Measure(Simulate(ActLowCeilingUncrouch, 2400, 120, 15, true, 10, 100, false, false), 2400);
+        g_ceilingZ        = 0.0f;
+        CHECK(low.beside < 0.35 && low.jerk < 0.25);
+
+        g_waterZ            = 52.0f;
+        const Metrics water = Measure(Simulate(ActCrouchToggle, 2400, 60, 15, true, 10, 100, false, false), 2400);
+        g_waterZ            = 0.0f;
+        CHECK(water.beside < 0.35 && water.jerk < 0.25);
+    }
+
+    {
+        const Metrics sh = Measure(
+            Simulate(ActShSprintCycle, 7600, 60, 15, true, 10, 100, false, true), 7600, 100.0f, PROTOCOL_MOHTA_MIN
+        );
+        CHECK(sh.beside < 0.35 && sh.jerk < 0.25);
+
+        const Metrics peek = Measure(
+            Simulate(ActShSprintPeek, 6400, 60, 15, true, 10, 100, false, true), 6400, 100.0f, PROTOCOL_MOHTA_MIN
+        );
+        CHECK(peek.beside < 0.5 && peek.jerk < 0.20 && peek.gunDrift < 0.01);
+    }
+
+    {
+        const World w = Simulate(ActWalk, 2000, 60, 0, false, 10, 100, false, false);
+        SetupCgameHooks(100, 100.0f);
+        g_world = &w;
+        memset(&cg, 0, sizeof(cg));
+        static snapshot_t snap;
+        snap    = {};
+        snap.ps = w.snaps[0].ps;
+        cg.snap = &snap;
+
+        g_cmdNow     = 30;
+        cg.time      = 310;
+        cg.frametime = 4;
+        CG_PredictPlayerState();
+
+        const float baseY     = cg.predicted_player_state.origin[1];
+        g_wallY               = baseY + 10.0f;
+        cg.predictedError[1]  = 15.0f;
+        cg.predictedErrorTime = 310;
+
+        VectorCopy(cg.predicted_player_state.origin, cg.refdef.vieworg);
+        VectorClear(cg.refdefViewAngles);
+        refEntity_t gun;
+        memset(&gun, 0, sizeof(gun));
+        AxisClear(gun.axis);
+        VectorCopy(cg.predicted_player_state.origin, gun.origin);
+        CG_OffsetFirstPersonView(&gun, qfalse);
+        g_wallY = 0.0f;
+
+        CHECK(cg.refdef.vieworg[1] <= baseY + 4.05f);
+        CHECK(fabs(gun.origin[1] - cg.refdef.vieworg[1]) < 0.01f);
+
+        snap.ps.commandTime  = 500;
+        snap.ps.origin[1]    = 250.0f;
+        cg.thisFrameTeleport = qtrue;
+        cg.time              = 320;
+        CG_PredictPlayerState();
+        VectorCopy(cg.predicted_player_state.origin, cg.refdef.vieworg);
+        CG_OffsetFirstPersonView(&gun, qfalse);
+        CHECK(fabs(cg.refdef.vieworg[1] - 250.0f) < 0.05f);
+
+        cg.thisFrameTeleport  = qfalse;
+        cg.predictedError[1]  = 12.0f;
+        cg.predictedErrorTime = 320;
+        snap.ps.pm_flags |= PMF_NO_PREDICTION;
+        cg.time = 330;
+        CG_PredictPlayerState();
+        VectorCopy(cg.predicted_player_state.origin, cg.refdef.vieworg);
+        CG_OffsetFirstPersonView(&gun, qfalse);
+        CHECK(fabs(cg.refdef.vieworg[1] - 250.0f) < 0.05f);
+    }
+
+    {
+        const Metrics noFade = Measure(Simulate(ActWalk, 3600, 60, 15, true, 10, 100, false, false), 3600, 0.0f);
+        CHECK(noFade.beside < 0.35 && noFade.jerk < 0.25);
+    }
+
+    if (g_failures) {
+        fprintf(stderr, "%d failure(s)\n", g_failures);
+        return 1;
+    }
+    puts("test_self_predict: ok");
+    return 0;
+}

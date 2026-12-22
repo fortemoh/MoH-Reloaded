@@ -242,6 +242,22 @@ extern "C" {
         qboolean      validPPS; // clear until the first call to CG_PredictPlayerState
         int           predictedErrorTime;
         vec3_t        predictedError;
+        struct {
+            vec3_t origin;
+            int    commandTime;
+        } lastPredicted;
+
+        // the top speed the server gave for each way of moving, 0 when not seen
+        // yet. Only the server can work it out (Player::ClientMove), and its
+        // snapshot tells it a ping later
+        struct {
+            int      ground[MAX_WEAPONS + 1][2][2][2]; // [weapon + 1][zoomed][running][crouched]
+            int      sprint[MAX_WEAPONS + 1];
+            int      air;
+            qboolean sprinting;
+            int     *lastSlot;
+            int      lastTime;
+        } topSpeed;
 
         // input state sent to server
         int iWeaponCommand;
@@ -701,6 +717,7 @@ extern "C" {
         const char  *description
     );
     void CG_PredictPlayerState(void);
+    void CG_AddPredictedError(vec3_t origin);
 
     //
     // cg_ents.c

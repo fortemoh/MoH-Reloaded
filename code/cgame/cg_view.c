@@ -401,6 +401,7 @@ void CG_OffsetFirstPersonView(refEntity_t *pREnt, qboolean bUseWorldPosition)
 
         origin[0]    = cg.predicted_player_state.origin[0];
         origin[1]    = cg.predicted_player_state.origin[1];
+        CG_AddPredictedError(origin);
         fTargHeight  = cg.predicted_player_state.origin[2] + cg.predicted_player_state.viewheight;
         fHeightDelta = fTargHeight - cg.fCurrentViewHeight;
 
@@ -705,20 +706,6 @@ static int CG_CalcViewValues(void)
     }
 
     // FIXME: fffx screen shake on win32 builds?
-
-    // add error decay
-    if (cg_errorDecay->value > 0) {
-        int   t;
-        float f;
-
-        t = cg.time - cg.predictedErrorTime;
-        f = (cg_errorDecay->value - t) / cg_errorDecay->value;
-        if (f > 0 && f < 1) {
-            VectorMA(cg.refdef.vieworg, f, cg.predictedError, cg.refdef.vieworg);
-        } else {
-            cg.predictedErrorTime = 0;
-        }
-    }
 
     // calculate position of player's head
     cg.refdef.vieworg[2] += cg.predicted_player_state.viewheight;
