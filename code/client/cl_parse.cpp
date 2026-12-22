@@ -1065,6 +1065,7 @@ CL_ParseServerMessage
 */
 void CL_ParseServerMessage( msg_t *msg ) {
 	int			cmd;
+	const int	acknowledged = clc.reliableAcknowledge;
 //Com_Printf( "ParseServerMessage: %i\n", msg->cursize );
 	if ( cl_shownet->integer == 1 ) {
 		Com_Printf ("%zu ",msg->cursize);
@@ -1079,6 +1080,9 @@ void CL_ParseServerMessage( msg_t *msg ) {
 	// 
 	if ( clc.reliableAcknowledge < clc.reliableSequence - MAX_RELIABLE_COMMANDS ) {
 		clc.reliableAcknowledge = clc.reliableSequence;
+	}
+	if ( clc.reliableAcknowledge > acknowledged ) {
+		clc.reliableAcknowledgeTime = cls.realtime;
 	}
 
 	//

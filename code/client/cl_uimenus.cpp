@@ -2026,6 +2026,7 @@ void UIReloadedMenu::Tick(void)
             lastShowTime = uii.Sys_Milliseconds() / 1000.0;
         }
         m_shownAt  = lastShowTime;
+        m_scores   = CL_Scores().sequence;
         m_focus    = -1;
         m_mouse[0] = m_mouse[1] = -1;
         if (!m_back) {
@@ -2044,8 +2045,10 @@ void UIReloadedMenu::Tick(void)
         m_focus = rl_hot[m_screen];
         return;
     }
-    if (m_screen == SCR_SCOREBOARD || m_screen == SCR_TEAM) {
-        // (the teams' players on stock servers, the scores)
+    if (m_screen == SCR_SCOREBOARD
+        || (m_screen == SCR_TEAM && (m_scores == CL_Scores().sequence || !CL_FloodProtected()))) {
+        // (the teams' players on stock servers, the scores; the team page's once with flood protection, as a side
+        // clicked waits for each)
         CL_RequestScores();
     }
     if (m_screen == SCR_SCOREBOARD) {

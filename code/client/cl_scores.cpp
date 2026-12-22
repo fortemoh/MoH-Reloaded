@@ -27,7 +27,8 @@ bool CL_RequestScores()
     // Use client time even for Tab. Demos never acknowledge reliable commands.
     const unsigned now = cls.realtime;
     if (clc.state != CA_ACTIVE || clc.demoplaying || (requested && now - lastRequest < 2000)
-        || (unsigned)clc.reliableSequence - (unsigned)clc.reliableAcknowledge >= MAX_RELIABLE_COMMANDS - 1) {
+        || (unsigned)clc.reliableSequence - (unsigned)clc.reliableAcknowledge >= MAX_RELIABLE_COMMANDS - 1
+        || !CL_CanSendCommand()) {
         return false;
     }
     requested   = true;

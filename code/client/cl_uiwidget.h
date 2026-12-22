@@ -84,8 +84,9 @@ public:
 
     int                  m_tick;     // the frame Tick ran (-2: none, nor the frame before the first)
     float                m_shownAt;  // lastShowTime when Tick last ran (another: shown again)
+    int                  m_scores;   // the scores' sequence as it opened
 
-    UIReloadedMenu() : m_screen(SCR_WEAPON), m_back(0), m_focus(-1), m_cols(1), m_tick(-2), m_shownAt(-1)
+    UIReloadedMenu() : m_screen(SCR_WEAPON), m_back(0), m_focus(-1), m_cols(1), m_tick(-2), m_shownAt(-1), m_scores(-1)
     {
         m_mouse[0] = m_mouse[1] = -1;
         AllowActivate(true);

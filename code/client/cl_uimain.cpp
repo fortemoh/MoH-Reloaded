@@ -4837,7 +4837,7 @@ void UIReloadedMenu::MainTick(bool opened)
         }
     }
     if (page == PAGE_VOTE && !(rl_vote.got && rl_vote.level == cl.serverId) && clc.state == CA_ACTIVE && !clc.demoplaying
-        && (!rl_vote.askedAt || (unsigned)(cls.realtime - rl_vote.askedAt) >= 3000)) {
+        && (!rl_vote.askedAt || (unsigned)(cls.realtime - rl_vote.askedAt) >= 3000) && CL_CanSendCommand()) {
         // the server's votes asked for (again a while on: a server asked too soon sends none)
         rl_vote.askedAt = cls.realtime;
         CL_AddReliableCommand("gvo", qfalse);

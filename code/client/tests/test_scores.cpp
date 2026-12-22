@@ -13,6 +13,7 @@ clientStatic_t cls;
 static std::vector<std::string> args;
 static std::map<std::string, std::string> cvars;
 static int sent, published;
+static qboolean canSend = qtrue;
 
 int Cmd_Argc() { return (int)args.size(); }
 char *Cmd_Argv(int i) {
@@ -36,6 +37,8 @@ void CL_AddReliableCommand(const char *s, qboolean disconnect) {
     assert(!disconnect && !strcmp(s, "score"));
     ++sent;
 }
+
+qboolean CL_CanSendCommand() { return canSend; }
 
 static void parse(int mode, int protocol, const std::string& command) {
     args.clear();
@@ -103,6 +106,9 @@ int main() {
     cls.realtime = 999;
     assert(!CL_RequestScores());
     cls.realtime = 1000;
+    canSend = qfalse; // flood protection: skipped without starting the 2 s again
+    assert(!CL_RequestScores());
+    canSend = qtrue;
     assert(CL_RequestScores());
     puts("scores: both protocols, objectives, rosters, two-pass delivery and request timing passed");
 }
