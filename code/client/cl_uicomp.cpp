@@ -1562,8 +1562,7 @@ void UI_CompHud_Frame(void)
         }
     }
 
-    // who you follow, who last hurt you (the player aimed at: the cgame's tag
-    // over their head, UI_DrawTeamTag)
+    // who you follow, who last hurt you (the player aimed at: UI_DrawTargetInfo)
     if (full) {
         const int info  = ps->stats[STAT_INFOCLIENT];
         // (the plate's icon and colour their side, as the CS2 strip's badge: Comp_Side)
@@ -1652,9 +1651,11 @@ void UI_CompHud_Frame(void)
     // the elements' flags (enabledcvar): shown and turned on
     if (full) {
         // through the intermission (and with no HUD) only the messages, the
-        // chat, the kills and the vote (cl_ui.cpp: the other menus hidden)
+        // chat, the kills, the vote and the player followed with their health
+        // (cl_ui.cpp: the other menus hidden)
         const qboolean show  = !(ps->pm_flags & (PMF_NO_HUD | PMF_INTERMISSION));
         const qboolean strip = (!spectating || following) && show;
+        const qboolean watch = following ? !(ps->pm_flags & PMF_NO_HUD) : strip;
         // original HUD: keep the saved minimap choice for the other styles.
         const bool     original = cg_hudstyle->integer == 0;
         const qboolean radar = !original && Comp_Int("cg_hud_radar") != 0;
@@ -1684,12 +1685,12 @@ void UI_CompHud_Frame(void)
             rounds && Comp_Int("cg_hud_alive") && !Comp_Int(Comp_AliveCount()) && !classic
                 && uid.vidWidth / UI_DesignScale(1920.0f, 1080.0f) < 2 * (382.0f + 445.0f)
         );
-        flag("ui_hud_health_on", strip && Comp_Int("cg_hud_health"));
-        flag("ui_hud_badge_on", strip && Comp_Int("cg_hud_badge"));
+        flag("ui_hud_health_on", watch && Comp_Int("cg_hud_health"));
+        flag("ui_hud_badge_on", watch && Comp_Int("cg_hud_badge"));
         flag("ui_hud_ammo_on", strip && ammo && Comp_Int("cg_hud_ammo"));
         flag("ui_hud_clip_on", !total);
         flag("ui_hud_weapons_on", strip && Comp_Int("cg_hud_ammo"));
-        flag("ui_hud_follow_on", !original && following && Comp_Int("cg_hud_following") && show); // original HUD: no follow plate
+        flag("ui_hud_follow_on", !original && following && Comp_Int("cg_hud_following") && watch); // original HUD: no follow plate
         flag("ui_hud_hurt_on", Comp_Cvar("ui_hud_hurt")->string[0] && Comp_Int("cg_hud_attacker") && show);
         flag("ui_hud_charge_on", comp.charging && Comp_Int("cg_hud_grenadecharge"));
         flag("ui_hud_vote_on", atoi(CL_ConfigString(CS_VOTE_TIME)) && Comp_Int("cg_hud_vote"));
@@ -1734,28 +1735,23 @@ void UI_CompHud_Frame(void)
 /*
 ====================================================================
 
-THE TEAM TAG
+THE PLAYER AIMED AT
 
-The player aimed at, over them (the cgame's, in place of their head icon:
-its arrow 10 over their eyes, just over a helmet, their lean left out),
-CS2's way: their name, their health under it as large and an arrow down to
-them, in the HUD's accent (cg_hud_accent: the health's and the ammo's; the
-health red under cg_hud_lowhealth), with the HUD's drop shadow, the same
-size whatever the distance
+At the screen's middle left as the stock HUD's (the cgame's): their team's
+icon, their name and their health under it, in the HUD's accent
+(cg_hud_accent; the health red under cg_hud_lowhealth) with its drop shadow
 
 ====================================================================
 */
 
-#define TTAG_NAME    22.0f  // the name's size (bold)
-#define TTAG_HEALTH  22.0f  // the health's (bold)
-#define TTAG_ARROW_W 14.0f  // the arrow's width and height
-#define TTAG_ARROW_H 9.0f
-#define TTAG_GAP     4.0f   // between the arrow and the health, the health and the name (over their capitals)
-#define TTAG_MAXW    220.0f // a longer name cut with "…"
+#define TI_X    32.0f  // the left edge: CS:GO's health's
+#define TI_ICON 38.0f  // the team's icon (the followed player's plate's: FP_ICON)
+#define TI_TEXT 22.0f  // the name's and the health's size (bold)
+#define TI_LINE 26.0f  // from the name's top to the health's
+#define TI_MAXW 320.0f // a longer name cut with "…"
 
-static const char *const ttag_arrow = "poly 1 1 1 1 0 0 1 0 0.5 1";
 // the health's under cg_hud_lowhealth
-static const rlColor_t ttag_low = {0.753f, 0.188f, 0.129f, 1.0f};
+static const rlColor_t ti_low = {0.753f, 0.188f, 0.129f, 1.0f};
 
 // the HUD's units (cg_hud_scale)
 static rlView_t Comp_HudView(void)
@@ -1770,48 +1766,22 @@ static rlView_t Comp_HudView(void)
     return v;
 }
 
-// the arrow's box in pixels, its tip at (cx, tip) in units
-static void TTag_ArrowBox(const rlView_t& v, float cx, float tip, int *x, int *y, int *w, int *h)
+void UI_DrawTargetInfo(int client, int health)
 {
-    *w = RL_P(v, TTAG_ARROW_W);
-    *h = RL_P(v, TTAG_ARROW_H);
-    *x = RL_P(v, cx) - *w / 2;
-    *y = RL_P(v, tip) - *h;
-}
+    const rlView_t    v    = Comp_HudView();
+    const rlColor_t   c    = {comp_accent[ACC_MAIN][0], comp_accent[ACC_MAIN][1], comp_accent[ACC_MAIN][2], 1.0f};
+    const bool        low  = health < Comp_Cvar("cg_hud_lowhealth")->value * 100.0f;
+    const std::string name = RL_Ellipsize(v, Comp_Name(client), TI_TEXT, true, TI_MAXW);
+    const int         side = Comp_Side(client);
+    const float       y    = v.dh * 0.5f;
+    float             x    = TI_X;
 
-void UI_DrawTeamTag(int client, float x, float y, int health)
-{
-    const rlView_t    v     = Comp_HudView();
-    const rlColor_t   c     = {comp_accent[ACC_MAIN][0], comp_accent[ACC_MAIN][1], comp_accent[ACC_MAIN][2], 1.0f};
-    const rlColor_t   hc    = health < Comp_Cvar("cg_hud_lowhealth")->value * 100.0f ? ttag_low : c;
-    const std::string name  = RL_Ellipsize(v, Comp_Name(client), TTAG_NAME, true, TTAG_MAXW);
-    const float       capN  = TTAG_NAME * 0.81f, capH = TTAG_HEALTH * 0.81f; // (Oswald's capitals)
-    const float       half  = Q_max(RL_TextW(v, name.c_str(), TTAG_NAME, true), TTAG_ARROW_W) * 0.5f + 4.0f;
-    // (its point on a whole pixel: the name, health and arrow, each rounded
-    // to the pixel, then keep their places to one another as it moves)
-    float             cx    = floorf(x + 0.5f) / v.s, tip = floorf(y + 0.5f) / v.s, base;
-    char              hs[8];
-    int               ax, ay, aw, ah, o;
-
-    // (the head off the screen: looked away while the server keeps who was aimed at)
-    if (!name[0] || cx < 0.0f || cx > v.dw || tip > v.dh) {
-        return;
+    if (side) {
+        RL_TeamIcon(v, side == TEAM_AXIS, x + TI_ICON * 0.5f, y + (TI_LINE + TI_TEXT * 0.81f) * 0.5f, TI_ICON);
+        x += TI_ICON + 12.0f;
     }
-    Com_sprintf(hs, sizeof(hs), "%d", health);
-    // kept on the screen: a team mate close by, aimed at below the head, has it at the top
-    tip = Q_max(tip, 8.0f + capN + TTAG_GAP + capH + TTAG_GAP + TTAG_ARROW_H);
-    cx  = Com_Clamp(half, Q_max(half, v.dw - half), cx);
-
-    // the arrow, its shadow under it
-    TTag_ArrowBox(v, cx, tip, &ax, &ay, &aw, &ah);
-    o = Q_max(1, RL_P(v, 1.5f));
-    RL_Shape(ax + o, ay + o, aw, ah, ttag_arrow, {0.0f, 0.0f, 0.0f, 0.55f}, v.s);
-    RL_Shape(ax, ay, aw, ah, ttag_arrow, c, v.s);
-    // the health over it, the name over that (baselines)
-    base = tip - TTAG_ARROW_H - TTAG_GAP;
-    RL_Text(v, cx, base, hs, TTAG_HEALTH, hc, true, RL_CENTER, 0.0f, RL_BASE, 0.0f, true);
-    base -= capH + TTAG_GAP;
-    RL_Text(v, cx, base, name.c_str(), TTAG_NAME, c, true, RL_CENTER, 0.0f, RL_BASE, 0.0f, true);
+    RL_Text(v, x, y, name.c_str(), TI_TEXT, c, true, RL_LEFT, 0.0f, RL_TOP, 0.0f, true);
+    RL_Text(v, x, y + TI_LINE, va("%d", health), TI_TEXT, low ? ti_low : c, true, RL_LEFT, 0.0f, RL_TOP, 0.0f, true);
 }
 
 // the HUD's menus, faces, pictures, outlines and shader script compiled in (cmake/utils/embed_files.cmake)
@@ -3648,18 +3618,13 @@ static void Comp_Bake(qboolean ahead)
     Comp_PlayerShader(k, s, &d);
     Comp_ObjectiveShader(qtrue, k, s, &d);
     Comp_ObjectiveShader(qfalse, k, s, &d);
-    // the team tag's faces and arrow (UI_DrawTeamTag)
+    // the faces and icons of the player aimed at (UI_DrawTargetInfo) and the one followed (HudFollow)
     {
         const rlView_t v = Comp_HudView();
-        int            ax, ay, aw, ah;
 
-        RL_Face(v, TTAG_NAME, true, true);
-        RL_Face(v, TTAG_HEALTH, true, true);
-        // (and the followed player's plate's, HudFollow)
+        RL_Face(v, TI_TEXT, true, true);
         RL_Face(v, FP_NAME, true);
-        TTag_ArrowBox(v, 0.0f, 0.0f, &ax, &ay, &aw, &ah);
         rl_bakeOnly = true;
-        RL_Shape(ax, ay, aw, ah, ttag_arrow, {1.0f, 1.0f, 1.0f, 1.0f}, v.s);
         RL_TeamIcon(v, 0, 0.0f, 0.0f, FP_ICON);
         RL_TeamIcon(v, 1, 0.0f, 0.0f, FP_ICON);
         rl_bakeOnly = false;
