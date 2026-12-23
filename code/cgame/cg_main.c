@@ -727,6 +727,7 @@ void CG_ServerRestarted(void)
     cgs.levelStartTime = atoi(s);
 
     CG_ParseServerinfo();
+    CG_RP_Init();
     CG_ViewKick_Configure(qtrue);
 
     cg.thisFrameTeleport = qtrue;

@@ -42,6 +42,9 @@ void CG_RP_BeginFrame(void);
 // after an entity's stock position is worked out: keeps it in netLerpOrigin
 // (for collision) and draws another player where the prediction has them
 void CG_RP_UpdateEntity(centity_t *cent);
+// where the server has another player when it runs our command of that
+// serverTime, for our own movement; qfalse: not predicted
+qboolean CG_RP_ServerOrigin(const centity_t *cent, int cmdTime, vec3_t origin);
 // before another player's model is added to the scene: posed gets it posed for
 // the time the position is drawn for; qfalse when it is to be drawn as it is
 qboolean CG_RP_PoseModel(centity_t *cent, const refEntity_t *model, refEntity_t *posed);

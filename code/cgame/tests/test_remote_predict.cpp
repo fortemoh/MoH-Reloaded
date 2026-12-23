@@ -93,15 +93,19 @@ static void Flat_Trace(
     tr->entityNum       = ENTITYNUM_WORLD;
 }
 
+static float s_waterTop; // water stands up to there
+
 static int Flat_PointContents(const vec3_t point, int passEntityNum)
 {
-    return point[2] < 0 ? CONTENTS_SOLID : 0;
+    return point[2] < 0 ? CONTENTS_SOLID : point[2] < s_waterTop ? CONTENTS_WATER : 0;
 }
 
 // RP_PmoveStep against the real Pmove on a flat floor, with the server's
-// floor projection between commands (Player::GetMoveInfo)
-static void test_physics_matches_pmove(void)
+// floor projection between commands (Player::GetMoveInfo). In water to the feet,
+// the waist and over the head too
+static void test_physics_matches_pmove(int water)
 {
+    static const float tops[4] = {0, 10, 50, 100};
     playerState_t ps;
     pmove_t       pm;
     float         st[4] = {0, 0, 0, 0};
@@ -116,6 +120,7 @@ static void test_physics_matches_pmove(void)
     ps.groundEntityNum    = ENTITYNUM_WORLD;
     ps.walking            = qtrue;
     ps.stats[STAT_HEALTH] = 100;
+    s_waterTop            = tops[water];
 
     for (int i = 0; i < 2000; i++) {
         static const int moves[3] = {-127, 0, 127};
@@ -147,15 +152,448 @@ static void test_physics_matches_pmove(void)
             ps.velocity[2] = 0;
         }
 
-        RP_PmoveStep(st, msec, fwd, right, (float)SHORT2ANGLE((short)ANGLE2SHORT(yaw)), speed, 0);
+        RP_PmoveStep(st, msec, fwd, right, (float)SHORT2ANGLE((short)ANGLE2SHORT(yaw)), speed, water, 0);
         worst = fmax(worst, fmax(fabs(st[0] - ps.origin[0]), fabs(st[1] - ps.origin[1])));
     }
-    expect_near(worst, 0, 1e-3, "flat-ground physics matches bg_pmove");
+    s_waterTop = 0;
+    expect_near(worst, 0, water ? 1e-2 : 1e-3, water ? "the same in water" : "flat-ground physics matches bg_pmove");
+}
+
+// a jump through the air by the real Pmove, for every way the keys can point:
+// the keys are found from it, and where it goes in the next 200 ms, with its height
+static void test_air_matches_pmove(void)
+{
+    double worst = 0;
+    int    found = 0, total = 0;
+
+    for (int k = 0; k < 9; k++) {
+        const int        fwd = (k / 3 - 1) * 127, right = (k % 3 - 1) * 127;
+        const rpServer_t srv = {0, 50, 800};
+        playerState_t    ps;
+        rpPlayer_t       p;
+        int              t = 10000;
+
+        memset(&ps, 0, sizeof(ps));
+        ps.commandTime        = t;
+        ps.gravity            = 800;
+        ps.pm_type            = PM_NORMAL;
+        ps.groundEntityNum    = ENTITYNUM_NONE;
+        ps.stats[STAT_HEALTH] = 100;
+        ps.origin[2]          = 1000; // nothing to land on
+        ps.velocity[0]        = 200;
+        ps.velocity[1]        = 60;
+        ps.velocity[2]        = 299;
+        ps.speed              = 220; // everyone's in the air, with an SMG too
+        RP_Reset(&p);
+        for (int s = 0; s < 12; s++) {
+            vec3_t from, ahead;
+
+            for (int c = 0; c < 6 + 25; c++) {
+                pmove_t pm;
+
+                if (c == 6) {
+                    // what the server sends of it
+                    rpObs_t o;
+
+                    memset(&o, 0, sizeof(o));
+                    o.serverTime = 20000 + s * 50;
+                    o.trTime     = t;
+                    o.yaw        = 30;
+                    o.runSpeed   = 262;
+                    o.legs.cls   = RPL_JUMP;
+                    for (int i = 0; i < 3; i++) {
+                        o.origin[i]   = truncf(ps.origin[i] * 16) / 16;
+                        o.velocity[i] = truncf(ps.velocity[i] * 8) / 8;
+                    }
+                    RP_Ingest(&p, &o, &srv);
+                    VectorCopy(ps.origin, from);
+                }
+                static playerState_t kept;
+                static int           keptTime;
+                if (c == 6) {
+                    kept     = ps;
+                    keptTime = t;
+                }
+                t += 8;
+                memset(&pm, 0, sizeof(pm));
+                pm.ps              = &ps;
+                pm.trace           = Flat_Trace;
+                pm.pointcontents   = Flat_PointContents;
+                pm.tracemask       = MASK_PLAYERSOLID;
+                pm.protocol        = 8;
+                pm.cmd.serverTime  = t;
+                pm.cmd.forwardmove = (signed char)fwd;
+                pm.cmd.rightmove   = (signed char)right;
+                pm.cmd.angles[YAW] = (short)ANGLE2SHORT(30);
+                Pmove(&pm);
+                if (c == 6 + 24) {
+                    VectorSubtract(ps.origin, from, ahead);
+                    ps = kept; // back to the snapshot
+                    t  = keptTime;
+                }
+            }
+            if (s) {
+                float at[3];
+
+                total++;
+                found += p.airKey == k;
+                expect_true(RP_PredictAir(&p, 200, at), "a prediction in the air");
+                for (int i = 0; i < 3; i++) {
+                    worst = fmax(worst, fabs(at[i] - ahead[i]));
+                }
+            }
+        }
+    }
+    expect_true(found == total, "the keys held in the air");
+    expect_near(worst, 0, 0.1, "200 ms through the air as bg_pmove goes");
+}
+
+// one who falls, lands and runs on, by the real Pmove: where RP_PredictAir has
+// them land, RP_PredictLanded takes them on. And a runner with the jump key down,
+// who slows on the ground
+static void test_landing_matches_pmove(void)
+{
+    for (int jumpKey = 0; jumpKey < 2; jumpKey++) {
+        const rpServer_t srv = {0, 50, 800};
+        playerState_t    ps;
+        rpPlayer_t       p;
+        int              t = 10000, landed = 0;
+        vec3_t           from = {0, 0, 0}, touch = {0, 0, 0};
+        float            at[3], run[2];
+
+        memset(&ps, 0, sizeof(ps));
+        ps.commandTime        = t;
+        ps.gravity            = 800;
+        ps.pm_type            = PM_NORMAL;
+        ps.groundEntityNum    = jumpKey ? ENTITYNUM_WORLD : ENTITYNUM_NONE;
+        ps.walking            = jumpKey ? qtrue : qfalse;
+        ps.stats[STAT_HEALTH] = 100;
+        ps.origin[2]          = jumpKey ? 0.125f : 20;
+        ps.velocity[0]        = jumpKey ? 262 : 170;
+        ps.speed              = 262;
+        RP_Reset(&p);
+        for (int c = 0; c < 18 + 25; c++) {
+            pmove_t pm;
+
+            if (jumpKey ? c == 0 || c == 6 : c == 0 || c == 6 || c == 12 || c == 18) {
+                rpObs_t o;
+
+                if (jumpKey && c) {
+                    break;
+                }
+                memset(&o, 0, sizeof(o));
+                o.serverTime = 20000 + c / 6 * 50;
+                o.trTime     = t;
+                o.runSpeed   = 262;
+                o.legs.cls   = RPL_FALL;
+                VectorCopy(ps.origin, o.origin);
+                VectorCopy(ps.velocity, o.velocity);
+                RP_Ingest(&p, &o, &srv);
+                VectorCopy(ps.origin, from);
+            }
+            t += 8;
+            memset(&pm, 0, sizeof(pm));
+            pm.ps              = &ps;
+            pm.trace           = Flat_Trace;
+            pm.pointcontents   = Flat_PointContents;
+            pm.tracemask       = MASK_PLAYERSOLID;
+            pm.protocol        = 8;
+            pm.cmd.serverTime  = t;
+            pm.cmd.forwardmove = 127;
+            pm.cmd.upmove      = jumpKey ? 127 : 0;
+            Pmove(&pm);
+            if (!landed && c >= 18 && ps.groundEntityNum != ENTITYNUM_NONE) {
+                landed = (c - 17) * 8;
+                VectorCopy(ps.origin, touch);
+            }
+            if (landed && ps.groundEntityNum != ENTITYNUM_NONE) {
+                ps.velocity[2] = 0;
+            }
+        }
+        if (jumpKey) {
+            float st[4] = {0, 0, 262, 0};
+
+            for (int c = 0; c < 6; c++) {
+                RP_PmoveStep(st, 8, 127, 0, 0, (int)(262 * 0.7071f), 0, 0);
+            }
+            expect_near(ps.velocity[0], st[2], 0.5, "the jump key down slows a runner");
+            expect_near(ps.origin[0], st[0], 0.1, "and holds them back");
+            continue;
+        }
+        expect_true(landed > 0 && p.airKey == 7, "they land, running forward");
+        RP_PredictAir(&p, (float)landed, at);
+        expect_near(at[0], touch[0] - from[0], 0.6, "the way through the air to the landing");
+        RP_PredictLanded(&p, (float)landed, 200, 0, run);
+        // (RP_LANDED_RUN: a little behind one who runs on at once, for those who don't)
+        expect_near(at[0] + run[0], ps.origin[0] - from[0], 5, "and on along the ground");
+        expect_true(at[0] + run[0] < ps.origin[0] - from[0], "no further than one who runs on");
+        RP_PredictLanded(&p, (float)landed, 200, 1, touch);
+        expect_near(touch[0], run[0], 0.01, "the same with the forward key given");
+    }
+}
+
+// the first snapshot back on the ground after a jump or a fall: its keys are
+// found over the air and ground parts of the step, so a stop brakes at once
+// instead of coasting on, and a fall animation already on the floor counts as grounded
+static void test_landing_keys(void)
+{
+    const rpServer_t srv = {0, 50, 800};
+
+    for (int keep = 0; keep < 2; keep++) {
+        playerState_t ps;
+        rpPlayer_t    p;
+        int           t = 10000;
+        float         out[2];
+
+        memset(&ps, 0, sizeof(ps));
+        ps.commandTime        = t;
+        ps.gravity            = 800;
+        ps.pm_type            = PM_NORMAL;
+        ps.groundEntityNum    = ENTITYNUM_WORLD;
+        ps.walking            = qtrue;
+        ps.stats[STAT_HEALTH] = 100;
+        ps.origin[2]          = 0.125f;
+        ps.velocity[0]        = 262;
+        ps.speed              = 262;
+        RP_Reset(&p);
+
+        // five grounded snapshots running forward before leaving the ground
+        for (int s = 0; s < 5; s++) {
+            rpObs_t o;
+
+            for (int c = 0; c < 6; c++) {
+                pmove_t pm;
+
+                t += 8;
+                memset(&pm, 0, sizeof(pm));
+                pm.ps              = &ps;
+                pm.trace           = Flat_Trace;
+                pm.pointcontents   = Flat_PointContents;
+                pm.tracemask       = MASK_PLAYERSOLID;
+                pm.protocol        = 8;
+                pm.cmd.serverTime  = t;
+                pm.cmd.forwardmove = 127;
+                Pmove(&pm);
+                ps.velocity[2] = 0;
+            }
+            memset(&o, 0, sizeof(o));
+            o.serverTime = 20000 + s * 50;
+            o.trTime     = t;
+            o.runSpeed   = 262;
+            o.legs.cls   = RPL_MOVE;
+            o.legs.run   = 1;
+            o.legs.dir   = RPD_FWD;
+            VectorCopy(ps.origin, o.origin);
+            VectorCopy(ps.velocity, o.velocity);
+            RP_Ingest(&p, &o, &srv);
+        }
+
+        // one snapshot falling 8 units above the floor
+        ps.groundEntityNum = ENTITYNUM_NONE;
+        ps.walking         = qfalse;
+        ps.origin[2]       = 8.125f;
+        ps.velocity[0]     = 200;
+        ps.velocity[2]     = -220;
+        {
+            rpObs_t o;
+
+            memset(&o, 0, sizeof(o));
+            o.serverTime = 20250;
+            o.trTime     = t;
+            o.runSpeed   = 262;
+            o.legs.cls   = RPL_FALL;
+            VectorCopy(ps.origin, o.origin);
+            VectorCopy(ps.velocity, o.velocity);
+            RP_Ingest(&p, &o, &srv);
+        }
+
+        // they touch down mid-frame and either keep running or let go of the keys
+        for (int c = 0; c < 6; c++) {
+            pmove_t pm;
+
+            t += 8;
+            memset(&pm, 0, sizeof(pm));
+            pm.ps              = &ps;
+            pm.trace           = Flat_Trace;
+            pm.pointcontents   = Flat_PointContents;
+            pm.tracemask       = MASK_PLAYERSOLID;
+            pm.protocol        = 8;
+            pm.cmd.serverTime  = t;
+            pm.cmd.forwardmove = keep || ps.groundEntityNum == ENTITYNUM_NONE ? 127 : 0;
+            ps.speed           = ps.groundEntityNum == ENTITYNUM_NONE ? 220 : 262;
+            Pmove(&pm);
+            if (ps.groundEntityNum != ENTITYNUM_NONE) {
+                ps.velocity[2] = 0;
+            }
+        }
+        {
+            rpObs_t o;
+
+            memset(&o, 0, sizeof(o));
+            o.serverTime = 20300;
+            o.trTime     = t;
+            o.runSpeed   = 262;
+            o.legs.cls   = keep ? RPL_FALL : RPL_IDLE;
+            o.onGround   = keep;
+            VectorCopy(ps.origin, o.origin);
+            VectorCopy(ps.velocity, o.velocity);
+            RP_Ingest(&p, &o, &srv);
+            expect_true(!RP_Newest(&p)->air && p.pathValid, "paths built on the landing snapshot");
+            expect_true(RP_Newest(&p)->key == (keep ? 7 : 4), "landing keys recovered");
+            if (keep) {
+                expect_true(RP_Newest(&p)->dwell == 1, "kept keys are not marked just changed");
+                // a takeoff animation that has already landed on a higher step keeps MPF_POSITION_CROUCHING (0.6x)
+                for (int c = 0; c < 6; c++) {
+                    pmove_t pm;
+
+                    t += 8;
+                    memset(&pm, 0, sizeof(pm));
+                    pm.ps              = &ps;
+                    pm.trace           = Flat_Trace;
+                    pm.pointcontents   = Flat_PointContents;
+                    pm.tracemask       = MASK_PLAYERSOLID;
+                    pm.protocol        = 8;
+                    pm.cmd.serverTime  = t;
+                    pm.cmd.forwardmove = 127;
+                    ps.speed           = (int)(262 * 0.6);
+                    Pmove(&pm);
+                    ps.velocity[2] = 0;
+                }
+                o.serverTime   = 20350;
+                o.trTime       = t;
+                o.legs.cls     = RPL_JUMP;
+                o.legs.takeoff = 1;
+                o.onGround     = 1;
+                VectorCopy(ps.origin, o.origin);
+                VectorCopy(ps.velocity, o.velocity);
+                RP_Ingest(&p, &o, &srv);
+                expect_true(!RP_Newest(&p)->air && RP_Newest(&p)->jumpIn == 0, "lingering takeoff on the floor is not a new jump");
+                expect_true(RP_Newest(&p)->W == (int)(262 * 0.6) && RP_Newest(&p)->key == 7, "crouched takeoff speed recovers forward key");
+            } else {
+                expect_true(RP_Newest(&p)->dwell == 0, "keys let go on landing start at zero dwell");
+                RP_Predict(&p, 20550, 0, out, NULL);
+                expect_true(out[0] < o.velocity[0] * 0.22f, "a stop on landing brakes instead of coasting");
+            }
+        }
+    }
+}
+
+// strafers already have RPM_FLIP and RPM_DROP growing up to RP_SHARES_FAR (290 ms),
+// so RP_Spare takes nothing from them below that and ramps up past it
+static void test_strafe_spare(void)
+{
+    const rpServer_t srv = {0, 50, 800};
+    rpPlayer_t       fwd, str;
+
+    RP_Reset(&fwd);
+    RP_Reset(&str);
+    for (int s = 0; s < 3; s++) {
+        rpObs_t o;
+
+        memset(&o, 0, sizeof(o));
+        o.serverTime  = 10000 + s * 50;
+        o.trTime      = 9900 + s * 50;
+        o.runSpeed    = 262;
+        o.legs.cls    = RPL_MOVE;
+        o.legs.run    = 1;
+        o.legs.dir    = RPD_FWD;
+        o.velocity[0] = 262;
+        o.origin[0]   = s * 13.1f;
+        RP_Ingest(&fwd, &o, &srv);
+
+        o.legs.dir    = RPD_RIGHT;
+        o.velocity[0] = 0;
+        o.velocity[1] = -209.6f;
+        o.origin[0]   = 0;
+        o.origin[1]   = -s * 10.48f;
+        RP_Ingest(&str, &o, &srv);
+    }
+    expect_true(RP_Spare(&fwd, 285.0) > 5.0, "forward runs trim horizon at 200 ms ping");
+    expect_true(RP_Spare(&str, 285.0) == 0.0, "strafing keeps full horizon up to RP_SHARES_FAR");
+    expect_true(RP_Spare(&str, 340.0) > 3.0 && RP_Spare(&str, 340.0) < RP_Spare(&fwd, 340.0), "strafing trims less past RP_SHARES_FAR");
+}
+
+// a runner toward a wall: not on into it, but slower and to the side that is open
+static void test_walls(void)
+{
+    float at[3][2]; // with no wall, one ahead and to the right, one ahead and to the left
+
+    for (int k = 0; k < 3; k++) {
+        const rpServer_t srv = {0, 50, 800};
+        rpPlayer_t       p;
+        rpObs_t          o;
+        float            horizon;
+
+        RP_Reset(&p);
+        for (int i = 0; i < 12; i++) {
+            memset(&o, 0, sizeof(o));
+            o.serverTime  = 10000 + i * 50;
+            o.trTime      = o.serverTime - 40;
+            o.origin[0]   = i * 13.1f;
+            o.velocity[0] = 262;
+            o.runSpeed    = 262;
+            RP_ClassifyAnim("smg_stand_run_fwd", &o.legs);
+            if (k) {
+                // 60 units ahead at the last of them, the side open from 45 degrees on
+                const float near = fmaxf(0, 1 - (60 + (11 - i) * 13.1f) / RP_RAY_REACH);
+
+                for (int r = 0; r <= 4; r++) {
+                    o.wall[k == 1 ? r : RP_RAYS - 1 - r] = near;
+                }
+            }
+            RP_Ingest(&p, &o, &srv);
+        }
+        expect_true(RP_Predict(&p, o.serverTime + 200, 0, at[k], &horizon), "a runner toward a wall");
+    }
+    expect_near(at[0][1], 0, 1.5, "straight on with nothing there");
+    expect_true(at[1][0] < at[0][0] - 3 && at[2][0] < at[0][0] - 3, "less far with a wall ahead");
+    expect_true(at[1][1] > 2 && at[2][1] < -2, "to the side that is open");
+    expect_near(at[1][1], -at[2][1], 0.01, "the same to both sides");
+    expect_near(at[1][0], at[2][0], 0.01, "and as far");
+    expect_near(at[0][1], 0, 0.01, "to no side with nothing there");
+}
+
+static void test_ladder(void)
+{
+    float up, forward;
+
+    // a rung is 16 units in four server frames, whichever of them they are in
+    for (int frame = 1; frame <= 4; frame++) {
+        for (int rungs = 1; rungs <= 3; rungs++) {
+            RP_PredictLadder(RPC_UP, fminf(frame * 0.05f, 1 / 6.0f), rungs * 200.0f, 50, &up, &forward);
+            expect_near(up, 16 * rungs, 0.01, "so many rungs up");
+        }
+    }
+    RP_PredictLadder(RPC_DOWN, 0.05f, 400, 50, &up, &forward);
+    expect_near(up, -16, 0.01, "one rung down");
+    RP_PredictLadder(RPC_DOWN, 0.15f, 50, 50, &up, &forward);
+    expect_near(up, -10.4, 0.01, "its last step");
+    RP_PredictLadder(RPC_UP, 0.05f, 50, 50, &up, &forward);
+    expect_near(up, 8.9, 0.01, "the quick part of a rung");
+    RP_PredictLadder(RPC_GETOFF, 0.05f, 2000, 50, &up, &forward);
+    expect_near(up, 89.9, 0.01, "off the top, and no higher");
+    expect_near(forward, 43.6, 0.01, "and forward");
+    // the whole way on at the top and off at the bottom, as the animations' files have it (61 and 152.5 units, at 0.52)
+    RP_PredictLadder(RPC_GETON_DOWN, 0.05f, 800, 50, &up, &forward);
+    expect_near(up, -79.3, 2.5, "on at the top");
+    RP_PredictLadder(RPC_GETOFF_DOWN, 0.05f, 800, 50, &up, &forward);
+    expect_near(up, -31.7, 0.3, "off at the bottom");
+    RP_PredictLadder(RPC_HOLD, 0.3f, 200, 50, &up, &forward);
+    expect_near(up, 0, 0.001, "who hangs there stays");
+    RP_PredictLadder(RPC_UP, 0.05f, 0, 0, &up, &forward);
+    expect_near(up, 0, 0.001, "no time, no way");
 }
 
 static void test_classify(void)
 {
     rpAnim_t a;
+
+    RP_ClassifyAnim("ladder_up_right", &a);
+    expect_true(a.ladder == RPC_UP && a.cls == RPL_OTHER, "up a ladder");
+    RP_ClassifyAnim("ladder_getoff_top", &a);
+    expect_true(a.ladder == RPC_GETOFF, "off its top");
+    RP_ClassifyAnim("ladder_idle_left", &a);
+    expect_true(a.ladder == RPC_HOLD, "hanging on it");
 
     RP_ClassifyAnim("mp40_stand_run_fwd", &a);
     expect_true(a.cls == RPL_MOVE && a.dir == RPD_FWD && a.run && !a.crouch, "mp40_stand_run_fwd");
@@ -197,7 +635,7 @@ static void test_keys_from_velocity(void)
         rpObs_t o;
 
         for (int c = 0; c < 6; c++) {
-            RP_PmoveStep(st, 8, fwd, right, 30.0f, 264, 0);
+            RP_PmoveStep(st, 8, fwd, right, 30.0f, 264, 0, 0);
         }
         trTime += 48;
         memset(&o, 0, sizeof(o));
@@ -226,12 +664,13 @@ static void test_keys_from_velocity(void)
     // in a little "keys released") stays close to it and points the same way
     {
         float d[2], h;
-        int   ok   = RP_Predict(&p, &srv, 20000 + 39 * 50 + 100, -1, d, &h);
+        int   ok   = RP_Predict(&p, 20000 + 39 * 50 + 100, -1, d, &h);
         float v    = sqrtf(st[2] * st[2] + st[3] * st[3]);
-        float held = sqrtf(p.keep[10][0] * p.keep[10][0] + p.keep[10][1] * p.keep[10][1]);
+        const float *keep = p.state[RPM_KEEP];
+        float held = sqrtf(keep[0] * keep[0] + keep[1] * keep[1]);
         float dist = sqrtf(d[0] * d[0] + d[1] * d[1]);
         expect_true(ok, "a prediction");
-        expect_near(held, v * 0.080f, 0.05, "the held keys keep the strafe speed");
+        expect_near(held, v * 0.008f * p.lastStep, 0.05, "the held keys keep the strafe speed");
         expect_true(dist > 0.9f * v * h / 1000.0f && dist <= v * h / 1000.0f + 0.01f, "blend close to the held path");
         expect_true(d[0] * st[2] + d[1] * st[3] > 0.99f * dist * v, "same direction");
     }
@@ -240,7 +679,7 @@ static void test_keys_from_velocity(void)
     // before the paths
     {
         float d[2] = {1, 1}, h = 1;
-        int   ok   = RP_Predict(&p, &srv, 20000 + 39 * 50 - 50, -1, d, &h);
+        int   ok   = RP_Predict(&p, 20000 + 39 * 50 - 50, -1, d, &h);
         expect_true(ok, "a prediction for a past target");
         expect_near(h, 0, 0.0001, "a past target: no horizon");
         expect_near(d[0], 0, 0.0001, "a past target: no move (x)");
@@ -249,7 +688,7 @@ static void test_keys_from_velocity(void)
     // a far target stays within the paths
     {
         float d[2], h;
-        int   ok = RP_Predict(&p, &srv, 20000 + 39 * 50 + 100000, -1, d, &h);
+        int   ok = RP_Predict(&p, 20000 + 39 * 50 + 100000, -1, d, &h);
         expect_true(ok && d[0] == d[0] && d[1] == d[1], "a prediction for a far target");
     }
 }
@@ -269,7 +708,7 @@ static const rpRecord_t *feed_lost(rpPlayer_t *p, int switchAt, int lost, int la
 
         for (int c = 0; c < 6; c++, cmd++) {
             const int strafe = switchAt >= 0 && cmd >= switchAt;
-            RP_PmoveStep(st, 8, strafe ? 0 : 127, strafe ? 127 : 0, 30.0f, 264, 0);
+            RP_PmoveStep(st, 8, strafe ? 0 : 127, strafe ? 127 : 0, 30.0f, 264, 0, 0);
         }
         if (s >= 10 && s < 10 + lost) {
             continue;
@@ -375,6 +814,77 @@ static void test_reset_on_teleport(void)
     expect_true(p.count == 1, "a jump across the map starts a new history");
 }
 
+// a late command is made up for whole on an even run, which it would shake,
+// and by half just after a start, which the whole would draw further off
+static void test_late_command(void)
+{
+    for (int standing : {0, 20}) {
+        const rpServer_t srv    = {0, 50};
+        const int        last   = standing ? standing + 2 : 30;
+        float            st[4]  = {0, 0, 0, 0};
+        int              trTime = 10000;
+        rpPlayer_t       p;
+        rpObs_t          o;
+        float            d[2], h;
+
+        RP_Reset(&p);
+        for (int s = 1; s <= last; s++) {
+            const int late = s == last ? 16 : 0; // two commands of it missing
+
+            for (int c = late / 8; c < 6 + (s % 4 == 0); c++) {
+                RP_PmoveStep(st, 8, s > standing ? 127 : 0, 0, 30.0f, 262, 0, 0);
+                trTime += 8;
+            }
+            memset(&o, 0, sizeof(o));
+            o.serverTime  = 10100 + s * 50;
+            o.trTime      = trTime;
+            o.origin[0]   = st[0];
+            o.origin[1]   = st[1];
+            o.velocity[0] = st[2];
+            o.velocity[1] = st[3];
+            o.yaw         = 30.0f;
+            o.runSpeed    = 262;
+            o.legs.cls    = s > standing ? RPL_MOVE : RPL_IDLE;
+            o.legs.run    = 1;
+            o.legs.dir    = s > standing ? RPD_FWD : RPD_NONE;
+            RP_Ingest(&p, &o, &srv);
+        }
+        const double late = o.serverTime - o.trTime - p.usualOffset;
+        expect_true(late > 10 && late < 30, "their last command is late");
+        RP_Predict(&p, o.serverTime + 100, -1, d, &h);
+        expect_near(h, 100 + (standing ? 0.5 : 1.0) * late, 0.01, standing ? "after a start: half of it" : "on an even run: all of it");
+    }
+}
+
+// late once, a command is made up for; late for the fourth snapshot in a row, their connection has become slower
+static void test_late(void)
+{
+    rpPlayer_t p;
+    rpServer_t srv = {0, 50};
+    rpObs_t    o;
+    float      d[2], h;
+
+    RP_Reset(&p);
+    memset(&o, 0, sizeof(o));
+    o.runSpeed    = 264;
+    o.velocity[0] = 264;
+    for (int i = 0; i < 30; i++) {
+        const int late = i < 26 ? 0 : 60;
+
+        o.serverTime = 1000 + i * 50;
+        o.trTime     = o.serverTime - 100 - late;
+        o.origin[0]  = 264 * 0.001f * (o.trTime - 900);
+        RP_Ingest(&p, &o, &srv);
+        RP_Predict(&p, o.serverTime + 100, -1, d, &h);
+        if (i == 25) {
+            expect_near(h, 100, 0.01, "their commands on time");
+        } else if (i == 26) {
+            expect_true(h > 135, "late once: nearly all of it is made up for");
+        }
+    }
+    expect_true(h > 100 && h < 106, "late for the fourth time: it stays late");
+}
+
 static void test_stall(void)
 {
     rpPlayer_t p;
@@ -393,9 +903,9 @@ static void test_stall(void)
         o.origin[0]  = 264 * 0.05f * i;
         RP_Ingest(&p, &o, &srv);
     }
-    expect_true(RP_Predict(&p, &srv, o.serverTime + 100, -1, d, &h), "a prediction while they run");
+    expect_true(RP_Predict(&p, o.serverTime + 100, -1, d, &h), "a prediction while they run");
     expect_near(h, 100, 0.01, "horizon: the 100 ms to the target, their commands on time");
-    expect_true(RP_Predict(&p, &srv, o.serverTime + 200, -1, d, &h), "a prediction with a 200 ms lead");
+    expect_true(RP_Predict(&p, o.serverTime + 200, -1, d, &h), "a prediction with a 200 ms lead");
     expect_near(h, 200, 0.01, "the whole lead, whatever its length");
 
     // their packets stop: the server holds them, their last command time stays
@@ -403,27 +913,78 @@ static void test_stall(void)
         o.serverTime += 50;
         RP_Ingest(&p, &o, &srv);
     }
-    expect_true(RP_Predict(&p, &srv, o.serverTime + 100, -1, d, &h), "a prediction after two silent frames");
-    expect_near(h, 150, 0.01, "two silent frames: runs on by half the backlog (jitter)");
-    expect_true(RP_Predict(&p, &srv, o.serverTime + 100, 10, d, &h), "a prediction with 10 ms of push allowed");
+    expect_true(RP_Predict(&p, o.serverTime + 100, -1, d, &h), "a prediction after two silent frames");
+    expect_near(h, 165, 0.01, "two silent frames: runs on by 30 ms of the backlog and half of the rest");
+    expect_true(RP_Predict(&p, o.serverTime + 100, 10, d, &h), "a prediction with 10 ms of push allowed");
     expect_near(h, 110, 0.01, "the push takes what cg_remotePredictionMaxLead leaves: 10 ms");
-    expect_true(RP_Predict(&p, &srv, o.serverTime + 100, 0, d, &h), "a prediction with no push allowed");
+    expect_true(RP_Predict(&p, o.serverTime + 100, 0, d, &h), "a prediction with no push allowed");
     expect_near(h, 100, 0.01, "no room: the lead only");
     o.serverTime += 50;
     RP_Ingest(&p, &o, &srv);
-    expect_true(RP_Predict(&p, &srv, o.serverTime + 100, -1, d, &h), "a prediction after three silent frames");
-    expect_near(h, 0, 0.001, "three silent frames: held where the server has them");
+    expect_true(RP_Predict(&p, o.serverTime + 100, -1, d, &h) && h > 100, "three silent frames: most stalls end here, runs on");
+    o.serverTime += 50;
+    RP_Ingest(&p, &o, &srv);
+    expect_true(RP_Predict(&p, o.serverTime + 100, -1, d, &h), "a prediction after four silent frames");
+    expect_near(h, 0, 0.001, "four silent frames: held where the server has them");
     expect_near(d[0], 0, 0.001, "no displacement");
     expect_near(d[1], 0, 0.001, "none sideways either");
 
-    // their commands land: 200 ms of running in one frame, then on time again
+    // their commands land: 250 ms of running in one frame, then on time again
     o.serverTime += 50;
     o.trTime     = o.serverTime - 100;
-    o.origin[0] += 264 * 0.2f;
+    o.origin[0] += 264 * 0.25f;
     RP_Ingest(&p, &o, &srv);
     expect_true(p.count > 1, "a burst their commands explain keeps the history");
-    expect_true(RP_Predict(&p, &srv, o.serverTime + 100, -1, d, &h), "a prediction after the burst");
-    expect_near(h, 100, 0.01, "the stalled records don't drag the median: the full horizon again");
+    expect_true(RP_Predict(&p, o.serverTime + 100, -1, d, &h), "a prediction after the burst");
+    expect_near(h, 100, 0.01, "the stalled records don't drag the usual offset: the full horizon again");
+}
+
+// A player who runs evenly and whose packets come every 40 ms: their last
+// command is 60 to 100 ms old in a snapshot, another age in each. Drawn from
+// the snapshots as they come, one that takes over from another must not move
+// them, and on average they are where they really are at the target
+static void test_even_run(void)
+{
+    rpPlayer_t p;
+    rpServer_t srv = {0, 50};
+    rpObs_t    o;
+    float      d[2], h, worst = 0;
+    double     last = 0, sum = 0;
+    int        n = 0;
+
+    RP_Reset(&p);
+    memset(&o, 0, sizeof(o));
+    o.runSpeed    = 264;
+    o.velocity[0] = 264;
+    o.legs.cls    = RPL_MOVE;
+    o.legs.run    = 1;
+    o.legs.dir    = RPD_FWD;
+    for (int i = 0; i < 80; i++) {
+        o.serverTime = 1000 + i * 50;
+        o.trTime     = (o.serverTime - 60) / 40 * 40;
+        o.origin[0]  = 264 * 0.001f * o.trTime;
+        RP_Ingest(&p, &o, &srv);
+        // each snapshot is drawn from while the target is 75 to 125 ms past it
+        for (int t = 75; t < 125; t += 4) {
+            const double target = o.serverTime + t;
+            double       x;
+
+            expect_true(RP_Predict(&p, target, -1, d, &h), "a prediction of an even run");
+            x = o.origin[0] + d[0] - 264 * 0.001 * target; // against one who runs evenly
+            if (i >= 40) {
+                if (t == 75) {
+                    worst = Q_max(worst, (float)fabs(x - last));
+                }
+                sum += h - (t + o.serverTime - o.trTime);
+                n++;
+            }
+            last = x;
+        }
+    }
+    // (half the push left 20 ms of age between two snapshots: 2.6 units and more)
+    expect_true(worst < 1.0f, "an even run: a new snapshot hardly moves the player");
+    // 60 to 100 ms old, in steps of 10: 75 on average
+    expect_near(sum / n, -75, 1.0, "an even run: their usual age is made up for, no more and no less");
 }
 
 static void test_lead(void)
@@ -456,9 +1017,9 @@ static void check_click_lead(
     static int           stamp[60000];
     static double        made[60000];
     static double        frame[120000];   // every client frame, drawn or not
-    static int           picture[120000]; // the picture on screen after it
-    int                  cmds = 1, given = 1, frames = 0, shown = 0, k = 1;
-    double               prev = 0, truth = 0, weight = 0;
+    static double        picture[120000]; // the picture on screen after it
+    int                  cmds = 1, given = 1, frames = 0, k = 1;
+    double               shown = 0, prev = 0, truth = 0, weight = 0;
     const int            total = 20000;
     int                  serverFrame = base + 50, acked = 0;
 
@@ -502,7 +1063,7 @@ static void check_click_lead(
         }
         RP_ClickFrame(&l, (int)t, part, 10, 0);
         frame[frames]   = now;
-        picture[frames] = shown = (int)t;
+        picture[frames] = shown = now; // its moment, not its millisecond
         frames++;
         prev = now;
 
@@ -624,7 +1185,7 @@ static void test_click_lead(void)
     expect_near(l.clicks[l.head - 1].msec, 3.25, 0.001, "the picture's clicks since the command's frame");
     RP_ClickFrame(&l, 1007, 0.5f, 10, 1);
     expect_near(l.clicks[l.head - 1].early, 2.5, 0.001, "a click read past the half step: sent by that frame");
-    expect_true(l.clicks[l.head - 1].picture == 1003 && l.clicks[l.head - 1].stamp == 1010, "on the picture it saw, for the next command");
+    expect_true(l.clicks[l.head - 1].picture == 1003.25 && l.clicks[l.head - 1].stamp == 1010, "on the picture it saw, for the next command");
     RP_ClickFrame(&l, 1009, 0, 10, 1);
     expect_near(l.clicks[l.head - 1].early, 0, 0.001, "a click after a frame past the half step waits for the grid");
 
@@ -666,13 +1227,128 @@ static void test_learn(void)
 
     RP_LearnReset(&l);
     for (int i = 0; i < 8; i++) {
-        RP_LearnObserve(&l, &srv, 51, &fwd, 263.875f);
+        const float ahead[3] = {0, 263.875f, 0};
+        RP_LearnObserve(&l, &srv, 51, &fwd, ahead, 90);
     }
     expect_true(RP_LearnRunSpeed(&l, 51) == 264, "run speed learned per weapon");
     for (int i = 0; i < 10; i++) {
-        RP_LearnObserve(&l, &srv, 51, &str, 264 * 0.843f);
+        const float left[3] = {-264 * 0.843f, 0, 0};
+        RP_LearnObserve(&l, &srv, 51, &str, left, 90);
     }
     expect_true(srv.oldCmdScale == 1, "fast strafing means the old PM_CmdScale");
+}
+
+// feeds a player who holds the same keys, until they run evenly
+static void feed_even(rpPlayer_t *p, int fwd, int right, float yaw, int speed, int runSpeed, int dir, int run)
+{
+    const rpServer_t srv   = {0, 50};
+    float            st[4] = {0, 0, 0, 0};
+
+    RP_Reset(p);
+    for (int s = 1; s <= 30; s++) {
+        rpObs_t o;
+
+        for (int c = 0; c < 6; c++) {
+            RP_PmoveStep(st, 8, fwd, right, yaw, speed, 0, 0);
+        }
+        memset(&o, 0, sizeof(o));
+        o.serverTime  = 20000 + s * 50;
+        o.trTime      = 10000 + s * 48;
+        o.origin[0]   = st[0];
+        o.origin[1]   = st[1];
+        o.velocity[0] = truncf(st[2] * 8) / 8;
+        o.velocity[1] = truncf(st[3] * 8) / 8;
+        o.yaw         = yaw;
+        o.runSpeed    = runSpeed;
+        o.legs.cls    = RPL_MOVE;
+        o.legs.run    = run;
+        o.legs.dir    = dir;
+        RP_Ingest(p, &o, &srv);
+    }
+}
+
+// Players who run on evenly are run on at the speed they have, whatever their
+// weapon's run speed is taken to be. Recorded matches had them speed up or slow
+// down to a wrong one about a third of the time: a run forward and sideways
+// (forward legs, 0.928 of the speed) was learned as the weapon's run speed, and
+// with no weapon in the hands none was.
+static void test_even_run_speed(void)
+{
+    static const struct {
+        int         fwd, right, speed, runSpeed, dir, run;
+        const char *what;
+    } cases[] = {
+        {127, 0, 275, 264, RPD_FWD, 1, "no weapon in the hands: faster than the run speed taken"},
+        {127, 0, 220, 264, RPD_FWD, 1, "slower than the run speed taken"},
+        {127, 127, 262, 262, RPD_FWD, 1, "forward and right"},
+        {127, -127, 262, 243, RPD_FWD, 1, "forward and left, its speed once taken for the run speed"},
+        {0, 127, 262, 243, RPD_RIGHT, 1, "strafing"},
+        {-127, 0, 262, 243, RPD_BACK, 1, "backward"},
+        {-127, -127, 262, 243, RPD_BACK, 1, "backward and left"},
+        {127, 0, 157, 243, RPD_FWD, 0, "walking"},
+    };
+
+    for (const auto &c : cases) {
+        rpPlayer_t  p;
+        const float yaw = 30.0f;
+
+        feed_even(&p, c.fwd, c.right, yaw, c.speed, c.runSpeed, c.dir, c.run);
+        const rpRecord_t *r = RP_Newest(&p);
+        float             d[2], h;
+
+        expect_true(r->key == (c.fwd > 0 ? 2 : c.fwd < 0 ? 0 : 1) * 3 + (c.right > 0 ? 2 : c.right < 0 ? 0 : 1), c.what);
+        expect_true(r->res < 1, c.what);
+        RP_Predict(&p, r->obs.serverTime + 150, -1, d, &h);
+        for (int i = 0; i < 2; i++) {
+            expect_near(p.state[RPM_KEEP][i], r->obs.velocity[i] * p.lastStep * 0.008f, 0.5f, c.what);
+        }
+    }
+
+    // and the weapon's run speed comes from running straight ahead alone
+    rpLearn_t   l;
+    rpServer_t  srv  = {0, 50};
+    rpAnim_t    legs = {RPL_MOVE, RPD_FWD, 0, 1, 0};
+    const float ahead[3] = {262, 0, 0}, aside[3] = {262 * 0.928f * cosf(0.70511f), -262 * 0.928f * sinf(0.70511f), 0};
+
+    RP_LearnReset(&l);
+    for (int i = 0; i < 9; i++) {
+        RP_LearnObserve(&l, &srv, 0, &legs, ahead, 0);
+    }
+    for (int i = 0; i < 30; i++) {
+        RP_LearnObserve(&l, &srv, 0, &legs, aside, 0);
+    }
+    expect_true(RP_LearnRunSpeed(&l, 0) == 262, "a run forward and sideways teaches no run speed");
+}
+
+// the path is run only as far as a frame needs it: in whatever order the
+// frames ask, they get what a fresh one does
+static void test_path_order(void)
+{
+    static const int leads[] = {100, 104, 148, 60, 0, 310, 220, 500, 7};
+    rpPlayer_t       p, fresh;
+
+    feed_even(&p, 127, 127, 30.0f, 262, 262, RPD_FWD, 1);
+    fresh = p;
+    for (int lead : leads) {
+        rpPlayer_t  q = fresh;
+        float       a[2], b[2];
+        const double target = RP_Newest(&p)->obs.serverTime + lead;
+
+        RP_Predict(&p, target, -1, a, NULL);
+        RP_Predict(&q, target, -1, b, NULL);
+        expect_true(a[0] == b[0] && a[1] == b[1], "the same prediction in any order");
+    }
+}
+
+// an even animation whose time was rounded up or down runs on at the server's clock
+static void test_rounded_anim_time(void)
+{
+    for (float step : {0.04f, 0.05f, 0.06f}) {
+        const rpSlot_t prev = {3, 1.00f, 1}, cur = {3, 1.00f + step, 1};
+        expect_near(RP_PredictAnimTime(&prev, &cur, 50, 100, 9, 1), 1.00f + step + 0.1f, 0.0001f, "a rounded step is an even one");
+    }
+    const rpSlot_t prev = {3, 1.00f, 1}, cur = {3, 1.02f, 1};
+    expect_near(RP_PredictAnimTime(&prev, &cur, 50, 100, 9, 1), 1.06f, 0.0001f, "a slow one keeps its pace");
 }
 
 // a takeoff animation on the ground announces the jump a server frame ahead
@@ -967,15 +1643,86 @@ static void test_pose_slot_replaced(void)
     expect_true(!RP_SlotReplaced(381, 0.005f, 387), "nor has one drawn all but weightless");
 }
 
+static void test_stall_step_and_horizon_bounds(void)
+{
+    rpPlayer_t p;
+    rpServer_t srv = {0, 50, 800};
+    rpObs_t    o;
+    float      d[2], capped[2], h = -1, airHuge[3], airCap[3], landHuge[2], landCap[2];
+
+    feed_even(&p, 127, 0, 0.0f, 262, 262, RPD_FWD, 1);
+    RP_PredictStep(&p, -1, d);
+    expect_true(d[0] == 0.0f && d[1] == 0.0f, "negative step out of bounds returns zero");
+    RP_PredictStep(&p, RP_PATH_STEPS + 1, d);
+    expect_true(d[0] == 0.0f && d[1] == 0.0f, "step past RP_PATH_STEPS returns zero");
+
+    // multi-second snapshot freeze caps horizon at 1000 ms
+    RP_Predict(&p, RP_Newest(&p)->obs.serverTime + 1000.0, 0, capped, NULL);
+    RP_Predict(&p, RP_Newest(&p)->obs.serverTime + 60000.0, 0, d, &h);
+    expect_near(h, 1000.0f, 1e-4f, "frozen connection horizon is capped at 1000 ms");
+    expect_true(d[0] == capped[0] && d[1] == capped[1], "frozen connection displacement stays bounded");
+
+    // stalled player (silent >= 4): RP_PredictStep holds still just as RP_Predict does
+    o = RP_Newest(&p)->obs;
+    for (int i = 0; i < 4; i++) {
+        o.serverTime += 50;
+        RP_Ingest(&p, &o, &srv);
+    }
+    RP_PredictStep(&p, 4, d);
+    expect_true(d[0] == 0.0f && d[1] == 0.0f, "stalled player step prediction stays at zero");
+
+    // airborne and leaning caps on multi-second stalls
+    memset(&o, 0, sizeof(o));
+    o.serverTime  = 30000;
+    o.trTime      = 29980;
+    o.velocity[0] = 200.0f;
+    o.velocity[2] = 180.0f;
+    o.runSpeed    = 262;
+    o.legs.cls    = RPL_FALL;
+    RP_Reset(&p);
+    RP_Ingest(&p, &o, &srv);
+    RP_PredictAir(&p, 1000.0f, airCap);
+    RP_PredictAir(&p, 60000.0f, airHuge);
+    expect_true(airHuge[0] == airCap[0] && airHuge[2] == airCap[2], "air prediction caps multi-second horizon");
+    RP_PredictLanded(&p, 100.0f, 1100.0f, 1, landCap);
+    RP_PredictLanded(&p, 100.0f, 60000.0f, 1, landHuge);
+    expect_true(landHuge[0] == landCap[0] && landHuge[1] == landCap[1], "landed run caps multi-second horizon");
+    expect_true(
+        RP_PredictLean(5.0f, 10.0f, 60000.0f, 40.0f, 10.0f, 4.0f, 15.0f)
+            == RP_PredictLean(5.0f, 10.0f, 1000.0f, 40.0f, 10.0f, 4.0f, 15.0f),
+        "lean prediction caps multi-second horizon"
+    );
+
+    // non-finite yaw never hangs RP_Wrap180
+    o.serverTime += 50;
+    o.trTime += 50;
+    o.yaw = INFINITY;
+    RP_Ingest(&p, &o, &srv);
+}
+
 int main(void)
 {
-    test_physics_matches_pmove();
+    for (int water = 0; water < 4; water++) {
+        test_physics_matches_pmove(water);
+    }
+    test_air_matches_pmove();
+    test_landing_matches_pmove();
+    test_landing_keys();
+    test_strafe_spare();
+    test_walls();
+    test_ladder();
     test_classify();
     test_keys_from_velocity();
+    test_even_run_speed();
+    test_path_order();
+    test_rounded_anim_time();
     test_lost_snapshot();
     test_short_intervals_and_ties();
     test_reset_on_teleport();
+    test_late_command();
+    test_late();
     test_stall();
+    test_even_run();
     test_lead();
     test_click_lead();
     test_click_lead_lost_snapshots();
@@ -989,6 +1736,7 @@ int main(void)
     test_pose_rhythm();
     test_pose_timegap();
     test_pose_slot_replaced();
+    test_stall_step_and_horizon_bounds();
 
     if (g_failures != 0) {
         fprintf(stderr, "%d test(s) failed\n", g_failures);
