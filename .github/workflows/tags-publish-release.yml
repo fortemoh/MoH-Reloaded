@@ -5,8 +5,8 @@
 # mohreloaded-1.0.1-linux.tar.gz and mohreloaded-1.0.1-windows.zip, the dedicated server's
 # mohreloaded-server-1.0.1-linux.tar.gz and mohreloaded-server-1.0.1-windows.zip) and makes a draft release with them:
 # its notes hold the commit sentence the launcher reads and the SHA-256 table branches-build.yml keeps up to date.
-# Nothing is public until the draft is published by hand, with the rest of its notes. Once it is, each push to vulkan
-# replaces its downloads (branches-build.yml, job release), and metal's .github/workflows/macos-metal.yml adds the Mac's.
+# Nothing is public until the draft is published by hand, with the rest of its notes. Once it is, a run by hand
+# on vulkan replaces its downloads (branches-build.yml, job release), and each push to metal the Mac's (macos-metal.yml).
 ##########################
 name: "Publish Release"
 

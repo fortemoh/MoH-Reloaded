@@ -7,8 +7,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+# (a push never cancels a release's build)
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 permissions:
@@ -70,44 +71,19 @@ jobs:
 
   ##########################
   # The release of cmake/identity.cmake's version (v1.0.0, then v1.0.1 once the code says 1.0.1 and its release is
-  # published, tags-publish-release.yml): each push to vulkan that changes code replaces its four Linux and Windows
+  # published, tags-publish-release.yml): only a run by hand on vulkan (gh workflow run branches-build.yml --ref
+  # vulkan), never a push, replaces its four Linux and Windows
   # downloads, the game's mohreloaded-<version>-<linux|windows> and the dedicated server's
   # mohreloaded-server-<version>-<linux|windows> (misc/release/package.sh), and updates their SHA-256s (a missing row is
   # added under the one before it) and commit in the release notes; the rest of the notes is written by hand. A
   # Linux or Windows download of another name in the release (upstream's openmohaa-vulkan-..., -linux-amd64 and
-  # -windows-x64 of before, or an earlier version's) is replaced by these, in the notes too. Pushes that change only
-  # docs (docs/, *.md) don't. Run by hand (workflow_dispatch) on vulkan, it replaces them whatever changed. Without a
+  # -windows-x64 of before, or an earlier version's) is replaced by these, in the notes too. Without a
   # published release of the version (not made yet, or still a draft) it does nothing. metal's
-  # .github/workflows/macos-metal.yml does the same for the Mac download.
+  # .github/workflows/macos-metal.yml replaces the Mac download, on each push.
   ##########################
-  release-changes:
-    if: github.ref == 'refs/heads/vulkan' && github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-    outputs:
-      release: ${{ steps.changes.outputs.release }}
-    steps:
-    - name: Code changed?
-      id: changes
-      env:
-        GH_TOKEN: ${{ github.token }}
-        BEFORE: ${{ github.event.before }}
-      run: |
-        release=1
-        if [ "$GITHUB_EVENT_NAME" = push ] && [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ]; then
-          if files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$GITHUB_SHA" --jq '.files[].filename'); then
-            printf '%s\n' "$files"
-            if ! printf '%s\n' "$files" | grep -qvE '^docs/|\.md$'; then
-              release=0
-            fi
-          fi
-        fi
-        echo "release=$release" | tee -a "$GITHUB_OUTPUT"
-
   release:
-    needs: [build-all, release-changes]
-    if: github.ref == 'refs/heads/vulkan' && needs.release-changes.outputs.release == '1'
+    needs: build-all
+    if: github.ref == 'refs/heads/vulkan' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
