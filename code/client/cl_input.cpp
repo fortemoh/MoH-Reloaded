@@ -1580,6 +1580,8 @@ Called every frame to builds and sends a command packet to the server.
 =================
 */
 void CL_SendCmd( void ) {
+	int made;
+
 	// don't send any message if not connected
 	if ( clc.state < CA_CONNECTED ) {
 		return;
@@ -1596,7 +1598,11 @@ void CL_SendCmd( void ) {
 	}
 
 	// we create commands even if a demo is playing,
+	made = cl.cmdNumber;
 	CL_CreateNewCommands();
+	while ( made < cl.cmdNumber ) {
+		cl.cmdFrameTime[ ++made & CMD_MASK ] = (double)( clc.demoplaying ? cl.serverTime : CL_ServerTimeNow() ) + Com_RenderTimeFraction();
+	}
 
 	// nothing new for the server: no usercmd and no reliable command since
 	// the last packet (one sent rides with the usercmds until the server

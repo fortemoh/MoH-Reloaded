@@ -106,6 +106,10 @@ int CL_GetCurrentCmdNumber( void ) {
 	return cl.cmdNumber;
 }
 
+static double CL_GetUserCmdFrameTime( int cmdNumber ) {
+	return cl.cmdFrameTime[ cmdNumber & CMD_MASK ];
+}
+
 
 /*
 ====================
@@ -856,6 +860,7 @@ void CL_InitCGameDLL( clientGameImport_t *cgi, clientGameExport_t **cge ) {
 	cgi->stopWatch					= &cls.stopwatch;
 	cgi->GetViewUserCmd				= CL_GetViewUserCmd;
 	cgi->GetRenderTimeFraction		= Com_RenderTimeFraction;
+	cgi->GetUserCmdFrameTime		= CL_GetUserCmdFrameTime;
 	cgi->GetLiveUserCmd				= CL_GetLiveUserCmd;
 	cgi->CM_EntityString			= CM_EntityString;
 	cgi->GetConfigString			= CL_ConfigString;
