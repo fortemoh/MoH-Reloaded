@@ -30,8 +30,12 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // - CG_InterpolatePlayerState() footer: Interpolate the lean angles
 
 #include "cg_local.h"
+#include "cg_remotepredict.h"
 
-static pmove_t cg_pmove;
+static pmove_t  cg_pmove;
+static int      cg_moveTime; // Added: the serverTime of the command being predicted, 0 outside of one
+static qboolean cg_moveMet;  // and whether a trace of it came near a player, who moves on with the next one
+static qboolean cg_moveNear; // or within range to reach us across the remaining commands
 
 static int        cg_numSolidEntities;
 static centity_t *cg_solidEntities[MAX_ENTITIES_IN_SNAPSHOT];
@@ -123,6 +127,51 @@ int CG_GetBrushEntitiesInBounds(int iMaxEnts, centity_t** pEntList, const vec3_t
 
 /*
 ====================
+CG_MoveMeets
+
+Added: where our own movement meets another player: where the server has them
+when it runs the command (CG_RP_ServerOrigin), qfalse when that isn't known.
+Their prediction doesn't know of us, so one who leans on us is predicted a
+little inside. The server never has two players in one place, and a move that
+starts inside another one is stuck: they are put beside us, the short way out
+====================
+*/
+static qboolean CG_MoveMeets(
+    const centity_t *cent,
+    const vec3_t     start,
+    const vec3_t     mins,
+    const vec3_t     maxs,
+    const vec3_t     bmins,
+    const vec3_t     bmaxs,
+    vec3_t           origin
+)
+{
+    const float gap = 0.125f; // what a move that hits something leaves (SURFACE_CLIP_EPSILON)
+    float       out[2];
+    int         i;
+
+    if (!cg_moveTime || !CG_RP_ServerOrigin(cent, cg_moveTime, origin)) {
+        return qfalse;
+    }
+    if (start[2] + mins[2] >= origin[2] + bmaxs[2] || start[2] + maxs[2] <= origin[2] + bmins[2]) {
+        return qtrue; // one stands on the other
+    }
+    for (i = 0; i < 2; i++) {
+        const float over  = origin[i] + bmaxs[i] + gap - (start[i] + mins[i]); // to be off our low side
+        const float under = start[i] + maxs[i] + gap - (origin[i] + bmins[i]); // our high side
+
+        if (over <= 0 || under <= 0) {
+            return qtrue;
+        }
+        out[i] = over < under ? -over : under;
+    }
+    i = fabs(out[0]) < fabs(out[1]) ? 0 : 1;
+    origin[i] += out[i];
+    return qtrue;
+}
+
+/*
+====================
 CG_ClipMoveToEntities
 
 ====================
@@ -145,6 +194,7 @@ void CG_ClipMoveToEntities(
     vec3_t         bmins, bmaxs;
     vec3_t         origin, angles;
     centity_t     *cent;
+    qboolean       met;
 
     // A centered sweep can reject distant unrotated boxes before building a
     // temporary model. Leave room for clip epsilon and coordinate rounding.
@@ -162,6 +212,7 @@ void CG_ClipMoveToEntities(
             continue;
         }
 
+        met = qfalse;
         if (ent->solid == SOLID_BMODEL) {
             // special value for bmodel
             cmodel = cgi.CM_InlineModel(ent->modelindex);
@@ -175,9 +226,24 @@ void CG_ClipMoveToEntities(
             IntegerToBoundingBox(ent->solid, bmins, bmaxs);
             if (centered && !(ent->eFlags & EF_LINKANGLES)) {
                 const float *o = cent->netLerpOrigin;
-                const float margin = 2.0f;
-                if ((x0 - o[0]) + mins[0] > bmaxs[0] + margin || (x1 - o[0]) + maxs[0] < bmins[0] - margin ||
-                    (y0 - o[1]) + mins[1] > bmaxs[1] + margin || (y1 - o[1]) + maxs[1] < bmins[1] - margin) {
+                float gap;
+                // Added: our own movement meets a player where the server will have them. No
+                // one gets further than this from the stock position in the time predicted
+                if (cg_moveTime && fabs(start[0] - o[0]) < 256.0f && fabs(start[1] - o[1]) < 256.0f
+                    && CG_MoveMeets(cent, start, mins, maxs, bmins, bmaxs, origin)) {
+                    met         = qtrue;
+                    cg_moveNear = qtrue;
+                    o           = origin;
+                }
+                gap = Q_max(
+                    Q_max((x0 - o[0]) + mins[0] - bmaxs[0], bmins[0] - ((x1 - o[0]) + maxs[0])),
+                    Q_max((y0 - o[1]) + mins[1] - bmaxs[1], bmins[1] - ((y1 - o[1]) + maxs[1]))
+                );
+                if (met && gap <= 8.0f) {
+                    cg_moveMet = qtrue; // one command can take them that far
+                }
+                // Straight up or down, a player beside us (CG_MoveMeets) isn't met
+                if (gap > (met && x0 == x1 && y0 == y1 ? 0.05f : 2.0f)) {
                     continue;
                 }
             }
@@ -185,7 +251,9 @@ void CG_ClipMoveToEntities(
         }
 
         // Changed: where the server has it, not where remote prediction draws it
-        VectorCopy(cent->netLerpOrigin, origin);
+        if (!met) {
+            VectorCopy(cent->netLerpOrigin, origin);
+        }
         if (ent->eFlags & EF_LINKANGLES) {
             VectorCopy(cent->lerpAngles, angles);
         } else {
@@ -270,14 +338,18 @@ void CG_Trace(
 }
 
 // Adjacent movement steps often end and start with the same ground and
-// water queries. Solids and their transforms stay fixed during one prediction.
+// water queries. Solids and their transforms stay fixed during one prediction,
+// but for the players near us (CG_MoveMeets): of a trace that came near one the
+// world's part is kept, and the solids are met again.
 // Forget both results before the next prediction, even on the same snapshot.
 static struct {
     qboolean traceValid, pointValid;
+    qboolean met, near; // world is the world's part alone: a player near moves on across commands
+    int      moveTime;
     vec3_t   start, end, mins, maxs;
     int      skip, mask;
     qboolean cylinder, deep;
-    trace_t  trace;
+    trace_t  world, trace;
     vec3_t   point;
     int      pass, contents;
 } cg_lastMove;
@@ -308,6 +380,19 @@ static void CG_PlayerTrace(
         && cg_lastMove.cylinder == cylinder && cg_lastMove.deep == tracedeep
         && !memcmp(cg_lastMove.start, start, sizeof(vec3_t)) && !memcmp(cg_lastMove.end, end, sizeof(vec3_t))
         && !memcmp(cg_lastMove.mins, mins, sizeof(vec3_t)) && !memcmp(cg_lastMove.maxs, maxs, sizeof(vec3_t))) {
+        if (cg_lastMove.met || (cg_lastMove.near && cg_lastMove.moveTime != cg_moveTime)) {
+            *result     = cg_lastMove.world;
+            cg_moveMet  = qfalse;
+            cg_moveNear = qfalse;
+            CG_ClipMoveToEntities(
+                cg_lastMove.start, cg_lastMove.mins, cg_lastMove.maxs, cg_lastMove.end, skipNumber, mask, result, cylinder
+            );
+            cg_lastMove.trace    = *result;
+            cg_lastMove.met      = cg_moveMet;
+            cg_lastMove.near     = cg_moveNear;
+            cg_lastMove.moveTime = cg_moveTime;
+            return;
+        }
         *result = cg_lastMove.trace;
         return;
     }
@@ -321,8 +406,17 @@ static void CG_PlayerTrace(
     cg_lastMove.mask     = mask;
     cg_lastMove.cylinder = cylinder;
     cg_lastMove.deep     = tracedeep;
-    CG_Trace(result, start, mins, maxs, end, skipNumber, mask, cylinder, qtrue, "PlayerTrace");
+    CG_Trace(&cg_lastMove.world, start, mins, maxs, end, skipNumber, mask, cylinder, qfalse, "PlayerTrace");
+    *result     = cg_lastMove.world;
+    cg_moveMet  = qfalse;
+    cg_moveNear = qfalse;
+    CG_ClipMoveToEntities(
+        cg_lastMove.start, cg_lastMove.mins, cg_lastMove.maxs, cg_lastMove.end, skipNumber, mask, result, cylinder
+    );
     cg_lastMove.trace      = *result;
+    cg_lastMove.met        = cg_moveMet;
+    cg_lastMove.near       = cg_moveNear;
+    cg_lastMove.moveTime   = cg_moveTime;
     cg_lastMove.traceValid = qtrue;
 }
 
@@ -712,6 +806,7 @@ static void CG_PredictMove(
     if (cmd->serverTime > cg.physicsTime) {
         *crouchPending = qfalse;
     }
+    cg_moveTime = cmd->serverTime;
 
     // global/mike_legs.st: +CROUCH toggles crouch on dry ground and stands up
     // when CHECK_HEIGHT "stand" passes; JUMP and water at eye height stand up too
@@ -755,6 +850,7 @@ static void CG_PredictMove(
         cg_pmove.ps->speed = slot && *slot ? *slot : snapSpeed;
     }
     Pmove(&cg_pmove);
+    cg_moveTime = 0;
 }
 
 // The client's decoupled mode (cl_movefps, Metal port): what only pmove sets

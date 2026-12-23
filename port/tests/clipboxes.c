@@ -5,6 +5,15 @@
 clientGameImport_t cgi;
 static centity_t remote;
 static int boxes, traces;
+static qboolean predicted, down;
+static vec3_t ahead, met; // where the server will have them, where the move met them
+
+qboolean CG_RP_ServerOrigin(const centity_t *cent, int cmdTime, vec3_t origin)
+{
+    assert(cent == &remote && cmdTime == 1000);
+    VectorCopy(ahead, origin);
+    return predicted;
+}
 
 static clipHandle_t box(const vec3_t mins, const vec3_t maxs, int contents)
 {
@@ -16,7 +25,8 @@ static clipHandle_t box(const vec3_t mins, const vec3_t maxs, int contents)
 static void trace(trace_t *out, const vec3_t start, const vec3_t end, const vec3_t mins, const vec3_t maxs,
                   int model, int mask, const vec3_t origin, const vec3_t angles, qboolean cylinder)
 {
-    assert(model == 1 && origin[0] == remote.netLerpOrigin[0]);
+    assert(model == 1 && (cg_moveTime || origin[0] == remote.netLerpOrigin[0]));
+    VectorCopy(origin, met);
     *out = (trace_t){.fraction = 0.5f};
     traces++;
 }
@@ -31,6 +41,21 @@ static void check(float x, float endX, float minY, float maxY, int flags, int ma
     CG_ClipMoveToEntities(start, mins, maxs, end, -1, mask, &hit, qtrue);
     assert(boxes == expected && traces == expected);
     assert(expected ? hit.entityNum == 7 && hit.fraction == 0.5f : hit.fraction == 1);
+}
+
+// Our own movement: the other player where the server will have them, beside us when that is inside us
+static void move(float x, float y, float aheadX, float aheadY, qboolean known, int expected, float metX, float metY)
+{
+    remote.netLerpOrigin[1] = y;
+    VectorSet(ahead, aheadX, aheadY, 0);
+    predicted   = known;
+    cg_moveMet  = qfalse;
+    cg_moveTime = 1000;
+    check(x, down ? 0 : 2, -16, 16, 0, CONTENTS_BBOX, expected);
+    cg_moveTime             = 0;
+    remote.netLerpOrigin[1] = 0;
+    assert(cg_moveMet == (known && fabs(x) < 256 && fabs(aheadX) < 50)); // near, met or not: they move on
+    assert(!expected || (fabs(met[0] - metX) < 0.001f && fabs(met[1] - metY) < 0.001f));
 }
 
 int main(void)
@@ -51,5 +76,19 @@ int main(void)
     check(500, 0, -16, 16, EF_LINKANGLES, CONTENTS_BBOX, 1);
     check(500, 0, -8, 16, 0, CONTENTS_BBOX, 1);
     check(500, 0, -8, 8, 0, CONTENTS_BBOX, 1);
-    puts("Entity sweeps, masks, network origins, rotated boxes and capsule fallback passed");
+    // (half width 16 here, ours and theirs, and an eighth between)
+    move(20, 0, 70, 0, qtrue, 0, 0, 0);         // not where the snapshots had them any more
+    move(100, 0, 36, 0, qtrue, 1, 36, 0);       // they will be there
+    move(20, 0, 70, 0, qfalse, 1, 20, 0);       // not predicted: the stock position
+    move(400, 0, 36, 0, qtrue, 0, 0, 0);        // too far to get here
+    move(0, 40, 3, 30, qtrue, 1, 3, 32.125f);   // leaning on us: beside us
+    move(0, -40, 3, -30, qtrue, 1, 3, -32.125f);
+    move(-40, 0, -31, 4, qtrue, 1, -32.125f, 4);
+    move(20, 0, 39, 0, qtrue, 0, 0, 0);         // 5 units off at the end of the move
+    down = qtrue;
+    move(20, 0, 32.125f, 0, qtrue, 0, 0, 0);    // beside us, straight down
+    move(20, 0, 10, 0, qtrue, 0, 0, 0);         // inside us: put beside us first
+    move(20, 0, 32.125f, 0, qfalse, 1, 20, 0);
+    down = qfalse;
+    puts("Entity sweeps, masks, network origins, players our own movement meets, rotated boxes and capsule fallback passed");
 }

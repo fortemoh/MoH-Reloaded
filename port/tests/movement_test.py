@@ -12,7 +12,9 @@ body+=extract('static void CG_PlayerTrace(')+extract('static int CG_MovePointCon
 reset='cg_lastMove.traceValid = cg_lastMove.pointValid = qfalse;'
 assert s.count(reset)==1
 pred=extract('void CG_PredictPlayerState(')
-assert pred.index(reset)<pred.index('for (cmdNum = current')<pred.index('Pmove(&cg_pmove);')
+assert pred.index(reset)<pred.index('for (cmdNum = current')<pred.index('CG_PredictMove(')
+move=extract('static void CG_PredictMove(')
+assert move.index('cg_moveTime = cmd->serverTime;')<move.index('Pmove(&cg_pmove);')<move.index('cg_moveTime = 0;')
 assert 'cg_pmove.trace         = CG_PlayerTrace;' in pred and 'cg_pmove.pointcontents = CG_MovePointContents;' in pred
 header=r'''#include <stddef.h>
 #include <assert.h>
@@ -22,9 +24,10 @@ header=r'''#include <stddef.h>
 #include "q_shared.h"
 static cvar_t info;
 static cvar_t *cg_traceinfo=&info;
-static int calls,points;
+static int calls,points,cg_moveTime;
+static qboolean cg_moveMet,cg_moveNear,nearPlayer,withinRange; // a trace that met a player, or has one within 256 u
 static void CG_Trace(trace_t *out,const vec3_t p,const vec3_t lo,const vec3_t hi,const vec3_t q,int skip,int mask,qboolean cylinder,qboolean clip,const char *description){
-    assert(clip==qtrue && !strcmp(description,"PlayerTrace"));
+    assert(clip==(info.integer || !lo) && !strcmp(description,"PlayerTrace"));
     ++calls;
     trace_t r={0};
     r.entityNum=calls;
@@ -37,6 +40,23 @@ static void CG_Trace(trace_t *out,const vec3_t p,const vec3_t lo,const vec3_t hi
     r.endpos[1]=q[1]-31.0f;
     r.endpos[2]=lo&&hi?lo[2]+hi[2]:0;
     *out=r;
+}
+// The solids: a player who is near moves on with each command, so what was met of them is never kept.
+static int clips;
+static void CG_ClipMoveToEntities(const vec3_t p,const vec3_t lo,const vec3_t hi,const vec3_t q,int skip,int mask,trace_t *out,qboolean cylinder){
+    ++clips;
+    if(nearPlayer){
+        cg_moveMet=cg_moveNear=qtrue;
+        assert(out->fraction==.5f && out->entityNum==calls);
+        out->fraction=.25f;
+        out->contents=clips;
+        out->endpos[0]=p[0]-9.0f;
+    } else if(withinRange){
+        cg_moveNear=qtrue;
+        assert(out->fraction==.5f && out->entityNum==calls);
+        out->fraction=.375f; // e.g. a static brush model hit while a player is 40 u away
+        out->contents=clips;
+    }
 }
 static int CG_PointContents(const vec3_t p, int pass){return ++points;}
 '''
@@ -86,6 +106,30 @@ int main(void) {
     CG_PlayerTrace(&t,base.start,NULL,NULL,base.end,0,0,0,0);
     CG_PlayerTrace(&t,base.start,NULL,NULL,base.end,0,0,0,0);
     assert(calls==old+7);
+    old=calls;
+    resetMove();
+    nearPlayer=qtrue;
+    int met=clips;
+    hit=submit(&base);
+    assert(calls==old+1 && hit.fraction==.25f && hit.contents==met+1);
+    hit=submit(&base); // the world's part is kept, the player met again
+    assert(calls==old+1 && hit.fraction==.25f && hit.contents==met+2);
+    VectorCopy(base.start,t.endpos);
+    CG_PlayerTrace(&t,t.endpos,base.mins,base.maxs,base.end,base.skip,base.mask,base.cylinder,base.deep);
+    assert(calls==old+1 && t.endpos[0]==base.start[0]-9.0f && t.contents==met+3);
+    resetMove();
+    nearPlayer=qfalse;submit(&base);submit(&base);
+    assert(calls==old+2 && clips==met+4);
+    resetMove();
+    withinRange=qtrue;cg_moveTime=1000;
+    hit=submit(&base);
+    assert(calls==old+3 && clips==met+5 && hit.fraction==.375f && hit.contents==met+5);
+    hit=submit(&base); // same command: cached entity result kept without re-clipping
+    assert(calls==old+3 && clips==met+5 && hit.fraction==.375f && hit.contents==met+5);
+    cg_moveTime=1008;
+    hit=submit(&base); // next command: world kept, entities re-clipped at new moveTime
+    assert(calls==old+3 && clips==met+6 && hit.fraction==.375f && hit.contents==met+6);
+    withinRange=qfalse;cg_moveTime=0;
     vec3_t p={-8,81,0};
     assert(CG_MovePointContents(p,7)==1 && CG_MovePointContents(p,7)==1);
     assert(CG_MovePointContents(p,8)==2);

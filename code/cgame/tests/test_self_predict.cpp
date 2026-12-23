@@ -67,6 +67,7 @@ void CG_ViewKick_Eyes(vec3_t) {}
 void CG_ViewKick_Frame(float kick[2]) { kick[0] = kick[1] = 0; }
 void CG_ProcessSnapshots(void) {}
 void CG_RP_BeginFrame(void) {}
+qboolean CG_RP_ServerOrigin(const centity_t *, int, vec3_t) { return qfalse; }
 void CG_ScoresDown_f(void) {}
 void CG_ScoresUp_f(void) {}
 void CG_ProcessPlayerModel(void) {}
