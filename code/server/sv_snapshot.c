@@ -1490,7 +1490,17 @@ static void SV_BuildClientSnapshot( client_t *client ) {
 		client->lastViewEntNum = viewEntNum;
 	}
 
-	SV_AddEntToSnapshot(svEnt, SV_GentityNum(viewEntNum), &entityNumbers, NULL, qfalse);
+	// Changed in Reloaded
+	//  Only once the game uses that entity. Every map load clears all
+	//  entities (Level::ResetEdicts), so until a player spawns in a slot its
+	//  entity is unused and its number reads 0. A client connecting into such
+	//  a slot added entity 0 under its own slot's mark, and when player 0 was
+	//  visible from the cleared eye (the map origin) the visibility walk added
+	//  it again ("SV_QsortEntityStates: duplicated entity", server dropped).
+	ent = SV_GentityNum(viewEntNum);
+	if (ent->inuse && ent->s.number == viewEntNum) {
+		SV_AddEntToSnapshot(svEnt, ent, &entityNumbers, NULL, qfalse);
+	}
 
 	// add all the entities directly visible to the eye, which
 	// may include portal entities that merge other viewpoints
