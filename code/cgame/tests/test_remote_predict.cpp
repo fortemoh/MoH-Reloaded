@@ -120,13 +120,14 @@ static void test_physics_matches_pmove(int water)
     ps.pm_type            = PM_NORMAL;
     ps.groundEntityNum    = ENTITYNUM_WORLD;
     ps.walking            = qtrue;
+    ps.viewheight         = DEFAULT_VIEWHEIGHT;
     ps.stats[STAT_HEALTH] = 100;
     s_waterTop            = tops[water];
 
+    int   fwd = 0, right = 0, speed = 264;
+    float yaw = 0;
     for (int i = 0; i < 2000; i++) {
         static const int moves[3] = {-127, 0, 127};
-        static int       fwd, right, speed = 264;
-        static float     yaw;
         int              msec = 1 + rand() % 16;
 
         if (i % 25 == 0) {
