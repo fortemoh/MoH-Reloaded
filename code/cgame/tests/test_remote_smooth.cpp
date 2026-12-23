@@ -1670,8 +1670,8 @@ static void Check()
             c.ping  = l.ping;
             c.fps   = 240;
             c.me    = [](double) { return Keys(); };
-            c.other = l.name[0] == 't' ? [](double t) { Keys k; k.f = t > 1500 ? 127 : 0; return k; }
-                                       : [](double t) { Keys k; k.f = t > 1500 ? 127 : 0; k.yaw = 10; return k; };
+            c.other = l.name[0] == 't' ? +[](double t) { Keys k; k.f = t > 1500 ? 127 : 0; return k; }
+                                       : +[](double t) { Keys k; k.f = t > 1500 ? 127 : 0; k.yaw = 10; return k; };
             wobble += Measure(Simulate(c)).wobble / 4;
         }
         Expect(wobble < l.limit, l.name, l.ping, 240, "the other player shakes by", wobble, l.limit);

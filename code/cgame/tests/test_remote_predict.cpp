@@ -31,6 +31,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../remote_predict.h"
 #include "../../fgame/bg_lean.h"
 
+#include <initializer_list>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
