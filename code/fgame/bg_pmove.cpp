@@ -1613,7 +1613,7 @@ void PmoveAdjustAngleSettings(
         AnglesSubtract(vViewAngles, vAngles, headAngles);
         VectorScale(headAngles, 0.5f, pEntState->bone_angles[HEAD_TAG]);
 
-        EulerToQuat(headAngles, pEntState->bone_quat[HEAD_TAG]);
+        EulerToQuat(pEntState->bone_angles[HEAD_TAG], pEntState->bone_quat[HEAD_TAG]);
     } else {
         //
         // AA 1.11 (Linux fgamededmohaa.so 0x1e47b5-0x1e47d4) always faces the
