@@ -4108,9 +4108,9 @@ void Player::ClientMove(usercmd_t *ucmd)
             //
             // Also use the weapon movement speed
             //
-            if (!IsZoomed()) {
-                client->ps.speed = BG_SpeedTimes(client->ps.speed, pWeap->GetMovementSpeed());
-            } else {
+            client->ps.speed = BG_SpeedTimes(client->ps.speed, pWeap->GetMovementSpeed());
+            // Added in 2.0
+            if (g_protocol >= protocol_e::PROTOCOL_MOHTA_MIN && IsZoomed()) {
                 client->ps.speed = BG_SpeedTimes(client->ps.speed, pWeap->GetZoomMovement());
             }
         }
