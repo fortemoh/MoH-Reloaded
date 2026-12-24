@@ -1220,6 +1220,18 @@ Item *Sentient::giveItem(str itemname, int amount)
         item->ProcessPendingEvents();
         item->setAmount(amount);
 
+        // Added in 2.0
+        //  One primary weapon at a time
+        if (g_target_game >= target_game_e::TG_MOHTA && (g_gametype->integer || g_realismmode->integer)
+            && IsSubclassOfPlayer() && item->IsSubclassOfWeapon()) {
+            Weapon *weapon = static_cast<Weapon *>(item);
+
+            if (!weapon->IsSecondaryWeapon() && !(weapon->GetWeaponClass() & WEAPON_CLASS_ITEM) && HasPrimaryWeapon()) {
+                weapon->Drop();
+                return NULL;
+            }
+        }
+
         AddItem(item);
 
         if (item->IsSubclassOfWeapon()) {
