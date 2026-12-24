@@ -1223,7 +1223,7 @@ void SV_PackNonPVSClient(radarUnpacked_t* unpacked, int* packed) {
 	y = inv * unpacked->y;
 
 	length = sqrt(x * x + y * y);
-	if (length > 0) {
+	if (length > 1.f) {
 		valid = 1;
 		x *= 1.f / length;
 		y *= 1.f / length;
