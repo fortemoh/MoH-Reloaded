@@ -1081,8 +1081,13 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
     int            iAnimFlags;
     qboolean       bThirdPerson = qfalse;
     qboolean       bRemotePlayer;
+    qboolean       bLoopSounds;
 
     s1 = &cent->currentState;
+
+    // Changed in 2.0
+    //  None in the intermission
+    bLoopSounds = cg_protocol < PROTOCOL_MOHTA_MIN || !(cg.snap->ps.pm_flags & PMF_INTERMISSION);
 
     bThirdPerson |= cg_3rd_person->integer ? qtrue : qfalse;
     // Fixed in OPM
@@ -1101,7 +1106,7 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
     }
 
     // add loop sound only if it is not attached
-    if (s1->loopSound && (s1->parent == ENTITYNUM_NONE)) {
+    if (bLoopSounds && s1->loopSound && (s1->parent == ENTITYNUM_NONE)) {
         cgi.S_AddLoopingSound(
             cent->lerpOrigin,
             vec3_origin,
@@ -1114,7 +1119,7 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
         );
     }
 
-    if (cent->tikiLoopSound && (s1->parent == ENTITYNUM_NONE)) {
+    if (bLoopSounds && cent->tikiLoopSound && (s1->parent == ENTITYNUM_NONE)) {
         cgi.S_AddLoopingSound(
             cent->lerpOrigin,
             vec3_origin,
@@ -1322,7 +1327,7 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
             }
         }
 
-        if (s1->loopSound) {
+        if (bLoopSounds && s1->loopSound) {
             cgi.S_AddLoopingSound(
                 model.origin,
                 vec3_origin,
@@ -1335,7 +1340,7 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
             );
         }
 
-        if (cent->tikiLoopSound) {
+        if (bLoopSounds && cent->tikiLoopSound) {
             cgi.S_AddLoopingSound(
                 cent->lerpOrigin,
                 vec3_origin,
