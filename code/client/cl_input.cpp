@@ -781,7 +781,10 @@ static void CL_CmdButtons( usercmd_t *cmd, bool consume ) {
 		}
 	}
 
-	if (UI_MenuActive() || UI_ConsoleIsOpen()) {
+	// Changed in 2.0
+	//  Not a menu or the console alone
+	if (UI_MenuActive() || UI_ConsoleIsOpen()
+		|| (com_protocol->integer >= PROTOCOL_MOHTA_MIN && Key_GetCatcher())) {
 		cmd->buttons |= BUTTON_TALK;
 	}
 
