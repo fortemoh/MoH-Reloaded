@@ -2042,7 +2042,9 @@ void Level::CheckVote(void)
         m_nextVoteTime = level.inttime + 3000;
         m_voteTime     = 0;
         gi.setConfigstring(CS_VOTE_TIME, "");
-    } else if (m_voteNo >= m_numVoters / 2) {
+    } else if (g_protocol >= protocol_e::PROTOCOL_MOHTA_MIN
+                   ? (m_voteNo > m_numVoters / 2 || m_voteYes + m_voteNo >= m_numVoters)
+                   : m_voteNo >= m_numVoters / 2) {
         G_PrintToAllClients(va("%s: %s\n", gi.CL_LV_ConvertString("Vote Failed"), m_voteName.c_str()));
         m_voteTime = 0;
         gi.setConfigstring(CS_VOTE_TIME, "");
