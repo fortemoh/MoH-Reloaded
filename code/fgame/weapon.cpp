@@ -2081,26 +2081,29 @@ void Weapon::OnOverCooked(Event *ev)
         if (spawnedEnt && spawnedEnt->IsSubclassOfProjectile()) {
             Event      *newev;
             Projectile *proj = static_cast<Projectile *>(spawnedEnt);
-            trace_t     trace;
 
-            proj->origin            = owner->origin;
-            proj->angles            = owner->angles;
+            proj->origin            = origin;
+            proj->angles            = angles;
             proj->owner             = owner->entnum;
             proj->edict->r.ownerNum = owner->entnum;
 
-            trace = G_Trace(
-                proj->origin,
-                vec_zero,
-                vec_zero,
-                owner->origin,
-                static_cast<Entity *>(owner.Pointer()),
-                owner->edict->clipmask,
-                qfalse,
-                "Weapon::OnOverCooked"
-            );
+            // Added in 2.30
+            //  At the feet when the hand is behind a wall
+            if (g_target_game >= target_game_e::TG_MOHTT) {
+                trace_t trace = G_Trace(
+                    proj->origin,
+                    vec_zero,
+                    vec_zero,
+                    owner->origin,
+                    static_cast<Entity *>(owner.Pointer()),
+                    owner->edict->clipmask,
+                    qfalse,
+                    "Weapon::OnOverCooked"
+                );
 
-            if (trace.ent && trace.ent->entity->entnum == world->entnum) {
-                proj->origin = owner->origin;
+                if (trace.ent && trace.ent->entity->entnum == world->entnum) {
+                    proj->origin = owner->origin;
+                }
             }
 
             newev = new Event(EV_Projectile_Explode);
