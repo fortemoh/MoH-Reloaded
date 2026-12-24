@@ -10173,6 +10173,15 @@ void Player::CallVote(Event *ev)
     }
 
     if (votecount >= MAX_VOTE_COUNT) {
+        // Changed in 2.0
+        //  Another vote is allowed each minute
+        if (g_protocol < protocol_e::PROTOCOL_MOHTA_MIN) {
+            HUDPrint(
+                va("%s (%d).\n", gi.LV_ConvertString("You have called the maximum number of votes"), MAX_VOTE_COUNT)
+            );
+            return;
+        }
+
         if (m_fAllowVoteTime) {
             while (m_fAllowVoteTime < level.time && votecount > 0) {
                 m_fAllowVoteTime += 60;
@@ -10227,7 +10236,8 @@ void Player::CallVote(Event *ev)
 
         if (Q_stricmp(arg1.c_str(), "restart") && Q_stricmp(arg1.c_str(), "nextmap") && Q_stricmp(arg1.c_str(), "map")
             && Q_stricmp(arg1.c_str(), "g_gametype") && Q_stricmp(arg1.c_str(), "kick")
-            && Q_stricmp(arg1.c_str(), "clientkick") && Q_stricmp(arg1.c_str(), "fraglimit")) {
+            && Q_stricmp(arg1.c_str(), "clientkick") && Q_stricmp(arg1.c_str(), "fraglimit")
+            && Q_stricmp(arg1.c_str(), "timelimit")) {
             HUDPrint(va("%s\n", gi.LV_ConvertString("Invalid vote string.")));
             HUDPrint(va(
                 "%s restart, nextmap, map <mapname>, g_gametype <n>, fraglimit <n>, timelimit <n>, kick <player>, and "
@@ -10274,7 +10284,8 @@ void Player::CallVote(Event *ev)
 
             // get the gametype number
             gametypeNum = atoi(arg2.c_str());
-            if (gametypeNum <= GT_SINGLE_PLAYER || gametypeNum >= GT_MAX_GAME_TYPE) {
+            if (gametypeNum <= GT_SINGLE_PLAYER || gametypeNum >= GT_MAX_GAME_TYPE
+                || (gametypeNum == GT_LIBERATION && g_target_game < target_game_e::TG_MOHTT)) {
                 HUDPrint(va("%s\n", gi.LV_ConvertString("Invalid gametype for a vote.")));
                 return;
             }
