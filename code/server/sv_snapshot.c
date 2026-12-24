@@ -654,7 +654,6 @@ qboolean SV_ClientIsVisible(int toNum, int fromNum, int distCheck, const vec3_t 
 	} else {
 		VectorMA(fromPs->vEyePos, -30, right, fromOrigin);
     }
-    VectorCopy(fromPs->vEyePos, fromOrigin);
 
 	if (toPs->fLeanAngle == 0) {
 		VectorCopy(toPs->vEyePos, toOrigin);
