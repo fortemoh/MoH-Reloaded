@@ -732,6 +732,10 @@ static void PM_NoclipMove(void)
     // Added in 2.0
     //  If the player is out of bounds in noclip mode,
     //  teleport it back to the (0,0,0) coordinates
+    if (pm->protocol < protocol_e::PROTOCOL_MOHTA_MIN) {
+        return;
+    }
+
     for (i = 0; i < 3; i++) {
         if (fabs(pm->ps->origin[i]) >= MAX_MAP_BOUNDS - 512) {
             VectorClear(pm->ps->origin);
