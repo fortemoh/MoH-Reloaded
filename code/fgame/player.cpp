@@ -3237,13 +3237,14 @@ void Player::EventDMDeathDrop(Event *ev)
     SpawnArgs args;
     ClassDef *cls;
 
-    if (!m_bDontDropWeapons && weapon && weapon->IsSubclassOfWeapon()) {
+    if (!m_bDontDropWeapons && weapon && weapon->IsSubclassOfWeapon()
+        && (!(weapon->GetWeaponClass() & WEAPON_CLASS_ITEM) || weapon->isSubclassOf(CarryableTurret))) {
         weapon->Drop();
     }
 
     args.setArg("model", "models/items/dm_50_healthbox.tik");
 
-    cls = args.getClassDef();
+    cls = g_healthdrop->integer ? args.getClassDef() : NULL;
     if (cls) {
         Item *item = (Item *)cls->newInstance();
         if (item) {
