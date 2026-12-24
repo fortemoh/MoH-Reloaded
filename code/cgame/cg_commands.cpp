@@ -4106,6 +4106,29 @@ void ClientGameCommandManager::LoopSound(Event *ev)
 
     sound_name = ev->GetString(1);
 
+    // Get the real sound to play
+
+    if (current_tiki && current_tiki->a->alias_list) {
+        name = cgi.Alias_ListFindRandom((AliasList_t *)current_tiki->a->alias_list, sound_name.c_str(), &soundAlias);
+    }
+
+    if (!name) {
+        name = cgi.Alias_FindRandom(sound_name.c_str(), &soundAlias);
+    }
+
+    if (!name) {
+        name = sound_name.c_str();
+    }
+
+    // Added in 2.0
+    //  The alias's values, unless the command has its own
+    if (cg_protocol >= PROTOCOL_MOHTA_MIN && soundAlias) {
+        volume   = soundAlias->volumeMod * random() + soundAlias->volume;
+        pitch    = soundAlias->pitchMod * random() + soundAlias->pitch;
+        min_dist = soundAlias->dist;
+        max_dist = soundAlias->maxDist;
+    }
+
     if (ev->NumArgs() > 1) {
         volume = ev->GetFloat(2);
     }
@@ -4120,20 +4143,6 @@ void ClientGameCommandManager::LoopSound(Event *ev)
 
     if (ev->NumArgs() > 4) {
         pitch = ev->GetFloat(5);
-    }
-
-    // Get the real sound to play
-
-    if (current_tiki && current_tiki->a->alias_list) {
-        name = cgi.Alias_ListFindRandom((AliasList_t *)current_tiki->a->alias_list, sound_name.c_str(), &soundAlias);
-    }
-
-    if (!name) {
-        name = cgi.Alias_FindRandom(sound_name.c_str(), &soundAlias);
-    }
-
-    if (!name) {
-        name = sound_name.c_str();
     }
 
     current_centity->tikiLoopSound        = cgi.S_RegisterSound(name, qfalse);
