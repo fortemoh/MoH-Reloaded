@@ -152,7 +152,7 @@ float G_ObfuscationForSmokeSprites(float visibilityAlpha, const Vector& start, c
         } else if (sprite.spawnTime + sprite.fadeDelay >= level.svsTime) {
             fObfuscation += sprite.maxAlpha;
         } else if (sprite.spawnLife - fTimeAlive > 0) {
-            fObfuscation = (sprite.spawnLife - fTimeAlive) * sprite.maxAlpha / (sprite.spawnLife - sprite.fadeDelay);
+            fObfuscation += (sprite.spawnLife - fTimeAlive) * sprite.maxAlpha / (sprite.spawnLife - sprite.fadeDelay);
         }
 
         if (fObfuscation >= 1.0) {
