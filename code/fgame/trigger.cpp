@@ -3146,7 +3146,7 @@ Event EV_Trigger_SetDamageable
     EV_RETURN
 );
 
-CLASS_DECLARATION(TriggerEntity, TriggerLandmine, "trigger_landmine") {
+CLASS_DECLARATION(Trigger, TriggerLandmine, "trigger_landmine") {
     {&EV_Trigger_IsAbandoned,   &TriggerLandmine::EventIsAbandoned  },
     {&EV_Trigger_IsImmune,      &TriggerLandmine::EventIsImmune     },
     {&EV_Trigger_SetDamageable, &TriggerLandmine::EventSetDamageable},
@@ -3187,6 +3187,7 @@ void TriggerLandmine::EventIsAbandoned(Event *ev)
 
     if (team && team != p->GetTeam()) {
         ev->AddInteger(1);
+        return;
     }
 
     weapontype = p->GetCurrentDMWeaponType();
