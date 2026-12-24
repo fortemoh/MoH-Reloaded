@@ -1719,20 +1719,19 @@ void CG_ParseCGMessage_ver_15()
                 MakeNormalVectors(vForward, vRight, vUp);
 
                 for (i = 0; i < iCount; i++) {
+                    vec3_t vCenter;
                     vec3_t vOrg;
                     vec3_t vNormal;
 
-                    VectorCopy(vStart, vOrg);
-
-                    VectorMA(vOrg, random(), vForward, vOrg);
-                    VectorMA(vOrg, crandom() * iHalf, vRight, vOrg);
+                    VectorMA(vStart, random() * fLength, vForward, vCenter);
+                    VectorMA(vCenter, crandom() * iHalf, vRight, vOrg);
                     VectorMA(vOrg, crandom() * iHalf, vUp, vOrg);
 
                     //
                     // Spawn the fence wood effect
                     //
 
-                    VectorSubtract(vStart, vOrg, vNormal);
+                    VectorSubtract(vOrg, vCenter, vNormal);
                     VectorNormalize(vNormal);
 
                     sfxManager.MakeEffect_Normal(SFX_FENCE_WOOD, vOrg, vNormal);

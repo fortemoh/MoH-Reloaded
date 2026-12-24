@@ -2274,7 +2274,7 @@ void FencePost::Killed(Event *ev)
     Vector vCenter;
     float  fHalf;
 
-    vCenter = mins - maxs;
+    vCenter = mins + maxs;
     vCenter *= 0.5;
 
     if (size.x > size.y) {
