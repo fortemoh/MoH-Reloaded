@@ -657,12 +657,29 @@ static Input ActWalk(int t, int t0)
     return i;
 }
 
-// the top speed isn't known yet
+// neither walks nor crouches before t0
 static Input ActFirstWalk(int t, int t0)
 {
     Input i;
     i.r   = 1.0f;
     i.run = t < t0;
+    return i;
+}
+
+static Input ActFirstCrouch(int t, int t0)
+{
+    Input i;
+    i.r      = 1.0f;
+    i.crouch = t >= t0 && t < t0 + 80;
+    return i;
+}
+
+// runs for the first time: nothing tells the top speed yet
+static Input ActFirstRun(int t, int t0)
+{
+    Input i;
+    i.r   = 1.0f;
+    i.run = t >= t0;
     return i;
 }
 
@@ -786,6 +803,12 @@ int main()
     // 2. Toggle-crouch, stand-up (+CROUCH and JUMP across tick phases), jump windup, and jump lateral fade
     {
         for (int phase : {0, 15, 32, 45}) {
+            const Metrics fw = Measure(Simulate(ActFirstWalk, 2400, 150, phase, true, 10, 100, false, false), 2400);
+            CHECK(fw.beside < 0.35 && fw.jerk < 0.25);
+
+            const Metrics fc = Measure(Simulate(ActFirstCrouch, 2400, 150, phase, true, 10, 100, false, false), 2400);
+            CHECK(fc.beside < 3.5 && fc.jerk < 0.35);
+
             const Metrics cr = Measure(Simulate(ActCrouchToggle, 3600, 60, phase, true, 10, 100, false, false), 3600);
             CHECK(cr.beside < 3.5 && cr.jerk < 0.35 && cr.gunDrift < 0.01);
 
@@ -891,12 +914,12 @@ int main()
     // 6. Corrections on a floor that is an entity: still, sliding and turning
     for (bool interpolating : {false, true}) {
         for (int phase : {0, 15, 32, 45}) {
-            const World   onWorld = Simulate(ActFirstWalk, 3600, 60, phase, true, 10, 100, false, false);
+            const World   onWorld = Simulate(ActFirstRun, 3600, 60, phase, true, 10, 100, false, false);
             const Metrics world   = Measure(onWorld, 3600, 100.0f, 8, interpolating);
             CHECK(world.fade > 1.0);
 
             g_floorEnt             = 101;
-            const World   onEntity = Simulate(ActFirstWalk, 3600, 60, phase, true, 10, 100, false, false);
+            const World   onEntity = Simulate(ActFirstRun, 3600, 60, phase, true, 10, 100, false, false);
             const Metrics entity   = Measure(onEntity, 3600, 100.0f, 8, interpolating);
             CHECK(entity.eyes == world.eyes && entity.beside == world.beside && entity.gunDrift < 0.01);
 

@@ -31,6 +31,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "cg_local.h"
 #include "cg_remotepredict.h"
+#include "../fgame/bg_speed.h"
 
 static pmove_t  cg_pmove;
 static int      cg_moveTime; // Added: the serverTime of the command being predicted, 0 outside of one
@@ -854,8 +855,19 @@ static void CG_PredictMove(
     slot = CG_SpeedSlot(cg_pmove.ps, run, *crouched);
     if (*sprinting && slot && weapon >= 0 && weapon <= MAX_WEAPONS && cg.topSpeed.sprint[weapon]) {
         cg_pmove.ps->speed = cg.topSpeed.sprint[weapon];
+    } else if (slot && *slot) {
+        cg_pmove.ps->speed = *slot;
     } else {
-        cg_pmove.ps->speed = slot && *slot ? *slot : snapSpeed;
+        cg_pmove.ps->speed = snapSpeed;
+        // not seen yet: walking takes 0.6 of running and crouching 0.6 of either
+        // (sv_walkspeed, sv_walkspeedmult, sv_crouchspeedmult)
+        slot = slot ? CG_SpeedSlot(cg_pmove.ps, qtrue, qfalse) : NULL;
+        if (slot && *slot) {
+            cg_pmove.ps->speed = run ? *slot : BG_SpeedTimes(*slot, 0.6f);
+            if (*crouched) {
+                cg_pmove.ps->speed = BG_SpeedTimes(cg_pmove.ps->speed, 0.6f);
+            }
+        }
     }
     Pmove(&cg_pmove);
     cg_moveTime = 0;
