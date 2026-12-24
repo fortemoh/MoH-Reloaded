@@ -337,7 +337,7 @@ void TOWObjective::SetCurrent(Event *ev)
         ScriptThread::SetCurrentObjective(GetObjectiveIndex(), TEAM_AXIS);
         break;
     default:
-        SetCurrent(ev);
+        Objective::SetCurrent(ev);
         break;
     }
 }
