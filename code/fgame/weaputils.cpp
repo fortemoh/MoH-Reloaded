@@ -3232,7 +3232,7 @@ void RadiusDamage(
         }
     }
 
-    if (mod == MOD_EXPLOSION) {
+    if (mod == MOD_EXPLOSION || mod == MOD_LANDMINE) {
         // Create an earthquake
         new ViewJitter(
             origin, radius + 128.0f, 0.05f, Vector(damage * 0.05f, damage * 0.05f, damage * 0.06f), 0, vec_zero, 0
