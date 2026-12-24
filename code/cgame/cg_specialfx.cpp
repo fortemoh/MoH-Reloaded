@@ -712,6 +712,12 @@ void CG_Footstep(const char *szTagName, centity_t *ent, refEntity_t *pREnt, int 
     trace_t       trace;
     orientation_t oTag;
 
+    // Added in 2.0
+    if (cg_protocol >= PROTOCOL_MOHTA_MIN && cgs.gametype != GT_SINGLE_PLAYER
+        && (cg.predicted_player_state.pm_flags & PMF_FROZEN)) {
+        return;
+    }
+
     // send a trace down from the player to the ground
     VectorCopy(ent->lerpOrigin, vStart);
     vStart[2] += GROUND_DISTANCE;
