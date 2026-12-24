@@ -4148,7 +4148,7 @@ void Player::ClientMove(usercmd_t *ucmd)
             // If the player is on another sentient, try to make it fall off
             //
             velocity -= Vector(orientation[0]) * (random() * 20.f);
-            velocity -= Vector(orientation[1]) * (random() * 10.f);
+            velocity -= Vector(orientation[1]) * (random() * 10.f - 5.f);
         }
 
         ProcessPmoveEvents(pm.pmoveEvent);
