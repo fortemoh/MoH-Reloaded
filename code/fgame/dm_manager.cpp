@@ -844,9 +844,9 @@ int DM_Manager::compareScores(const void *elem1, const void *elem2)
         }
 
         // sort by death if they have the same number of kills
-        if (p1->GetNumDeaths() > p2->GetNumDeaths()) {
+        if (p1->GetNumDeaths() < p2->GetNumDeaths()) {
             return -1;
-        } else if (p1->GetNumDeaths() < p2->GetNumDeaths()) {
+        } else if (p1->GetNumDeaths() > p2->GetNumDeaths()) {
             return 1;
         }
 
@@ -1887,7 +1887,7 @@ void DM_Manager::BuildTeamInfo_ver6(DM_Team *dmTeam)
     Player *pTeamPlayer;
     char    entry[MAX_STRING_TOKENS];
 
-    for (int i = iNumPlayers; i > 0; i--) {
+    for (int i = dmTeam->m_players.NumObjects(); i > 0; i--) {
         pTeamPlayer = dmTeam->m_players.ObjectAt(i);
 
         if (pTeamPlayer->edict->r.svFlags & SVF_BOT) {
@@ -1932,7 +1932,7 @@ void DM_Manager::BuildTeamInfo_ver15(DM_Team *dmTeam)
     Player *pTeamPlayer;
     char    entry[MAX_STRING_TOKENS];
 
-    for (int i = iNumPlayers; i > 0; i--) {
+    for (int i = dmTeam->m_players.NumObjects(); i > 0; i--) {
         pTeamPlayer = dmTeam->m_players.ObjectAt(i);
 
         if (pTeamPlayer->edict->r.svFlags & SVF_BOT) {
