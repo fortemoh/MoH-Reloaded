@@ -5667,20 +5667,14 @@ void Vehicle::EventDamage(Event *ev)
     }
 
     if (driver.ent && driver.ent->IsSubclassOfPlayer()) {
+        // Changed in Reloaded: as for a hit on foot, a new value for every hit
         Player *player = static_cast<Player *>(driver.ent.Pointer());
-        Vector  dir    = ev->GetVector(1);
-        float   dir_yaw;
-        float   camera_yaw;
+        int     yaw    = vDirection.toYaw() * 10.0f;
 
-        if (player->camera) {
-            dir_yaw    = dir.toYaw();
-            camera_yaw = player->camera->angles[1];
-        } else {
-            dir_yaw    = dir.toYaw();
-            camera_yaw = player->GetVAngles()[1];
+        if (yaw == player->client->ps.stats[STAT_DAMAGEDIR]) {
+            yaw += yaw < 1800 ? 1 : -1;
         }
-
-        player->damage_yaw = AngleSubtract(camera_yaw, dir_yaw) + 180.5;
+        player->damage_yaw = yaw;
     }
 
     DamageEvent(event);
