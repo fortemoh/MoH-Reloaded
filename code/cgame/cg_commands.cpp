@@ -3881,7 +3881,9 @@ void ClientGameCommandManager::PlaySound(
     maxDist           = soundAlias->maxDist;
 
     if (soundAlias->subtitle) {
-        if (g_subtitle->integer || !sound_name.icmpn("den", 3) || !sound_name.icmpn("snd_den", 6)) {
+        if (g_subtitle->integer || soundAlias->forcesubtitle
+            || (cg_protocol < PROTOCOL_MOHTA_MIN
+                && (!sound_name.icmpn("den", 3) || !sound_name.icmpn("snd_den", 6)))) {
             // show subtitles if near the sound
             if (origin
                 && (g_subtitle->integer == 2 || DistanceSquared(origin, cg.refdef.vieworg) < (maxDist * maxDist))) {
