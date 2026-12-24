@@ -97,7 +97,7 @@ void CG_PlayerTeamIcon(refEntity_t *pModel, entityState_t *pPlayerState)
         bInTeam = qtrue;
     }
 
-    if (cgs.gametype <= GT_FFA) {
+    if (cgs.gametype <= GT_FFA && cg_protocol < PROTOCOL_MOHTA_MIN) {
         return;
     }
 
