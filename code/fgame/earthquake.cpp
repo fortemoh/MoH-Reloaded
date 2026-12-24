@@ -195,7 +195,7 @@ void ViewJitter::EventJitterThink(Event *ev)
             continue;
         }
 
-        fRadiusDecay = (pSent->origin - origin).lengthSquared();
+        fRadiusDecay = (pSent->origin + Vector(0, 0, pSent->viewheight) - origin).lengthSquared();
         if (fRadiusDecay <= m_fRadius) {
             Vector vVariation;
 
