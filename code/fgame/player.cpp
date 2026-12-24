@@ -5190,6 +5190,10 @@ void Player::InitLegsStateTable(void)
 {
     animdone_Legs     = false;
     currentState_Legs = statemap_Legs->FindState("STAND");
+    // Added in 2.0
+    if (g_protocol >= protocol_e::PROTOCOL_MOHTA_MIN && (m_iMovePosFlags & MPF_POSITION_CROUCHING)) {
+        currentState_Legs = statemap_Legs->FindState("CROUCH_IDLE");
+    }
 
     str legsAnim(currentState_Legs->getLegAnim(*this, &legs_conditionals));
     if (legsAnim == "") {
@@ -5619,15 +5623,7 @@ void Player::EvaluateState(State *forceTorso, State *forceLegs)
 
             if (move == MOVECONTROL_LEGS) {
                 if (!currentState_Legs) {
-                    animdone_Legs     = false;
-                    currentState_Legs = statemap_Legs->FindState("STAND");
-                    legsAnim          = currentState_Legs->getLegAnim(*this, &legs_conditionals);
-
-                    if (legsAnim == "") {
-                        StopPartAnimating(legs);
-                    } else if (legsAnim != "none") {
-                        SetPartAnim(legsAnim.c_str(), legs);
-                    }
+                    InitLegsStateTable();
                 }
 
                 if (torsoAnim == "none") {
