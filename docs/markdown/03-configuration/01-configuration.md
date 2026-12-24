@@ -34,7 +34,7 @@ Network settings can be adjusted to use either IPv4, IPv6, or both. By default, 
 
 Flood protection is turned off by default in OpenMoHAA (`sv_floodProtection 0`).
 
-- In MOH: Allied Assault and OpenMoHAA, it monitors all commands.
+- In MOH: Allied Assault, it monitors all commands.
 - In MOH: Spearhead 2.0 and later, it monitors only text messages.
 
 Flood protection prevents spam but can sometimes interfere with rapid actions like reloading and checking scores within a short period of time. It can be disabled with `set sv_floodProtection 0`.
