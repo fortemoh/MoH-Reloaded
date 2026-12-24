@@ -6551,7 +6551,7 @@ void Player::DamageFeedback(void)
     damage_angles.y = Q_clamp_float(damage_angles.y, -30, 30);
 
     damage_angles.z +=
-        DotProduct(vDir, orientation[2]) * damage_blood * g_viewkick_roll->value * g_viewkick_dmmult->value;
+        DotProduct(vDir, orientation[1]) * damage_blood * g_viewkick_roll->value * g_viewkick_dmmult->value;
     damage_angles.z = Q_clamp_float(damage_angles.z, -25, 25);
 
     damage_count += damage_blood;

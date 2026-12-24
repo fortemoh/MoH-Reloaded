@@ -1181,7 +1181,7 @@ static void FE_HitFeedback(playerState_t *ps, const snapshot_t *snap, const enti
 
         fe.kick[PITCH] = Com_Clamp(-30, 30, fe.kick[PITCH] - DotProduct(dir, axis[0]) * damage * FE_KICK_PITCH);
         fe.kick[YAW]   = Com_Clamp(-30, 30, fe.kick[YAW] - DotProduct(dir, axis[1]) * damage * FE_KICK_YAW);
-        fe.kick[ROLL]  = Com_Clamp(-25, 25, fe.kick[ROLL] + DotProduct(dir, axis[2]) * damage * FE_KICK_ROLL);
+        fe.kick[ROLL]  = Com_Clamp(-25, 25, fe.kick[ROLL] + DotProduct(dir, axis[1]) * damage * FE_KICK_ROLL);
         fe.kickCount += damage;
 
         fe.flash = Com_Clamp(0.2f, 0.6f, Q_max(0, fe.flash) + Q_max(damage, 10) * 0.001f);
