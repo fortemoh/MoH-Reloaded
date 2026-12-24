@@ -2543,15 +2543,15 @@ float BulletAttack(
                         bBulletDone    = qtrue;
                     }
                 } else if (trace.fraction < 1.0f) {
-                    if (trace.surfaceFlags & (SURF_FOLIAGE | SURF_GLASS | SURF_PUDDLE | SURF_PAPER)
-                        || trace.contents & (CONTENTS_CLAYPIDGEON | CONTENTS_WATER)
-                        || (g_protocol < protocol_e::PROTOCOL_MOHTA && trace.startsolid)
-                        || (bulletlarge && trace.ent
-                            && (g_protocol < protocol_e::PROTOCOL_MOHTA || (trace.ent->r.contents & CONTENTS_BBOX))
-                            && !trace.ent->r.bmodel && trace.ent->entity->takedamage)
-                        || ((trace.surfaceFlags & SURF_WOOD) && bulletthroughwood)
-                        || ((trace.surfaceFlags & (SURF_GRILL | SURF_METAL)) && bulletthroughmetal
-                            && iContinueCount < 5)) {
+                    if (iContinueCount < 5
+                        && (trace.surfaceFlags & (SURF_FOLIAGE | SURF_GLASS | SURF_PUDDLE | SURF_PAPER)
+                            || trace.contents & (CONTENTS_CLAYPIDGEON | CONTENTS_WATER)
+                            || (g_protocol < protocol_e::PROTOCOL_MOHTA && trace.startsolid)
+                            || (bulletlarge && trace.ent
+                                && (g_protocol < protocol_e::PROTOCOL_MOHTA || (trace.ent->r.contents & CONTENTS_BBOX))
+                                && !trace.ent->r.bmodel && trace.ent->entity->takedamage)
+                            || ((trace.surfaceFlags & SURF_WOOD) && bulletthroughwood)
+                            || ((trace.surfaceFlags & (SURF_GRILL | SURF_METAL)) && bulletthroughmetal))) {
                         if (((trace.surfaceFlags & SURF_WOOD) && bulletthroughwood)
                             || ((trace.surfaceFlags & (SURF_GRILL | SURF_METAL)) && bulletthroughmetal)) {
                             if (trace.contents & CONTENTS_FENCE) {
