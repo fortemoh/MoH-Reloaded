@@ -9370,6 +9370,18 @@ void Player::EquipWeapons()
                 GiveAmmo("pistol", 16);
             }
             break;
+        case NA_ITALIAN:
+            giveItem("weapons/Gr_W_Minedetector.tik");
+            event->AddString("Minensuchgerat");
+
+            if (g_rifles_for_sweepers->integer) {
+                // Give a lite version of the rifle
+                giveItem("weapons/it_w_carcano_lite.tik");
+            } else {
+                // Just give some ammo for the pistol
+                GiveAmmo("pistol", 30);
+            }
+            break;
         case NA_AMERICAN:
         default:
             giveItem("weapons/US_W_Minedetector.tik");

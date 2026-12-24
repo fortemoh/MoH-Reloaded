@@ -863,7 +863,7 @@ static rlWeapon_t RL_WeaponFor(int nation, int wc, int target, int dmflags, cons
         }
         return {"SHOTGUN", "TRENCH GUN", "shotgun"};
     default:
-        if (nation == NAT_DE) {
+        if (nation == NAT_DE || nation == NAT_IT) {
             return {"MINE SWEEPER", "MINENSUCHGER\xc4T", "gr_w_minedetector"};
         }
         return {"MINE SWEEPER", "MINE DETECTOR", "us_w_minedetector"};
