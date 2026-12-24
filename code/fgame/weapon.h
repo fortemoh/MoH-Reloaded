@@ -324,6 +324,7 @@ public:
     int  GetOrder(void);
 
     int GetWeaponClass(void) const;
+    int GetWeaponSubtype(void) const;
 
     const_str GetWeaponGroup(void) const;
 

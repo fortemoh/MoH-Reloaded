@@ -1079,7 +1079,7 @@ qboolean Sentient::HasItem(const char *itemname)
     return (FindItem(itemname) != NULL);
 }
 
-qboolean Sentient::HasWeaponClass(int iWeaponClass)
+qboolean Sentient::HasWeaponClass(int iWeaponClass, int iWeaponSubtype)
 {
     int     i;
     Weapon *weapon;
@@ -1089,7 +1089,7 @@ qboolean Sentient::HasWeaponClass(int iWeaponClass)
         weapon = (Weapon *)G_GetEntity(inventory.ObjectAt(i));
 
         if (weapon->IsSubclassOfWeapon()) {
-            if (weapon->GetWeaponClass() & iWeaponClass) {
+            if ((weapon->GetWeaponClass() & iWeaponClass) && weapon->GetWeaponSubtype() == iWeaponSubtype) {
                 // weapon class found
                 return qtrue;
             }
