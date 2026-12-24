@@ -229,7 +229,7 @@ qboolean CL_UnpackNonPVSClient(int* packed, radarUnpacked_t* unpacked) {
 	unpacked->x = x * range / (MAX_CLIENTS - 1);
 	unpacked->y = y * range / (MAX_CLIENTS - 1);
 
-	if (!bValid)
+	if (bValid)
 	{
 		unpacked->x = x * range / (MAX_CLIENTS - 1) * 1024.0;
 		unpacked->y = y * range / (MAX_CLIENTS - 1) * 1024.0;
@@ -419,7 +419,8 @@ void CL_ParseSnapshot( msg_t *msg ) {
 	// read radar info about invisible clients
 	// Added: on Spearhead's and Breakthrough's protocol only. Allied Assault's
 	// sends no radarInfo (MSG_GetPlayerStateFields), and its 0 read as client
-	// 0 a million units away put a teammate who is client 0 on the radar's rim
+	// 0 com_radar_range to the south and west would put a teammate who is
+	// client 0 on the radar's rim
 	if (com_protocol->integer >= protocol_e::PROTOCOL_MOHTA_MIN) {
 		CL_ReadNonPVSClient(cl.snap.ps.radarInfo);
 	}

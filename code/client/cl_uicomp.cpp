@@ -3727,44 +3727,6 @@ static qboolean RM_StoreyZ(const vec3_t eye, float *z)
 
 /*
 ================
-RM_SnapClients
-
-The clients in the snapshot the cgame draws (the newest at or before the
-frame's time: cg.snap), a bit each. Their radar entries are that snapshot's
-places (CG_UpdateRadarClient, each frame); another's is the last seen or,
-on Spearhead's and Breakthrough's protocol, the server's radar's: its way
-only, put at com_radar_range (SV_PackNonPVSClient), which the stock radar's
-edge is, so drawn on the rim at any zoom
-================
-*/
-static uint64_t RM_SnapClients(void)
-{
-    static_assert(MAX_CLIENTS <= 64, "a client a bit");
-    uint64_t sent = 0;
-
-    for (int m = cl.snap.messageNum, n = 0; n < PACKET_BACKUP; m--, n++) {
-        const clSnapshot_t *sn = &cl.snapshots[m & PACKET_MASK];
-
-        if (!sn->valid || sn->messageNum != m || sn->serverTime > cl.serverTime) {
-            continue;
-        }
-        if (cl.parseEntitiesNum - sn->parseEntitiesNum > MAX_PARSE_ENTITIES - sn->numEntities) {
-            break; // (its entities written over)
-        }
-        for (int i = 0; i < sn->numEntities; i++) {
-            const int number = cl.parseEntities[(sn->parseEntitiesNum + i) & (MAX_PARSE_ENTITIES - 1)].number;
-
-            if (number >= 0 && number < MAX_CLIENTS) {
-                sent |= 1ull << number;
-            }
-        }
-        break;
-    }
-    return sent;
-}
-
-/*
-================
 RM_View
 
 The radar's middle in the world: the eye, or (cg_hud_radar_centered 0, CS2's
@@ -3911,10 +3873,7 @@ void UIHudRadar::Draw(void)
     }
 
     // the teammates: a dot with a dark edge and a point where they look; on
-    // the rim, its way, beyond the radar's reach or (zoomed out on Spearhead's
-    // and Breakthrough's protocol) known only by its way: RM_SnapClients, read
-    // once a frame at most, for the first one inside (at zoom 1 such a place,
-    // com_radar_range away, is beyond the reach). On Allied Assault's protocol
+    // the rim, its way, beyond the radar's reach. On Allied Assault's protocol
     // (no radar: the snapshot's teammates alone, those in sight roughly) also
     // the one the stock compass points at, the nearest living teammate
     // wherever they are, where it isn't one of these (Comp_NeedleSeen): its
@@ -3922,9 +3881,6 @@ void UIHudRadar::Draw(void)
     if (g_radarClients && g_radarClientNum >= 0) {
         const int         axis  = cl.snap.ps.stats[STAT_TEAM] == TEAM_AXIS;
         const compMates_t mates = Comp_Mates();
-        const qboolean    ways  = com_target_game->integer >= TG_MOHTA && range > RM_RANGE;
-        uint64_t          sent  = 0;
-        qboolean          read  = qfalse;
         const qboolean    needle = Comp_NeedleMate() && !Comp_NeedleSeen(mates);
 
         for (int i = 0; i < MAX_CLIENTS; i++) {
@@ -3938,13 +3894,6 @@ void UIHudRadar::Draw(void)
             place(c->origin[0], c->origin[1], &x, &y);
             dist    = sqrtf(x * x + y * y);
             clamped = dist > r - 7.0f * k * s;
-            if (!clamped && ways && dist > 0.0f) {
-                if (!read) {
-                    sent = RM_SnapClients();
-                    read = qtrue;
-                }
-                clamped = !(sent >> i & 1);
-            }
             if (clamped) {
                 x *= (r - 7.0f * k * s) / dist;
                 y *= (r - 7.0f * k * s) / dist;
