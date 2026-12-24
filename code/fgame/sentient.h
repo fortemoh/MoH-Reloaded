@@ -279,7 +279,7 @@ public:
     void           FreeInventory(void);
     void           EventFreeInventory(Event *ev);
     qboolean       HasItem(const char *itemname);
-    qboolean       HasWeaponClass(int iWeaponClass);
+    qboolean       HasWeaponClass(int iWeaponClass, int iWeaponSubtype);
     qboolean       HasPrimaryWeapon(void);
     qboolean       HasSecondaryWeapon(void);
     int            NumInventoryItems(void);

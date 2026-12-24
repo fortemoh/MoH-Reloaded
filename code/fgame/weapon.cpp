@@ -560,7 +560,7 @@ CLASS_DECLARATION(Item, Weapon, NULL) {
     {&EV_Weapon_NoAmmoSound,            &Weapon::EventNoAmmoSound       },
     {&EV_Weapon_MaxMovementSound,       &Weapon::EventMaxMovementSound  },
     {&EV_Weapon_NumFireAnims,           &Weapon::SetNumFireAnims        },
-    {&EV_Weapon_NumFireAnims,           &Weapon::SetWeaponSubtype       },
+    {&EV_Weapon_SubType,                &Weapon::SetWeaponSubtype       },
     {&EV_SetCookTime,                   &Weapon::SetCookTime            },
     {&EV_OverCooked,                    &Weapon::OnOverCooked           },
     {&EV_OverCooked_Warning,            &Weapon::OnOverCookedWarning    },
@@ -2495,7 +2495,7 @@ void Weapon::PickupWeapon(Event *ev)
     }
 
     hasweapon = sen->HasItem(item_name);
-    hasclass  = sen->HasWeaponClass(weapon_class);
+    hasclass  = sen->HasWeaponClass(weapon_class, m_iWeaponSubtype);
 
     if ((g_gametype->integer || g_realismmode->integer) && !hasclass && !IsSecondaryWeapon()
         && sen->HasPrimaryWeapon()) {
@@ -2503,12 +2503,11 @@ void Weapon::PickupWeapon(Event *ev)
         return;
     }
 
-    // AA 1.11 does this only in single player (Linux fgamededmohaa.so
+    // Stock does this only in single player (Linux fgamededmohaa.so
     // 0x2de296-0x2de2c1), so in multiplayer the other side's grenade tops
     // up the player's own instead of becoming a second grenade weapon
-    if ((g_protocol < protocol_e::PROTOCOL_MOHTA_MIN ? !g_gametype->integer
-                                                     : (g_gametype->integer || g_realismmode->integer))
-        && other->IsSubclassOfPlayer() && (weapon_class & WEAPON_CLASS_GRENADE) && !hasweapon && hasclass) {
+    if (!g_gametype->integer && other->IsSubclassOfPlayer() && (weapon_class & WEAPON_CLASS_GRENADE) && !hasweapon
+        && hasclass) {
         hasclass = false;
     }
 
@@ -4061,6 +4060,14 @@ int Weapon::GetOrder(void)
 int Weapon::GetWeaponClass(void) const
 {
     return weapon_class;
+}
+
+//======================
+//Weapon::GetWeaponSubtype
+//======================
+int Weapon::GetWeaponSubtype(void) const
+{
+    return m_iWeaponSubtype;
 }
 
 //======================
