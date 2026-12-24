@@ -4651,7 +4651,7 @@ void ClientGameCommandManager::BlockDynamicLight(Event *ev)
     m_spawnthing->cgd.origin = current_entity->origin;
     m_spawnthing->cgd.flags |= T_DLIGHT;
     m_spawnthing->cgd.lightIntensity = ev->GetFloat(1);
-    m_spawnthing->cgd.life           = ev->GetFloat(2);
+    m_spawnthing->cgd.life           = ev->GetFloat(2) * 1000;
 
     if (ev->NumArgs() > 2) {
         m_spawnthing->cgd.lightType |= DLightNameToNum(ev->GetString(3));

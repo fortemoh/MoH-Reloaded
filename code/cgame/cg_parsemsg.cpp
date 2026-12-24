@@ -618,7 +618,7 @@ static void CG_MakeBulletTracerInternal(
                     }
 
                     if (trace.fraction < 1.0f) {
-                        if (((trace.surfaceFlags & (SURF_HINT | SURF_NODLIGHT | SURF_SNOW | SURF_FOLIAGE | SURF_DIRT))
+                        if (((trace.surfaceFlags & (SURF_SNOW | SURF_FOLIAGE | SURF_GLASS | SURF_PUDDLE | SURF_PAPER))
                              || (trace.contents & CONTENTS_WATER))
                             && iContinueCount < 5) {
                             if (bInWater) {
@@ -672,7 +672,7 @@ static void CG_MakeBulletTracerInternal(
 
         if (fLen < 0.f) {
             VectorCopy(i_vStart, vPos);
-        } else if (fDist >= fLen) {
+        } else if (fLen > fDist) {
             VectorCopy(i_vEnd[iBullet], vPos);
         }
 
