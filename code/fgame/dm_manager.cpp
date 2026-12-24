@@ -1420,6 +1420,9 @@ bool DM_Manager::PlayerHitScoreLimit(void)
 
 void DM_Manager::EventDoRoundTransition(Event *ev)
 {
+    const bool  bStockAA = g_protocol < protocol_e::PROTOCOL_MOHTA_MIN;
+    const char *text;
+
     if (!m_iTeamWin) {
         if (G_FindClass(NULL, "projectile")) {
             // wait for any projectile to explode
@@ -1456,24 +1459,27 @@ void DM_Manager::EventDoRoundTransition(Event *ev)
     }
 
     if (m_iTeamWin == TEAM_AXIS) {
-        G_CenterPrintToAllClients(va("\n\n\n%s\n", gi.LV_ConvertString("Axis win!")));
-        G_PrintToAllClients(va("%s\n", gi.LV_ConvertString("Axis win!")));
+        text = gi.LV_ConvertString(bStockAA ? "Axis win!" : "Axis Win!");
+        G_CenterPrintToAllClients(va("\n\n\n%s\n", text));
+        G_PrintToAllClients(va("%s\n", text));
 
         // Play the axis victory sound
         world->Sound("den_victory_v");
 
         level.Unregister(STRING_AXISWIN);
     } else if (m_iTeamWin == TEAM_ALLIES) {
-        G_CenterPrintToAllClients(va("\n\n\n%s\n", gi.LV_ConvertString("Allies win!")));
-        G_PrintToAllClients(va("%s\n", gi.LV_ConvertString("Allies win!")));
+        text = gi.LV_ConvertString(bStockAA ? "Allies win!" : "Allies Win!");
+        G_CenterPrintToAllClients(va("\n\n\n%s\n", text));
+        G_PrintToAllClients(va("%s\n", text));
 
         // Play the allies victory sound
         world->Sound("dfr_victory_v");
 
         level.Unregister(STRING_ALLIESWIN);
     } else {
-        G_CenterPrintToAllClients(va("\n\n\n%s\n", gi.LV_ConvertString("It's a draw!")));
-        G_PrintToAllClients(va("%s\n", gi.LV_ConvertString("It's a draw!")));
+        text = gi.LV_ConvertString(bStockAA ? "It's a draw!" : "It's a Draw!");
+        G_CenterPrintToAllClients(va("\n\n\n%s\n", text));
+        G_PrintToAllClients(va("%s\n", text));
 
         level.Unregister(STRING_DRAW);
     }

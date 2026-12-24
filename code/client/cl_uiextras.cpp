@@ -1078,7 +1078,8 @@ static std::vector<std::string> EX_Lines(const char *text)
 // the round's winners told by the server's centre print ("Allies win!")
 static bool EX_SaysWinners(const std::vector<std::string>& lines, int winner)
 {
-    const char *say = winner ? "Axis win!" : "Allies win!";
+    const bool  bTA = com_protocol->integer >= PROTOCOL_MOHTA_MIN;
+    const char *say = winner ? (bTA ? "Axis Win!" : "Axis win!") : (bTA ? "Allies Win!" : "Allies win!");
 
     return lines.size() == 1 && (!Q_stricmp(lines[0].c_str(), say) || !Q_stricmp(lines[0].c_str(), Sys_LV_CL_ConvertString(say)));
 }
