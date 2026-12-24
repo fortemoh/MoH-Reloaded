@@ -528,6 +528,10 @@ static void CG_MakeBulletTracerInternal(
     float    fZingDistA, fZingDistB, fZingDistC;
     vec3_t   vZingPosA, vZingPosB, vZingPosC;
 
+    // Added in 2.0
+    //  The heaviest rounds are heard from further away
+    const float fZingRange = iLarge > 1 ? 768.0f : 256.0f;
+
     fZingDistB  = 9999.0;
     fZingDistA  = 9999.0;
     fZingDistC  = 9999.0;
@@ -657,7 +661,7 @@ static void CG_MakeBulletTracerInternal(
 
         fLen      = ProjectPointOnLine(i_vStart, i_vEnd[iBullet], cg.SoundOrg, vPos);
         iHeadDist = (int)Distance(vPos, cg.SoundOrg);
-        if (iHeadDist > 255) {
+        if (iHeadDist >= fZingRange) {
             continue;
         }
 
@@ -666,7 +670,7 @@ static void CG_MakeBulletTracerInternal(
         }
 
         fDist = Distance(i_vStart, i_vEnd[iBullet]);
-        if (fLen <= 128.0f || fLen >= fDist - 128.0f) {
+        if (fLen <= fZingRange / 2 || fLen >= fDist - fZingRange / 2) {
             continue;
         }
 
