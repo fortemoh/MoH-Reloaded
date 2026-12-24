@@ -803,9 +803,9 @@ static void PM_CrashLand(void)
     if (!(pml.groundTrace.surfaceFlags & SURF_NODAMAGE)) {
         if (delta > 100) {
             pm->pmoveEvent = EV_FALL_FATAL;
-        } else if (delta > 80) {
+        } else if (delta > (pm->protocol >= protocol_e::PROTOCOL_MOHTA_MIN ? 50 : 80)) {
             pm->pmoveEvent = EV_FALL_FAR;
-        } else if (delta > 40) {
+        } else if (delta > (pm->protocol >= protocol_e::PROTOCOL_MOHTA_MIN ? 30 : 40)) {
             pm->pmoveEvent = EV_FALL_MEDIUM;
         } else if (delta > 20) {
             pm->pmoveEvent = EV_FALL_SHORT;
