@@ -2608,7 +2608,7 @@ void Weapon::PickupWeapon(Event *ev)
         CancelEventsOfType(EV_Weapon_FallingAngleAdjust);
 
         if (Respawnable()) {
-            PostEvent(EV_Item_Respawn, 0);
+            PostEvent(EV_Item_Respawn, RespawnTime());
         } else {
             PostEvent(EV_Remove, 0);
         }
