@@ -3626,17 +3626,6 @@ void Player::GetMoveInfo(pmove_t *pm)
         if (!groundentity->entity || groundentity->entity->getMoveType() == MOVETYPE_NONE) {
             m_vPushVelocity = vec_zero;
         }
-
-        //
-        // Fixed in OPM
-        //  Disable predictions when the groundentity is moving up/down, looks like shaky otherwise
-        // AA 1.11 keeps predicting on a lift (Linux fgamededmohaa.so
-        // GetMoveInfo 0x287040, no such flag), so AA clients predict as on
-        // a stock server
-        if (g_protocol >= protocol_e::PROTOCOL_MOHTA_MIN && groundentity->entity && groundentity->entity != this
-            && groundentity->entity->velocity[2] != 0) {
-            pm->ps->pm_flags |= PMF_NO_PREDICTION;
-        }
     } else {
         // stock 1.11 drops the push in the air too (0x28716c-0x2871b1)
         m_vPushVelocity = vec_zero;
