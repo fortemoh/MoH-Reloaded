@@ -2412,7 +2412,7 @@ Event EV_GetDontDropHealth
 CLASS_DECLARATION(SimpleArchivedEntity, AISpawnPoint, "info_aispawnpoint") {
     {&EV_Model,                       &AISpawnPoint::SetModel             },
     {&EV_GetModel,                    &AISpawnPoint::GetModel             },
-    {&EV_SetHealth2,                  &AISpawnPoint::SetHealth            },
+    {&EV_SetHealth,                   &AISpawnPoint::SetHealth            },
     {&EV_Entity_GetHealth,            &AISpawnPoint::GetHealth            },
     {&EV_SetEnemyName,                &AISpawnPoint::SetEnemyName         },
     {&EV_SetEnemyName2,               &AISpawnPoint::SetEnemyName         },
@@ -2438,7 +2438,7 @@ CLASS_DECLARATION(SimpleArchivedEntity, AISpawnPoint, "info_aispawnpoint") {
     {&EV_Actor_SetGun,                &AISpawnPoint::SetGun               },
     {&EV_Actor_GetGun,                &AISpawnPoint::GetGun               },
     {&EV_Actor_GetMaxNoticeTimeScale, &AISpawnPoint::GetMaxNoticeTimeScale},
-    {&EV_Actor_SetMaxNoticeTimeScale, &AISpawnPoint::SetMaxNoticeTimeScale},
+    {&EV_Actor_SetMaxNoticeTimeScale2, &AISpawnPoint::SetMaxNoticeTimeScale},
     {&EV_Actor_GetSoundAwareness,     &AISpawnPoint::GetSoundAwareness    },
     {&EV_Actor_SetSoundAwareness,     &AISpawnPoint::SetSoundAwareness    },
     {&EV_Actor_SetTypeAttack,         &AISpawnPoint::SetTypeAttack        },
