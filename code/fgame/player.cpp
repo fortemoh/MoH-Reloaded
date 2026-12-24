@@ -11554,12 +11554,12 @@ str Player::GetBattleLanguageLocalFolks()
                 remaining -= 2;
             }
 
-            length = strlen(client->pers.netname);
+            length = strlen(pPlayer->client->pers.netname);
             if (remaining < length) {
                 break;
             }
 
-            Q_strncpyz(p, client->pers.netname, sizeof(buf) - (p - buf));
+            Q_strncpyz(p, pPlayer->client->pers.netname, sizeof(buf) - (p - buf));
             p += length;
             remaining -= length;
             pFolk = pPlayer;
@@ -11635,7 +11635,7 @@ str Player::GetBattleLanguageDistanceFeet(float dist) const
 {
     int ft;
 
-    ft = (int)((dist + 26.f) / 52.f);
+    ft = (int)((dist + 8.f) / 16.f);
     if (ft >= 11) {
         if (ft < 51) {
             ft = 5 * ((ft + 2) / 5);
