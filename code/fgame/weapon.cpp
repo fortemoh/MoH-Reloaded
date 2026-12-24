@@ -1982,6 +1982,12 @@ qboolean Weapon::Drop(void)
         } else {
             startammo[FIRE_PRIMARY] = AmmoAvailable(FIRE_PRIMARY);
             owner->takeAmmoType(ammo_type[FIRE_PRIMARY]);
+
+            // Added in 2.0
+            if (g_target_game > target_game_e::TG_MOH && ammo_type[FIRE_SECONDARY] != ammo_type[FIRE_PRIMARY]) {
+                startammo[FIRE_SECONDARY] = AmmoAvailable(FIRE_SECONDARY);
+                owner->takeAmmoType(ammo_type[FIRE_SECONDARY]);
+            }
         }
     } else {
         if (ammo_clip_size[FIRE_PRIMARY] && ammo_in_clip[FIRE_PRIMARY]) {
