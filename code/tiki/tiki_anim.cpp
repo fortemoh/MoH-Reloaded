@@ -138,9 +138,9 @@ int TIKI_Anim_NumForName(dtiki_t *pmdl, const char *name)
                     continue;
                 }
 
-                if (panimdef->flags & TAF_AUTOSTEPS) {
+                if (panimdef->flags & TAF_PLAYED) {
                     fAnimWeights[iAnimCount] = 0.0f;
-                    panimdef->flags &= ~TAF_AUTOSTEPS;
+                    panimdef->flags &= ~TAF_PLAYED;
                 } else {
                     fAnimWeights[iAnimCount] = panimdef->weight;
                     fTotalWeight += panimdef->weight;
@@ -159,7 +159,7 @@ int TIKI_Anim_NumForName(dtiki_t *pmdl, const char *name)
 
             panimdef = pmdl->a->animdefs[iTop + i];
             if (panimdef && panimdef->flags & TAF_NOREPEAT) {
-                panimdef->flags |= TAF_AUTOSTEPS;
+                panimdef->flags |= TAF_PLAYED;
             }
 
             return iTop + i;
