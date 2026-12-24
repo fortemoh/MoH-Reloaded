@@ -909,7 +909,7 @@ void TriggerAll::TriggerStuff(Event *ev)
     // Always respond to activate messages from the world since they're probably from
     // the "trigger" command
     if (!respondTo(other) && !((other == world) && (*ev == EV_Activate))
-        && (!other || !other->IsSubclassOfCamera() || !other->isSubclassOf(BarrelObject))) {
+        && (!other || (!other->IsSubclassOfCamera() && !other->isSubclassOf(BarrelObject)))) {
         return;
     }
 
@@ -977,6 +977,10 @@ void TriggerAll::TriggerStuff(Event *ev)
         whatToTrigger = 0;
     }
 
+    if (takedamage == DAMAGE_NO) {
+        SetTriggerTime(other, level.time + wait);
+    }
+
     if (!whatToTrigger) {
         event = new Event(EV_Trigger_Effect);
         event->AddEntity(activator);
@@ -1010,7 +1014,7 @@ bool TriggerAll::IsTriggerable(Entity *other)
     int              i;
     TriggerAllEntry *entry;
 
-    for (i = entries.NumObjects(); i > entries.NumObjects(); i--) {
+    for (i = entries.NumObjects(); i > 0; i--) {
         entry = &entries.ObjectAt(i);
 
         if (!entry->ent || level.time >= entry->time) {
@@ -1034,7 +1038,7 @@ void TriggerAll::SetTriggerTime(Entity *other, float time)
     TriggerAllEntry *entry;
     TriggerAllEntry  newEntry;
 
-    for (i = entries.NumObjects(); i > entries.NumObjects(); i--) {
+    for (i = entries.NumObjects(); i > 0; i--) {
         entry = &entries.ObjectAt(i);
 
         if (!entry->ent || level.time >= entry->time) {
