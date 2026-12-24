@@ -5026,9 +5026,6 @@ void Player::Think(void)
                     } else if (ent->entity->deadflag >= DEAD_DEAD || static_cast<Player *>(ent->entity)->IsSpectator()
                                || !IsValidSpectatePlayer(static_cast<Player *>(ent->entity))) {
                         SetPlayerSpectateRandom();
-                    } else if (g_gametype->integer >= GT_TEAM && GetTeam() > TEAM_FREEFORALL
-                               && static_cast<Player *>(ent->entity)->GetTeam() != GetTeam()) {
-                        SetPlayerSpectateRandom();
                     }
                 }
             }
