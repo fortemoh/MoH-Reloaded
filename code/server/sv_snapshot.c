@@ -1451,12 +1451,14 @@ static void SV_BuildClientSnapshot( client_t *client ) {
 	// be regenerated from the playerstate
 	//
 	// Changed in Reloaded
-	//  Keyed on the entity added below, not ps.clientNum. A client that
-	//  reconnects into its slot has ps.clientNum 0 (G_ClientConnect clears
-	//  it) while its old player is still linked, so that player was added
-	//  twice ("SV_QsortEntityStates: duplicated entity").
+	//  Keyed on the number SV_AddEntToSnapshot lists the entity by, or it can
+	//  be listed twice ("SV_QsortEntityStates: duplicated entity"). Neither
+	//  ps.clientNum nor the slot is always that number: ps.clientNum is 0
+	//  when a client reconnects into its slot (G_ClientConnect clears it)
+	//  while its old player is still linked, and s.number is 0, player 0's,
+	//  until a client enters the world in a slot nobody used on this map.
 	//
-	svEnt = &sv.svEntities[ viewEntNum ];
+	svEnt = SV_SvEntityForGentity( SV_GentityNum( viewEntNum ) );
 	
 	// su44: that's not done in MoHAA
 	//svEnt->snapshotCounter = sv.snapshotCounter;

@@ -20,6 +20,10 @@ for t in test_sector test_snapshot_send test_snapshot_store test_send_queue; do
 	"$OUT/$t"
 done
 
+# a client's own entity is in its snapshot once (SV_BuildClientSnapshot; -dead_strip drops what sends it)
+clang -std=gnu17 -O2 -g -w -Wl,-dead_strip "${INC[@]}" "$C/server/tests/test_snapshot_own_entity.c" "$C/qcommon/q_math.c" -o "$OUT/test_snapshot_own_entity"
+"$OUT/test_snapshot_own_entity"
+
 clang -std=gnu17 -O2 -g -w "${INC[@]}" -c "$C/qcommon/q_shared.c" -o "$OUT/q_shared.o"
 clang -std=gnu17 -O2 -g -w "${INC[@]}" -c "$C/qcommon/common_light.c" -o "$OUT/common_light.o"
 clang++ -std=gnu++17 -O2 -g -w "${INC[@]}" "$C/qcommon/tests/test_huffman_table.cpp" "$C/qcommon/huffman.cpp" \
