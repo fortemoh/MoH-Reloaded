@@ -1745,6 +1745,11 @@ qboolean CM_SightTraceThroughBrush( traceWork_t *tw, cbrush_t *brush )
 	} else {
 		leaveFrac2 = 1.0;
 		leadside2 = NULL;
+
+		if( com_protocol->integer >= PROTOCOL_MOHTA_MIN && !( tw->contents & CONTENTS_FENCE ) ) {
+			return qtrue;
+		}
+
 		//
 		// compare the trace against all planes of the brush
 		// find the latest time the trace crosses a plane towards the interior
