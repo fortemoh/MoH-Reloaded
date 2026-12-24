@@ -408,6 +408,10 @@ qboolean Player::CondAbleToDefuse(Conditional& condition)
         weapon = GetActiveWeapon(WEAPON_OFFHAND);
     }
 
+    if (!weapon) {
+        return qfalse;
+    }
+
     Vector vForward, vRight, vUp;
     AngleVectors(m_vViewAng, vForward, vRight, vUp);
 
@@ -421,6 +425,10 @@ qboolean Player::CondCanPlaceLandmine(Conditional& condition)
     Weapon *weapon = GetActiveWeapon(WEAPON_MAIN);
     if (!weapon) {
         weapon = GetActiveWeapon(WEAPON_OFFHAND);
+    }
+
+    if (!weapon) {
+        return qfalse;
     }
 
     Vector vPos, vForward, vRight, vUp, vBarrel;
