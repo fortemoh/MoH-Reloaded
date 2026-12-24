@@ -2290,6 +2290,11 @@ void Player::InitEdict(void)
 
 void Player::InitSound(void)
 {
+    // Added in 2.30
+    if (g_target_game >= target_game_e::TG_MOHTT) {
+        StopLoopSound();
+    }
+
     //
     // reset the music
     //
