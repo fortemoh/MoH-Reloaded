@@ -4475,10 +4475,23 @@ void Player::UpdateEnemies(void)
         float  fDot;
         float  fDotSquared;
 
-        if (CanSee(obj, fFov, fMaxDist, false)) {
-            obj->m_fPlayerSightLevel += level.frametime;
+        // Added in 2.0
+        if (g_target_game >= target_game_e::TG_MOHTA && obj->health <= 0) {
+            continue;
+        }
 
-            vDelta      = obj->origin - origin;
+        if (CanSee(obj, fFov, fMaxDist, false)) {
+            vDelta = obj->origin - origin;
+
+            if (g_target_game >= target_game_e::TG_MOHTA) {
+                // Changed in 2.0
+                //  The further, the slower
+                obj->m_fPlayerSightLevel +=
+                    level.frametime * Q_max(0.f, 1.f - vDelta.length() / (fMaxDist ? fMaxDist : 10000.f));
+            } else {
+                obj->m_fPlayerSightLevel += level.frametime;
+            }
+
             fDot        = DotProduct(vDelta, vLookDir);
             fDotSquared = fDot * fDot;
 
