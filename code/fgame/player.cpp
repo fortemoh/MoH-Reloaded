@@ -10730,6 +10730,9 @@ void Player::GetNationalityPrefix(Event *ev)
     case NA_BRITISH:
         ev->AddString("dfruk");
         break;
+    case NA_GERMAN:
+        ev->AddString("den");
+        break;
     case NA_AMERICAN:
         ev->AddString("dfr");
         break;
