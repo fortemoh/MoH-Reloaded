@@ -277,6 +277,10 @@ public:
     bool m_bScriptSpawn;
     bool m_bRejectSpawn;
 
+    // Added in Reloaded
+    //  g_evenMoves, taken over between two frames only
+    bool m_bEvenMoves;
+
 public:
     static ScriptDelegate scriptDelegate_intermission;
     static ScriptDelegate scriptDelegate_exit;
