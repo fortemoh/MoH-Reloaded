@@ -3880,7 +3880,9 @@ void Player::CheckMoveFlags(void)
     float  oldsp;
     Vector olddir(oldvelocity.x, oldvelocity.y, 0);
 
-    if (!groundentity && !(client->ps.walking)) {
+    if (!groundentity && !(client->ps.walking)
+        // Added in 2.30
+        && !(g_target_game >= target_game_e::TG_MOHTT && m_pGlueMaster)) {
         falling      = true;
         hardimpact   = false;
         mediumimpact = false;

@@ -116,7 +116,9 @@ qboolean Player::CondOnGround(Conditional& condition)
         falling = 0;
         return qtrue;
     } else {
-        return qfalse;
+        // Added in 2.30
+        //  On what the player is glued to
+        return g_target_game >= target_game_e::TG_MOHTT && m_pGlueMaster;
     }
 }
 
