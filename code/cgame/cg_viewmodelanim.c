@@ -251,7 +251,7 @@ int CG_GetVMAnimPrefixIndex()
         // Team Assault and Team Tactics
         //
         if (!Q_stricmp(szWeaponName, "FG 42")) {
-            return WPREFIX_MP44;
+            return WPREFIX_FG42;
         }
         if (!Q_stricmp(szWeaponName, "Vickers-Berthier")) {
             return WPREFIX_VICKERS;
