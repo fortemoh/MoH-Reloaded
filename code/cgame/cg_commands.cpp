@@ -2285,13 +2285,13 @@ void ClientGameCommandManager::SetCollision(Event *ev)
     }
 
     m_spawnthing->cgd.flags |= T_COLLISION;
-    m_spawnthing->cgd.collisionmask = (CONTENTS_SOLID);
+    m_spawnthing->cgd.collisionmask = MASK_AUTOCALCLIFE;
 
     if (ev->NumArgs() > 1) {
         mask = ev->GetString(1);
 
         if (mask == "water") {
-            m_spawnthing->cgd.collisionmask = (CONTENTS_SOLID | CONTENTS_WATER);
+            m_spawnthing->cgd.collisionmask = MASK_AUTOCALCLIFE | CONTENTS_WATER;
         }
     }
 }
@@ -2390,7 +2390,7 @@ void ClientGameCommandManager::SetBounceFactor(Event *ev)
 
     m_spawnthing->cgd.bouncefactor = ev->GetFloat(1);
     m_spawnthing->cgd.flags |= T_COLLISION;
-    m_spawnthing->cgd.collisionmask = (CONTENTS_SOLID);
+    m_spawnthing->cgd.collisionmask = MASK_AUTOCALCLIFE;
 }
 
 //=============
