@@ -174,6 +174,7 @@ extern cvar_t *g_forcerespawn;
 extern cvar_t *g_maxintermission;
 
 extern cvar_t *g_smoothClients;
+extern cvar_t *g_evenMoves;
 
 extern cvar_t *pmove_fixed;
 extern cvar_t *pmove_msec;

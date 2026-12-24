@@ -169,6 +169,7 @@ cvar_t *g_forcerespawn;
 cvar_t *g_maxintermission;
 
 cvar_t *g_smoothClients;
+cvar_t *g_evenMoves;
 
 cvar_t *pmove_fixed;
 cvar_t *pmove_msec;
@@ -523,6 +524,7 @@ void CVAR_Init(void)
     g_maxintermission = gi.Cvar_Get("g_maxintermission", "15", CVAR_ARCHIVE | CVAR_SERVERINFO);
 
     g_smoothClients = gi.Cvar_Get("g_smoothClients", "1", 0);
+    g_evenMoves     = gi.Cvar_Get("g_evenMoves", "1", CVAR_SERVERINFO);
     pmove_fixed     = gi.Cvar_Get("pmove_fixed", "0", CVAR_SYSTEMINFO);
     pmove_msec      = gi.Cvar_Get("pmove_msec", "0", CVAR_SYSTEMINFO);
 

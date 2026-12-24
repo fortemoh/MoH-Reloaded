@@ -1527,6 +1527,8 @@ void Level::ServerSpawned(void)
     gclient_t *client;
     gentity_t *ent;
 
+    m_bEvenMoves = g_evenMoves->integer != 0;
+
     for (i = 0, client = game.clients; i < game.maxclients; i++, client++) {
         client->ps.commandTime = svsTime;
 

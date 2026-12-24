@@ -3937,7 +3937,7 @@ float Player::CheckMoveDist(Vector& move)
 
 bool Player::UseServerMoveClock(void) const
 {
-    return g_gametype->integer != GT_SINGLE_PLAYER && !(edict->r.svFlags & SVF_BOT);
+    return g_gametype->integer != GT_SINGLE_PLAYER && level.m_bEvenMoves && !(edict->r.svFlags & SVF_BOT);
 }
 
 bool Player::ActiveOnMoveClock(void)

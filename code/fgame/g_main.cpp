@@ -1763,6 +1763,7 @@ G_ClientEndServerFrames
 */
 void G_MovePlayersServerClock(int frameMsec)
 {
+    const bool evenMoves = g_evenMoves->integer != 0;
     int        i;
     gentity_t *ent;
 
@@ -1777,9 +1778,17 @@ void G_MovePlayersServerClock(int frameMsec)
         }
 
         if (ent->entity->IsSubclassOfPlayer()) {
-            static_cast<Player *>(ent->entity)->MoveOnServerClock(frameMsec);
+            Player *player = static_cast<Player *>(ent->entity);
+
+            player->MoveOnServerClock(frameMsec);
+            if (evenMoves && !level.m_bEvenMoves) {
+                // on from where their last command took them
+                player->ResetMoveClock(ent->client->ps.commandTime, true);
+            }
         }
     }
+
+    level.m_bEvenMoves = evenMoves;
 }
 
 void G_ClientEndServerFrames(void)
