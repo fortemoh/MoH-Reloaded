@@ -1880,12 +1880,12 @@ void Entity::SpawnFlagsEvent(Event *ev)
     }
 }
 
-void Entity::EventRevive(Event *ev)
+static float SkillHealthMultiplier(Entity *ent, Event *ev)
 {
     float multiplier = 1.0f;
 
-    if (!ev->IsFromScript() && IsSubclassOfSentient()) {
-        Sentient *pThis = static_cast<Sentient *>(this);
+    if (!ev->IsFromScript() && ent->IsSubclassOfSentient()) {
+        Sentient *pThis = static_cast<Sentient *>(ent);
 
         if (pThis->m_Team == TEAM_AMERICAN) {
             switch (skill->integer) {
@@ -1914,7 +1914,12 @@ void Entity::EventRevive(Event *ev)
         }
     }
 
-    health = ev->GetFloat(1) * multiplier;
+    return multiplier;
+}
+
+void Entity::EventRevive(Event *ev)
+{
+    health = ev->GetFloat(1) * SkillHealthMultiplier(this, ev);
     if (health <= 0.f) {
         throw ScriptException("health must be greated than 0");
     }
@@ -1929,6 +1934,10 @@ void Entity::SetHealth(Event *ev)
     }
 
     health = ev->GetFloat(1);
+    // Added in 2.0
+    if (g_target_game >= target_game_e::TG_MOHTA) {
+        health *= SkillHealthMultiplier(this, ev);
+    }
 
     if (health <= 0) {
         ScriptError("health must be greater than 0");
