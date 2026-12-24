@@ -714,7 +714,7 @@ qboolean ClientGameCommandManager::TempModelPhysics(ctempmodel_t *p, float ftime
                             p->cgd.velocity[i] = fWind;
                         }
                     } else if (p->cgd.velocity[i] > fWind) {
-                        p->cgd.velocity[i] -= ftime * vss_wind_strength->value;
+                        p->cgd.velocity[i] -= ftime * vss_movement_dampen->value;
                         if (p->cgd.velocity[i] < fWind) {
                             p->cgd.velocity[i] = fWind;
                         }

@@ -286,6 +286,9 @@ qboolean VSS_SourcePhysics(cvssource_t *pSource, float ftime)
     vec3_t         vVel, vDelta;
     trace_t        trace;
     entityState_t *pEntState;
+    // Fences were added in 2.0
+    const int      iMask =
+        cg_protocol >= PROTOCOL_MOHTA_MIN ? MASK_VOLUMETRIC_SMOKE : MASK_VOLUMETRIC_SMOKE & ~CONTENTS_FENCE;
 
     fWind = 0.0;
 
@@ -300,7 +303,7 @@ qboolean VSS_SourcePhysics(cvssource_t *pSource, float ftime)
         trace.allsolid = qfalse;
         trace.fraction = 1.0f;
         CG_ClipMoveToEntities(
-            pSource->newOrigin, vec3_origin, vec3_origin, pSource->newOrigin, -1, MASK_VOLUMETRIC_SMOKE, &trace, qfalse
+            pSource->newOrigin, vec3_origin, vec3_origin, pSource->newOrigin, -1, iMask, &trace, qfalse
         );
 
         if (trace.allsolid) {
@@ -329,7 +332,7 @@ qboolean VSS_SourcePhysics(cvssource_t *pSource, float ftime)
             vec3_origin,
             pSource->newOrigin,
             -1,
-            MASK_VOLUMETRIC_SMOKE,
+            iMask,
             qfalse,
             qfalse,
             "Collision"
@@ -343,7 +346,7 @@ qboolean VSS_SourcePhysics(cvssource_t *pSource, float ftime)
 
             VectorAdd(trace.endpos, trace.plane.normal, pSource->newOrigin);
             fDot = DotProduct(vNorm, pSource->velocity);
-            VectorMA(pSource->velocity, fDot, vNorm, pSource->velocity);
+            VectorMA(pSource->velocity, fDot * -1.2, vNorm, pSource->velocity);
 
             if (vNorm[2] > 0.7) {
                 VectorMA(pSource->velocity, ftime * -0.2, pSource->velocity, pSource->velocity);
@@ -399,7 +402,7 @@ qboolean VSS_SourcePhysics(cvssource_t *pSource, float ftime)
                     vVel[i] = fWind;
                 }
             } else {
-                vVel[i] += ftime * vss_movement_dampen->value;
+                vVel[i] += ftime * vss_wind_strength->value;
                 if (vVel[i] > fWind) {
                     vVel[i] = fWind;
                 }
