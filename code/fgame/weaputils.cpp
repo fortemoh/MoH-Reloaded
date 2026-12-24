@@ -547,7 +547,7 @@ Event EV_Projectile_DieInWater
     EV_NORMAL
 );
 
-CLASS_DECLARATION(Animate, Projectile, NULL) {
+CLASS_DECLARATION(Animate, Projectile, "projectile") {
     {&EV_Touch,                            &Projectile::Touch                   },
     {&EV_Projectile_Speed,                 &Projectile::SetSpeed                },
     {&EV_Projectile_MinSpeed,              &Projectile::SetMinSpeed             },
