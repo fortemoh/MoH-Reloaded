@@ -259,6 +259,11 @@ extern "C" {
             int      lastTime;
         } topSpeed;
 
+        // our jumps (CG_PredictJump)
+        qboolean canJump;  // the server's last one was global/mike_legs.st's
+        qboolean jumping;  // from the snapshot that shows one to the one that lands
+        int      fallTime; // the last command that fell fast enough for a landing to play
+
         // input state sent to server
         int iWeaponCommand;
         int iWeaponCommandSend;
