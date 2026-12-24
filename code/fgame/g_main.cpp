@@ -2114,7 +2114,8 @@ G_CheckIntermissionExit
 */
 void G_CheckIntermissionExit(void)
 {
-    if (!level.exitintermission && g_maxintermission->value > level.time - level.intermissiontime) {
+    if (!level.exitintermission
+        && (!g_maxintermission->value || g_maxintermission->value > level.time - level.intermissiontime)) {
         return;
     }
 
