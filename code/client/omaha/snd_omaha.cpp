@@ -1913,7 +1913,7 @@ static float S_OMAHA_TraceObstruction(const vec3_t vListener, const vec3_t vOrig
             continue;
         }
         iRays++;
-        if (tr.fraction < 1.f) {
+        if (tr.fraction < 1.f && !(tr.contents & CONTENTS_FENCE)) {
             iBlocked++;
         }
     }

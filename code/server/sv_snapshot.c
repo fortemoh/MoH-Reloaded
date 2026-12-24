@@ -559,7 +559,7 @@ static qboolean SV_ClipMoveToBSPEntities(const vec3_t start, const vec3_t end, i
 			vec3_origin, vec3_origin, clipHandle, mask,
 			touch->s.origin, touch->r.currentAngles, qfalse);
 
-		if (trace.allsolid || trace.startsolid || trace.fraction != 1) {
+		if (trace.allsolid || trace.startsolid || (trace.fraction != 1 && !(trace.contents & CONTENTS_FENCE))) {
 			return qfalse;
 		}
 	}
@@ -577,7 +577,8 @@ qboolean SV_WorldTrace(const vec3_t start, const vec3_t end, int mask)
 	trace_t trace = { 0 };
 
     CM_BoxTrace(&trace, start, end, vec3_origin, vec3_origin, 0, mask, qfalse);
-	if (trace.fraction != 1) {
+	// a fence's bars, which stop it in Allied Assault, hide nobody
+	if (trace.fraction != 1 && !(trace.contents & CONTENTS_FENCE)) {
 		return qfalse;
 	}
 
