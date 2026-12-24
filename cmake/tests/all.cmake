@@ -21,6 +21,7 @@ include(tests/ladder)
 include(tests/stufftext_filter)
 include(tests/playermove)
 include(tests/self_predict)
+include(tests/snapshot_own_entity)
 
 add_executable(test_snapshot_store ${SOURCE_DIR}/server/tests/test_snapshot_store.c)
 add_test(NAME test_snapshot_store COMMAND test_snapshot_store)
