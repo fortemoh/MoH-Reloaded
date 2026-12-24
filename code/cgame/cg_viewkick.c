@@ -181,7 +181,7 @@ static void VK_Add(vkKick_t *k, const vkParams_t *p, int time)
         const double   x    = (seed ? Q_random(seed) : random()) - 0.5;
         const double   y    = (seed ? Q_random(seed) : random()) - 0.5;
         k->kick[0] += x * (high ? -0.5 : 0.5);
-        k->kick[1] += y * (high ? 7.0 : 0.5);
+        k->kick[1] += y * 7.0;
     }
 
     k->kick[0] = k->kick[0] > p->pitchMax ? p->pitchMax : Q_max(-p->pitchMax, k->kick[0]);
