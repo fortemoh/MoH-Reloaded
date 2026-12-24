@@ -2597,7 +2597,7 @@ void ClientGameCommandManager::SetSpawnRate(Event *ev)
         return;
     }
 
-    m_spawnthing->spawnRate = (1.0f / ev->GetFloat(1)) * 1000;
+    m_spawnthing->spawnRate = 1000.0 / ev->GetFloat(1);
 }
 
 //=============
@@ -4998,8 +4998,8 @@ void ClientGameCommandManager::UpdateEmitter(
                 et->last_emit_time = cg.time;
             }
 
-            count = dtime * cg_effectdetail->value / m_spawnthing->spawnRate;
-            et->last_emit_time += count * m_spawnthing->spawnRate;
+            count = (double)dtime * cg_effectdetail->value / m_spawnthing->spawnRate;
+            et->last_emit_time += (int)((double)count * m_spawnthing->spawnRate / cg_effectdetail->value);
 
             // This is kind of a nasty bit of code.  If the count is 1, just
             // spawn a single tempmodel, if it's greater than 1, then spawn the
@@ -5013,13 +5013,18 @@ void ClientGameCommandManager::UpdateEmitter(
                 continue;
             } else if (count == 1) {
                 SpawnEffect(1, 0);
-                et->last_emit_time = cg.time;
+                // Removed in 2.0
+                if (cg_protocol < PROTOCOL_MOHTA_MIN) {
+                    et->last_emit_time = cg.time;
+                }
             } else {
                 lerpfrac = 1.0f / (float)count;
 
                 lerp = 0;
                 while (dtime > (m_spawnthing->spawnRate * (1.0f / cg_effectdetail->value))) {
-                    et->last_emit_time = cg.time;
+                    if (cg_protocol < PROTOCOL_MOHTA_MIN) {
+                        et->last_emit_time = cg.time;
+                    }
 
                     dtime -= m_spawnthing->spawnRate * (1.0f / cg_effectdetail->value);
 
