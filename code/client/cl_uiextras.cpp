@@ -1123,7 +1123,8 @@ void UI_Extras_Print(const char *text, float alpha, int x, int y)
     }
     if (x == -2 && lines.size() == 1) {
         const int winner = EX_Winner();
-        const char *say = winner ? "Axis win!" : "Allies win!";
+        const bool bTA = com_protocol->integer >= PROTOCOL_MOHTA_MIN;
+        const char *say = winner ? (bTA ? "Axis Win!" : "Axis win!") : (bTA ? "Allies Win!" : "Allies win!");
         const char *line = lines[0].text.c_str();
 
         if (winner >= 0 && (!Q_stricmp(line, say) || !Q_stricmp(line, Sys_LV_CL_ConvertString(say)))) {
