@@ -1492,12 +1492,20 @@ void ClientGameCommandManager::SpawnTempModel(int mcount)
             vectoangles(v1, p->cgd.angles);
         }
 
-        AnglesToAxis(p->cgd.angles, m_spawnthing->axis);
-        AxisCopy(m_spawnthing->axis, p->ent.axis);
+        AnglesToAxis(p->cgd.angles, p->ent.axis);
+        // Removed in 2.0
+        if (cg_protocol < PROTOCOL_MOHTA_MIN) {
+            AxisCopy(p->ent.axis, m_spawnthing->axis);
+        }
 
         // Random offsets along axis
         for (i = 0; i < 3; i++) {
             if (p->cgd.flags2 & T2_PARALLEL) {
+                p->cgd.origin +=
+                    Vector(p->ent.axis[i])
+                    * ((m_spawnthing->axis_offset_amplitude[i] * random() + m_spawnthing->axis_offset_base[i])
+                       * current_entity_scale);
+            } else if (p->cgd.flags2 & T2_NOTAGAXIS) {
                 p->cgd.origin +=
                     Vector(m_spawnthing->axis[i])
                     * ((m_spawnthing->axis_offset_amplitude[i] * random() + m_spawnthing->axis_offset_base[i])
