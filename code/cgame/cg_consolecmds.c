@@ -508,6 +508,7 @@ static consoleCommand_t commands[] = {
     {"instamsg_group_c",       &CG_InstaMessageGroupC_f    },
     {"instamsg_group_d",       &CG_InstaMessageGroupD_f    },
     {"instamsg_group_e",       &CG_InstaMessageGroupE_f    },
+    {"instamsg_group_f",       &CG_InstaMessageGroupF_f    },
     {"pushmenu_teamselect",    &CG_PushMenuTeamSelect_f    },
     {"pushmenu_weaponselect",  &CG_PushMenuWeaponSelect_f  },
     // Added in 2.0

@@ -132,6 +132,15 @@ static int CG_InstaMessageGroups(void)
     return cg_protocol >= PROTOCOL_MOHTA_MIN && cg_target_game >= TG_MOHTT ? 6 : 5;
 }
 
+void CG_InstaMessageGroupF_f(void)
+{
+    if (!cgs.gametype || CG_InstaMessageGroups() < 6) {
+        return;
+    }
+
+    cg.iInstaMessageMenu = 6;
+}
+
 // Display and key selection use the same one-based page, including the
 // short groups. The client hides both NULL entries and empty strings.
 static const char *const *CG_InstaMessageLines(int group)

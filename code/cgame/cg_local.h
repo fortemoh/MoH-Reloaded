@@ -981,6 +981,7 @@ qboolean CG_LightStyleColor(int style, int realtime, vec4_t color, qboolean clam
     void CG_InstaMessageGroupC_f(void);
     void CG_InstaMessageGroupD_f(void);
     void CG_InstaMessageGroupE_f(void);
+    void CG_InstaMessageGroupF_f(void);
     void CG_HudPrint_f(void);
 
     void     CG_DrawInstantMessageMenu(void);
