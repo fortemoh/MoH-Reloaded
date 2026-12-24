@@ -2486,7 +2486,7 @@ float BulletAttack(
                             gi.MSG_WriteCoord(vTmpEnd[0]);
                             gi.MSG_WriteCoord(vTmpEnd[1]);
                             gi.MSG_WriteCoord(vTmpEnd[2]);
-                            gi.MSG_WriteDir(trace.plane.normal);
+                            gi.MSG_WriteDir(vDir);
                             gi.MSG_WriteBits(bulletlarge, bulletbits);
                             gi.MSG_EndCGM();
                         } else if (ent->edict->r.contents & CONTENTS_SOLID) {
