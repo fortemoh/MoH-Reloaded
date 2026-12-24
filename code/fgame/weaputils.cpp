@@ -867,7 +867,8 @@ void Projectile::SetImpactMarkOrientation(Event *ev)
 void Projectile::Explode(Event *ev)
 {
     Entity *owner;
-    Entity *ignoreEnt = NULL;
+    Entity *ignoreEnt  = NULL;
+    float   flatDamage = 0;
 
     // Fixed in Reloaded
     //  Explode once: a grenade set off by another explosion (EV_Killed) is
@@ -886,6 +887,11 @@ void Projectile::Explode(Event *ev)
 
     if (ev->NumArgs() == 1) {
         ignoreEnt = ev->GetEntity(1);
+    }
+    // Added in 2.0
+    //  (a killed projectile's event has ten)
+    if (ev->NumArgs() == 2) {
+        flatDamage = ev->GetFloat(2);
     }
 
     // Get the owner of this projectile
@@ -917,7 +923,7 @@ void Projectile::Explode(Event *ev)
         }
         v = origin;
 
-        ExplosionAttack(v, owner, explosionmodel, dir, ignoreEnt, 1.0f, weap, m_bHurtOwnerOnly);
+        ExplosionAttack(v, owner, explosionmodel, dir, ignoreEnt, 1.0f, weap, m_bHurtOwnerOnly, flatDamage);
     }
 
     CancelEventsOfType(EV_Projectile_UpdateBeam);
@@ -2931,7 +2937,8 @@ void ExplosionAttack(
     Entity *ignore,
     float   scale,
     Weapon *weap,
-    bool    hurtOwnerOnly
+    bool    hurtOwnerOnly,
+    float   flatDamage
 )
 {
     Explosion *explosion;
@@ -2994,6 +3001,10 @@ void ExplosionAttack(
             explosion->setOrigin(pos);
             explosion->origin.copyTo(explosion->edict->s.origin2);
             explosion->hurtOwnerOnly = hurtOwnerOnly;
+            if (flatDamage) {
+                explosion->radius_damage   = flatDamage;
+                explosion->constant_damage = true;
+            }
 
             if (explosion->dlight_radius) {
                 G_SetConstantLight(

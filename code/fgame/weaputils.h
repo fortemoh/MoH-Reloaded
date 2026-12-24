@@ -285,7 +285,8 @@ void ExplosionAttack
 	Entity			*ignore = NULL,
 	float			scale = 1.0f,
 	Weapon			*weap = NULL,
-	bool			hurtOwnerOnly = false
+	bool			hurtOwnerOnly = false,
+	float			flatDamage = 0
 );
 
 Vector BulletSpread(const Vector& right, const Vector& up, const Vector& spread);
