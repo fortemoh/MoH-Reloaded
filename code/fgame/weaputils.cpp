@@ -2506,16 +2506,7 @@ float BulletAttack(
 
                                 newdamage -= damageMultiplier * 2 * damage;
 
-                                if (newdamage < 0) {
-                                    trace.fraction = 1;
-                                    bBulletDone    = qtrue;
-
-                                    if (g_showbullettrace->integer) {
-                                        bThroughThing = qtrue;
-                                        VectorScale(vDir, 2, tracethrough.endpos);
-                                        VectorAdd(tracethrough.endpos, vTmpEnd, tracethrough.endpos);
-                                    }
-                                } else {
+                                if (newdamage < 1.f) {
                                     trace.fraction = 1;
                                     bBulletDone    = qtrue;
 
