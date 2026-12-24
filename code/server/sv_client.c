@@ -1752,7 +1752,9 @@ void SV_ExecuteClientCommand( client_t *cl, const char *s, qboolean clientOK ) {
     ////	Com_Printf("%s (%zu): %s", cl->name, (size_t)(cl - svs.clients), s);
     ////}
 
-	if (clientOK) {
+	// Changed in 2.0
+	//  Only chat is held back
+	if (clientOK || (com_protocol->integer >= PROTOCOL_MOHTA_MIN && Q_stricmp(Cmd_Argv(0), "dmmessage"))) {
 		// pass unknown strings to the game
 		if (!u->name && sv.state == SS_GAME && (cl->state == CS_ACTIVE || cl->state == CS_PRIMED)) {
 			Cmd_Args_Sanitize();
