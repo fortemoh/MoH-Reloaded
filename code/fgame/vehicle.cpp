@@ -5642,6 +5642,11 @@ void Vehicle::EventDamage(Event *ev)
         return;
     }
 
+    // Added in 2.0
+    if (g_gametype->integer == GT_TOW && !dmManager.RoundActive()) {
+        return;
+    }
+
     pEnt = ev->GetEntity(1);
     if (pEnt && pEnt == driver.ent) {
         return;

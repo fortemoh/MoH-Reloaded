@@ -294,6 +294,11 @@ void CrateObject::CrateDamaged(Event *ev)
         return;
     }
 
+    // Added in 2.0
+    if (g_gametype->integer == GT_TOW && !dmManager.RoundActive()) {
+        return;
+    }
+
     iDamage       = ev->GetInteger(2);
     iMeansOfDeath = ev->GetInteger(9);
     vHitPos       = ev->GetVector(4);
