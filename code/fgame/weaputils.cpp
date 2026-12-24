@@ -3217,7 +3217,7 @@ void RadiusDamage(
                 ent->Damage(inflictor, attacker, points, org, dir, vec_zero, knockback, DAMAGE_RADIUS, mod);
 
                 if (g_gametype->integer == GT_SINGLE_PLAYER && weap) {
-                    if (ent->IsSubclassOfPlayer() || ent->IsSubclassOfVehicle() || ent->IsSubclassOfVehicleTank()
+                    if (ent->IsSubclassOfSentient() || ent->IsSubclassOfVehicle() || ent->IsSubclassOfVehicleTank()
                         || ent->isSubclassOf(VehicleCollisionEntity)) {
                         weap->m_iNumHits++;
                         weap->m_iNumTorsoShots++;
