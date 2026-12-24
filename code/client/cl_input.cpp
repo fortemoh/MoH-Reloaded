@@ -770,6 +770,18 @@ void CL_ClearButtons( void ) {
 
 /*
 ==============
+CL_KeysTaken
+
+A menu or the console has the keys; from 2.0 on, anything
+==============
+*/
+static bool CL_KeysTaken( void ) {
+	return UI_MenuActive() || UI_ConsoleIsOpen()
+		|| ( com_protocol->integer >= PROTOCOL_MOHTA_MIN && Key_GetCatcher() );
+}
+
+/*
+==============
 CL_CmdButtons
 ==============
 */
@@ -788,7 +800,7 @@ void CL_CmdButtons( usercmd_t *cmd ) {
 		in_buttons[i].wasPressed = qfalse;
 	}
 
-	if (UI_MenuActive() || UI_ConsoleIsOpen()) {
+	if (CL_KeysTaken()) {
 		cmd->buttons |= BUTTON_TALK;
 	}
 	
@@ -1229,7 +1241,7 @@ void CL_GetLiveUserCmd( usercmd_t *ucmd ) {
 		}
 	}
 
-	if ( UI_MenuActive() || UI_ConsoleIsOpen() ) {
+	if ( CL_KeysTaken() ) {
 		ucmd->buttons |= BUTTON_TALK;
 	}
 	if ( in_speed.active ^ cl_run->integer ) {
