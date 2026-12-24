@@ -130,7 +130,7 @@ typedef struct {
 
 //
 #define MAX_NETNAME    32
-#define MAX_VOTE_COUNT 3
+#define MAX_VOTE_COUNT (g_protocol >= protocol_e::PROTOCOL_MOHTA_MIN ? 2 : 3)
 
 //
 // g_spawn.c
