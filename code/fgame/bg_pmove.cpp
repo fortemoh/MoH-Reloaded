@@ -834,10 +834,11 @@ void PM_CheckStuck(void) {
 PM_CorrectAllSolid
 =============
 */
-static int PM_CorrectAllSolid(trace_t *trace)
+static int PM_CorrectAllSolid(void)
 {
-    int    i, j, k;
-    vec3_t point;
+    int     i, j, k;
+    vec3_t  point;
+    trace_t trace;
 
     if (pm->debugLevel) {
         Com_Printf("%i:allsolid\n", c_pmove);
@@ -851,17 +852,16 @@ static int PM_CorrectAllSolid(trace_t *trace)
                 point[0] += (float)i;
                 point[1] += (float)j;
                 point[2] += (float)k;
-                pm->trace(trace, point, pm->mins, pm->maxs, point, pm->ps->clientNum, pm->tracemask, qtrue, false);
-                if (!trace->allsolid && !trace->startsolid) {
-                    point[0] = pm->ps->origin[0];
-                    point[1] = pm->ps->origin[1];
-                    point[2] = pm->ps->origin[2] - 0.25;
+                pm->trace(&trace, point, pm->mins, pm->maxs, point, pm->ps->clientNum, pm->tracemask, qtrue, false);
+                if (!trace.allsolid && !trace.startsolid) {
+                    VectorCopy(point, pm->ps->origin);
+                    point[2] -= 0.25f;
 
                     pm->trace(
-                        trace, pm->ps->origin, pm->mins, pm->maxs, point, pm->ps->clientNum, pm->tracemask, qtrue, false
+                        &trace, pm->ps->origin, pm->mins, pm->maxs, point, pm->ps->clientNum, pm->tracemask, qtrue, false
                     );
-                    pml.groundTrace     = *trace;
-                    pm->ps->groundTrace = *trace;
+                    pml.groundTrace     = trace;
+                    pm->ps->groundTrace = trace;
                     return qtrue;
                 }
             }
@@ -896,7 +896,7 @@ static void PM_GroundTrace(void)
 
     // do something corrective if the trace starts in a solid...
     if (trace.allsolid || trace.startsolid) {
-        if (!PM_CorrectAllSolid(&trace)) {
+        if (!PM_CorrectAllSolid()) {
             trace.fraction = 1.0f;
         }
     }
