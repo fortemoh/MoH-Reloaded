@@ -612,7 +612,10 @@ void CG_CalcViewModelMovement(float fViewBobPhase, float fViewBobAmp, vec_t *vVe
 
     if (cg.predicted_player_state.walking) {
         fDelta = VectorLength(vVelocity) - vm_offset_vel_base->value;
-        if (fDelta > 0.0) {
+        if (fDelta > 0.0
+            && (cg_protocol < PROTOCOL_MOHTA_MIN
+                || (cgi.anim->g_iLastAnimPrefixIndex != WPREFIX_BAZOOKA
+                    && cgi.anim->g_iLastAnimPrefixIndex != WPREFIX_PANZERSCHRECK))) {
             if (fDelta > 250.0 - vm_offset_vel_base->value) {
                 fDelta = 250.0 - vm_offset_vel_base->value;
             }
