@@ -112,7 +112,7 @@ qboolean PM_SlideMove(qboolean gravity)
             && DotProduct(trace.plane.normal, pm->ps->velocity) <= 0) {
             // treat steep walls as vertical
             trace.plane.normal[2] = 0;
-            VectorNormalizeFast(trace.plane.normal);
+            VectorNormalize(trace.plane.normal);
         }
 
         // save entity for contact
