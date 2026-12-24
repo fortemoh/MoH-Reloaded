@@ -121,6 +121,15 @@ void CG_InstaMessageGroupE_f(void)
     cg.iInstaMessageMenu = 5;
 }
 
+void CG_InstaMessageGroupF_f(void)
+{
+    if (!cgs.gametype || CG_InstaMessageGroups() < 6) {
+        return;
+    }
+
+    cg.iInstaMessageMenu = 6;
+}
+
 void CG_HudPrint_f(void)
 {
     cgi.Printf("\x1%s", cgi.Argv(1));
