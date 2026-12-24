@@ -404,7 +404,8 @@ void ThrowObject::Archive(Archiver& arc)
 }
 
 CLASS_DECLARATION(Entity, HelmetObject, "helmetobject") {
-    {NULL, NULL}
+    {&EV_Stop, &HelmetObject::HelmetTouch},
+    {NULL,     NULL                      }
 };
 
 HelmetObject::HelmetObject()
@@ -424,6 +425,13 @@ HelmetObject::HelmetObject()
 
 void HelmetObject::HelmetTouch(Event *ev)
 {
+    // Added in 2.0
+    if (g_target_game < target_game_e::TG_MOHTA) {
+        return;
+    }
+
+    Sound("helmet_impact");
+
     avelocity = vec_zero;
 
     angles.x = 0;
