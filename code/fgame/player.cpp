@@ -8917,7 +8917,7 @@ nationality_t GetPlayerAlliedTeamType(const char *name)
         return NA_RUSSIAN;
     } else if (!Q_stricmpn(name, "allied_british", 14)) {
         return NA_BRITISH;
-    } else if (!Q_stricmpn(name, "allied_sas", 10)) {
+    } else if (g_target_game >= target_game_e::TG_MOHTT && !Q_stricmpn(name, "allied_sas", 10)) {
         return NA_BRITISH;
     } else if (!Q_stricmpn(name, "allied", 6)) {
         return NA_AMERICAN;

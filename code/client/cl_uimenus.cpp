@@ -940,7 +940,7 @@ static int RL_ModelNation(int side, const char *file, int target)
     if (!Q_stricmpn(file, "allied_russian", 14)) {
         return NAT_RU;
     }
-    if (!Q_stricmpn(file, "allied_british", 14) || !Q_stricmpn(file, "allied_sas", 10)) {
+    if (!Q_stricmpn(file, "allied_british", 14) || (target >= TG_MOHTT && !Q_stricmpn(file, "allied_sas", 10))) {
         return NAT_UK;
     }
     return NAT_US;
