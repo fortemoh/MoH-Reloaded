@@ -626,7 +626,7 @@ public:
     qboolean respondTo(Entity *other) override;
 };
 
-class TriggerLandmine : public TriggerEntity
+class TriggerLandmine : public Trigger
 {
 public:
     CLASS_PROTOTYPE(TriggerLandmine);
