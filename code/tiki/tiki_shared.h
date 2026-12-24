@@ -34,6 +34,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define TAF_RANDOM              0x1                         // random
 #define TAF_NOREPEAT            0x2                         // no loop
 #define TAF_DONTREPEAT          (TAF_RANDOM | TAF_NOREPEAT) // don't repeat
+#define TAF_PLAYED              0x4                         // just played, skipped once (TAF_NOREPEAT)
 #define TAF_DEFAULT_ANGLES      0x8                         // ?
 #define TAF_NOTIMECHECK         0x10                        // don't check for timing
 #define TAF_DELTADRIVEN         0x20                        // animation is based on skeletor animation's delta
