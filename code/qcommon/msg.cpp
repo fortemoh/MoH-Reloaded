@@ -3370,7 +3370,7 @@ void MSG_ReadSounds(msg_t* msg, server_sound_t* sounds, int* snapshot_number_of_
 			*snapshot_number_of_sounds = fubar;
 			for (i = 0; i < fubar; i++) {
 				if (MSG_ReadBits(msg, 1) == 1) {
-					sounds[i].entity_number = MSG_ReadBits(msg, 10);
+					sounds[i].entity_number = MSG_ReadEntityNum(msg);
 					sounds[i].channel = MSG_ReadBits(msg, 7);
 					sounds[i].stop_flag = qtrue; // su44 was here
 				}
@@ -3484,7 +3484,7 @@ void MSG_WriteSounds(msg_t* msg, server_sound_t* sounds, int snapshot_number_of_
 			}
 			else {
 				MSG_WriteBits(msg, 1, 1);
-				MSG_WriteBits(msg, sounds[i].entity_number, 10);
+				MSG_WriteEntityNum(msg, sounds[i].entity_number);
 				MSG_WriteBits(msg, sounds[i].channel, 7);
 			}
 		}
