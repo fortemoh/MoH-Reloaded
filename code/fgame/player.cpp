@@ -12111,7 +12111,7 @@ qboolean Player::ViewModelAnim(str anim, qboolean force_restart, qboolean bFullA
         if (weapon && weapon->m_fMaxFireMovement < 1) {
             float length;
 
-            length = velocity.length();
+            length = velocity.lengthXY();
             if (length / sv_runspeed->value > ((weapon->m_fMaxFireMovement * weapon->m_fMovementSpeed) + 0.1f)) {
                 // Set the view model animation to disabled
                 viewModelAnim = VM_ANIM_DISABLED;
