@@ -37,6 +37,8 @@ static pmove_t  cg_pmove;
 static int      cg_moveTime; // Added: the serverTime of the command being predicted, 0 outside of one
 static qboolean cg_moveMet;  // and whether a trace of it came near a player, who moves on with the next one
 static qboolean cg_moveNear; // or within range to reach us across the remaining commands
+static int      cg_replayTime; // Added: the command time of the snapshot the prediction starts from
+static int      cg_jumpTime;   // the command time of the server's frame that starts our jump, 0 without one
 
 static int        cg_numSolidEntities;
 static centity_t *cg_solidEntities[MAX_ENTITIES_IN_SNAPSHOT];
@@ -618,12 +620,15 @@ static int *CG_SpeedSlot(const playerState_t *ps, qboolean run, qboolean crouche
 {
     const int weapon = ps->activeItems[ITEM_WEAPON] + 1;
 
-    // the tick before a jump has crouching speed without crouching
-    if (ps->pm_type != PM_NORMAL || (ps->pm_flags & PMF_VIEW_JUMP_START)) {
+    if (ps->pm_type != PM_NORMAL) {
         return NULL;
     }
     if (ps->groundEntityNum == ENTITYNUM_NONE) {
         return &cg.topSpeed.air;
+    }
+    // the tick before a jump has crouching speed without crouching
+    if (ps->pm_flags & PMF_VIEW_JUMP_START) {
+        return NULL;
     }
     if (weapon < 0 || weapon > MAX_WEAPONS) {
         return NULL;
@@ -790,6 +795,41 @@ static void CG_CheckPredictionError(void)
     cg.predictedErrorTime = cg.time;
 }
 
+// Player::Jump with global/mike_legs.st's height
+#define JUMP_VELOCITY(ps) sqrt(2.0 * (ps)->gravity * 56)
+
+/*
+=================
+CG_PredictJump
+
+global/mike_legs.st: +JUMP on the ground starts at the server's next frame, one
+frame at crouching speed, then "jump 56". Not while a landing plays (LAND_IMPACT,
+up to 533 ms), and no snapshot tells: that jump shows when the server's does.
+Spearhead and Breakthrough push off at once, which never sets canJump
+=================
+*/
+static void CG_PredictJump(qboolean pressed, const vec3_t eye)
+{
+    playerState_t   *ps  = cg_pmove.ps;
+    const usercmd_t *cmd = &cg_pmove.cmd;
+
+    if (pressed && !cg_jumpTime && cg.canJump && ps->pm_type == PM_NORMAL
+        && ps->groundEntityNum != ENTITYNUM_NONE && cmd->serverTime > cg.fallTime + 650
+        && !(cg_pmove.pointcontents(eye, ps->clientNum) & MASK_WATER)) {
+        const int frame = cgs.serverFrameMsec;
+
+        cg_jumpTime = cg_replayTime + (cmd->serverTime - cg_replayTime + frame - 1) / frame * frame;
+    }
+    if (cg_jumpTime && cmd->serverTime > cg_jumpTime) {
+        ps->speed = BG_SpeedTimes(ps->speed, 0.6f);
+        if (cmd->serverTime > cg_jumpTime + 50) {
+            ps->velocity[2] += JUMP_VELOCITY(ps);
+            ps->walking = qfalse;
+            cg_jumpTime = 0;
+        }
+    }
+}
+
 /*
 =================
 CG_PredictMove
@@ -798,12 +838,13 @@ One Pmove at the top speed the server will use for these keys
 =================
 */
 static void CG_PredictMove(
-    int snapSpeed, qboolean *crouched, qboolean *crouchHeld, qboolean *crouchPending, qboolean *sprinting
+    int snapSpeed, qboolean *crouched, int *upHeld, qboolean *crouchPending, qboolean *sprinting
 )
 {
     const usercmd_t *cmd    = &cg_pmove.cmd;
     const qboolean   down   = cmd->upmove < 0;
-    const qboolean   edge   = down && !*crouchHeld;
+    const qboolean   edge   = down && *upHeld >= 0;
+    const qboolean   jump   = cmd->upmove > 0 && *upHeld <= 0 && !*crouched;
     const qboolean   run    = (cmd->buttons & BUTTON_RUN) != 0;
     const int        weapon = cg_pmove.ps->activeItems[ITEM_WEAPON] + 1;
     const vec3_t     eye    = {
@@ -811,7 +852,7 @@ static void CG_PredictMove(
     };
     const int *slot;
 
-    *crouchHeld = down;
+    *upHeld = cmd->upmove;
     if (cmd->serverTime > cg.physicsTime) {
         *crouchPending = qfalse;
     }
@@ -869,6 +910,9 @@ static void CG_PredictMove(
             }
         }
     }
+    if (jump || cg_jumpTime) {
+        CG_PredictJump(jump, eye);
+    }
     Pmove(&cg_pmove);
     cg_moveTime = 0;
 }
@@ -906,7 +950,8 @@ void CG_PredictPlayerState(void)
     qboolean      moved;
     usercmd_t     latestCmd;
     int           snapSpeed;
-    qboolean      before, crouched, crouchHeld, crouchPending, sprinting;
+    qboolean      before, crouched, crouchPending, sprinting;
+    int           upHeld;
 
     cg.hyperspace = qfalse; // will be set if touching a trigger_teleport
 
@@ -1015,8 +1060,26 @@ void CG_PredictPlayerState(void)
     crouched      = cg.predicted_player_state.viewheight == CROUCH_VIEWHEIGHT
                  || cg.predicted_player_state.viewheight == CROUCH_RUN_VIEWHEIGHT;
     crouchPending = crouched != before;
-    crouchHeld    = qfalse;
+    upHeld        = 0;
     sprinting     = cg.topSpeed.sprinting;
+    cg_replayTime = cg.predicted_player_state.commandTime;
+    cg_jumpTime   = 0;
+    if (cg.predicted_player_state.pm_flags & PMF_VIEW_JUMP_START) {
+        cg.jumping = qtrue;
+        if (cg.predicted_player_state.groundEntityNum != ENTITYNUM_NONE) {
+            // pushed off, its move still to come
+            cg.canJump =
+                fabs(cg.predicted_player_state.velocity[2] - JUMP_VELOCITY(&cg.predicted_player_state)) < 50;
+        }
+    } else if (cg.predicted_player_state.groundEntityNum != ENTITYNUM_NONE) {
+        cg.jumping = qfalse;
+        if (cg.predicted_player_state.viewheight == JUMP_START_VIEWHEIGHT && cg.canJump) {
+            cg_jumpTime = cg_replayTime; // started, its slow frame still to come
+        }
+    } else if (cg.jumping) {
+        // its fall ducks, but lands standing (FALL_DUCKED_WANT_STAND)
+        crouched = crouchPending = qfalse;
+    }
 
     // run cmds
     moved = qfalse;
@@ -1034,10 +1097,10 @@ void CG_PredictPlayerState(void)
                 const qboolean down = cg_pmove.cmd.upmove < 0;
 
                 if (cg_pmove.cmd.serverTime > cg.predicted_player_state.commandTime - 50
-                    && ((down && !crouchHeld) || (before && cg_pmove.cmd.upmove > 0))) {
+                    && ((down && upHeld >= 0) || (before && cg_pmove.cmd.upmove > 0))) {
                     crouchPending = qfalse;
                 }
-                crouchHeld = down;
+                upHeld = cg_pmove.cmd.upmove;
             }
             continue;
         }
@@ -1076,7 +1139,7 @@ void CG_PredictPlayerState(void)
                 pmove_msec->integer * ((cg_pmove.cmd.serverTime + pmove_msec->integer - 1) / pmove_msec->integer);
         }
 
-        CG_PredictMove(snapSpeed, &crouched, &crouchHeld, &crouchPending, &sprinting);
+        CG_PredictMove(snapSpeed, &crouched, &upHeld, &crouchPending, &sprinting);
 
         moved = qtrue;
 
@@ -1099,6 +1162,10 @@ void CG_PredictPlayerState(void)
         cg_lastPredictedCmd = current;
         VectorCopy(cg.predicted_player_state.origin, cg.lastPredicted.origin);
         cg.lastPredicted.commandTime = cg.predicted_player_state.commandTime;
+        if (cg.predicted_player_state.groundEntityNum == ENTITYNUM_NONE
+            && cg.predicted_player_state.velocity[2] <= -180) {
+            cg.fallTime = cg.predicted_player_state.commandTime; // Player::CheckMoveFlags' mediumimpact
+        }
     } else if (current == cg_lastPredictedCmd && !cg.thisFrameTeleport && !cg.nextFrameTeleport
                && cg.predicted_player_state.commandTime == cg_lastPredicted.commandTime) {
         cg.predicted_player_state.walking     = cg_lastPredicted.walking;
@@ -1144,7 +1211,7 @@ void CG_PredictPlayerState(void)
 
             cg_pmove.ps  = &end;
             cg_pmove.cmd = cmd;
-            CG_PredictMove(snapSpeed, &crouched, &crouchHeld, &crouchPending, &sprinting);
+            CG_PredictMove(snapSpeed, &crouched, &upHeld, &crouchPending, &sprinting);
             cg_pmove.ps = &cg.predicted_player_state;
 
             t = (float)elapsed + cgi.GetRenderTimeFraction();

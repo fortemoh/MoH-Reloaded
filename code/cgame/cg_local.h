@@ -282,6 +282,11 @@ extern "C" {
             int      lastTime;
         } topSpeed;
 
+        // our jumps (CG_PredictJump)
+        qboolean canJump;  // the server's last one was global/mike_legs.st's
+        qboolean jumping;  // from the snapshot that shows one to the one that lands
+        int      fallTime; // the last command that fell fast enough for a landing to play
+
         // input state sent to server
         int iWeaponCommand;
         int iWeaponCommandSend;
@@ -431,6 +436,7 @@ extern "C" {
         int        fraglimit;
         int        timelimit;
         int        maxclients;
+        int        serverFrameMsec; // parsed sv_fps, independent of the local command rate
         int        cinematic;
         int        mapChecksum;
         qboolean   useMapChecksum;
@@ -567,6 +573,13 @@ extern "C" {
     //
     qboolean    CG_UseLargeLightmaps(const char* mapName);
     void        CG_ProcessConfigString(int num, qboolean modelOnly);
+    // SV_Frame uses an integral period. Older servers can omit sv_fps.
+    static inline int CG_ServerFrameMsec(const char *rate)
+    {
+        const long fps = strtol(rate, NULL, 10);
+        return fps > 0 && fps <= 1000 ? 1000 / (int)fps : 50;
+    }
+
     const char *CG_ConfigString(int index);
     void        CG_AddToTeamChat(const char *str);
     void        CG_NewClientinfo(int clientNum);

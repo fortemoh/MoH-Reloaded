@@ -267,6 +267,7 @@ static void SetupCgameHooks(int movefpsVal, float decayMs, int protocol = 8)
     g_decayCvar.integer     = (int)decayMs;
     g_decayCvar.value       = decayMs;
     cg_protocol             = protocol;
+    cgs.serverFrameMsec     = 50;
     cgs.gametype            = GT_TEAM;
 
     if (initialized) {
@@ -375,6 +376,9 @@ static World Simulate(
     bool      jumpQueued      = false;
     bool      jumpHeld        = false;
     int       jumpStart       = 0;
+    bool      jumpFall        = false; // falls ducked, lands standing (FALL_DUCKED_WANT_STAND)
+    float     fallSpeed       = 0.0f;
+    int       landTime        = -1000; // LAND_IMPACT plays, without +JUMP
     int       sprintStart     = 0;
     int       nextCmdAt       = cmdStep;
     usercmd_t lastUcmd        = {};
@@ -500,11 +504,22 @@ static World Simulate(
 
             if (jumpStart && ++jumpStart > 5) {
                 jumpStart = 0;
+                jumpFall  = true;
+            }
+            if (sv.groundEntityNum == ENTITYNUM_NONE) {
+                fallSpeed = sv.velocity[2];
+            } else {
+                if (fallSpeed <= -180.0f) {
+                    landTime = t;
+                }
+                fallSpeed = 0.0f;
+                jumpFall  = false;
             }
             if (!duck) {
                 if (plusCrouch && sv.groundEntityNum != ENTITYNUM_NONE && !eyeInWater) {
                     duck = true;
-                } else if (plusJump && !jumpStart && sv.groundEntityNum != ENTITYNUM_NONE && !eyeInWater) {
+                } else if (plusJump && !jumpStart && sv.groundEntityNum != ENTITYNUM_NONE && !eyeInWater
+                           && t >= landTime + 533) {
                     jumpStart = 1;
                 }
             } else if ((plusCrouch || condJump || eyeInWater) && ServerCanStand(sv)) {
@@ -516,7 +531,7 @@ static World Simulate(
                 sv.velocity[2] += sqrtf(2.0f * 800.0f * 56.0f);
                 sv.walking = qfalse;
             }
-            sv.viewheight = duck ? CROUCH_VIEWHEIGHT
+            sv.viewheight = duck || jumpFall ? CROUCH_VIEWHEIGHT
                                  : (jumpStart && cg_protocol < PROTOCOL_MOHTA_MIN ? JUMP_START_VIEWHEIGHT
                                                                                   : DEFAULT_VIEWHEIGHT);
 
@@ -536,6 +551,7 @@ struct Metrics {
     double              jerk;
     double              gunDrift;
     double              fade; // the most of a correction in the view
+    double              rise; // the first frame off the ground after t0, ms
     std::vector<double> eyes;
 };
 
@@ -566,7 +582,7 @@ static Metrics Measure(const World &w, int t0, float decayMs = 100.0f, int proto
     const int           step = 4;
     std::vector<double> eyes;
     std::vector<int>    times;
-    double              maxBeside = 0.0, maxGunDrift = 0.0, maxFade = 0.0;
+    double              maxBeside = 0.0, maxGunDrift = 0.0, maxFade = 0.0, rise = -1.0;
 
     for (int t = 250; t < t0 + 700; t += step) {
         while (have < w.snaps.size() && w.snaps[have].at <= t) {
@@ -622,6 +638,9 @@ static Metrics Measure(const World &w, int t0, float decayMs = 100.0f, int proto
         }
 
         if (t >= t0 && t <= t0 + 680) {
+            if (rise < 0.0 && p.groundEntityNum == ENTITYNUM_NONE) {
+                rise = t - t0;
+            }
             vec3_t fade = {0, 0, 0};
             CG_AddPredictedError(fade);
             maxFade     = std::max(maxFade, (double)VectorLength(fade));
@@ -646,7 +665,7 @@ static Metrics Measure(const World &w, int t0, float decayMs = 100.0f, int proto
         }
         maxJerk = std::max(maxJerk, fabs(eyes[i] - 2.0 * eyes[i - 1] + eyes[i - 2]));
     }
-    return {maxBeside, maxJerk, maxGunDrift, maxFade, eyes};
+    return {maxBeside, maxJerk, maxGunDrift, maxFade, rise, eyes};
 }
 
 static Input ActWalk(int t, int t0)
@@ -725,6 +744,23 @@ static Input ActJump(int t, int t0)
     Input i;
     i.r    = 1.0f;
     i.jump = (t >= t0 && t < t0 + 60);
+    return i;
+}
+
+// crouches once, jumps once, and again: long after the landing, or right at it
+static Input ActJumpAgain(int t, int t0)
+{
+    Input i;
+    i.r      = 1.0f;
+    i.crouch = (t >= t0 - 3400 && t < t0 - 3320) || (t >= t0 - 3000 && t < t0 - 2920);
+    i.jump   = (t >= t0 - 2200 && t < t0 - 2120) || (t >= t0 && t < t0 + 80);
+    return i;
+}
+
+static Input ActJumpAtLanding(int t, int t0)
+{
+    Input i = ActJumpAgain(t, t0 + 1200);
+    i.jump  = i.jump || (t >= t0 && t < t0 + 80);
     return i;
 }
 
@@ -826,6 +862,14 @@ int main()
         // Unpredicted 1-tick crouch speed before jump glides smoothly (< 1.2 u/frame jerk instead of ~7 u snap)
         const Metrics jp = Measure(Simulate(ActJump, 2400, 60, 15, true, 10, 100, false, false), 2400);
         CHECK(jp.jerk < 1.25 && jp.gunDrift < 0.01);
+
+        for (int phase : {0, 15, 32, 45}) {
+            const Metrics ja = Measure(Simulate(ActJumpAgain, 4200, 150, phase, true, 10, 100, false, false), 4200);
+            CHECK(ja.fade < 4.0 && ja.rise > 0.0 && ja.rise <= 110.0);
+
+            const Metrics jl = Measure(Simulate(ActJumpAtLanding, 3000, 150, phase, true, 10, 100, false, false), 3000);
+            CHECK(jl.fade < 4.0);
+        }
     }
 
     // 3. Low ceiling (z = 62 < MAXS_Z = 94) and waist-deep water (z <= 52): zero false posture prediction
