@@ -94,7 +94,7 @@ Make the server joinable only with a password. By default, no password is set.
 
 ### `g_playeranim_legs_continous`
 
-If enabled, the legs animation continues from its current time between animations instead of restarting. Defaults to `1`.
+If enabled, the legs animation continues from its current time between animations instead of restarting. Defaults to `0` (`1` in OpenMoHAA).
 
 This prevents some tricks such as `ghost walking` where a player rapidly switch weapons to avoid emitting footsteps sounds.
 
