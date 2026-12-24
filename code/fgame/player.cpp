@@ -6590,7 +6590,7 @@ void Player::DamageFeedback(void)
         //
         if (getMoveType() == MOVETYPE_PORTABLE_TURRET) {
             // use mg42 pain animation
-            painAnim = "mg42_tripod_";
+            painAnim = "mg42tripod_";
         } else {
             Weapon     *pWeap;
             const char *itemName;
@@ -6636,7 +6636,7 @@ void Player::DamageFeedback(void)
                         painAnim = "mine_";
                     } else if (!Q_stricmp(itemName, "LandmineAxis")) {
                         painAnim = "mine_";
-                    } else if (!Q_stricmp(itemName, "LandmineAxis")) {
+                    } else {
                         painAnim = "grenade_";
                     }
                 } else if (weapon_class & WEAPON_CLASS_HEAVY) {
@@ -6672,7 +6672,7 @@ void Player::DamageFeedback(void)
 
         painAnim += "hit_";
 
-        if (pain_dir == PAIN_REAR || pain_location == HITLOC_TORSO_MID || HITLOC_TORSO_LOWER) {
+        if (pain_dir == PAIN_REAR && (pain_location == HITLOC_TORSO_MID || pain_location == HITLOC_TORSO_LOWER)) {
             painAnim += "back";
         } else {
             switch (pain_location) {
