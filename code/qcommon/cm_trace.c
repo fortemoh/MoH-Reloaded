@@ -689,7 +689,7 @@ void CM_TraceThroughBrush( traceWork_t *tw, cbrush_t *brush ) {
 		clipplane2 = NULL;
 		leadside2 = NULL;
 
-		if (!(tw->contents & CONTENTS_FENCE)) {
+		if (com_protocol->integer >= PROTOCOL_MOHTA_MIN && !(tw->contents & CONTENTS_FENCE)) {
 			return;
 		}
 
