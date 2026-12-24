@@ -711,7 +711,7 @@ movement on the server game.
      | CONTENTS_PLAYERCLIP)
 #define MASK_VOLUMETRIC_SMOKE                                                                                        \
     (CONTENTS_TRANSLUCENT | CONTENTS_CORPSE | CONTENTS_BODY | CONTENTS_UNKNOWN2 | CONTENTS_NOBOTCLIP | CONTENTS_BBOX \
-     | CONTENTS_WATER)
+     | CONTENTS_WATER | CONTENTS_SOLID | CONTENTS_FENCE)
 #define MASK_SMOKE_SPRITE (CONTENTS_SOLID | CONTENTS_TRIGGER | CONTENTS_FENCE)
 #define MASK_LANDMINE                                                                                               \
     (CONTENTS_SOLID | CONTENTS_BBOX | CONTENTS_NOBOTCLIP | CONTENTS_UNKNOWN2 | CONTENTS_FENCE | CONTENTS_PLAYERCLIP \
