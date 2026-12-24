@@ -742,6 +742,7 @@ else now, the server corrected us. Height has its own filter
 static void CG_CheckPredictionError(void)
 {
     const playerState_t *ps = &cg.predicted_player_state;
+    const centity_t     *ground;
     vec3_t               delta;
     float                len;
 
@@ -763,8 +764,16 @@ static void CG_CheckPredictionError(void)
         VectorClear(cg.predictedError);
         return;
     }
-    // positions come in 1/16 units. A mover carries us along, that is no error
-    if (len <= 0.1f || (ps->groundEntityNum != ENTITYNUM_WORLD && ps->groundEntityNum != ENTITYNUM_NONE)) {
+    // positions come in 1/16 units
+    if (len <= 0.1f) {
+        return;
+    }
+    // A mover carries us along, that is no error. A bridge or floor that can be
+    // blown up is an entity too, but stays where the last frame had it
+    ground = &cg_entities[ps->groundEntityNum];
+    if (ps->groundEntityNum != ENTITYNUM_WORLD && ps->groundEntityNum != ENTITYNUM_NONE
+        && (!VectorCompare(ground->nextState.origin, ground->netLerpOrigin)
+            || !VectorCompare(ground->nextState.angles, ground->lerpAngles))) {
         return;
     }
     if (cg_showmiss->integer) {

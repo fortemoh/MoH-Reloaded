@@ -15,7 +15,8 @@ or (at your option) any later version.
 // movement mode (including across MoveOnServerClock split commands), check
 // standing clearance under low ceilings, fade remaining lateral misses over
 // cg_errordecay into the eye offset, stop at walls, and never glide across
-// teleports, movers, or non-predicted states.
+// teleports, movers, or non-predicted states. On an entity that stands still
+// (the bridge of obj_team4) the view must be the same as on the world.
 
 #include "../cg_local.h"
 #include "../../fgame/bg_speed.h"
@@ -99,6 +100,29 @@ static float g_ceilingZ    = 0.0f; // > 0: solid ceiling at z >= g_ceilingZ for 
 static float g_ceilingEndX = 1e9f;
 static float g_wallY       = 0.0f; // != 0: solid wall at y >= g_wallY
 static float g_waterZ      = 0.0f; // > 0: water for z <= g_waterZ
+static int   g_floorEnt    = 0; // the floor is this brush entity, 0 = the world
+static float g_floorSpeed  = 0.0f;
+static float g_floorTurn   = 0.0f;
+
+static void FloorTrace(trace_t *r, const vec3_t s, const vec3_t mins, const vec3_t e, int entityNum)
+{
+    const float z0 = s[2] + mins[2];
+    const float z1 = e[2] + mins[2];
+    const float d  = 0.125f;
+    if (z1 < z0 && z1 < d) {
+        const float t = std::max(0.0f, (z0 - d) / (z0 - z1));
+        if (t <= 1.0f && t < r->fraction) {
+            r->fraction = t;
+            for (int i = 0; i < 3; i++) {
+                r->endpos[i] = s[i] + t * (e[i] - s[i]);
+            }
+            r->plane.normal[2] = 1.0f;
+            r->plane.type      = PLANE_Z;
+            r->entityNum       = entityNum;
+            r->contents        = CONTENTS_SOLID;
+        }
+    }
+}
 
 static void BoxTrace(
     trace_t     *r,
@@ -152,21 +176,8 @@ static void BoxTrace(
         }
     }
 
-    const float z0 = s[2] + mins[2];
-    const float z1 = e[2] + mins[2];
-    const float d  = 0.125f;
-    if (z1 < z0 && z1 < d) {
-        const float t = std::max(0.0f, (z0 - d) / (z0 - z1));
-        if (t <= 1.0f && t < r->fraction) {
-            r->fraction = t;
-            for (int i = 0; i < 3; i++) {
-                r->endpos[i] = s[i] + t * (e[i] - s[i]);
-            }
-            r->plane.normal[2] = 1.0f;
-            r->plane.type      = PLANE_Z;
-            r->entityNum       = ENTITYNUM_WORLD;
-            r->contents        = CONTENTS_SOLID;
-        }
+    if (!g_floorEnt) {
+        FloorTrace(r, s, mins, e, ENTITYNUM_WORLD);
     }
 }
 
@@ -183,6 +194,9 @@ static void ServerPmoveTrace(
 )
 {
     BoxTrace(r, s, mi, ma, e, 0, 0);
+    if (g_floorEnt) {
+        FloorTrace(r, s, mi, e, g_floorEnt);
+    }
 }
 
 static int PointContentsStub(const vec3_t p, int)
@@ -293,6 +307,25 @@ static void SetupCgameHooks(int movefpsVal, float decayMs, int protocol = 8)
     cgi.CM_PointContents  = [](const vec3_t p, clipHandle_t) -> int { return PointContentsStub(p, 0); };
     cgi.R_Model_GetHandle = [](qhandle_t) -> dtiki_t * { return nullptr; };
     cgi.Tag_NumForName    = [](dtiki_t *, const char *) -> int { return -1; };
+    cgi.CM_InlineModel    = [](int index) -> clipHandle_t { return index; };
+    cgi.CM_TransformedPointContents = [](const vec3_t, clipHandle_t, const vec3_t, const vec3_t) -> int { return 0; };
+    cgi.CM_TransformedBoxTrace      = [](
+        trace_t     *r,
+        const vec3_t a,
+        const vec3_t b,
+        const vec3_t mi,
+        const vec3_t,
+        clipHandle_t,
+        int,
+        const vec3_t,
+        const vec3_t,
+        int
+    ) {
+        memset(r, 0, sizeof(*r));
+        r->fraction = 1.0f;
+        VectorCopy(b, r->endpos);
+        FloorTrace(r, a, mi, b, g_floorEnt);
+    };
 }
 
 static bool ServerCanStand(const playerState_t &sv)
@@ -326,7 +359,7 @@ static World Simulate(
     sv.gravity              = 800;
     sv.viewheight           = DEFAULT_VIEWHEIGHT;
     sv.origin[2]            = 0.125f;
-    sv.groundEntityNum      = ENTITYNUM_WORLD;
+    sv.groundEntityNum      = g_floorEnt ? g_floorEnt : ENTITYNUM_WORLD;
     sv.speed                = 262;
     sv.commandTime          = 1;
     sv.stats[STAT_HEALTH]   = 100;
@@ -415,6 +448,14 @@ static World Simulate(
         }
 
         if ((t + phase) % 50 == 0) {
+            if (sv.groundEntityNum == g_floorEnt) {
+                // a mover takes whoever stands on it along (G_Push)
+                const float turn = DEG2RAD(g_floorTurn * 0.05f);
+                const float x    = sv.origin[0];
+                const float y    = sv.origin[1];
+                sv.origin[0]     = x * cosf(turn) - y * sinf(turn);
+                sv.origin[1]     = x * sinf(turn) + y * cosf(turn) + g_floorSpeed * 0.05f;
+            }
             if (card15) {
                 const qboolean still = (sv.velocity[0] == 0.0f && sv.velocity[1] == 0.0f
                                         && !mc.lastCmd.forwardmove && !mc.lastCmd.rightmove && !mc.lastCmd.upmove)
@@ -491,33 +532,65 @@ static World Simulate(
 }
 
 struct Metrics {
-    double beside;
-    double jerk;
-    double gunDrift;
+    double              beside;
+    double              jerk;
+    double              gunDrift;
+    double              fade; // the most of a correction in the view
+    std::vector<double> eyes;
 };
 
-static Metrics Measure(const World &w, int t0, float decayMs = 100.0f, int protocol = 8)
+static void SetFloor(entityState_t &es, int svTime)
+{
+    es.number      = g_floorEnt;
+    es.modelindex  = 1;
+    es.solid       = SOLID_BMODEL;
+    es.origin[1]   = g_floorSpeed * svTime / 1000.0f;
+    es.angles[YAW] = g_floorTurn * svTime / 1000.0f;
+}
+
+// interpolating: with the newest snapshot as cg.nextSnap, as in a game
+static Metrics Measure(const World &w, int t0, float decayMs = 100.0f, int protocol = 8, bool interpolating = false)
 {
     SetupCgameHooks(w.movefpsVal, decayMs, protocol);
     g_world = &w;
     memset(&cg, 0, sizeof(cg));
 
-    static snapshot_t snap;
+    static snapshot_t snap, next;
     snap    = {};
+    next    = {};
     snap.ps = w.snaps[0].ps;
     cg.snap = &snap;
 
+    centity_t          &floor = cg_entities[g_floorEnt];
     size_t              have = 0, shIdx = 0;
     const int           step = 4;
     std::vector<double> eyes;
     std::vector<int>    times;
-    double              maxBeside = 0.0, maxGunDrift = 0.0;
+    double              maxBeside = 0.0, maxGunDrift = 0.0, maxFade = 0.0;
 
     for (int t = 250; t < t0 + 700; t += step) {
         while (have < w.snaps.size() && w.snaps[have].at <= t) {
             snap.ps         = w.snaps[have].ps;
             snap.serverTime = w.snaps[have].svTime;
             have++;
+        }
+        if (interpolating) {
+            next.ps         = w.snaps[have - 1].ps;
+            next.serverTime = w.snaps[have - 1].svTime;
+            snap.ps         = w.snaps[have - 2].ps;
+            snap.serverTime = w.snaps[have - 2].svTime;
+            cg.nextSnap     = &next;
+
+            cg.frameInterpolation = std::min(1.0f, (t - w.snaps[have - 1].at) / 50.0f);
+        }
+        if (g_floorEnt) {
+            snapshot_t &newest = interpolating ? next : snap;
+            SetFloor(floor.currentState, snap.serverTime);
+            SetFloor(floor.nextState, newest.serverTime);
+            floor.interpolate  = (qboolean)interpolating;
+            newest.numEntities = 1;
+            newest.entities[0] = floor.nextState;
+            CG_BuildSolidList();
         }
         g_cmdNow = 0;
         while (g_cmdNow + 1 < (int)w.cmds.size() && w.cmds[g_cmdNow + 1].serverTime <= t) {
@@ -540,7 +613,18 @@ static Metrics Measure(const World &w, int t0, float decayMs = 100.0f, int proto
         vec3_t ofs;
         CG_EyeOffset(&ofs);
 
+        // the frame's entities are placed after the prediction (CG_AddPacketEntities)
+        for (int i = 0; i < 3; i++) {
+            const float *from = floor.currentState.origin, *to = floor.nextState.origin;
+            floor.netLerpOrigin[i] = from[i] + cg.frameInterpolation * (to[i] - from[i]);
+            floor.lerpAngles[i] =
+                LerpAngle(floor.currentState.angles[i], floor.nextState.angles[i], cg.frameInterpolation);
+        }
+
         if (t >= t0 && t <= t0 + 680) {
+            vec3_t fade = {0, 0, 0};
+            CG_AddPredictedError(fade);
+            maxFade     = std::max(maxFade, (double)VectorLength(fade));
             maxGunDrift = std::max(maxGunDrift, (double)fabs(gun.origin[1] - cg.refdef.vieworg[1]));
             const int cmdTime = w.cmds[g_cmdNow].serverTime;
             while (shIdx < w.shots.size() && w.shots[shIdx].cmdTime < cmdTime) {
@@ -562,7 +646,7 @@ static Metrics Measure(const World &w, int t0, float decayMs = 100.0f, int proto
         }
         maxJerk = std::max(maxJerk, fabs(eyes[i] - 2.0 * eyes[i - 1] + eyes[i - 2]));
     }
-    return {maxBeside, maxJerk, maxGunDrift};
+    return {maxBeside, maxJerk, maxGunDrift, maxFade, eyes};
 }
 
 static Input ActWalk(int t, int t0)
@@ -570,6 +654,15 @@ static Input ActWalk(int t, int t0)
     Input i;
     i.r   = 1.0f;
     i.run = !(t >= t0 || (t >= t0 - 1200 && t < t0 - 600));
+    return i;
+}
+
+// the top speed isn't known yet
+static Input ActFirstWalk(int t, int t0)
+{
+    Input i;
+    i.r   = 1.0f;
+    i.run = t < t0;
     return i;
 }
 
@@ -795,7 +888,34 @@ int main()
         CHECK(fabs(cg.refdef.vieworg[1] - 250.0f) < 0.05f);
     }
 
-    // 6. cg_errordecay 0 disables fade while keeping remembered speeds active
+    // 6. Corrections on a floor that is an entity: still, sliding and turning
+    for (bool interpolating : {false, true}) {
+        for (int phase : {0, 15, 32, 45}) {
+            const World   onWorld = Simulate(ActFirstWalk, 3600, 60, phase, true, 10, 100, false, false);
+            const Metrics world   = Measure(onWorld, 3600, 100.0f, 8, interpolating);
+            CHECK(world.fade > 1.0);
+
+            g_floorEnt             = 101;
+            const World   onEntity = Simulate(ActFirstWalk, 3600, 60, phase, true, 10, 100, false, false);
+            const Metrics entity   = Measure(onEntity, 3600, 100.0f, 8, interpolating);
+            CHECK(entity.eyes == world.eyes && entity.beside == world.beside && entity.gunDrift < 0.01);
+
+            g_floorSpeed         = 100.0f;
+            const World   slides = Simulate(ActWalk, 3600, 60, phase, true, 10, 100, false, false);
+            const Metrics slide  = Measure(slides, 3600, 100.0f, 8, interpolating);
+            g_floorSpeed         = 0.0f;
+            CHECK(slide.fade < 0.2);
+
+            g_floorTurn         = 45.0f;
+            const World   turns = Simulate(ActWalk, 3600, 60, phase, true, 10, 100, false, false);
+            const Metrics turn  = Measure(turns, 3600, 100.0f, 8, interpolating);
+            g_floorTurn         = 0.0f;
+            CHECK(turn.fade < 0.2);
+            g_floorEnt = 0;
+        }
+    }
+
+    // 7. cg_errordecay 0 disables fade while keeping remembered speeds active
     {
         const Metrics noFade = Measure(Simulate(ActWalk, 3600, 60, 15, true, 10, 100, false, false), 3600, 0.0f);
         CHECK(noFade.beside < 0.35 && noFade.jerk < 0.25);
