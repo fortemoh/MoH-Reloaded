@@ -710,7 +710,8 @@ void CVAR_Init(void)
     g_spectatefollow_firstperson = gi.Cvar_Get("g_spectatefollow_firstperson", "0", 0);
     g_spectatefollow_stockbob    = gi.Cvar_Get("g_spectatefollow_stockbob", "0", 0);
 
-    g_playeranim_legs_continous = gi.Cvar_Get("g_playeranim_legs_continous", "1", 0);
+    // Changed in Reloaded: off by default, as in stock (switching weapons can skip footsteps)
+    g_playeranim_legs_continous = gi.Cvar_Get("g_playeranim_legs_continous", "0", 0);
     // Changed in Reloaded: on by default (players may stand on each other's heads)
     g_playerStacking            = gi.Cvar_Get("g_playerStacking", "1", 0);
 
