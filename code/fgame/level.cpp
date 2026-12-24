@@ -1071,10 +1071,8 @@ qboolean Level::inhibitEntity(int spawnflags)
 
     switch (skill->integer) {
     case 0:
-        return (spawnflags & SPAWNFLAG_NOT_EASY) != 0;
-
     case 1:
-        return (spawnflags & SPAWNFLAG_NOT_MEDIUM) != 0;
+        return (spawnflags & SPAWNFLAG_NOT_EASY) != 0;
 
     case 2:
     case 3:
