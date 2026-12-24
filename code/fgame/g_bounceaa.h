@@ -11,8 +11,9 @@ or (at your option) any later version.
 ===========================================================================
 */
 
-// g_bounceaa.h: which sound stock AA 1.11 plays when a bouncing projectile
-// (a grenade) touches something, kept pure so it can be tested.
+// g_bounceaa.h: which sound stock plays (AA 1.11, and Spearhead and
+// Breakthrough alike) when a bouncing projectile (a grenade) touches
+// something, kept pure so it can be tested.
 // Projectile::Touch, Linux fgamededmohaa.so 0x2f37a1-0x2f3b33.
 
 #pragma once

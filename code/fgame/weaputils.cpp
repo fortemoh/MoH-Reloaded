@@ -1189,108 +1189,51 @@ void Projectile::Touch(Event *ev)
 
     // Bouncy Projectile
     if ((projFlags & P_BOUNCE_TOUCH)) {
-        str snd;
-        int flags;
-
         if (level.time - fLastBounceTime < 0.1f) {
             fLastBounceTime = level.time;
             return;
         }
 
-        if (g_protocol < protocol_e::PROTOCOL_MOHTA_MIN) {
-            // AA 1.11 (Linux fgamededmohaa.so 0x2f37a1-0x2f3b33,
-            // g_bounceaa.h); a splash refreshes the timer too
-            const int inWater = bouncesound.length()
-                             && ((level.impact_trace.surfaceFlags & SURF_PUDDLE)
-                                 || (gi.pointcontents(level.impact_trace.endpos, 0)
-                                     & (CONTENTS_WATER | CONTENTS_SLIME | CONTENTS_LAVA)));
+        // AA 1.11 (Linux fgamededmohaa.so 0x2f37a1-0x2f3b33,
+        // g_bounceaa.h), and Spearhead and Breakthrough alike; a splash
+        // refreshes the timer too, but for Breakthrough's
+        const int inWater = bouncesound.length()
+                         && ((level.impact_trace.surfaceFlags & SURF_PUDDLE)
+                             || (gi.pointcontents(level.impact_trace.endpos, 0)
+                                 & (CONTENTS_WATER | CONTENTS_SLIME | CONTENTS_LAVA)));
 
-            switch (G_BounceSoundAA(
-                bouncesound.length(),
-                bouncesound_hard.length(),
-                bouncesound_metal.length(),
-                inWater,
-                other->edict->solid == SOLID_BSP,
-                level.impact_trace.surfaceFlags
-            )) {
-            case BOUNCE_SOUND_SOFT:
-                Sound(bouncesound, CHAN_BODY);
-                break;
-            case BOUNCE_SOUND_HARD:
-                Sound(bouncesound_hard, CHAN_BODY);
-                break;
-            case BOUNCE_SOUND_METAL:
-                Sound(bouncesound_metal, CHAN_BODY);
-                break;
-            case BOUNCE_SOUND_WATER:
-                Sound(bouncesound_water, CHAN_BODY);
-                break;
-            }
-
-            BroadcastAIEvent(AI_EVENT_WEAPON_IMPACT);
-            fLastBounceTime = level.time;
-            return;
+        switch (G_BounceSoundAA(
+            bouncesound.length(),
+            bouncesound_hard.length(),
+            bouncesound_metal.length(),
+            inWater,
+            other->edict->solid == SOLID_BSP,
+            level.impact_trace.surfaceFlags
+        )) {
+        case BOUNCE_SOUND_SOFT:
+            Sound(bouncesound, CHAN_BODY);
+            break;
+        case BOUNCE_SOUND_HARD:
+            Sound(bouncesound_hard, CHAN_BODY);
+            break;
+        case BOUNCE_SOUND_METAL:
+            Sound(bouncesound_metal, CHAN_BODY);
+            break;
+        case BOUNCE_SOUND_WATER:
+            Sound(bouncesound_water, CHAN_BODY);
+            break;
         }
 
-        if (level.impact_trace.surfaceFlags & SURF_PUDDLE
-            || (gi.pointcontents(level.impact_trace.endpos, 0) & (CONTENTS_WATER | CONTENTS_SLIME | CONTENTS_LAVA))) {
-            if (bouncesound_water.length()) {
-                this->Sound(bouncesound_water, CHAN_BODY);
-            }
-
-            //
-            // Added in 2.30
-            //
+        // Added in 2.30
+        if (inWater && g_target_game >= target_game_e::TG_MOHTT) {
             if (m_bDieInWater) {
                 PostEvent(EV_Remove, 0.5f);
             }
-
             return;
-        }
-
-        if (bouncesound_metal.length()) {
-            snd = bouncesound_metal;
-        } else if (bouncesound_hard.length()) {
-            snd = bouncesound_hard;
-        } else {
-            snd = bouncesound;
-        }
-
-        flags = level.impact_trace.surfaceFlags;
-
-        if (flags & SURF_MUD) {
-            if (bouncesound.length()) {
-                Sound(bouncesound, CHAN_BODY);
-            }
-        } else if (flags & SURF_ROCK) {
-            if (bouncesound_hard.length()) {
-                Sound(bouncesound_hard, CHAN_BODY);
-            }
-        } else if (flags & SURF_GRILL) {
-            if (bouncesound_metal.length()) {
-                Sound(bouncesound_metal, CHAN_BODY);
-            }
-        } else if (flags & SURF_WOOD) {
-            if (bouncesound_hard.length()) {
-                Sound(bouncesound_hard, CHAN_BODY);
-            }
-        } else if (flags & SURF_METAL) {
-            if (bouncesound_metal.length()) {
-                Sound(bouncesound_metal, CHAN_BODY);
-            }
-        } else if (flags & SURF_GLASS) {
-            if (bouncesound_hard.length()) {
-                Sound(bouncesound_hard, CHAN_BODY);
-            }
-        } else {
-            if (bouncesound.length()) {
-                Sound(bouncesound, CHAN_BODY);
-            }
         }
 
         BroadcastAIEvent(AI_EVENT_WEAPON_IMPACT);
         fLastBounceTime = level.time;
-
         return;
     }
 
