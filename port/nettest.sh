@@ -4,7 +4,8 @@
 # bit for bit (code/qcommon/huffman.cpp), the world sectors' entity lists (code/server/sv_sector.h), which clients get a
 # snapshot and whether a client's own entity history still reaches a delta's base (SV_IsValidSnapshotClient,
 # SV_ClientHasEntityHistory, code/server/server.h), the shared entity states of the snapshot ring
-# (code/server/sv_snapshot_store.h) and the per-client send queue (SV_Netchan_Append, SV_Netchan_Pop).
+# (code/server/sv_snapshot_store.h) and the per-client send queue (SV_Netchan_Append, SV_Netchan_Pop); and the clock a
+# player's commands run on (code/fgame/g_playermove.h).
 # Built into build.noindex/nettest/ and run, ~5 s.
 #   port/nettest.sh
 set -euo pipefail
@@ -29,3 +30,6 @@ clang -std=gnu17 -O2 -g -w "${INC[@]}" -c "$C/qcommon/common_light.c" -o "$OUT/c
 clang++ -std=gnu++17 -O2 -g -w "${INC[@]}" "$C/qcommon/tests/test_huffman_table.cpp" "$C/qcommon/huffman.cpp" \
 	"$OUT/q_shared.o" "$OUT/common_light.o" -o "$OUT/test_huffman_table"
 "$OUT/test_huffman_table"
+
+clang++ -std=gnu++17 -O2 -g -w "${INC[@]}" "$C/fgame/tests/test_playermove.cpp" -o "$OUT/test_playermove"
+"$OUT/test_playermove"
