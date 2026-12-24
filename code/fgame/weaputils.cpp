@@ -967,15 +967,13 @@ void Projectile::SmashThroughGlassThink()
 
         vEnd = velocity * level.frametime + velocity * level.frametime + origin;
 
-        // AA 1.11 looks ahead with MASK_SHOT (0x42042b01, Linux
-        // fgamededmohaa.so 0x2eeb18)
         trace = G_Trace(
             origin,
             vec_zero,
             vec_zero,
             vEnd,
             ent,
-            g_protocol < protocol_e::PROTOCOL_MOHTA_MIN ? MASK_SHOT : MASK_BEAM,
+            MASK_SHOT,
             false,
             "SmashThroughGlassThink"
         );
