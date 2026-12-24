@@ -4701,7 +4701,7 @@ void ScriptThread::ClearObjectiveLocation(Event *ev)
 void ScriptThread::EventDrawHud(Event *ev)
 {
     const gentity_t *ent;
-    const qboolean   state = ev->GetBoolean(1);
+    const int        state = ev->GetInteger(1);
 
     // Fixed in 2.0
     //  Allow drawhud to work on all clients
