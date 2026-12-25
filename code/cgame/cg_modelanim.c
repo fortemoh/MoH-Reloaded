@@ -387,6 +387,8 @@ void CG_CastFootShadow(const vec_t *vLightPos, vec_t *vLightIntensity, int iTag,
     vec3_t        vLightAngles;
     trace_t       trace;
     orientation_t oFoot;
+    // Fences were added in 2.0
+    const int     iMask = cg_protocol >= PROTOCOL_MOHTA_MIN ? MASK_FOOTSHADOW : MASK_OPAQUE;
 
     VectorCopy(model->origin, vPos);
     oFoot = cgi.TIKI_Orientation(model, iTag);
@@ -448,7 +450,7 @@ void CG_CastFootShadow(const vec_t *vLightPos, vec_t *vLightIntensity, int iTag,
     fLength = fPitchCos * fPitchCos * 32.0 + fPitchCos * 8.0 + 10.0;
     fOfs    = 0.5 - (-4.1 / tan(DEG2RAD(vLightAngles[0])) + 4.0 - fLength) / fLength * 0.5;
     VectorMA(vPos, -96.0, vDelta, vEnd);
-    CG_Trace(&trace, vPos, vec3_origin, vec3_origin, vEnd, 0, MASK_FOOTSHADOW, qfalse, qtrue, "CG_CastFootShadow");
+    CG_Trace(&trace, vPos, vec3_origin, vec3_origin, vEnd, 0, iMask, qfalse, qtrue, "CG_CastFootShadow");
 
     if (cg_shadowdebug->integer) {
         cgi.R_DebugLine(vPos, vLightPos, 0.75, 0.75, 0.5, 1.0);
