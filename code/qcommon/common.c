@@ -2169,29 +2169,20 @@ monotonic clock has moved into the current server millisecond. It is not
 added to serverTime and it is not a Pmove input.
 =================
 */
-static int		renderLatchMs;
-static int64_t	renderLatchUs;
 static float	renderFraction;
 
 void Com_LatchRenderFraction( void ) {
-	int64_t	nowUs;
-	float	frac;
+	int64_t	nowUs = Sys_Microseconds();
 
-	nowUs = Sys_Microseconds();
-	if ( com_frameTime != renderLatchMs ) {
-		renderLatchMs = com_frameTime;
-		renderLatchUs = nowUs;
-		renderFraction = 0.0f;
-		return;
+	// com_frameTime is Sys_Milliseconds(), the same clock's whole
+	// milliseconds: the fraction is what is left of it. Counted from the
+	// first frame of a millisecond it was 0 in every frame of a cap below
+	// 1000, so at 400 the view moved 2, 3, 2, 3 ms a frame
+	if ( (int)( nowUs / 1000 ) != com_frameTime ) {
+		renderFraction = 0.999f;	// the millisecond ended since the events were read
+	} else {
+		renderFraction = (float)( nowUs % 1000 ) / 1000.0f;
 	}
-
-	frac = (float)( nowUs - renderLatchUs ) / 1000.0f;
-	if ( frac < 0.0f ) {
-		frac = 0.0f;
-	} else if ( frac > 0.999f ) {
-		frac = 0.999f;
-	}
-	renderFraction = frac;
 }
 
 float Com_RenderTimeFraction( void ) {
