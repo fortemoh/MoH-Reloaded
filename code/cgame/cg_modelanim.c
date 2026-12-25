@@ -1479,6 +1479,8 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
     }
 
     if (s1->number == cg.snap->ps.clientNum) {
+        qboolean bOnGround = cg.predicted_player_state.walking;
+
         if ((!cg.bFPSModelLastFrame && !bThirdPerson) || (cg.bFPSModelLastFrame && bThirdPerson)) {
             // reset the animations when toggling 3rd person
             for (i = 0; i < MAX_FRAMEINFOS; i++) {
@@ -1492,9 +1494,15 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
         }
 
         // player footsteps, walking/falling
-        if (cg.bFPSOnGround != cg.predicted_player_state.walking) {
-            cg.bFPSOnGround = cg.predicted_player_state.walking;
-            if (cg.predicted_player_state.walking) {
+        // Fixed in Reloaded: we aren't on the ground while dead, frozen or on a
+        // ladder (not predicted), as in stock, so a respawn sounds like a landing
+        if (s1->number == cg.clientNum && (cg.snap->ps.pm_flags & (PMF_NO_PREDICTION | PMF_FROZEN))) {
+            bOnGround = qfalse;
+        }
+
+        if (cg.bFPSOnGround != bOnGround) {
+            cg.bFPSOnGround = bOnGround;
+            if (bOnGround) {
                 CG_LandingSound(cent, &model, 1.0, 1);
             } else {
                 if (cent->iNextLandTime < cg.time) {
