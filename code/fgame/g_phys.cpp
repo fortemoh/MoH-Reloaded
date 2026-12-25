@@ -1110,8 +1110,8 @@ void G_Physics_Toss(Entity *ent)
         // Check for slide by removing the downward velocity
         Vector slide;
 
-        slide[0] = move[0] * level.frametime * 15;
-        slide[1] = move[1] * level.frametime * 15;
+        slide[0] = move[0] - move[0] * level.frametime * 15;
+        slide[1] = move[1] - move[1] * level.frametime * 15;
         slide[2] = 0;
         G_PushEntity(ent, slide);
     }
