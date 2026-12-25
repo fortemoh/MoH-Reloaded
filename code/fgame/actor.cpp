@@ -8596,7 +8596,7 @@ bool Actor::PassesTransitionConditions_Grenade(void)
         return false;
     }
 
-    return m_fGrenadeAwareness >= random();
+    return m_fGrenadeAwareness >= random() * 100;
 }
 
 /*
