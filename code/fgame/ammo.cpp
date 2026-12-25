@@ -75,7 +75,7 @@ Item *AmmoEntity::ItemPickup(Entity *other, qboolean add_to_inventory)
     }
 
     // Play pickup sound
-    player->Sound(sPickupSound, CHAN_ITEM);
+    Sound(sPickupSound);
 
     // Cancel some events
     CancelEventsOfType(EV_Item_DropToFloor);
@@ -99,7 +99,7 @@ Item *AmmoEntity::ItemPickup(Entity *other, qboolean add_to_inventory)
     // Tell the player about the ammo being picked
     gi.SendServerCommand(
         other->edict - g_entities,
-        "print \"" HUD_MESSAGE_YELLOW "%s\"",
+        "print \"" HUD_MESSAGE_YELLOW "%s\n\"",
         gi.LV_ConvertString(va("Got %d %s Rounds", amount, GetCapitalized(item_name).c_str()))
     );
 
