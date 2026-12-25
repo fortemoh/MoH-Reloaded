@@ -8481,10 +8481,10 @@ bool Actor::AttackEntryAnimation(void)
         fDistSquared = VectorLength2DSquared(vDelta);
 
         if (!m_bNoSurprise && fDistSquared < Square(256)) {
-            if (fDistSquared / 384.f < rand()) {
+            if (fDistSquared / 384.f < (rand() & 0xff)) {
                 StartAnimation(ANIM_MODE_NORMAL, STRING_ANIM_STANDSHOCK_SCR);
                 m_bNoSurprise = true;
-                m_bNewEnemy   = true;
+                m_bNewEnemy   = false;
                 return true;
             }
         } else if (fDistSquared > Square(1024) && (rand() % 4) == 0) {
