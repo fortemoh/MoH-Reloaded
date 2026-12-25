@@ -85,7 +85,19 @@ CLASS_DECLARATION(Animate, InteractObject, "interactobject") {
     {NULL,                            NULL                              }
 };
 
-InteractObject::InteractObject() {}
+InteractObject::InteractObject()
+{
+    if (LoadingSavegame) {
+        return;
+    }
+
+    setSolidType(SOLID_BBOX);
+    setContents(CONTENTS_WEAPONCLIP);
+    flags |= FL_ROTATEDBOUNDS;
+    health = 20;
+
+    PostEvent(EV_InteractObject_Setup, EV_POSTSPAWN);
+}
 
 void InteractObject::Setup(Event *ev)
 {
