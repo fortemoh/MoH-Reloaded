@@ -1087,7 +1087,7 @@ void RB_CalcAlphaFromDot(unsigned char* colors, float alphaMin, float alphaMax)
         f = ((alphaMax - alphaMin) * f + alphaMin) * 255.0;
 		f = f - Q_max((int)(f - 255), 0);
 
-		colors[0] = colors[1] = colors[2] = (unsigned char)Q_max(f, 0);
+		colors[3] = (unsigned char)Q_max(f, 0);
 	}
 }
 
@@ -1127,7 +1127,7 @@ void RB_CalcAlphaFromOneMinusDot(unsigned char* colors, float alphaMin, float al
         f = ((alphaMax - alphaMin) * f + alphaMin) * 255.0;
 		f = f - Q_max((int)(f - 255), 0);
 
-		colors[0] = colors[1] = colors[2] = (unsigned char)Q_max(f, 0);
+		colors[3] = (unsigned char)Q_max(f, 0);
 	}
 }
 
