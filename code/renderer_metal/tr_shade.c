@@ -1369,7 +1369,7 @@ void RB_StageIteratorVertexLitTextureUnfogged( void )
 	staticVerts = qfalse;
 	if ( tess.numStaticJobs ) {
 		if ( !( backEnd.currentSphere->TessFunction && r_drawspherelights->integer ) && backEnd.currentStaticModel
-			&& RB_StaticColorsAsIs( input->xstages[0] ) && mbStaticArrays( qtrue ) ) {
+			&& r_targetGame->integer > TG_MOH && RB_StaticColorsAsIs( input->xstages[0] ) && mbStaticArrays( qtrue ) ) {
 			staticVerts = qtrue;
 		} else {
 			RB_StaticMaterialize();
@@ -1399,10 +1399,10 @@ void RB_StageIteratorVertexLitTextureUnfogged( void )
 		//
 		backEnd.currentSphere->TessFunction((unsigned char*)tess.svars.colors);
 	}
-	else if (backEnd.currentStaticModel)
+	else if (backEnd.currentStaticModel && r_targetGame->integer > TG_MOH)
 	{
 		//
-		// compute colors
+		// compute colors (added in 2.0)
 		//
 		if ( !staticVerts ) {
 			ComputeColors(input->xstages[0]);

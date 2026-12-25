@@ -94,6 +94,7 @@ cvar_t	*r_texturebits;
 cvar_t	*r_lightmap;
 cvar_t	*r_vertexLight;
 cvar_t	*r_shadows;
+cvar_t	*r_targetGame;
 cvar_t	*r_entlight_scale;
 cvar_t	*r_entlight_errbound;
 cvar_t	*r_entlight_cubelevel;
@@ -1275,6 +1276,7 @@ void R_Register( void )
 	r_entlight_cubefraction = ri.Cvar_Get("r_entlight_cubefraction", "0.5", CVAR_ARCHIVE);
 	r_entlight_maxcalc = ri.Cvar_Get("r_entlight_maxcalc", "2", CVAR_ARCHIVE);
 	r_shadows = ri.Cvar_Get( "cg_shadows", "1", 0 );
+	r_targetGame = ri.Cvar_Get( "com_target_game", "0", 0 );
 
 	r_maxpolys = ri.Cvar_Get( "r_maxpolys", va("%d", MAX_POLYS), 0);
 	r_maxpolyverts = ri.Cvar_Get( "r_maxpolyverts", va("%d", MAX_POLYVERTS), 0);
