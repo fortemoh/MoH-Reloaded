@@ -90,7 +90,8 @@ float ActorEnemy::UpdateLMRF(Actor *pSelf, bool *pbInFovAndRange, bool *pbVisibl
     fNormalizedRange = (((fRangeScale * 16.0 + -16.0) * fRangeScale + -1.0) * fRangeScale + 7.0) * fRangeScale;
     fNormalizedRange = fNormalizedRange / 3.0;
 
-    fLMRF = Square(m_pEnemy->stealthMovementScale * fNormalizedRange) * (fForward + 128.0) / fMinSightTime;
+    fLMRF = 2 * m_pEnemy->stealthMovementScale * fNormalizedRange * (fForward + 128.0) / fMinSightTime;
+    fLMRF /= 1.0 - fObfuscation;
     fLMRF *= pSelf->m_fNoticeTimeScale * g_ai_noticescale->value;
     if (fLMRF < fFovScale) {
         return fFovScale;
