@@ -361,16 +361,16 @@ static keyNum_t IN_TranslateKey( int scancode, int sym )
 			case '\x7F':                 key = K_DEL;           break;
 			case SYM( SC_PAUSE ):        key = K_PAUSE;         break;
 
-			case SYM( SC_LSHIFT ):
-			case SYM( SC_RSHIFT ):       key = K_SHIFT;         break;
+			case SYM( SC_LSHIFT ):       key = K_SHIFT;         break;
+			case SYM( SC_RSHIFT ):       key = Key_RightModifier( K_RSHIFT, K_SHIFT ); break;
 
-			case SYM( SC_LCTRL ):
-			case SYM( SC_RCTRL ):        key = K_CTRL;          break;
+			case SYM( SC_LCTRL ):        key = K_CTRL;          break;
+			case SYM( SC_RCTRL ):        key = Key_RightModifier( K_RCTRL, K_CTRL ); break;
 
 			case SYM( SC_RGUI ):
 			case SYM( SC_LGUI ):         key = K_COMMAND;       break;
 
-			case SYM( SC_RALT ):
+			case SYM( SC_RALT ):         key = Key_RightModifier( K_RALT, K_ALT ); break;
 			case SYM( SC_LALT ):         key = K_ALT;           break;
 
 			case SYM( SC_KP_5 ):         key = K_KP_5;          break;

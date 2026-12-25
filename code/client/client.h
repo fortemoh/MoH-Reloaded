@@ -597,6 +597,7 @@ void CL_LatencyAfterEndFrame( void );
 float CL_KeyState (kbutton_t *key);
 const char *Key_KeynumToString( int keynum );
 const char *Key_KeynumToBindString( int keynum );
+int Key_RightModifier( int key, int left );
 void Key_GetKeysForCommand( const char *command, int *key1, int *key2 );
 int Key_GetCatcher( void );
 void Key_SetCatcher( int catcher );

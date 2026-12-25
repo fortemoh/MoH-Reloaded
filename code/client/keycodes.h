@@ -295,6 +295,10 @@ typedef enum {
 	K_PAD0_PADDLE4,  /* Xbox Elite paddle P4 */
 	K_PAD0_TOUCHPAD, /* PS4/PS5 touchpad button */
 
+	K_RALT,
+	K_RCTRL,
+	K_RSHIFT,
+
 	// Pseudo-key that brings the console down
 	K_CONSOLE,
 

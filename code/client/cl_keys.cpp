@@ -344,6 +344,9 @@ keyname_t keynames[] = {
     {"LALT",                  K_ALT                  },
     {"LCTRL",                 K_CTRL                 },
     {"LSHIFT",                K_SHIFT                },
+    {"RALT",                  K_RALT                 },
+    {"RCTRL",                 K_RCTRL                },
+    {"RSHIFT",                K_RSHIFT               },
 
     {NULL,                    0                      }
 };
@@ -1031,6 +1034,18 @@ void CL_AddKeyUpCommands(int key, char *kb, unsigned time)
     }
 }
 
+// What a right Alt, Ctrl or Shift counts as when it's pressed: the left one
+// where it has no bind of its own, and wherever the menus or a line of text
+// take the keys. Its release goes where the press went (macos_input.m).
+int Key_RightModifier(int key, int left)
+{
+    if (UI_BindActive() || (!Key_GetCatcher() && keys[key].binding && *keys[key].binding)) {
+        return key;
+    }
+
+    return left;
+}
+
 static int last_escape_time;
 
 /*
@@ -1061,11 +1076,11 @@ void CL_KeyEvent(int key, qboolean down, unsigned time)
         keys[key].repeats = 0;
     }
 
-    if ((key == K_ALT || key == K_INS) && cl_altbindings->integer) {
+    if ((key == K_ALT || key == K_RALT) && cl_altbindings->integer) {
         alt_down = down;
     }
 
-    if ((key == K_CTRL || key == K_DEL) && cl_ctrlbindings->integer) {
+    if ((key == K_CTRL || key == K_RCTRL) && cl_ctrlbindings->integer) {
         ctrl_down = down;
     }
 
@@ -1085,7 +1100,7 @@ void CL_KeyEvent(int key, qboolean down, unsigned time)
     }
 
     if (down) {
-        if (alt_down && key != K_ALT && key != K_INS) {
+        if (alt_down && key != K_ALT && key != K_RALT) {
             altkeys[key].down = down;
         }
         if (down && ctrl_down && key != K_CTRL) {
@@ -1093,13 +1108,13 @@ void CL_KeyEvent(int key, qboolean down, unsigned time)
         }
     }
 
-    if (key != K_DEL) {
+    if (key != K_RCTRL) {
         ctrlkeys[key].down = down;
     }
 
     if (key == K_ENTER) {
         if (down) {
-            if (keys[K_ALT].down) {
+            if (keys[K_ALT].down || keys[K_RALT].down) {
                 Key_ClearStates();
                 Cvar_SetValue("r_fullscreen", !Cvar_VariableIntegerValue("r_fullscreen"));
                 return;
