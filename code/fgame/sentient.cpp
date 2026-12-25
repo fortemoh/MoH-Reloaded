@@ -1596,6 +1596,9 @@ void Sentient::ArmorDamage(Event *ev)
 
     //SetOffsetColor(damage_red, damage_green, 0, damage_time);
 
+    // Any of the events below can run a script that removes this entity
+    const EntityPtr This = this;
+
     if (health < 0.1) {
         // Make sure health is now 0
 
@@ -1618,6 +1621,10 @@ void Sentient::ArmorDamage(Event *ev)
             }
         }
 
+        if (!This) {
+            return;
+        }
+
         event = Event(EV_Killed, 10);
         event.AddEntity(attacker);
         event.AddFloat(damage);
@@ -1631,6 +1638,10 @@ void Sentient::ArmorDamage(Event *ev)
         event.AddInteger(location);
 
         ProcessEvent(event);
+        if (!This) {
+            return;
+        }
+
         delegate_killed.Execute(event);
     }
 
@@ -1649,6 +1660,9 @@ void Sentient::ArmorDamage(Event *ev)
         event.AddInteger(location);
 
         ProcessEvent(event);
+        if (!This) {
+            return;
+        }
     }
 
     delegate_damage.Execute(*ev);
