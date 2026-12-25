@@ -46,6 +46,7 @@ typedef struct {
 #define MAX_BULLET_TRACERS       32
 #define MAX_BULLET_TRACE_BULLETS 1024
 #define MAX_IMPACTS              64
+#define MASK_BULLETHIT           (MASK_SHOT | CONTENTS_WATER)
 static constexpr unsigned int BULLET_TRAVEL_DIST = 9216;
 
 static int             bullet_tracers_count;
@@ -76,7 +77,7 @@ void CG_MakeBulletHoleSound(const vec3_t i_vPos, const vec3_t i_vNorm, int iLarg
         VectorMA(i_vPos, 2.0f, i_vNorm, vFrom);
         VectorMA(i_vPos, -4.0f, i_vNorm, vDest);
         CG_Trace(
-            &trace, vFrom, vec_zero, vec_zero, vDest, ENTITYNUM_NONE, MASK_SHOT, qfalse, qtrue, "CG_MakeBulletHole"
+            &trace, vFrom, vec_zero, vec_zero, vDest, ENTITYNUM_NONE, MASK_BULLETHIT, qfalse, qtrue, "CG_MakeBulletHole"
         );
     }
 
@@ -255,7 +256,7 @@ static void CG_MakeBulletHole(
         VectorMA(i_vPos, 2.0f, i_vNorm, vFrom);
         VectorMA(i_vPos, -4.0f, i_vNorm, vDest);
         CG_Trace(
-            &trace, vFrom, vec_zero, vec_zero, vDest, ENTITYNUM_NONE, MASK_SHOT, qfalse, qtrue, "CG_MakeBulletHole"
+            &trace, vFrom, vec_zero, vec_zero, vDest, ENTITYNUM_NONE, MASK_BULLETHIT, qfalse, qtrue, "CG_MakeBulletHole"
         );
     }
 
