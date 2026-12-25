@@ -25,6 +25,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "player.h"
 #include "g_phys.h"
+#include "g_realismaa.h"
 #include "portableturret.h"
 
 extern Event EV_Player_AnimLoop_Torso;
@@ -117,6 +118,13 @@ void Player::SetPartAnim(const char *anim, bodypart_t slot)
 
     if (slot != legs) {
         NewAnim(animnum, EV_Player_AnimLoop_Torso, m_iPartSlot[slot]);
+
+        // Added in Reloaded: realism mode in Allied Assault
+        if (client->ps.iViewModelAnim == VM_ANIM_RELOAD_SINGLE) {
+            float& time = animtimes[m_iPartSlot[slot]];
+
+            time = G_SingleReloadTimeAA(GetActiveWeapon(WEAPON_MAIN), time);
+        }
     } else {
         NewAnim(animnum, EV_Player_AnimLoop_Legs, m_iPartSlot[legs]);
     }
