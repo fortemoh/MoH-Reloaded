@@ -764,6 +764,10 @@ void Sentient::EventDeactivateWeapon(Event *ev)
     weaponhand_t hand;
     str          side;
 
+    if (deadflag) {
+        return;
+    }
+
     side = ev->GetString(1);
 
     hand = WeaponHandNameToNum(side);
