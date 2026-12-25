@@ -490,7 +490,7 @@ const char *pInstantMsgEng_ver6[5][9] = {
      "Try again!", "I've seen French school girls shoot better!",
      "That made a mess.", },
     {"He's going to get us killed!",
-     "A lot of good men are going to die because of his poor leadership", "Good riddance!",
+     "A lot of good men are going to die because of his poor leadership.", "Good riddance!",
      "That guy is going to get us all killed!", "Hey buddy, get down!",
      "Stay out of my foxhole, pal!", "Find your own hiding place!",
      "Get out of my way!", ""}
