@@ -4273,8 +4273,15 @@ void Vehicle::MoveVehicle(void)
         fSpeed   = orientation[0] * velocity;
         vecDelta = velocity * level.frametime;
 
-        vVel        = velocity * level.frametime * 8;
         vecDelta[2] = 0;
+
+        if (g_target_game > target_game_e::TG_MOH) {
+            // Changed in 2.0
+            //  Look eight frames ahead
+            vVel = velocity * level.frametime * 8;
+        } else {
+            vVel = vecDelta;
+        }
 
         for (i = 0; i < 3 && bDoPush; i++) {
             bool bContinue = false;
