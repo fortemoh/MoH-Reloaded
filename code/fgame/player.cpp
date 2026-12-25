@@ -9988,12 +9988,13 @@ void Player::Auto_Join_DM_Team(Event *ev)
         return;
     };
 
-    Event event(EV_Player_JoinDMTeam, 1);
+    // What the player typed stays a console event, which has to wait between two teams
+    Event *event = ev->isSubclassOf(ConsoleEvent) ? new ConsoleEvent("join_team") : new Event(EV_Player_JoinDMTeam, 1);
 
     if (dmManager.GetAutoJoinTeam() == TEAM_AXIS) {
-        event.AddString("axis");
+        event->AddString("axis");
     } else {
-        event.AddString("allies");
+        event->AddString("allies");
     }
 
     ProcessEvent(event);
