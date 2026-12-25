@@ -3945,7 +3945,8 @@ void Player::ResetMoveClock(int spawnTime, bool forgetDelay)
 {
     PlayerMove_Reset(&m_moveClock, spawnTime, forgetDelay ? qtrue : qfalse);
     memset(m_lastEyeOfs, 0, sizeof(m_lastEyeOfs));
-    m_bHasEyeInfo = false;
+    m_bHasEyeInfo            = false;
+    m_newestMove.commandTime = 0;
 }
 
 void Player::UpdateSmoothTrajectory(void)
@@ -3961,6 +3962,57 @@ void Player::UpdateSmoothTrajectory(void)
         VectorClear(edict->s.pos.trDelta);
         edict->s.pos.trTime = 0;
     }
+}
+
+void Player::SetMoveSpeed(usercmd_t *ucmd, bool onGround)
+{
+    if (movetype == MOVETYPE_NOCLIP) {
+        if (!(ucmd->buttons & BUTTON_RUN)) {
+            client->ps.speed = GetWalkSpeed();
+        } else {
+            client->ps.speed = sv_runspeed->value;
+        }
+    } else if (!onGround) {
+        client->ps.speed = airspeed;
+    } else {
+        Weapon *pWeap;
+
+        if ((ucmd->buttons & BUTTON_RUN)
+            // AA 1.11 also runs in the prone posture (0x28887f), which no
+            // stock state file sets
+            || (g_protocol < PROTOCOL_MOHTA_MIN && (m_iMovePosFlags & MPF_POSITION_PRONE))) {
+            client->ps.speed = GetRunSpeed();
+        } else {
+            client->ps.speed = GetWalkSpeed();
+        }
+
+        if (m_iMovePosFlags & MPF_POSITION_CROUCHING) {
+            client->ps.speed = BG_SpeedTimes(client->ps.speed, sv_crouchspeedmult->value);
+        }
+
+        pWeap = GetActiveWeapon(WEAPON_MAIN);
+        if (pWeap) {
+            //
+            // Also use the weapon movement speed
+            //
+            client->ps.speed = BG_SpeedTimes(client->ps.speed, pWeap->GetMovementSpeed());
+            // Added in 2.0
+            if (g_protocol >= protocol_e::PROTOCOL_MOHTA_MIN && IsZoomed()) {
+                client->ps.speed = BG_SpeedTimes(client->ps.speed, pWeap->GetZoomMovement());
+            }
+        }
+    }
+
+    if (g_gametype->integer != GT_SINGLE_PLAYER) {
+        client->ps.speed = BG_SpeedTimes(client->ps.speed, sv_dmspeedmult->value);
+    }
+
+    //====
+    // Added in OPM
+    for (int i = 0; i < MAX_SPEED_MULTIPLIERS; i++) {
+        client->ps.speed = (int)((float)client->ps.speed * speed_multiplier[i]);
+    }
+    //====
 }
 
 void Player::ClientMove(usercmd_t *ucmd)
@@ -4060,54 +4112,7 @@ void Player::ClientMove(usercmd_t *ucmd)
         client->ps.pm_flags |= PMF_NO_PREDICTION;
     }
 
-    if (movetype == MOVETYPE_NOCLIP) {
-        if (!(ucmd->buttons & BUTTON_RUN)) {
-            client->ps.speed = GetWalkSpeed();
-        } else {
-            client->ps.speed = sv_runspeed->value;
-        }
-    } else if (!groundentity) {
-        client->ps.speed = airspeed;
-    } else {
-        Weapon *pWeap;
-
-        if ((ucmd->buttons & BUTTON_RUN)
-            // AA 1.11 also runs in the prone posture (0x28887f), which no
-            // stock state file sets
-            || (g_protocol < PROTOCOL_MOHTA_MIN && (m_iMovePosFlags & MPF_POSITION_PRONE))) {
-            client->ps.speed = GetRunSpeed();
-        } else {
-            client->ps.speed = GetWalkSpeed();
-        }
-
-        if (m_iMovePosFlags & MPF_POSITION_CROUCHING) {
-            client->ps.speed = BG_SpeedTimes(client->ps.speed, sv_crouchspeedmult->value);
-        }
-
-        pWeap = GetActiveWeapon(WEAPON_MAIN);
-        if (pWeap) {
-            //
-            // Also use the weapon movement speed
-            //
-            client->ps.speed = BG_SpeedTimes(client->ps.speed, pWeap->GetMovementSpeed());
-            // Added in 2.0
-            if (g_protocol >= protocol_e::PROTOCOL_MOHTA_MIN && IsZoomed()) {
-                client->ps.speed = BG_SpeedTimes(client->ps.speed, pWeap->GetZoomMovement());
-            }
-        }
-    }
-
-    if (g_gametype->integer != GT_SINGLE_PLAYER) {
-        client->ps.speed = BG_SpeedTimes(client->ps.speed, sv_dmspeedmult->value);
-    }
-
-    //====
-    // Added in OPM
-    for (int i = 0; i < MAX_SPEED_MULTIPLIERS; i++) {
-        client->ps.speed = (int)((float)client->ps.speed * speed_multiplier[i]);
-    }
-    //====
-
+    SetMoveSpeed(ucmd, groundentity != NULL);
     client->ps.gravity = sv_gravity->value * gravity;
 
     if ((movecontrol != MOVECONTROL_ABSOLUTE) && (movecontrol != MOVECONTROL_PUSH)
@@ -4762,14 +4767,18 @@ void Player::RefreshClockEyePos(int clock, int frameMsec, bool ranStep)
             && movecontrol != MOVECONTROL_CLIMBWALL) {
             playerState_t savedPs = client->ps;
             pmove_t       pm;
+            bool          onGround = groundentity != NULL;
 
             SetMoveInfo(&pm, &previewSteps[0]);
             for (int k = 0; k < pn; k++) {
                 pm.cmd = previewSteps[k];
+                SetMoveSpeed(&pm.cmd, onGround);
                 Pmove(&pm);
+                onGround = client->ps.groundEntityNum != ENTITYNUM_NONE;
             }
-            eyeBody    = Vector(pm.ps->origin[0], pm.ps->origin[1], pm.ps->origin[2]);
-            client->ps = savedPs;
+            eyeBody      = Vector(pm.ps->origin[0], pm.ps->origin[1], pm.ps->origin[2]);
+            m_newestMove = client->ps;
+            client->ps   = savedPs;
         }
 
         for (int i = 0; i < 3; i++) {
@@ -4805,13 +4814,28 @@ void Player::MoveOnServerClock(int frameMsec)
         return;
     }
 
+    const Vector frameOldOrigin = origin;
+    if (m_newestMove.commandTime) {
+        if (LeftMoveClock()) {
+            m_newestMove.commandTime = 0;
+        }
+        // SendNewestMove left the client's state as the newest command did
+        client->ps.fLeanAngle  = m_clockMove.fLeanAngle;
+        client->ps.feetfalling = m_clockMove.feetfalling;
+    }
+
     n = PlayerMove_BuildTickSteps(&m_moveClock, level.svsTime, frameMsec, steps, &startTime, &clock, &released);
 
-    const Vector frameOldOrigin = origin;
-    moveresult                  = MOVERESULT_NONE;
-    client->ps.commandTime      = startTime;
+    moveresult             = MOVERESULT_NONE;
+    client->ps.commandTime = startTime;
+    if (m_newestMove.commandTime != m_moveClock.told) {
+        m_newestMove.commandTime = 0;
+    }
     for (int k = 0; k < n; k++) {
         ClientMove(&steps[k]);
+        if (steps[k].serverTime <= m_moveClock.told && (k + 1 == n || steps[k + 1].serverTime > m_moveClock.told)) {
+            m_newestMove = client->ps;
+        }
     }
     if (n > 0) {
         oldorigin = frameOldOrigin;
@@ -4833,6 +4857,43 @@ void Player::MoveOnServerClock(int frameMsec)
 
     UpdateSmoothTrajectory();
     RefreshClockEyePos(clock, frameMsec, n > 0);
+    m_clockMove = client->ps;
+}
+
+// Something other than their commands moves them or did since, or they jump or crouch from here on
+bool Player::LeftMoveClock(void) const
+{
+    return movecontrol > MOVECONTROL_USER_MOVEANIM || origin != Vector(m_clockMove.origin)
+        || velocity != Vector(m_clockMove.velocity) || viewheight != m_clockMove.viewheight;
+}
+
+/*
+====================
+Player::SendNewestMove
+
+A client takes the commandTime it is sent for its newest command the server had: it runs
+the later ones again from there, and tells from it when its shots fire. So a player moved
+on without their commands is sent where the newest one took them, or in a gap a part of the
+guess after it did (PlayerMove_ToldTime), not where the clock has them, as the others are.
+Whether they stand on something stays the clock's: a landing told sooner looks like a crouch
+to our client. So does how fast they may run, which is for the commands after the clock.
+====================
+*/
+void Player::SendNewestMove(void)
+{
+    if (!ActiveOnMoveClock() || LeftMoveClock()
+        || (client->ps.pm_flags & (PMF_NO_PREDICTION | PMF_FROZEN | PMF_NO_MOVE))) {
+        m_newestMove.commandTime = 0;
+    }
+    if (!m_newestMove.commandTime) {
+        return;
+    }
+
+    client->ps.commandTime = m_newestMove.commandTime;
+    client->ps.fLeanAngle  = m_newestMove.fLeanAngle;
+    client->ps.feetfalling = m_newestMove.feetfalling;
+    VectorCopy(m_newestMove.origin, client->ps.origin);
+    VectorCopy(m_newestMove.velocity, client->ps.velocity);
 }
 
 void Player::Think(void)

@@ -1825,6 +1825,14 @@ void G_ClientEndServerFrames(void)
 
         ent->entity->EndFrame();
     }
+
+    // after every EndFrame: spectators copy the player they follow
+    for (i = 0; i < game.maxclients; i++) {
+        ent = g_entities + i;
+        if (ent->inuse && ent->client && ent->entity && ent->entity->IsSubclassOfPlayer()) {
+            static_cast<Player *>(ent->entity)->SendNewestMove();
+        }
+    }
 }
 
 /*

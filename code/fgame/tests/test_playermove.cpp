@@ -116,7 +116,8 @@ int main()
 
     // 2. Gap crossing 250 ms past lastCmdTime (2075 -> hold until 2325):
     // At svs = 2450 -> clock = 2310 (235 ms past 2075): still holds keys
-    n = PlayerMove_BuildTickSteps(&c, 2450, 50, steps, &start, &clock, &released);
+    c.told = c.clock;
+    n      = PlayerMove_BuildTickSteps(&c, 2450, 50, steps, &start, &clock, &released);
     CHECK(TotalStepMsec(steps, n, start) == 50 && !released);
     CHECK(steps[n - 1].forwardmove == 127);
 
@@ -192,6 +193,50 @@ int main()
     CHECK(n == 0 && clock == 5000);
     n = PlayerMove_BuildTickSteps(&c, 5100, 50, steps, &start, &clock, &released);
     CHECK(start == 5000 && clock == 5018 && TotalStepMsec(steps, n, start) == 18);
+
+    // 7. How much their connection swings, without one command far off, tells how late a command may be
+    //    before they are told of the guess
+    static const struct {
+        int swing, outlier;
+    } delays[] = {{0, 0}, {0, 100}, {12, 0}, {25, 0}, {60, 0}};
+    for (const auto &delay : delays) {
+        const int late = Q_max(20, Q_min(2 * (delay.swing - 10), 50));
+
+        PlayerMove_Reset(&c, 1000, qtrue);
+        svs = 1200;
+        for (int i = 0; i < 40; i++, svs += 50) {
+            const int d   = 140 - (i % 3 ? delay.swing : 0) + (i == 30 ? delay.outlier : 0);
+            usercmd_t cmd = MakeCmd(svs - d, 127, 0, 0, BUTTON_RUN);
+            PlayerMove_PushCmd(&c, &cmd);
+            PlayerMove_UpdateDelay(&c, svs, qfalse);
+        }
+        int swing;
+        CHECK(PlayerMove_TargetDelay(&c, &swing) == 140);
+        CHECK(swing == delay.swing - 10);
+        c.clock = c.told = c.lastCmdTime;
+        CHECK(PlayerMove_ToldTime(&c, c.told + late) == c.told);
+        CHECK(PlayerMove_ToldTime(&c, c.told + late + 1) == c.told + late + 1);
+    }
+
+    // 8. What was held back when a gap begins follows by halves, also once their keys are released, and a
+    //    step ends there
+    PlayerMove_Reset(&c, 1000, qtrue);
+    c.hasDelay  = qtrue;
+    c.heldDelay = 100;
+    c.swing     = 25;
+    {
+        usercmd_t cmd = MakeCmd(5000, 127, 0, 0, BUTTON_RUN);
+        PlayerMove_PushCmd(&c, &cmd);
+    }
+    PlayerMove_BuildTickSteps(&c, 5100, 50, steps, &start, &clock, &released);
+    CHECK(clock == 5000 && c.told == 5000);
+    for (int late : {48, 98, 148, 198, 248, 298}) {
+        const int held = 48 >> (late / 50);
+        n = PlayerMove_BuildTickSteps(&c, 5100 + late, 50, steps, &start, &clock, &released);
+        CHECK(clock == 5000 + late && c.told == clock - held && TotalStepMsec(steps, n, start) == clock - start);
+        CHECK(held == 48 || !held || (n > 1 && steps[n - 2].serverTime == c.told));
+        CHECK(released == (late > PLAYERMOVE_HOLD_KEYS_MSEC));
+    }
 
     if (failures) {
         fprintf(stderr, "%d failure(s)\n", failures);
