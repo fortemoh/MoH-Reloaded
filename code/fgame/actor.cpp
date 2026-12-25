@@ -12296,9 +12296,21 @@ void Actor::SetPathToNotBlockSentient(Sentient *pOther)
         return;
     }
 
-    vDest = origin - vPerp * 48;
+    vAway.normalizefast();
+
+    vDest = origin + vAway * 48;
 
     if (G_SightTrace(vDest, mins, maxs, vDest, this, pOther, MASK_SOLID, false, "Actor::SetPathToNotBlockSentient 2")) {
+        SetPathWithinDistance(vDest, NULL, 96, 0);
+    }
+
+    if (PathExists()) {
+        return;
+    }
+
+    vDest = origin - vPerp * 48;
+
+    if (G_SightTrace(vDest, mins, maxs, vDest, this, pOther, MASK_SOLID, false, "Actor::SetPathToNotBlockSentient 3")) {
         SetPathWithinDistance(vDest, NULL, 96, 0);
     }
 
