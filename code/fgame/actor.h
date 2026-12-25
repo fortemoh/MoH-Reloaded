@@ -1296,6 +1296,7 @@ public:
     void RaiseAlertness(float fAmount);
     virtual bool CanSee(Entity *e1, float fov, float vision_distance, bool bNoEnts) override;
     using Sentient::CanSee;
+    void CanSee(Event *ev);
     virtual Vector GunPosition(void) override;
     bool           WithinVisionDistance(Entity *ent) const;
     bool           InFOV(Vector pos, float check_fov, float check_fovdot);

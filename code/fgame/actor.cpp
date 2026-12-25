@@ -2660,7 +2660,7 @@ CLASS_DECLARATION(SimpleActor, Actor, "Actor") {
     {&EV_Actor_GetBalconyHeight,              &Actor::EventGetBalconyHeight             },
     // Removed in 2.0
     //====
-    //{&EV_CanSee,                              &Actor::CanSee                            },
+    {&EV_CanSee,                              &Actor::CanSee                            },
     //====
     // Added in 2.0
     //====
