@@ -617,6 +617,7 @@ public:
     void     TurretMove(usercmd_t *ucmd);
     void     CheckMoveFlags(void);
     void     ClientInactivityTimer(void);
+    void     SpectateInactive(void);
     void     ClientThink(void) override;
     void     UpdateEnemies(void);
 
