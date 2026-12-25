@@ -1301,7 +1301,10 @@ void TurretGun::P_UserAim(usercmd_t *ucmd)
 
     m_vUserLastCmdAng = vNewCmdAng;
 
-    if (ucmd->buttons & BUTTON_ATTACKLEFT) {
+    // Changed in 2.0
+    //  Only the left button
+    if ((ucmd->buttons & BUTTON_ATTACKLEFT)
+        || (g_protocol < protocol_e::PROTOCOL_MOHTA_MIN && (ucmd->buttons & BUTTON_ATTACKRIGHT))) {
         if (m_iFiring == TURRETFIRESTATE_NONE) {
             m_iFiring = TURRETFIRESTATE_BEGIN_FIRE;
         }
