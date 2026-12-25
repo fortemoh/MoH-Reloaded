@@ -3855,7 +3855,11 @@ omaha_channel::set_3d
 void omaha_channel::set_3d()
 {
     /* Changed in Omaha: distances and 3D flags only. Gain stays with the caller. */
-    cur.flags &= ~(OM_FLAG_2D | OM_FLAG_PAN | OM_FLAG_FLAT | OM_FLAG_LOOP);
+    cur.flags &= ~(OM_FLAG_2D | OM_FLAG_PAN | OM_FLAG_FLAT | OM_FLAG_LOOP | OM_FLAG_LINEAR);
+    if (pSfx && (pSfx->iFlags & SFX_FLAG_PROMOTE_DONE)) {
+        // a streamed cry
+        cur.flags |= OM_FLAG_LINEAR;
+    }
     cur.minDist = fMinDist > 0.f ? fMinDist : 200.f;
     cur.maxDist = fMaxDist > 0.f ? fMaxDist : 12800.f;
     flush_params();
@@ -5148,7 +5152,7 @@ qboolean S_OMAHA_MUSIC_PlaySong(const char *alias)
 S_OMAHA_VoiceAudibleGain
 
 Added in Omaha: gain the mixer actually plays. 2D voices are already at level.
-3D voices get the inverse distance scale.
+3D voices get the inverse distance scale, streamed cries the straight one.
 ==============
 */
 static float S_OMAHA_VoiceAudibleGain(const omaha_channel *pChannel, const vec3_t vListener)
@@ -5176,6 +5180,9 @@ static float S_OMAHA_VoiceAudibleGain(const omaha_channel *pChannel, const vec3_
     }
     if (maxDist > minDist && clamped > maxDist) {
         clamped = maxDist;
+    }
+    if ((pChannel->cur.flags & OM_FLAG_LINEAR) && maxDist > minDist) {
+        return g * ((maxDist - clamped) / (maxDist - minDist));
     }
     return g * (minDist / clamped);
 }

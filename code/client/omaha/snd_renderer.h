@@ -51,6 +51,7 @@ typedef int omVoiceId_t;
 #define OM_FLAG_LOOP 2
 #define OM_FLAG_FLAT 4 /* speakers get the channels directly; no position */
 #define OM_FLAG_PAN  8 /* Miles pan: (pan-64)/127 on the unit circle behind the listener */
+#define OM_FLAG_LINEAR 16 /* fades in a straight line from minDist to maxDist, as Miles' streams */
 
 #define OM_ROUTE_BUS    0
 #define OM_ROUTE_DIRECT 1
