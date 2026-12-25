@@ -717,7 +717,7 @@ void CG_Footstep(const char *szTagName, centity_t *ent, refEntity_t *pREnt, int 
         if (iTagNum != -1) {
             oTag = cgi.TIKI_Orientation(pREnt, iTagNum);
 
-            for (i = 0; i < 2; i++) {
+            for (i = 0; i < 3; i++) {
                 VectorMA(vStart, oTag.origin[i], pREnt->axis[i], vStart);
             }
         }
