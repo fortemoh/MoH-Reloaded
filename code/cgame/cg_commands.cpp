@@ -2795,7 +2795,7 @@ void ClientGameCommandManager::SetAngularVelocity(Event *ev)
 
     SetBaseAndAmplitude(ev, m_spawnthing->avelocity_base, m_spawnthing->avelocity_amplitude);
 
-    m_spawnthing->cgd.flags2 |= T2_AMOVE;
+    m_spawnthing->cgd.flags2 |= (m_spawnthing->cgd.flags & T_DLIGHT) ? T2_COLOR_AVEL : T2_AMOVE;
 }
 
 //=============

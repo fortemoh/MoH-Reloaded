@@ -369,11 +369,13 @@ qboolean ClientGameCommandManager::TempModelRealtimeEffects(ctempmodel_t *p, flo
 
     // Do the scale animation
     if (ftime && p->cgd.scaleRate) {
-        p->ent.scale += p->cgd.scale * (p->cgd.scaleRate * ftime);
-    } else if (p->cgd.flags & T_DLIGHT) {
-        p->cgd.lightIntensity += p->cgd.scaleRate * ftime * p->cgd.lightIntensity;
-        if (p->cgd.lightIntensity < 0.0f) {
-            return qfalse;
+        if (p->cgd.flags & T_DLIGHT) {
+            p->cgd.lightIntensity += p->cgd.scaleRate * ftime * p->cgd.lightIntensity;
+            if (p->cgd.lightIntensity <= 0.0f) {
+                return qfalse;
+            }
+        } else {
+            p->ent.scale += p->cgd.scale * (p->cgd.scaleRate * ftime);
         }
     }
 
