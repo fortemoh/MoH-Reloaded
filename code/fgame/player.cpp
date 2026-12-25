@@ -105,11 +105,11 @@ Event EV_Player_GiveAllCheat
 );
 Event EV_Player_GiveNewWeaponsCheat
 (
-    "giveweapon",
+    "loaded",
     EV_CONSOLE | EV_CHEAT,
-    "s",
-    "weapon_name",
-    "Gives player all weapons.",
+    NULL,
+    NULL,
+    "Gives player all new weapons.",
     EV_NORMAL
 );
 Event EV_Player_EndLevel
@@ -6098,7 +6098,7 @@ void Player::GiveNewWeaponsCheat(Event *ev)
         return;
     }
 
-    if (gi.FS_ReadFile("global/givenewweapons.scr", (void **)&buffer, qtrue) != -1) {
+    if (gi.FS_ReadFile("global/givenewweapons.scr", (void **)&buffer, qtrue) == -1) {
         return;
     }
 
