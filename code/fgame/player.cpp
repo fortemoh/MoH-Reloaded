@@ -9927,11 +9927,13 @@ void Player::Join_DM_Team(Event *ev)
     // Make sure to remove player from turret
     RemoveFromVehiclesAndTurrets();
 
-    //
-    // Added in 2.0
-    //  Remove projectiles that the player own
-    //
-    RemoveOwnedProjectiles();
+    if (g_protocol >= protocol_e::PROTOCOL_MOHTA_MIN) {
+        //
+        // Added in 2.0
+        //  Remove projectiles that the player own
+        //
+        RemoveOwnedProjectiles();
+    }
 
     if (IsPrimaryWeaponValid()) {
         if (IsSpectator()) {
