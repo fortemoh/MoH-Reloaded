@@ -24,45 +24,33 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // their eyes on any server (cg_spectatefirstperson)
 //
 // Every server (Allied Assault 1.11, Spearhead, Breakthrough, OpenMoHAA) sends
-// a spectator who follows a player a camera behind that player (fgame's
-// Player::SetPlayerView and GetSpectateFollowOrientation, the same code in the
-// original 1.11 game library):
-//
-//   ps.camera_angles = the player's view angles, the pitch plus
-//                      g_spectatefollow_pitch (2) x the trace's fraction
-//   ps.camera_origin = their eye + forward x -56 + up x 24 + right x 0.65 x
-//                      their lean (g_spectatefollow_forward / _up), pulled in
-//                      toward the top of their head when a wall is in the way
+// a spectator who follows a player that player's own origin, view angles, eye
+// height, velocity and fov, and a camera behind them (at their eye on Reborn's
+// servers), which isn't used here (fgame's Player::SetPlayerView, the same code
+// in the original game libraries).
 //
 // Each snapshot read is rewritten into what a server of this code sends with
 // g_spectatefollow_firstperson 1: the playerstate under the followed player's
-// number, their origin, view angles, eye height and lean worked back from the
-// camera, their weapon from the gun in their hands, its first-person animation
-// from their upper body's (the server's state machine starts both together),
-// their death seen through their eyes, and the view kick of a hit made from
-// their health and the bullets the server sends for the effects. The rest of
-// the cgame then draws that player's entity as its first-person model, as for
-// our own player. What servers don't send to a spectator stays out: the ammo
-// and the red flash. A server of this code seen showing followers the
-// player's own view itself is asked for the view set here instead
-// (spectatemode), which has all of it.
+// number, their lean from their pose, their weapon from the gun in their hands,
+// its first-person animation from their upper body's (the server's state
+// machine starts both together), their death seen through their eyes, and the
+// view kick of a hit made from their health and the bullets the server sends
+// for the effects. The rest of the cgame then draws that player's entity as its
+// first-person model, as for our own player. What servers don't send to a
+// spectator stays out: the ammo and the red flash. A server of this code seen
+// showing followers the player's own view itself is asked for the view set here
+// instead (spectatemode), which has all of it.
 
 #include "cg_local.h"
 #include "../corepp/tiki.h"
 
 cvar_t *cg_spectatefirstperson;
 
-// the servers' follow camera (g_spectatefollow_forward, _up, _pitch defaults; the lean's share)
-#define FE_CAM_FORWARD -56.0f
-#define FE_CAM_UP      24.0f
-#define FE_CAM_PITCH   2.0f
-#define FE_CAM_LEAN    0.65f
-
-// a lean worked back from the camera under this (degrees) is none: see CG_FollowEyes_Snapshot
-#define FE_LEAN_NONE 0.5f
-
 // the player's model's animation slots: the legs in 0 and 1, the upper body in 2 and 3
 #define FE_TORSO_SLOT 2
+
+// bg_local.h's PELVIS_TAG: its roll is 0.8 of the lean (PmoveAdjustAngleSettings)
+#define FE_PELVIS_BONE 3
 
 // the hit's view kick, as the server's Player::DamageFeedback (g_viewkick_pitch, _yaw, _roll defaults),
 // worked once a server frame
@@ -100,12 +88,6 @@ typedef struct {
 static struct {
     int      follow;     // the player watched through their eyes in the last snapshot read, -1 none
     int      serverTime; // that snapshot's
-    vec3_t   origin;     // their origin in it
-    float    lean;       // their lean, kept while the camera is pulled in onto their head
-    float    eyeHeight;  // their eye height worked out last, and the top of their box then
-    float    eyeBoxTop;
-    float    boxTop; // the top of their box in the last snapshot read
-    int      keptFrames; // snapshots in a row their view was kept as it was (see CG_FollowEyes_Snapshot)
     int      weaponEnt; // the gun in their hands, and its animation
     feAnim_t weaponAnim;
     feAnim_t torsoAnim; // their upper body's newest animation, and its weight then
@@ -635,265 +617,6 @@ static const entityState_t *FE_FindWeapon(const snapshot_t *snap, int follow, dt
     }
 
     return NULL;
-}
-
-/*
-===============
-FE_EyeHeightOff
-
-How far an eye height worked out is from the nearest of the player's own (no prone in multiplayer)
-===============
-*/
-static float FE_EyeHeightOff(float vh, float *nearest)
-{
-    // not static: the four are static const variables (bg_public.h), which C doesn't count as constants (MSVC's
-    // C2099)
-    const float heights[] = {
-        DEFAULT_VIEWHEIGHT, CROUCH_RUN_VIEWHEIGHT, JUMP_START_VIEWHEIGHT, CROUCH_VIEWHEIGHT
-    };
-    float best = 1000;
-    int   i;
-
-    for (i = 0; i < (int)ARRAY_LEN(heights); i++) {
-        if (fabs(vh - heights[i]) < best) {
-            best     = fabs(vh - heights[i]);
-            *nearest = heights[i];
-        }
-    }
-
-    return best;
-}
-
-/*
-===============
-FE_SolveCamera
-
-The follow camera worked back for a top of their box (see FE_Camera); solved is whether the eye height was
-worked out too, not taken from theirs (the guess, the last one, unless the camera fits another clearly better).
-Returns qfalse when the camera isn't one behind them.
-===============
-*/
-static qboolean FE_SolveCamera(
-    const playerState_t *ps,
-    const vec3_t         origin,
-    float                boxTop,
-    float                guess,
-    float               *fracOut,
-    float               *vhOut,
-    float               *lnOut,
-    qboolean            *solvedOut,
-    float               *fitOut
-)
-{
-    float    heights[] = {0, DEFAULT_VIEWHEIGHT, CROUCH_RUN_VIEWHEIGHT, JUMP_START_VIEWHEIGHT, CROUCH_VIEWHEIGHT};
-    vec3_t   start, d, ang, fwd, right, up, a, g, zr, cross;
-    float    frac, vh, ln, det, gr, dr, gg, bestResid, fit, nearest;
-    qboolean solved;
-    int      i, j;
-
-    heights[0] = guess;
-
-    VectorCopy(origin, start);
-    start[2] += boxTop - 2;
-    VectorSubtract(ps->camera_origin, start, d);
-
-    frac   = 1;
-    vh     = guess;
-    ln     = fe.lean;
-    solved = qfalse;
-    fit    = 0;
-    VectorClear(g);
-    VectorClear(right);
-
-    // the pitch depends on f: three rounds settle it
-    for (i = 0; i < 3; i++) {
-        VectorCopy(ps->camera_angles, ang);
-        ang[ROLL] = 0;
-        ang[PITCH] -= FE_CAM_PITCH * frac;
-        AngleVectors(ang, fwd, right, up);
-
-        VectorScale(fwd, FE_CAM_FORWARD, a);
-        VectorMA(a, FE_CAM_UP, up, a);
-        a[2] += 2 - boxTop;
-
-        // Cramer's rule on the columns a, z and right (right is level: z x right is level forward)
-        VectorSet(zr, -right[1], right[0], 0);
-        det = DotProduct(a, zr);
-
-        solved = qfalse;
-        if (fabs(det) > 12) {
-            float f = DotProduct(d, zr) / det;
-
-            if (f > 0.3f) {
-                CrossProduct(d, right, cross);
-                vh = DotProduct(a, cross) / det / f;
-                VectorSet(cross, -d[1], d[0], 0); // z x d
-                ln = DotProduct(a, cross) / det / (f * FE_CAM_LEAN);
-
-                if (vh > 4 && vh < 100 && fabs(ln) < 50) {
-                    frac   = f;
-                    solved = qtrue;
-                    continue;
-                }
-            }
-        }
-
-        // the eye height one of theirs, the one the camera lies nearest the line of (the guess unless another
-        // is clearly nearer): f from the camera's offset off the lean's line, the lean from the rest
-        bestResid = 1000;
-        for (j = 0; j < (int)ARRAY_LEN(heights); j++) {
-            vec3_t gj, r;
-            float  fj, resid;
-
-            VectorCopy(a, gj);
-            gj[2] += heights[j];
-            gr = DotProduct(gj, right);
-            dr = DotProduct(d, right);
-            gg = DotProduct(gj, gj) - gr * gr;
-            if (gg < 1) {
-                continue;
-            }
-
-            fj = (DotProduct(d, gj) - dr * gr) / gg;
-            VectorMA(d, -fj, gj, r);
-            VectorMA(r, -(dr - fj * gr), right, r);
-            resid = VectorLength(r) + (heights[j] == guess ? 0 : 0.5f);
-            if (resid < bestResid) {
-                bestResid = resid;
-                fit       = VectorLength(r);
-                VectorCopy(gj, g);
-                frac = fj;
-                vh   = heights[j];
-                ln   = fj > 0.15f ? (dr - fj * gr) / (fj * FE_CAM_LEAN) : fe.lean;
-            }
-        }
-        if (bestResid >= 1000) {
-            return qfalse;
-        }
-    }
-
-    if (frac < -0.02f || frac > 1.02f || fabs(ln) > 50) {
-        // not a camera behind them (another g_spectatefollow_forward or _up)
-        return qfalse;
-    }
-
-    if (!solved) {
-        // the camera must lie near the line the guess gives (a wrong guess of the eye height puts it off by
-        // f x the difference)
-        VectorScale(g, frac, a);
-        VectorMA(a, frac * FE_CAM_LEAN * ln, right, a);
-        VectorSubtract(d, a, a);
-        if (VectorLength(a) > 32) {
-            return qfalse;
-        }
-    }
-
-    *fracOut   = Com_Clamp(0, 1, frac);
-    *vhOut     = vh;
-    *lnOut     = ln;
-    *solvedOut = solved;
-    // how far off the camera lies: the eye height's from one of theirs, or the camera's from the line
-    *fitOut = solved ? frac * FE_EyeHeightOff(vh, &nearest) : fit;
-    return qtrue;
-}
-
-/*
-===============
-FE_Camera
-
-Works the followed player's view angles, eye height and lean back from the follow camera. The server traces it
-from the top of their head (h) toward where it would be in the open, and puts it the trace's fraction f of the
-way there, the pitch raised 2 x f:
-
-  camera - h = f x (forward x -56 + up x 24 + (0, 0, 2 - box top)) + (f x eye height) x z + (f x 0.65 x lean) x right
-
-three equations in f, the eye height and the lean, solved anywhere the camera isn't pulled in almost onto
-their head; there (or while they look steeply down, where the eye height and f can't be told apart) the eye
-height is the last one worked out (their box's when it changed) and the lean as it was when f is too small
-to show it. The box sent can be a server frame off the camera's as it changes (crouching, jumping, landing),
-which puts the eye height off by the change x (1 - f) / f: when the camera doesn't fit the box sent, the last
-box and the player's other boxes are tried too, and the one it fits best kept. Returns qfalse when the camera
-isn't one behind them.
-===============
-*/
-static qboolean
-FE_Camera(const playerState_t *ps, const entityState_t *pl, vec3_t viewangles, float *viewheight, float *lean)
-{
-    vec3_t   mins, maxs;
-    float    tops[5], top, guess, frac, vh, ln, fit, bestFrac, bestVh, bestLn, bestTop, bestFit, nearest;
-    qboolean solved, found, any;
-    int      i, j;
-
-    IntegerToBoundingBox(pl->solid, mins, maxs);
-    tops[0]   = maxs[2];
-    tops[1]   = fe.boxTop;
-    tops[2]   = MAXS_Z;
-    tops[3]   = CROUCH_RUN_MAXS_Z;
-    tops[4]   = CROUCH_MAXS_Z;
-    fe.boxTop = maxs[2];
-    if (maxs[2] < 8) {
-        return qfalse;
-    }
-
-    found    = qfalse;
-    any      = qfalse;
-    bestFit  = 1000;
-    bestFrac = bestVh = bestLn = bestTop = 0;
-
-    for (i = 0; i < (int)ARRAY_LEN(tops); i++) {
-        top = tops[i];
-        for (j = 0; j < i && tops[j] != top; j++) {}
-        if (top < 8 || j < i) {
-            continue;
-        }
-
-        // the eye height when it can't be worked out
-        if (fe.eyeHeight > 0 && fe.eyeBoxTop == top) {
-            guess = fe.eyeHeight;
-        } else {
-            guess = top < (CROUCH_MAXS_Z + MAXS_Z) / 2 ? CROUCH_VIEWHEIGHT : DEFAULT_VIEWHEIGHT;
-        }
-
-        if (!FE_SolveCamera(ps, pl->origin, top, guess, &frac, &vh, &ln, &solved, &fit)) {
-            continue;
-        }
-
-        // the box sent unless another fits clearly better
-        if (!any || fit < bestFit - 1) {
-            any      = qtrue;
-            found    = solved;
-            bestFit  = fit;
-            bestFrac = frac;
-            bestVh   = vh;
-            bestLn   = ln;
-            bestTop  = top;
-        }
-
-        if (i == 0 && fit < 1) {
-            break;
-        }
-    }
-
-    if (!any) {
-        return qfalse;
-    }
-
-    // on the player's own eye height when that near one (the crouched weapon pose and the footsteps look for them)
-    if (FE_EyeHeightOff(bestVh, &nearest) < 3) {
-        bestVh = nearest;
-    }
-
-    if (found) {
-        fe.eyeHeight = bestVh;
-        fe.eyeBoxTop = bestTop;
-    }
-
-    VectorCopy(ps->camera_angles, viewangles);
-    viewangles[PITCH] -= FE_CAM_PITCH * bestFrac;
-    viewangles[ROLL] = 0;
-    *viewheight      = bestVh;
-    *lean            = bestLn;
-    return qtrue;
 }
 
 /*
@@ -1524,10 +1247,9 @@ void CG_FollowEyes_Snapshot(snapshot_t *snap)
     playerState_t       *ps = &snap->ps;
     const entityState_t *pl = NULL, *weapon;
     dtiki_t             *tiki;
-    vec3_t               viewangles;
-    float                viewheight, lean, dt, vmStart;
+    float                vmStart;
     int                  follow, i, item, vmAnim, lastServerTime;
-    qboolean             dead, ok, newView;
+    qboolean             dead, newView;
 
     // A server of this code shows a follower the player's own view itself (g_spectatefollow_firstperson 1:
     // the snapshot under their number), with their ammo: one seen doing it is asked for the view set here
@@ -1558,49 +1280,17 @@ void CG_FollowEyes_Snapshot(snapshot_t *snap)
 
     if (follow >= 0 && follow < MAX_CLIENTS && follow != cg.clientNum) {
         for (i = 0; i < snap->numEntities; i++) {
-            if (snap->entities[i].number == follow && snap->entities[i].eType == ET_PLAYER) {
+            // (elsewhere, the state sent isn't theirs; an entity's origin can come rounded to a quarter)
+            if (snap->entities[i].number == follow && snap->entities[i].eType == ET_PLAYER
+                && DistanceSquared(snap->entities[i].origin, ps->origin) < 1) {
                 pl = &snap->entities[i];
                 break;
             }
         }
     }
 
-    if (follow != fe.follow) {
-        // nothing of the last one's box or eye height
-        fe.boxTop    = 0;
-        fe.eyeHeight = 0;
-    }
-
-    // dying: their death through their eyes (the cgame's own, for a health of 0), the camera no longer one behind them
-    dead = pl && (pl->eFlags & EF_DEAD) && follow == fe.follow;
-    if (dead) {
-        VectorCopy(ps->camera_angles, viewangles);
-        viewangles[ROLL] = 0;
-        viewheight       = fe.eyeHeight > 0 ? fe.eyeHeight : DEFAULT_VIEWHEIGHT;
-        lean             = 0;
-    }
-
-    ok = dead;
-    if (pl && !dead) {
-        ok = FE_Camera(ps, pl, viewangles, &viewheight, &lean);
-        if (ok) {
-            fe.keptFrames = 0;
-        } else if (follow == fe.follow && fe.keptFrames < 10) {
-            // a frame the camera can't be worked back while following them (their box a frame off it): as they
-            // were, rather than a frame of the view from behind
-            VectorCopy(ps->camera_angles, viewangles);
-            viewangles[ROLL] = 0;
-            viewheight       = fe.eyeHeight > 0 ? fe.eyeHeight : DEFAULT_VIEWHEIGHT;
-            lean             = fe.lean;
-            fe.keptFrames++;
-            ok = qtrue;
-        }
-    }
-
-    if (!pl || !ok) {
+    if (!pl) {
         fe.follow    = -1;
-        fe.lean      = 0;
-        fe.eyeHeight = 0;
         fe.health    = -1;
         fe.kickCount = 0;
         fe.flash     = 0;
@@ -1610,6 +1300,8 @@ void CG_FollowEyes_Snapshot(snapshot_t *snap)
         return;
     }
 
+    // dying: their death through their eyes (the cgame's own, for a health of 0)
+    dead           = (pl->eFlags & EF_DEAD) && follow == fe.follow;
     lastServerTime = fe.serverTime;
     newView        = follow != fe.follow;
     if (newView) {
@@ -1635,49 +1327,23 @@ void CG_FollowEyes_Snapshot(snapshot_t *snap)
         cg.fCurrentViewHeight = 0;
     }
 
-    // no lean: one worked back from the camera while they stand straight is a residue hundredths of a degree off 0,
-    // and the cgame's bob takes a quarter off for any lean (CG_OffsetFirstPersonView); a real one (to 45) passes this
-    // only for a moment as it starts and ends
-    if (fabs(lean) < FE_LEAN_NONE) {
-        lean = 0;
-    }
-
     //
     // where they are and look
     //
     ps->clientNum = follow;
     ps->pm_flags &= ~(PMF_CAMERA_VIEW | PMF_DUCKED);
     ps->pm_flags |= PMF_NO_PREDICTION;
-    if (viewheight <= CROUCH_VIEWHEIGHT) {
+    if (ps->viewheight <= CROUCH_VIEWHEIGHT) {
         ps->pm_flags |= PMF_DUCKED;
     }
 
-    VectorCopy(pl->origin, ps->origin);
-    // in the range the player's own are (PM_UpdateViewAngles: the pitch between -90 and 90): the camera's come in
-    // 0 to 360, and the first-person view tilts the eye and the gun by a share of the pitch (CG_OffsetFirstPersonView),
-    // looking up as 355 put the eye on the floor and the gun upside down
-    ps->viewangles[PITCH] = AngleNormalize180(viewangles[PITCH]);
-    ps->viewangles[YAW]   = AngleNormalize180(viewangles[YAW]);
-    ps->viewangles[ROLL]  = 0;
-    ps->viewheight        = (int)(viewheight + 0.5f);
-    ps->fLeanAngle = lean;
+    ps->fLeanAngle = pl->bone_angles[FE_PELVIS_BONE][ROLL] / 0.8f;
 
     // on the ground (the cgame's walking bob and weapon pose, the landing sounds) or not
     fe.airborne         = FE_Airborne(pl);
     ps->groundEntityNum = fe.airborne ? ENTITYNUM_NONE : ENTITYNUM_WORLD;
     ps->walking         = !fe.airborne;
     VectorClear(ps->damage_angles);
-
-    // their speed: the server's when it sends it (g_smoothClients), else from their last origin
-    dt = (snap->serverTime - fe.serverTime) / 1000.0f;
-    if (pl->pos.trDelta[0] || pl->pos.trDelta[1] || pl->pos.trDelta[2]) {
-        VectorCopy(pl->pos.trDelta, ps->velocity);
-    } else if (fe.serverTime && dt > 0 && dt < 0.25f) {
-        VectorSubtract(pl->origin, fe.origin, ps->velocity);
-        VectorScale(ps->velocity, 1.0f / dt, ps->velocity);
-    } else {
-        VectorClear(ps->velocity);
-    }
 
     // on a ladder: as their own snapshot has it (Player::ClientMove under MOVECONTROL_CLIMBWALL): the ladder's
     // move type, no ground and no speed. Their legs' climbing animations aren't a fall, so they read as on the
@@ -1693,8 +1359,6 @@ void CG_FollowEyes_Snapshot(snapshot_t *snap)
 
     fe.follow     = follow;
     fe.serverTime = snap->serverTime;
-    fe.lean       = lean;
-    VectorCopy(pl->origin, fe.origin);
 
     //
     // their health, and what their hits do to their view
