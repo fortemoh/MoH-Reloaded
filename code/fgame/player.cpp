@@ -12539,7 +12539,8 @@ bool Player::AllowTeamRespawn() const
 
 void Player::EventUseWeaponClass(Event *ev)
 {
-    if (m_pTurret || (client->ps.pm_flags & PMF_FROZEN)) {
+    // Added in 2.0
+    if (g_protocol >= protocol_e::PROTOCOL_MOHTA_MIN && (m_pTurret || (client->ps.pm_flags & PMF_FROZEN))) {
         return;
     }
 
