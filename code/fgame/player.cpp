@@ -10640,7 +10640,7 @@ void Player::EventPrimaryDMWeapon(Event *ev)
         bIsBanned = (dmflags->integer & DF_WEAPON_NO_MG);
     } else if (!str::icmp(dm_weapon, "heavy")) {
         bIsBanned = (dmflags->integer & DF_WEAPON_NO_ROCKET);
-    } else if (!str::icmp(dm_weapon, "landmine")) {
+    } else if (g_target_game >= target_game_e::TG_MOHTT && !str::icmp(dm_weapon, "landmine")) {
         bIsBanned = (dmflags->integer & DF_WEAPON_NO_LANDMINE) || !QueryLandminesAllowed();
     } else if (!str::icmp(dm_weapon, "auto")) {
         const char *primaryList[7];
@@ -10677,6 +10677,12 @@ void Player::EventPrimaryDMWeapon(Event *ev)
         } else {
             bIsBanned = qtrue;
         }
+    } else {
+        // Fixed in Reloaded
+        //  A word that is no weapon counts as the rifle.
+        //  It was kept, and lifted the server's ban on the rifle at the next spawn
+        dm_weapon = "rifle";
+        bIsBanned = (dmflags->integer & DF_WEAPON_NO_RIFLE);
     }
 
     if (bIsBanned) {
