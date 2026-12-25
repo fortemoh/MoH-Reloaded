@@ -3919,8 +3919,7 @@ void Entity::Effects(Event *ev)
         //
         if (!Q_stricmp(flag, "everyframe")) {
             mask = EF_EVERYFRAME;
-        }
-        if (!Q_stricmp(flag, "antisbjuice")) {
+        } else if (!Q_stricmp(flag, "antisbjuice")) {
             mask = EF_ANTISBJUICE;
         } else {
             action = FLAG_IGNORE;
