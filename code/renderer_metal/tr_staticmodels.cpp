@@ -599,7 +599,7 @@ void RB_Static_BuildDLights(void)
         const dlight_t *light = &backEnd.refdef.dlights[i];
         vec3_t delta;
         VectorSubtract(light->origin, sm->origin, delta);
-        if (light->radius * 2.0 >= VectorLength(delta)) {
+        if (VectorLength(delta) <= light->radius + ri.TIKI_GlobalRadius(sm->tiki)) {
             sphere_dlight_t *local = &backEnd.staticLights[backEnd.numStaticLights++];
             MatrixTransformVectorRight(sm->axis, delta, local->transformed);
             local->index = i;
