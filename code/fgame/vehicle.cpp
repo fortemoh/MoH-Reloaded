@@ -6305,7 +6305,7 @@ void Vehicle::CalculateAnglesOffset(Vector acceleration)
     m_fBackForce = -m_vAnglesOffset[0] * m_fBouncyCoef + m_fBackForce;
     m_fBackForce *= m_fSpringyCoef;
 
-    m_vAnglesOffset[0] += m_fForwardForce + m_fBackForce * 12.0 * level.frametime;
+    m_vAnglesOffset[0] += 12.0 * (m_fForwardForce + m_fBackForce) * level.frametime;
     m_vAnglesOffset[0] = Q_clamp_float(m_vAnglesOffset[0], m_fYawMin, m_fYawMax);
 
     m_fForwardForce = 0;
