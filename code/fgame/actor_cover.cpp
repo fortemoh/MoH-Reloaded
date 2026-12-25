@@ -53,11 +53,13 @@ bool Actor::Cover_IsValid(PathNode *node)
         return false;
     }
 
-    if (CanSee(sight_origin - Vector(0, 0, 32), 0, 0, false)) {
-        return false;
+    if (g_target_game > target_game_e::TG_MOH) {
+        // Changed in 2.0
+        //  Ask the enemy
+        return !m_Enemy->CanSee(sight_origin - Vector(0, 0, 32), 0, 0, false);
     }
 
-    return true;
+    return !CanSeeFrom(sight_origin - Vector(0, 0, 32), m_Enemy);
 }
 
 bool Actor::Cover_SetPath(PathNode *node)
