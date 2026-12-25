@@ -1299,7 +1299,7 @@ void Projectile::Touch(Event *ev)
     // Do a decal
     DoDecal();
 
-    BroadcastAIEvent(AI_EVENT_WEAPON_FIRE);
+    BroadcastAIEvent(AI_EVENT_WEAPON_IMPACT);
 
     // Remove the projectile
     PostEvent(EV_Remove, 0);
@@ -3019,7 +3019,7 @@ void ExplosionAttack(
                 );
             }
 
-            explosion->BroadcastAIEvent(AI_EVENT_WEAPON_FIRE);
+            explosion->BroadcastAIEvent(AI_EVENT_WEAPON_IMPACT);
             explosion->NewAnim("idle");
 
             RadiusDamage(
