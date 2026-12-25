@@ -620,7 +620,9 @@ void Actor::State_Turret_Wait(void)
         return;
     }
 
-    if (level.inttime >= m_iLastEnemyVisibleTime + 25000) {
+    // Added in 2.0
+    //  They know where the enemy is after a while
+    if (g_target_game > target_game_e::TG_MOH && level.inttime >= m_iLastEnemyVisibleTime + 25000) {
         m_iLastEnemyVisibleTime = level.inttime;
         m_vLastEnemyPos         = m_Enemy->origin;
         Turret_BeginRetarget();
