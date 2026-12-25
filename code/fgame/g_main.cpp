@@ -1012,8 +1012,8 @@ void G_SetMap(const char *mapname)
 
 void G_SetTime(int svsStartTime, int svsTime)
 {
-    if (level.svsStartTime != svsTime) {
-        gi.setConfigstring(CS_LEVEL_START_TIME, va("%i", svsTime));
+    if (level.svsStartTime != svsStartTime) {
+        gi.setConfigstring(CS_LEVEL_START_TIME, va("%i", svsStartTime));
     }
 
     level.svsStartTime = svsStartTime;
