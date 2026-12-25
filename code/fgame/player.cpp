@@ -7586,7 +7586,7 @@ void Player::UpdateStats(void)
             if (m_iPlayerSpectating && IsSpectator()) {
                 gentity_t *ent = g_entities + (m_iPlayerSpectating - 1);
 
-                if (ent->inuse && ent->entity && deadflag < DEAD_DEAD) {
+                if (ent->inuse && ent->entity && ent->entity->deadflag < DEAD_DEAD) {
                     m_iInfoClient       = ent - g_entities;
                     m_iInfoClientHealth = ent->entity->health;
                     m_fInfoClientTime   = level.time;
@@ -9671,10 +9671,11 @@ void Player::SetPlayerSpectateRandom(void)
 
     if (!numvalid) {
         // There is no valid player to spectate
-
-        // Added in OPM.
-        //  Clear the player spectating value
-        m_iPlayerSpectating = 0;
+        if (g_protocol < protocol_e::PROTOCOL_MOHTA_MIN) {
+            // Removed in 2.0
+            //  Keep the slot, to go on to the next one who spawns
+            m_iPlayerSpectating = 0;
+        }
         return;
     }
 
