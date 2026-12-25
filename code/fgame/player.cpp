@@ -9659,6 +9659,13 @@ void Player::SetPlayerSpectateRandom(void)
     int     numvalid;
     int     iRandom;
 
+    if (g_protocol < protocol_e::PROTOCOL_MOHTA_MIN) {
+        // Changed in 2.0
+        //  In 1.11 it's the next one in the list
+        SetPlayerSpectate(true);
+        return;
+    }
+
     numvalid = 0;
 
     for (i = 0; i < game.maxclients; i++) {
@@ -9674,12 +9681,8 @@ void Player::SetPlayerSpectateRandom(void)
     }
 
     if (!numvalid) {
-        // There is no valid player to spectate
-        if (g_protocol < protocol_e::PROTOCOL_MOHTA_MIN) {
-            // Removed in 2.0
-            //  Keep the slot, to go on to the next one who spawns
-            m_iPlayerSpectating = 0;
-        }
+        // There is no valid player to spectate.
+        // Keep the slot, to go on to the next one who spawns
         return;
     }
 
