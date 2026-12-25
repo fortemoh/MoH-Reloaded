@@ -9461,7 +9461,9 @@ void Actor::GrenadeNotification(Entity *originator)
             sentientOwner = static_cast<Sentient *>(projOwner);
         }
 
-        if (!sentientOwner || sentientOwner->m_Team != m_Team) {
+        // Changed in 2.0
+        //  Don't shout for a comrade's grenade
+        if (g_target_game == target_game_e::TG_MOH || !sentientOwner || sentientOwner->m_Team != m_Team) {
             Anim_Say(STRING_ANIM_SAY_GRENADE_SIGHTED_SCR, 0, true);
         }
     }
