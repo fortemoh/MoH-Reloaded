@@ -433,8 +433,15 @@ void SV_DirectConnect( netadr_t from ) {
 	{
 		if(version != com_protocol->integer)
 		{
-			NET_OutOfBandPrint(NS_SERVER, from, "droperror\nServer uses protocol version %i "
-					   "(yours is %i).\n", com_protocol->integer, version);
+			if (version > com_protocol->integer) {
+				NET_OutOfBandPrint(NS_SERVER, from, "droperror\nServer is using an older version (%s)\n", com_target_shortversion->string);
+			} else if (com_target_game->integer <= TG_MOH) {
+				NET_OutOfBandPrint(NS_SERVER, from, "print\nServer is version %s. Please get the latest patch.\n", com_target_shortversion->string);
+			} else if (version <= PROTOCOL_MOH) {
+				NET_OutOfBandPrint(NS_SERVER, from, "droperror\nRequires Medal of Honor Allied Assault %s\n", com_target_extension->string);
+			} else {
+				NET_OutOfBandPrint(NS_SERVER, from, "wrongver\n%s", com_target_shortversion->string);
+			}
 			Com_DPrintf("    rejected connect from version %i\n", version);
 			return;
 		}
@@ -634,7 +641,7 @@ gotnewcl:
 	// get the game a chance to reject this connection or modify the userinfo
 	denied = ge->ClientConnect( clientNum, qtrue, qfalse );
 	if ( denied ) {
-		NET_OutOfBandPrint(NS_SERVER, from, "droperror\n%s\n", denied );
+		NET_OutOfBandPrint(NS_SERVER, from, "droperror\nServer rejected connection:\n%s", denied );
 		Com_DPrintf ( "Game rejected a connection: %s.\n", denied );
 		return;
 	}
