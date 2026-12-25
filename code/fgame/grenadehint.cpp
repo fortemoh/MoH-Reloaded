@@ -60,7 +60,7 @@ int GrenadeHint::GetClosestSet(GrenadeHint **ppHints, int nHints, Vector& vOrg, 
 
         fRangeSquared = VectorLengthSquared(vDelta);
 
-        if (fRangeSquared > fMaxRangeSquared) {
+        if (fRangeSquared < fMaxRangeSquared) {
             for (i = nFound; i > 0; i--) {
                 if (fRangeSquared > afRangeSquared[i - 1]) {
                     break;

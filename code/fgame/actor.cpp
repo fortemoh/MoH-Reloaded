@@ -9925,7 +9925,7 @@ bool Actor::CanTossGrenadeThroughHint(
 )
 {
     Vector vDelta;
-    float  fHeight;
+    float  fHeight, fHintHeight;
     float  fDistSquared, fDist;
     float  fRangeSquared, fRange;
     float  fVelHorz, fVelVert;
@@ -9967,11 +9967,12 @@ bool Actor::CanTossGrenadeThroughHint(
         vDelta       = pHint->origin - vFrom;
         fDistSquared = vDelta.lengthXYSquared();
         fDist        = sqrt(fDistSquared);
+        fHintHeight  = vDelta.z;
 
         vDelta        = vTo - vFrom;
         fRangeSquared = vDelta.x * vDelta.x + vDelta.y * vDelta.y;
         fRange        = sqrt(fRangeSquared);
-        fHeight       = vDelta.z * fRange - vDelta.z * fDist;
+        fHeight       = fHintHeight * fRange - vDelta.z * fDist;
 
         if (!fHeight) {
             return false;
@@ -9984,7 +9985,7 @@ bool Actor::CanTossGrenadeThroughHint(
         }
 
         fTemp    = sqrt(fGravity * 0.5f * fDist * fRange * fVelHorz);
-        fVelVert = (fRangeSquared * vDelta.z - fDistSquared * vDelta.z) * fGravity * 0.5f / fTemp * fHeight;
+        fVelVert = (fRangeSquared * fHintHeight - fDistSquared * vDelta.z) * fGravity * 0.5f / fTemp * fHeight;
         fVelHorz = fTemp / fDist;
 
         pvVel->x = (pHint->origin.x - vFrom.x) * fVelHorz;
@@ -10186,12 +10187,13 @@ bool Actor::CanGetGrenadeFromAToB(
 
     for (i = 0; i < nHints; i++) {
         if (!bDesperate) {
-            fDot = DotProduct2D(vHint, vDelta);
+            vHint = apHint[i]->origin - vFrom;
+            fDot  = DotProduct2D(vHint, vDelta);
             if (fDot < 0) {
                 continue;
             }
 
-            if ((vHint.lengthXYSquared() * 0.9f * vDelta.lengthXYSquared()) >= (fDot * fDot)) {
+            if ((vHint.lengthXYSquared() * 0.9f * vDelta.lengthXYSquared()) < (fDot * fDot)) {
                 continue;
             }
         }
