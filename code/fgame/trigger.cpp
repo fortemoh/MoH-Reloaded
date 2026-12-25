@@ -3160,7 +3160,7 @@ Event EV_Trigger_SetDamageable
     "b",
     "isDamageable",
     "Makes the trigger able to take damage, but it is up to the script to watch this damage",
-    EV_RETURN
+    EV_NORMAL
 );
 
 CLASS_DECLARATION(Trigger, TriggerLandmine, "trigger_landmine") {
