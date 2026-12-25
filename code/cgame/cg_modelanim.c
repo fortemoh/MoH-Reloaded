@@ -1319,6 +1319,15 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
 
         if (s1->parent != cg.snap->ps.clientNum || bThirdPerson) {
             // attach the model to the world model
+            vec3_t attachOffset;
+
+            VectorCopy(s1->attach_offset, attachOffset);
+            if (sNext && cg_protocol >= PROTOCOL_MOHTA_MIN) {
+                // Added in 2.0
+                for (i = 0; i < 3; i++) {
+                    attachOffset[i] += (sNext->attach_offset[i] - attachOffset[i]) * cg.frameInterpolation;
+                }
+            }
 
             // Fixed in OPM
             //  Added checks to make sure the old model's tiki is valid
@@ -1337,7 +1346,7 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
                 iTagNum = s1->tag_num;
             }
 
-            CG_AttachEntity(&model, parent, tiki, iTagNum & TAG_MASK, s1->attach_use_angles, s1->attach_offset);
+            CG_AttachEntity(&model, parent, tiki, iTagNum & TAG_MASK, s1->attach_use_angles, attachOffset);
         } else {
             tiki = cg.pPlayerFPSModel;
 
