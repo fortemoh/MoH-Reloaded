@@ -5498,7 +5498,7 @@ void Vehicle::UpdateSound(void)
         TurnOffVehicleSoundEntities();
         m_fNextSoundState = level.time;
 
-        if (driver.ent || m_bAutoPilot) {
+        if (driver.ent || m_bAutoPilot || m_bRunSounds) {
             m_eSoundState = ST_OFF_TRANS_IDLE;
         }
         break;
@@ -5520,8 +5520,8 @@ void Vehicle::UpdateSound(void)
     case ST_IDLE:
         m_fNextSoundState = level.time;
 
-        if (driver.ent || m_bAutoPilot) {
-            if (fabs(DotProduct(orientation[0], velocity)) > 10.0f) {
+        if (driver.ent || m_bAutoPilot || m_bRunSounds) {
+            if (m_bRunSounds || fabs(DotProduct(orientation[0], velocity)) > 10.0f) {
                 m_eSoundState = ST_IDLE_TRANS_RUN;
             }
         } else {
@@ -5544,7 +5544,7 @@ void Vehicle::UpdateSound(void)
     case ST_RUN:
         m_fNextSoundState = level.time;
 
-        if (fabs(DotProduct(orientation[0], velocity)) < 10.0f) {
+        if (!m_bRunSounds && fabs(DotProduct(orientation[0], velocity)) < 10.0f) {
             m_eSoundState = ST_RUN_TRANS_IDLE;
         }
 
