@@ -23,15 +23,21 @@ or (at your option) any later version.
 
 #define PLAYERMOVE_DELAY_SAMPLES    20
 #define PLAYERMOVE_DELAY_HYSTERESIS 20
+#define PLAYERMOVE_CMD_MSEC         10
 #define PLAYERMOVE_HOLD_KEYS_MSEC   250
+#define PLAYERMOVE_NEWEST_MIN       20
+#define PLAYERMOVE_NEWEST_MAX       50
 #define PLAYERMOVE_SMOOTH_LEAD_MSEC 100
 #define PLAYERMOVE_CMD_CAP          128
-#define PLAYERMOVE_MAX_STEPS        (PLAYERMOVE_CMD_CAP + 2)
+#define PLAYERMOVE_MAX_STEPS        (PLAYERMOVE_CMD_CAP + 3)
 
 typedef struct {
     int       spawnTime;
     int       lastCmdTime;
     int       heldDelay;
+    int       swing; // of the delay (PlayerMove_TargetDelay)
+    int       clock; // the time the last tick took them to
+    int       told;  // and the time their client is told of (PlayerMove_ToldTime)
     qboolean  hasDelay;
     qboolean  hasUpdate;
     int       delayHead;
@@ -65,6 +71,8 @@ static inline qboolean PlayerMove_AcceptCmd(const playerMoveClock_t *c, int serv
 static inline void PlayerMove_ClearWaiting(playerMoveClock_t *c, const usercmd_t *cmd)
 {
     c->lastCmdTime = cmd->serverTime;
+    c->clock       = cmd->serverTime;
+    c->told        = cmd->serverTime;
     c->lastCmd     = *cmd;
     c->hasUpdate   = qtrue;
     c->cmdHead     = 0;
@@ -93,11 +101,14 @@ static inline void PlayerMove_ReleaseKeys(usercmd_t *cmd)
     cmd->buttons &= BUTTON_TALK;
 }
 
-static inline int PlayerMove_TargetDelay(const playerMoveClock_t *c)
+// The delay 4 of 5 ticks' newest commands stay under, and how much it swings: the longest less the
+// shortest, without one outlier at each end and what two commands are apart anyway
+static inline int PlayerMove_TargetDelay(const playerMoveClock_t *c, int *outSwing)
 {
     int sorted[PLAYERMOVE_DELAY_SAMPLES];
-    int i, j, idx;
+    int i, j, idx, cut;
 
+    *outSwing = 0;
     if (c->delayCount <= 0) {
         return 0;
     }
@@ -109,6 +120,9 @@ static inline int PlayerMove_TargetDelay(const playerMoveClock_t *c)
         }
         sorted[j + 1] = v;
     }
+
+    cut       = c->delayCount / PLAYERMOVE_DELAY_SAMPLES;
+    *outSwing = sorted[c->delayCount - 1 - cut] - sorted[cut] - PLAYERMOVE_CMD_MSEC;
 
     idx = (c->delayCount * 4 + 4) / 5 - 1;
     if (idx < 0) {
@@ -141,7 +155,7 @@ static inline void PlayerMove_UpdateDelay(playerMoveClock_t *c, int svsTime, qbo
         c->delayCount++;
     }
 
-    target = PlayerMove_TargetDelay(c);
+    target = PlayerMove_TargetDelay(c, &c->swing);
     diff   = target - c->heldDelay;
     if (diff < 0) {
         diff = -diff;
@@ -153,14 +167,29 @@ static inline void PlayerMove_UpdateDelay(playerMoveClock_t *c, int svsTime, qbo
     }
 }
 
+// How far a tick's move is told to the player themselves: to their newest command, which they can
+// run on from, not to what was guessed after it. Once that command is later than they come all the
+// time on this connection, by twice what their delay swings but 20 to 50 ms, it is a gap,
+// and they are told of the guess too. What was held back of it until then follows by halves, or it
+// would all reach their view at once.
+static inline int PlayerMove_ToldTime(const playerMoveClock_t *c, int clock)
+{
+    const int late = Q_max(PLAYERMOVE_NEWEST_MIN, Q_min(2 * c->swing, PLAYERMOVE_NEWEST_MAX));
+
+    if (clock - c->lastCmdTime <= late) {
+        return c->lastCmdTime;
+    }
+    return Q_max(c->lastCmdTime, clock - Q_max(0, c->clock - c->told) / 2);
+}
+
 static inline int PlayerMove_BuildTickSteps(
-    const playerMoveClock_t *c,
-    int                      svsTime,
-    int                      frameMsec,
-    usercmd_t                outSteps[PLAYERMOVE_MAX_STEPS],
-    int                     *outStartTime,
-    int                     *outClock,
-    qboolean                *outReleasedKeys
+    playerMoveClock_t *c,
+    int                svsTime,
+    int                frameMsec,
+    usercmd_t          outSteps[PLAYERMOVE_MAX_STEPS],
+    int               *outStartTime,
+    int               *outClock,
+    qboolean          *outReleasedKeys
 )
 {
     int clock, start, curTime, oldest, n, k, holdUntil;
@@ -172,7 +201,9 @@ static inline int PlayerMove_BuildTickSteps(
         return 0;
     }
 
-    clock = svsTime - c->heldDelay;
+    clock    = svsTime - c->heldDelay;
+    c->told  = PlayerMove_ToldTime(c, clock);
+    c->clock = clock;
     if (clock <= c->spawnTime) {
         *outStartTime = c->spawnTime;
         *outClock     = c->spawnTime;
@@ -209,24 +240,22 @@ static inline int PlayerMove_BuildTickSteps(
         }
     }
 
-    if (curTime < clock) {
-        holdUntil = (c->lastCmdTime > c->spawnTime) ? (c->lastCmdTime + PLAYERMOVE_HOLD_KEYS_MSEC) : c->spawnTime;
+    holdUntil = (c->lastCmdTime > c->spawnTime) ? (c->lastCmdTime + PLAYERMOVE_HOLD_KEYS_MSEC) : c->spawnTime;
+    while (curTime < clock) {
+        usercmd_t guess = c->lastCmd;
 
+        guess.serverTime = clock;
         if (curTime < holdUntil) {
-            usercmd_t guess = c->lastCmd;
-            guess.serverTime = (clock < holdUntil) ? clock : holdUntil;
-            outSteps[n++]    = guess;
-            curTime          = guess.serverTime;
-        }
-
-        if (curTime < clock) {
-            usercmd_t coast = c->lastCmd;
-            PlayerMove_ReleaseKeys(&coast);
-            coast.serverTime = clock;
-            outSteps[n++]    = coast;
-            curTime          = clock;
+            guess.serverTime = Q_min(guess.serverTime, holdUntil);
+        } else {
+            PlayerMove_ReleaseKeys(&guess);
             *outReleasedKeys = qtrue;
         }
+        if (curTime < c->told) {
+            guess.serverTime = Q_min(guess.serverTime, c->told);
+        }
+        outSteps[n++] = guess;
+        curTime       = guess.serverTime;
     }
 
     return n;
