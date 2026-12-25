@@ -1482,6 +1482,10 @@ extern	cvar_t	*r_clear;						// force screen clear every frame
 
 extern	cvar_t	*r_shadows;						// controls shadows: 0 = none, 1 = blur, 2 = stencil, 3 = black planar projection
 extern	cvar_t	*r_targetGame;					// com_target_game
+
+// what stops light: since Spearhead fences too, where their picture is solid
+#define MASK_LIGHT	( r_targetGame->integer > TG_MOH ? CONTENTS_SOLID | CONTENTS_FENCE : CONTENTS_SOLID )
+
 extern	cvar_t	*r_entlight_scale;
 extern	cvar_t	*r_entlight_errbound;
 extern	cvar_t	*r_entlight_cubelevel;

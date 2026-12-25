@@ -136,7 +136,7 @@ bool lens_flare::CheckRay()
     trace_t trace;
 
     const float *start = inportalsky ? backEnd.refdef.vieworg : backEnd.viewParms.ori.origin;
-    ri.CM_BoxTrace(&trace, start, trace_v, vec3_origin, vec3_origin, 0, CONTENTS_SOLID, qfalse);
+    ri.CM_BoxTrace(&trace, start, trace_v, vec3_origin, vec3_origin, 0, MASK_LIGHT, qfalse);
     if (inportalsky) {
         return (trace.surfaceFlags & SURF_SKY) != 0;
     }
@@ -510,7 +510,7 @@ bool sun_flare_class::SunCheckRay()
     if (pViewLeaf->area == -1 || !tr.world->vis || tr.sSunLight.leaf != (mnode_s *)-1
         || pViewLeaf->numlights && pViewLeaf->lights[0] == &tr.sSunLight) {
         ri.CM_BoxTrace(
-            &trace, backEnd.viewParms.ori.origin, trace_v, vec3_origin, vec3_origin, 0, CONTENTS_SOLID, qfalse
+            &trace, backEnd.viewParms.ori.origin, trace_v, vec3_origin, vec3_origin, 0, MASK_LIGHT, qfalse
         );
 
         if (trace.surfaceFlags & SURF_SKY) {

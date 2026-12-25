@@ -1001,7 +1001,7 @@ static qboolean RB_Sphere_LightBlocked(const spherel_t *thislight)
     }
 
     ri.CM_BoxTrace(
-        &trace, backEnd.currentSphere->traceOrigin, thislight->origin, vec3_origin, vec3_origin, 0, CONTENTS_SOLID, 0
+        &trace, backEnd.currentSphere->traceOrigin, thislight->origin, vec3_origin, vec3_origin, 0, MASK_LIGHT, 0
     );
 
     return trace.fraction < 1 ? qtrue : qfalse;
@@ -1481,7 +1481,7 @@ int R_GatherLightSources(const vec3_t vPos, vec3_t *pvLightPos, vec3_t *pvLightI
     if (s_sun.exists) {
         if (leaf && leaf->numlights && leaf->lights[0] == &tr.sSunLight) {
             VectorMA(vPos, 16384.0, s_sun.direction, vEnd);
-            ri.CM_BoxTrace(&trace, vPos, vEnd, vec3_origin, vec3_origin, 0, CONTENTS_SOLID, 0);
+            ri.CM_BoxTrace(&trace, vPos, vEnd, vec3_origin, vec3_origin, 0, MASK_LIGHT, 0);
 
             if (trace.surfaceFlags & SURF_SKY) {
                 VectorMA(vPos, 16384.0, s_sun.direction, pvLightPos[0]);
