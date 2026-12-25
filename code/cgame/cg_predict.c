@@ -1006,7 +1006,8 @@ void CG_PredictPlayerState(void)
     cg_pmove.noFootsteps = (cgs.dmflags & DF_NO_FOOTSTEPS) > 0;
     if (cg_protocol >= PROTOCOL_MOHTA_MIN) {
         // Leaning while moving is allowed in mohta and mohtt only with a specific dm flag bit set
-        cg_pmove.alwaysAllowLean = (cgs.dmflags & DF_ALLOW_LEAN_MOVEMENT) ? qtrue : qfalse;
+        // Changed in Reloaded: always in single-player
+        cg_pmove.alwaysAllowLean = cgs.gametype == GT_SINGLE_PLAYER || (cgs.dmflags & DF_ALLOW_LEAN_MOVEMENT);
 
         cg_pmove.leanMax = 45.f;
         cg_pmove.leanAdd = 6.f;
