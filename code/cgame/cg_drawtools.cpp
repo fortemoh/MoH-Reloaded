@@ -164,7 +164,7 @@ static void CG_DrawPauseIcon()
 
 static void CG_DrawServerLag()
 {
-    if (cgs.gametype == GT_SINGLE_PLAYER) {
+    if (cgs.gametype == GT_SINGLE_PLAYER && (cg_protocol >= PROTOCOL_MOHTA_MIN || !developer->integer)) {
         // Fixed in 2.0
         //  Don't draw server lag in single-player mode
         return;
@@ -174,7 +174,7 @@ static void CG_DrawServerLag()
         return;
     }
 
-    if (!developer->integer) {
+    if (cg_protocol >= PROTOCOL_MOHTA_MIN && !developer->integer) {
         // Changed in 2.0
         //  Svlag should only be drawn when developer mode is enabled
         return;
