@@ -1504,6 +1504,12 @@ void ClientGameCommandManager::SpawnTempModel(int mcount)
         }
 
         AnglesToAxis(p->cgd.angles, p->ent.axis);
+
+        // The next one starts from this one's axis
+        vForward = p->ent.axis[0];
+        vLeft    = p->ent.axis[1];
+        vUp      = p->ent.axis[2];
+
         // Removed in 2.0
         if (cg_protocol < PROTOCOL_MOHTA_MIN) {
             AxisCopy(p->ent.axis, m_spawnthing->axis);
