@@ -2632,6 +2632,8 @@ void Player::InitWeapons(void)
         return;
     }
 
+    lastActiveWeapon.weapon = NULL;
+
     // Added in OPM
     //  This fixes a bug where player can charge then go to spectator or respawn.
     //  The grenade would immediately explode when firing
