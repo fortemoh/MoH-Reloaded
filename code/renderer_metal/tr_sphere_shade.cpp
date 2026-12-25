@@ -1032,7 +1032,7 @@ static void RB_Sphere_AddSpotLight(const spherel_t *thislight)
         dot =
             -(DotProduct(backEnd.currentSphere->worldOrigin, thislight->spot_dir)
               - DotProduct(thislight->origin, thislight->spot_dir));
-        VectorMA(thislight->origin, dot, thislight->spot_dir, proj);
+        VectorMA(backEnd.currentSphere->worldOrigin, dot, thislight->spot_dir, proj);
         VectorSubtract(proj, thislight->origin, delta);
 
         distfromcentroid = VectorLengthSquared(delta);
@@ -1042,6 +1042,7 @@ static void RB_Sphere_AddSpotLight(const spherel_t *thislight)
 
         VectorSubtract(thislight->origin, backEnd.currentEntity->e.origin, lightorigin);
         VectorAdd(lightorigin, delta, lightorigin);
+        radiusByDistance = 1.25f;
     } else {
         VectorSubtract(thislight->origin, backEnd.currentEntity->e.origin, lightorigin);
     }
