@@ -4386,7 +4386,7 @@ void Entity::AttachModelEvent(Event *ev)
         } else {
             warning("AttachModelEvent", "Could not attach model %s to tag \"%s\" on entnum #%d (targetname = %s)", modelname.c_str(), bone.c_str(), entnum, targetname.c_str());
             if (g_iInThinks) {
-                PostEvent(EV_Remove, 0);
+                obj->PostEvent(EV_Remove, 0);
             } else {
                 delete obj;
             }
