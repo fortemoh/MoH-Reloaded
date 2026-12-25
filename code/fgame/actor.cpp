@@ -2612,8 +2612,6 @@ CLASS_DECLARATION(SimpleActor, Actor, "Actor") {
     {&EV_Actor_SetVoiceType,                  &Actor::SetVoiceType                      },
     {&EV_Actor_SetVoiceType2,                 &Actor::SetVoiceType                      },
     {&EV_Remove,                              &Actor::Remove                            },
-    {&EV_Delete,                              &Actor::Remove                            },
-    {&EV_ScriptRemove,                        &Actor::Remove                            },
     {&EV_Actor_KickDir,                       &Actor::EventGetKickDir                   },
     {&EV_Actor_GetNoLongPain,                 &Actor::EventGetNoLongPain                },
     {&EV_Actor_SetNoLongPain,                 &Actor::EventSetNoLongPain                },
