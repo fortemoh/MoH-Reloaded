@@ -140,6 +140,7 @@ cvar_t *g_vehicle;
 cvar_t *g_gametype;
 cvar_t *g_gametypestring;
 cvar_t *g_realismmode;
+cvar_t *g_singlebomb;
 cvar_t *g_teamdamage;
 cvar_t *g_healthdrop;
 cvar_t *g_healrate;
@@ -498,6 +499,9 @@ void CVAR_Init(void)
     if (g_gametype->integer == GT_SINGLE_PLAYER) {
         gi.cvar_set("g_realismmode", "0");
     }
+
+    // Added in Reloaded
+    g_singlebomb = gi.Cvar_Get("g_singlebomb", "0", 0);
 
     g_teamdamage = gi.Cvar_Get("g_teamdamage", "0", 0);
     g_healthdrop = gi.Cvar_Get("g_healthdrop", "1", 0);

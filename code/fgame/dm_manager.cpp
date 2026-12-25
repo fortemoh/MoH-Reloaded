@@ -1748,9 +1748,16 @@ int DM_Manager::GetTargetsToDestroy(void) const
     return m_iNumTargetsToDestroy;
 }
 
+// Added in Reloaded
+//  Whether one bomb wins the round, whatever number the map asks for
+static bool OneBombWins()
+{
+    return g_singlebomb->integer && g_gametype->integer == GT_OBJECTIVE;
+}
+
 void DM_Manager::SetTargetsToDestroy(int targets)
 {
-    m_iNumTargetsToDestroy = targets;
+    m_iNumTargetsToDestroy = OneBombWins() ? 1 : targets;
 }
 
 int DM_Manager::GetTargetsDestroyed(void) const
@@ -1761,6 +1768,12 @@ int DM_Manager::GetTargetsDestroyed(void) const
 void DM_Manager::SetTargetsDestroyed(int targets)
 {
     m_iNumTargetsDestroyed = targets;
+
+    // Added in Reloaded: some maps wait for each of their bombs and don't look
+    //  at the number to destroy
+    if (OneBombWins() && targets > 0 && m_csTeamBombPlantSide != STRING_DRAW) {
+        TeamWin(m_csTeamBombPlantSide == STRING_AXIS ? TEAM_AXIS : TEAM_ALLIES);
+    }
 }
 
 int DM_Manager::GetBombsPlanted(void) const
