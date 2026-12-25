@@ -525,7 +525,7 @@ float CM_CheckTerrainTriSphereEdge(
 
         pt->tw->trace.startsolid = qtrue;
         pt->tw->trace.allsolid   = qtrue;
-        return 1;
+        return 0;
     }
 
     fDot          = DotProduct(vRFromT_Scale, vRFromT_Const);
