@@ -6314,7 +6314,7 @@ void Entity::SetShaderTime(Event *ev)
     }
 
     if (ev->NumArgs() > 1) {
-        edict->s.shader_time += ev->GetFloat(1) * random() / 32768.0;
+        edict->s.shader_time += ev->GetFloat(2) * random();
     }
 }
 
