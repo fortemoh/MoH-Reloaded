@@ -11195,6 +11195,11 @@ void Player::EventDMMessage(Event *ev)
                 return;
             }
 
+            if (n1 == 5 && g_target_game < target_game_e::TG_MOHTT) {
+                // Liberation messages were added in 2.30
+                return;
+            }
+
             pTmpInstantMsg   = pInstantMsgEng[n1][n2];
             globalTauntIndex = 4;
         } else {
