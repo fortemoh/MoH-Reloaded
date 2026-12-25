@@ -5877,7 +5877,8 @@ void Player::SelectPreviousWeapon(Event *ev)
     Weapon *initialWeapon;
     Weapon *activeWeapon;
 
-    if (deadflag) {
+    // Since 2.0 not on a mounted gun either
+    if (deadflag || (m_pTurret && g_protocol >= protocol_e::PROTOCOL_MOHTA_MIN)) {
         return;
     }
 
@@ -5926,7 +5927,8 @@ void Player::SelectNextWeapon(Event *ev)
     Weapon *initialWeapon;
     Weapon *activeWeapon;
 
-    if (deadflag) {
+    // Since 2.0 not on a mounted gun either
+    if (deadflag || (m_pTurret && g_protocol >= protocol_e::PROTOCOL_MOHTA_MIN)) {
         return;
     }
 
