@@ -2345,8 +2345,8 @@ void Vehicle::DetachDriverSlot(int slot, Vector vExitPosition, Vector *vExitAngl
 
     if (drivable) {
         StopLoopSound();
-        Sound("snd_dooropen", CHAN_BODY);
-        Sound("snd_stop", CHAN_VOICE);
+        Sound(m_sSoundSet + "snd_dooropen", CHAN_BODY);
+        Sound(m_sSoundSet + "snd_stop", CHAN_VOICE);
         driver.ent->setSolidType(SOLID_BBOX);
     }
 
