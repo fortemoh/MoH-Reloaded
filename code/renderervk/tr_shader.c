@@ -3382,6 +3382,22 @@ static shader_t *FinishShader( void ) {
 
 	shader.pipelineClass = R_ShaderPipelineClass();
 
+	// (its other stages add to the first where that one is; an alpha-tested
+	// first stage leaves discarded pixels at depth 1, so a later stage without
+	// depthFunc equal could draw there and be covered by the sky)
+	if ( shader.sort == SS_OPAQUE && unfoggedStages[0].active ) {
+		shader.showsSky = !( unfoggedStages[0].stateBits & GLS_DEPTHMASK_TRUE )
+			|| ( unfoggedStages[0].stateBits & ( GLS_DEPTHTEST_DISABLE | GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) ? qtrue : qfalse;
+		for ( stage = 1; !shader.showsSky && stage < shader.numUnfoggedPasses; stage++ ) {
+			const unsigned long bits = unfoggedStages[stage].stateBits;
+
+			if ( ( bits & GLS_DEPTHTEST_DISABLE )
+				|| ( ( unfoggedStages[0].stateBits & GLS_ATEST_BITS ) && !( bits & GLS_DEPTHFUNC_EQUAL ) ) ) {
+				shader.showsSky = qtrue;
+			}
+		}
+	}
+
 	return GeneratePermanentShader();
 }
 

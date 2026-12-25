@@ -3373,6 +3373,12 @@ static void VK_ApplyDynamicState( VkCommandBuffer cmd, qboolean stippled ) {
 		viewport.maxDepth = vks.depthMax;
 		if ( viewport.minDepth == 0.0f && viewport.maxDepth == 1.0f ) {
 			viewport.minDepth = vk_depth_floor();
+			if ( r_skyAfterOpaque->integer ) {
+				// the largest depth before the sky's (1): what lies at the far end
+				// had exactly the sky's, which is drawn after it now
+				// (R_SkyAfterOpaque) and would show in its place
+				viewport.maxDepth = VK_DepthBits( vk.depthFormat ) == 16 ? ( 1.0f - 1.0f / 65535.0f ) : 0.99999994f;
+			}
 		}
 		qvkCmdSetViewport( cmd, 0, 1, &viewport );
 		vk.stats.dynamicStates++;

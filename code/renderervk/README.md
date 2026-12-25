@@ -1103,6 +1103,7 @@ Cvars of the backend:
 | `r_vkValidation` (latched, default 0) | 1 enables `VK_LAYER_KHRONOS_validation` and prints its warnings and errors to the console; 2 also enables synchronization validation (slow) |
 | `r_swapInterval` (latched) | 0: immediate present mode (mailbox if unavailable), < 0: FIFO relaxed, > 0: FIFO; FIFO when the wanted mode is missing |
 | `r_fastSync` (latched, archived, default 0) | 1: with `r_swapInterval 0`, mailbox instead of immediate (immediate if unavailable): no tearing, every refresh shows the newest finished frame, for the wait for the compositor's latch (Plan 34, see Performance, Present timing) |
+| `r_skyAfterOpaque` (default 1) | 0 draws the sky before the opaque surfaces, as GL1 does, instead of after them, only where it shows (`R_SkyAfterOpaque`) |
 | `r_ext_multisample` (latched) | 0 or 1: off; 2 to 16: samples (the largest the device supports up to that), see Implementation notes |
 | `r_staticGeometry` (default 1) | 0 tessellates world surfaces and static models on the CPU every frame instead of drawing them from the static geometry (see Implementation notes) |
 | `r_gpuSkinning` (default 1) | 0 skins and lights skeletal models on the CPU every frame instead of in the vertex shader (see Implementation notes, Skeletal models) |

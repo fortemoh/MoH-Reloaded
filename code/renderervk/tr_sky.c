@@ -377,13 +377,22 @@ static void DrawSkySide( struct image_s *image, const int mins[2], const int max
 {
 	int s, t;
 
+	const int first = mins[0]+HALF_SKY_SUBDIVISIONS, last = maxs[0]+HALF_SKY_SUBDIVISIONS;
+
 	R_Bind( image );
 
+	// one strip for the side, not one draw a row: between two rows the last
+	// vertex and the next row's first come twice, triangles without area.
+	// Two vertexes more keep every triangle's order and winding
+	RB_ImmBegin( IMM_TRIANGLE_STRIP );
 	for ( t = mins[1]+HALF_SKY_SUBDIVISIONS; t < maxs[1]+HALF_SKY_SUBDIVISIONS; t++ )
 	{
-		RB_ImmBegin( IMM_TRIANGLE_STRIP );
-
-		for ( s = mins[0]+HALF_SKY_SUBDIVISIONS; s <= maxs[0]+HALF_SKY_SUBDIVISIONS; s++ )
+		if ( t > mins[1]+HALF_SKY_SUBDIVISIONS ) {
+			RB_ImmVertex3fv( s_skyPoints[t][last] );
+			RB_ImmTexCoord2fv( s_skyTexCoords[t][first] );
+			RB_ImmVertex3fv( s_skyPoints[t][first] );
+		}
+		for ( s = first; s <= last; s++ )
 		{
 			RB_ImmTexCoord2fv( s_skyTexCoords[t][s] );
 			RB_ImmVertex3fv( s_skyPoints[t][s] );
@@ -391,9 +400,8 @@ static void DrawSkySide( struct image_s *image, const int mins[2], const int max
 			RB_ImmTexCoord2fv( s_skyTexCoords[t+1][s] );
 			RB_ImmVertex3fv( s_skyPoints[t+1][s] );
 		}
-
-		RB_ImmEnd();
 	}
+	RB_ImmEnd();
 }
 
 static void DrawSkyBox( shader_t *shader )
@@ -836,6 +844,9 @@ void RB_StageIteratorSky( void ) {
 		R_State( 0 );
 		RB_TranslateModelview (backEnd.viewParms.ori.origin[0], backEnd.viewParms.ori.origin[1], backEnd.viewParms.ori.origin[2]);
 
+		// from inside the box; what was drawn before it may cull its sides (the
+		// left-handed view weapon, now that the sky can come after it)
+		R_Cull( CT_TWO_SIDED );
 		DrawSkyBox( tess.shader );
 
 		RB_SetModelview( savedModelview );

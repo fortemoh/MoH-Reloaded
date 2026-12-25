@@ -624,6 +624,7 @@ typedef struct shader_s {
 	qboolean	entityMergable;			// merge across entites optimizable (smoke, blood)
 
 	qboolean	isSky;
+	qboolean	showsSky;			// opaque, but the sky behind it may show: its first stage writes no depth or blends (R_SkyAfterOpaque)
 	skyParms_t	sky;
 	spriteParms_t sprite;
 	qboolean	isPortalSky;
@@ -1675,6 +1676,7 @@ extern cvar_t	*r_primitives;			// "0" = based on compiled vertex array existance
 extern cvar_t	*r_largemap;
 extern cvar_t	*r_inGameVideo;				// controls whether in game video should be draw
 extern cvar_t	*r_fastsky;				// controls whether sky should be cleared or drawn
+extern cvar_t	*r_skyAfterOpaque;
 extern cvar_t	*r_fastdlights;
 extern cvar_t	*r_maxDlights;			// the dynamic lights a scene keeps, 0 to MAX_SCENE_DLIGHTS
 extern cvar_t	*r_drawSun;				// controls drawing of sun quad

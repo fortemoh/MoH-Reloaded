@@ -1268,6 +1268,57 @@ void R_DecomposeSort(unsigned int sort, int* entityNum, shader_t** shader, int* 
 	*bStaticModel = sort & (1 << QSORT_STATICMODEL_SHIFT);
 }
 
+static const shader_t *R_DrawSurfShader( const drawSurf_t *surf ) {
+	return tr.sortedShaders[( surf->sort >> QSORT_SHADERNUM_SHIFT ) & ( MAX_SHADERS - 1 )];
+}
+
+/*
+=================
+R_SkyAfterOpaque
+
+The sky's surfaces after the opaque ones, all of which hide it (it is drawn
+at the end of the depth range, tr_sky.c), instead of before them: the GPU
+doesn't shade the sky behind walls and hills. No opaque surface has its
+depth, so the picture is the same
+=================
+*/
+static void R_SkyAfterOpaque( drawSurf_t *drawSurfs, int numDrawSurfs ) {
+	static drawSurf_t skySurfs[1024];
+	int sky, first, last, n;
+
+	// sorted by shader->sort before anything else
+	for ( sky = 0; sky < numDrawSurfs && R_DrawSurfShader( &drawSurfs[sky] )->sort < SS_ENVIRONMENT; sky++ ) {
+	}
+	for ( first = sky; first < numDrawSurfs; first++ ) {
+		const shader_t *shader = R_DrawSurfShader( &drawSurfs[first] );
+
+		if ( shader->sort > SS_ENVIRONMENT || !shader->isSky ) {
+			break;
+		}
+	}
+	n = first - sky;
+	if ( !n || n > (int)ARRAY_LEN( skySurfs ) ) {
+		return;
+	}
+	for ( last = first; last < numDrawSurfs; last++ ) {
+		const shader_t *shader = R_DrawSurfShader( &drawSurfs[last] );
+
+		if ( shader->sort != SS_OPAQUE ) {
+			break;
+		}
+		if ( shader->showsSky ) {
+			// the sky would cover it
+			return;
+		}
+	}
+	if ( last == first ) {
+		return;
+	}
+	Com_Memcpy( skySurfs, drawSurfs + sky, n * sizeof( skySurfs[0] ) );
+	memmove( drawSurfs + sky, drawSurfs + first, ( last - first ) * sizeof( skySurfs[0] ) );
+	Com_Memcpy( drawSurfs + last - n, skySurfs, n * sizeof( skySurfs[0] ) );
+}
+
 /*
 =================
 R_SortDrawSurfs
@@ -1302,6 +1353,9 @@ void R_SortDrawSurfs( drawSurf_t *drawSurfs, int numDrawSurfs, drawSurf_t *sprit
 	R_RadixSort (spriteSurfs, numSpriteSurfs );
 
 	R_Sky_Render();
+	if (r_skyAfterOpaque->integer) {
+		R_SkyAfterOpaque(drawSurfs, numDrawSurfs);
+	}
 
 	if (!tr.viewParms.isPortal)
 	{

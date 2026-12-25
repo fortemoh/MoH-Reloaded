@@ -55,6 +55,7 @@ cvar_t	*r_measureOverdraw;
 
 cvar_t	*r_inGameVideo;
 cvar_t	*r_fastsky;
+cvar_t	*r_skyAfterOpaque;
 cvar_t	*r_fastdlights;
 cvar_t	*r_maxDlights;
 cvar_t	*r_drawSun;
@@ -1459,6 +1460,8 @@ void R_Register( void )
 	r_depthClamp = ri.Cvar_Get( "r_depthClamp", "2", CVAR_CHEAT );
 	ri.Cvar_CheckRange( r_depthClamp, 0, 2, qtrue );
 	r_fastsky = ri.Cvar_Get( "r_fastsky", "0", 0 );
+	r_skyAfterOpaque = ri.Cvar_Get( "r_skyAfterOpaque", "1", 0 );
+	ri.Cvar_SetDescription( r_skyAfterOpaque, "1: the sky is drawn after the opaque surfaces, only where it shows; 0: before them" );
 	r_fastdlights = ri.Cvar_Get("r_fastdlights", "0", CVAR_ARCHIVE | CVAR_LATCH);
 	// the dynamic lights a scene keeps, the nearest the view (R_KeepNearestDlights)
 	r_maxDlights = ri.Cvar_Get( "r_maxDlights", "4", CVAR_ARCHIVE | CVAR_LATCH );
