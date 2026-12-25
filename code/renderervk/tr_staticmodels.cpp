@@ -546,7 +546,7 @@ void RB_Static_BuildDLights()
 
         VectorCopy(backEnd.refdef.dlights[i].origin, lightorigin);
         VectorSubtract(lightorigin, backEnd.currentStaticModel->origin, delta);
-        if (backEnd.refdef.dlights[i].radius * 2.0 >= VectorLength(delta)) {
+        if (VectorLength(delta) <= backEnd.refdef.dlights[i].radius + backEnd.currentStaticModel->radius) {
             MatrixTransformVectorRight(
                 backEnd.currentStaticModel->axis,
                 delta,
