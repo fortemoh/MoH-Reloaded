@@ -544,7 +544,7 @@ void Door::EventTrySolid(Event *ev)
                 && check->getMoveType() != MOVETYPE_NOCLIP
                 && check->getMoveType() != MOVETYPE_PUSH
                 && check->getMoveType() != MOVETYPE_STOP) {
-                if (edict->r.contents != CONTENTS_SHOOTONLY && edict->solid && IsTouching(check)) {
+                if (ent->r.contents != CONTENTS_SHOOTONLY && ent->solid && IsTouching(check)) {
                     PostEvent(EV_Door_TrySolid, 1.0f);
                     return;
                 }
