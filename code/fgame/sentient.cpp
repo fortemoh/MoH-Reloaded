@@ -433,7 +433,7 @@ Event EV_Sentient_SetDamageMult
 Event EV_Sentient_UseLastWeapon
 (
     "uselast",
-    EV_DEFAULT,
+    EV_CONSOLE,
     NULL,
     NULL,
     "Activates the last active weapon",
