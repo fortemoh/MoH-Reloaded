@@ -572,13 +572,12 @@ static fileHandle_t logfile = 0;
 
 static void OpenPlayerLogFile(void)
 {
-    str s, filename;
+    str s;
 
     s = "playlog_";
     s += level.mapname;
-    //filename = gi.GetArchiveFileName( s, "log" );
 
-    logfile = gi.FS_FOpenFileWrite(filename.c_str());
+    logfile = gi.FS_FOpenFileWrite(gi.GetArchiveFileName(s, "log"));
 }
 
 void Player::LogStats(Event *ev)
@@ -593,21 +592,16 @@ void Player::LogStats(Event *ev)
         return;
     }
 
-    int b  = AmmoCount("Bullet");
-    int p  = AmmoCount("Plasma");
-    int g  = AmmoCount("Gas");
-    int r  = AmmoCount("Rocket");
-    int f  = AmmoCount("Flashbangs");
-    int m  = AmmoCount("Meteor");
-    int gp = AmmoCount("Gas Pod");
+    int b = AmmoCount("Bullet");
+    int r = AmmoCount("Rocket");
+    int f = AmmoCount("Flashbangs");
 
     s = va("%.2f\t", level.time);
     s += va("(%.2f %.2f %.2f)\t", origin.x, origin.y, origin.z);
     s += va("%.2f\t", health);
-    s += va("%d\t%d\t%d\t%d\t%d\t%d\t%d\n", b, p, g, r, f, m, gp);
+    s += va("%d\t%d\t%d\n", b, r, f);
 
-    //gi.FS_Write( s, s.length(), logfile );
-    // FIXME: FS
+    gi.FS_Write(s, s.length(), logfile);
     gi.FS_Flush(logfile);
 
     Event *ev1 = new Event(std::move(*ev));
