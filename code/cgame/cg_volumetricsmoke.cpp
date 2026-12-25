@@ -900,6 +900,7 @@ void VSS_CalcRepulsionForces(cvssource_t *pActiveSources)
     cvssource_t *pComp;
     qboolean     bXUp, bXDown;
     qboolean     bYUp, bYDown;
+    qboolean     bZUp;
     qboolean     bZDown;
     int          i;
     int          iIndex;
@@ -950,7 +951,7 @@ void VSS_CalcRepulsionForces(cvssource_t *pActiveSources)
         iY = (((int)floor(pCurrent->newOrigin[1] + 8192.0 + 0.5) / 96) % 32) << 5;
         iZ = (((int)floor(pCurrent->newOrigin[2] + 8192.0 + 0.5) / 96) % 16) << 10;
 
-        fOfs  = pCurrent->newRadius + 1.49 + 48.0;
+        fOfs  = pCurrent->newRadius * 1.49 + 48.0;
         iMaxX = ((int)floor(pCurrent->newOrigin[0] + fOfs + 8192.0 + 0.5) / 96) % 32;
         iMaxY = (((int)floor(pCurrent->newOrigin[1] + fOfs + 8192.0 + 0.5) / 96) % 32) << 5;
         iMaxZ = (((int)floor(pCurrent->newOrigin[2] + fOfs + 8192.0 + 0.5) / 96) % 16) << 10;
@@ -964,10 +965,10 @@ void VSS_CalcRepulsionForces(cvssource_t *pActiveSources)
         bYUp   = (iMaxY | (pCurrent->stindex & 0xFFFFFC1F)) != pCurrent->stindex;
         bYDown = (iMinY | (pCurrent->stindex & 0xFFFFFC1F)) != pCurrent->stindex;
 
-        iIndex = iMinZ | (pCurrent->stindex & 0xFFFFC3FF);
-        bZDown = iIndex != pCurrent->stindex;
+        bZUp   = (iMaxZ | (pCurrent->stindex & 0xFFFFC3FF)) != pCurrent->stindex;
+        bZDown = (iMinZ | (pCurrent->stindex & 0xFFFFC3FF)) != pCurrent->stindex;
 
-        if (iIndex == pCurrent->stindex) {
+        if (!bZUp) {
             iIndex = iMaxY | (pCurrent->stindex & 0xFFFFFC1F);
 
             i = 9;
@@ -999,7 +1000,7 @@ void VSS_CalcRepulsionForces(cvssource_t *pActiveSources)
                 }
                 continue;
             case 4:
-                iIndex = iMinY | (iIndex & 0xFFFFFFE0);
+                iIndex = iX | (iIndex & 0xFFFFFFE0);
                 if (bYDown) {
                     break;
                 }
@@ -1029,7 +1030,7 @@ void VSS_CalcRepulsionForces(cvssource_t *pActiveSources)
                 }
                 continue;
             case 9:
-                iIndex = iZ | (iIndex & 0xFFFFFFC3);
+                iIndex = iZ | (iIndex & 0xFFFFC3FF);
                 if (bYUp) {
                     break;
                 }
@@ -1077,7 +1078,7 @@ void VSS_CalcRepulsionForces(cvssource_t *pActiveSources)
                 }
                 continue;
             case 17:
-                iIndex = iMinZ | (iIndex & 0xFFFFFCC3);
+                iIndex = iMinZ | (iIndex & 0xFFFFC3FF);
                 if (bXUp) {
                     break;
                 }
