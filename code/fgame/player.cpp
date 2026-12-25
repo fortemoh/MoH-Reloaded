@@ -10001,7 +10001,9 @@ void Player::Join_DM_Team(Event *ev)
                 PostEvent(EV_Player_Respawn, 0);
                 gi.centerprintf(edict, " ");
             }
-        } else if (g_gametype->integer >= GT_TEAM) {
+        } else if (g_gametype->integer >= GT_TEAM && g_target_game > target_game_e::TG_MOH) {
+            // Added in 2.0
+            //  A weapon must be chosen again
             client->pers.dm_primary[0] = 0;
             UserSelectWeapon(false);
             Spectator();
