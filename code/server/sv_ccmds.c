@@ -1865,7 +1865,11 @@ void SV_AddOperatorCommands(void) {
 
 	// Changed in 2.0
 	//  Set medium mode regardless of if the developer mode is set
-	SV_MediumMode_f();
+	if (com_target_game->integer >= TG_MOHTA || developer->integer) {
+		SV_MediumMode_f();
+	} else {
+		SV_EasyMode_f();
+	}
 }
 
 /*
