@@ -2028,7 +2028,9 @@ qboolean Weapon::Drop(void)
     // Remove this from the owner's item list
     RemoveFromOwner();
 
-    if (g_droppeditemlife->value > 0) {
+    // Changed in 2.30
+    //  0 keeps them
+    if (g_droppeditemlife->value > 0 || g_target_game < target_game_e::TG_MOHTT) {
         PostEvent(EV_Remove, g_droppeditemlife->value);
     }
 
