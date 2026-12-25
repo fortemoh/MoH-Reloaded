@@ -2063,8 +2063,10 @@ static void Om_Targets(
 		return;
 	}
 	if (p->flags & OM_FLAG_FLAT) {
-		tSpk[0][s_frontL] = base * 0.7071f;
-		tSpk[0][s_frontR] = base * 0.7071f;
+		/* Fixed in Reloaded: the pan of a stream turns the far side down, as in Miles. */
+		const float pan = p->flags & OM_FLAG_PAN ? Om_Clamp(p->pan * 2.f, -1.f, 1.f) : 0.f;
+		tSpk[0][s_frontL] = base * 0.7071f * (pan > 0.f ? 1.f - pan : 1.f);
+		tSpk[0][s_frontR] = base * 0.7071f * (pan < 0.f ? 1.f + pan : 1.f);
 		return;
 	}
 	if (s_hrtfOn) {
