@@ -33,21 +33,21 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 Event EV_Game_Detail
 (
-    "skill",
-    EV_DEFAULT,
-    NULL,
-    NULL,
-    "game.skill",   
-    EV_GETTER   
-);
-
-Event EV_Game_Skill
-(
     "detail",
     EV_DEFAULT,
     NULL,
     NULL,
     "game.detail",
+    EV_GETTER
+);
+
+Event EV_Game_Skill
+(
+    "skill",
+    EV_DEFAULT,
+    NULL,
+    NULL,
+    "game.skill",
     EV_GETTER
 );
 
