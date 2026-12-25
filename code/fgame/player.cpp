@@ -3306,7 +3306,7 @@ void Player::SetStopwatch(int iDuration, stopWatchType_t type)
     } else {
         iStartTime = 0;
         if (iDuration) {
-            iStartTime = (int)level.svsFloatTime;
+            iStartTime = ceil(level.svsFloatTime);
         }
 
         Com_sprintf(szCmd, sizeof(szCmd), "stopwatch %i %i", iStartTime, iDuration);
