@@ -2596,6 +2596,14 @@ float BulletAttack(
             );
         }
 
+        if (bStockAA && !bBulletDone) {
+            // Fixed in Reloaded
+            //  Nothing was hit: the shot is drawn as far as AA 1.11's bullets fly.
+            //  The end of the longer range can lie beyond what MSG_WriteCoord
+            //  carries, and the shot was drawn along another line
+            vTmpEnd = start + vDir * 9216;
+        }
+
         VectorCopy(vTmpEnd, vEndArray[i]);
 
         if (iTracerFrequency && piTracerCount) {
