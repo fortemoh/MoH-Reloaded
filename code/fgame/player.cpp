@@ -5126,9 +5126,9 @@ void Player::Think(void)
         if (mLastTrailTime + g_aimLagTime->integer < level.inttime) {
             mLastTrailTime = level.inttime;
 
-            mvTrail[0]        = centroid;
-            mvTrailEyes[0]    = centroid;
-            mvTrailEyes[0][0] = EyePosition()[0];
+            mCurTrailOrigin              = (mCurTrailOrigin + 1) % MAX_TRAILS;
+            mvTrail[mCurTrailOrigin]     = centroid;
+            mvTrailEyes[mCurTrailOrigin] = EyePosition();
         }
     }
     UpdateFootsteps();
