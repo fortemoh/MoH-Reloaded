@@ -422,7 +422,7 @@ void ClientSpecialEffectsManager::LoadEffects()
         cgi.R_SpawnEffectModel(szEffectModel, vec_zero, axis);
         commandManager.ClearCurrentSFX();
 
-        for (j = 0; j < pEffect->m_iCommandCount - 1; j++) {
+        for (j = pEffect->m_iCommandCount - 1; j > 0; j--) {
             for (k = 0; k < j; k++) {
                 if (pEffect->m_commands[k]->fCommandTime > pEffect->m_commands[k + 1]->fCommandTime) {
                     specialeffectcommand_t *pCur = pEffect->m_commands[k];
