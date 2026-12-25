@@ -606,10 +606,12 @@ If NOT_PLAYERS is set, the teleporter does not teleport players
 If NOT_MONSTERS is set, the teleporter does not teleport monsters
 If NOT_PROJECTILES is set, the teleporter does not teleport projectiles (rockets, grenades, etc.)
 If NO_EFFECTS is set, the special effect will not happen and the teleport will be instant
+If NO_WAIT is set, the teleport will be instant
 
 ******************************************************************************/
 
 #define NO_EFFECTS (1 << 5)
+#define NO_WAIT    (1 << 6)
 
 Event EV_Teleporter_Teleport
 (
@@ -690,15 +692,12 @@ void Teleporter::StartTeleport(Event *ev)
         new_position = origin;
         new_position.z += mins.z;
         other->setOrigin(new_position);
-        other->NoLerpThisFrame();
     }
 
     // Create the teleport special effect
 
     fx = new Animate;
     fx->setOrigin(other->origin);
-
-    fx->NewAnim("idle", EV_Remove);
 
     if (is_sentient) {
         fx->setModel("fx_bigteleport.tik");
@@ -707,7 +706,9 @@ void Teleporter::StartTeleport(Event *ev)
         fx->setModel("fx_teleport2.tik");
     }
 
-    if (is_sentient) {
+    fx->NewAnim("idle", EV_Remove);
+
+    if (is_sentient && !(spawnflags & NO_WAIT)) {
         // Freeze the entity that went into the teleporter
 
         other->flags |= FL_IMMOBILE;
@@ -719,32 +720,21 @@ void Teleporter::StartTeleport(Event *ev)
     event = new Event(EV_Teleporter_Teleport);
     event->AddEntity(other);
 
-    if (is_sentient) {
+    if (is_sentient && !(spawnflags & NO_WAIT)) {
         PostEvent(event, 4);
+        other->PostEvent(EV_Hide, 2);
     } else {
         PostEvent(event, 0);
-    }
-
-    if (is_sentient) {
-        other->PostEvent(EV_CODEONLY, 2);
-
-        /* if ( !( spawnflags & NO_EFFECTS ) )
-			{
-			event = new Event( EV_Sound );
-			event->AddString( "snd_teleport" );
-			other->PostEvent( event, 2 );
-			} */
     }
 }
 
 void Teleporter::Teleport(Event *ev)
 {
-    Entity  *dest;
-    int      i;
-    Entity  *other;
-    Vector   mid;
-    Animate *fx;
-    Event   *event;
+    Entity *dest;
+    int     i;
+    Entity *other;
+    Vector  mid;
+    Event  *event;
 
     other = ev->GetEntity(1);
 
@@ -766,6 +756,7 @@ void Teleporter::Teleport(Event *ev)
     if (other->isSubclassOf(Sentient)) {
         other->origin   = dest->origin + Vector(0, 0, 1);
         other->velocity = vec_zero;
+        other->NoLerpThisFrame();
     } else {
         mid           = (absmax - absmin) * 0.5;
         other->origin = dest->origin + Vector(0, 0, 1);
@@ -817,37 +808,13 @@ void Teleporter::Teleport(Event *ev)
         teleport_label.Execute(this);
     }
 
-    // Skip effects if no_effects set
-
-    if (spawnflags & NO_EFFECTS) {
-        Event *event = new Event(EV_Teleporter_StopTeleport);
-        event->AddEntity(other);
-        ProcessEvent(event);
-        return;
-    }
-
-    // Spawn in effect
-
-    fx = new Animate;
-
-    fx->setOrigin(other->origin);
-
-    fx->NewAnim("idle", EV_Remove);
-
-    if (other->isSubclassOf(Sentient)) {
-        fx->setModel("fx_bigteleport.tik");
-    } else {
-        fx->setModel("fx_teleport2.tik");
+    if (other->isSubclassOf(Player)) {
+        Unregister(STRING_TELEPORT);
     }
 
     event = new Event(EV_Teleporter_StopTeleport);
     event->AddEntity(other);
-
-    if (other->isSubclassOf(Sentient)) {
-        PostEvent(event, 1.75);
-    } else {
-        PostEvent(event, FRAMETIME);
-    }
+    ProcessEvent(event);
 }
 
 void Teleporter::StopTeleport(Event *ev)
