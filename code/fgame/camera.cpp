@@ -1126,7 +1126,7 @@ void Camera::CameraThink(Event *ev)
     }
 
     CancelEventsOfType(EV_Camera_CameraThink);
-    PostEvent(EV_Camera_CameraThink, 0.05f);
+    PostEvent(EV_Camera_CameraThink, level.frametime);
 }
 
 void Camera::LookAt(Event *ev)
@@ -1264,7 +1264,7 @@ void Camera::FollowPath(SplinePath *path, qboolean loop, Entity *watch)
     followTime                  = level.time + followFadeTime;
     watchTime                   = level.time + watchFadeTime;
 
-    PostEvent(EV_Camera_CameraThink, FRAMETIME);
+    PostEvent(EV_Camera_CameraThink, level.frametime);
 }
 
 void Camera::Orbit(Entity *ent, float dist, Entity *watch, float yaw_offset, qboolean dotrace)
@@ -1308,7 +1308,7 @@ void Camera::Orbit(Entity *ent, float dist, Entity *watch, float yaw_offset, qbo
         newstate.watch.watchEnt = ent;
     }
 
-    PostEvent(EV_Camera_CameraThink, FRAMETIME);
+    PostEvent(EV_Camera_CameraThink, level.frametime);
 }
 
 void Camera::FollowEntity(Entity *ent, float dist, int mask, Entity *watch)
