@@ -351,7 +351,7 @@ bool SimpleActor::PathAvoidsSquadMates(void) const
     }
 
     VectorSub2D(player->origin, origin, vDelta2);
-    if (VectorLength2D(vDelta2) > Square(ai_pathcheckdist->value)) {
+    if (VectorLength2DSquared(vDelta2) > Square(ai_pathcheckdist->value)) {
         return true;
     }
 
@@ -370,6 +370,7 @@ bool SimpleActor::PathAvoidsSquadMates(void) const
         fDelta = fDistCap + 0.001 - fDistSoFar;
 
         if (fDelta > pNode->dist) {
+            fDelta = pNode->dist;
             VectorCopy(pNode->point, vPos);
         } else {
             VectorSubtract(pNode[1].point, pNode[0].point, vPos);
@@ -423,7 +424,7 @@ bool SimpleActor::PathAvoidsSquadMates(void) const
 
     do {
         for (i = 0; i < iNumBuddies; i++) {
-            VectorSub2D(pOther->origin, vPos, vDelta2);
+            VectorSub2D(pBuddy[i]->origin, vPos, vDelta2);
 
             if (VectorLength2DSquared(vDelta2) <= 900) {
                 return false;
@@ -431,9 +432,7 @@ bool SimpleActor::PathAvoidsSquadMates(void) const
 
             fRatio = DotProduct2D(vDelta2, pNode->dir);
             if (fRatio < 0 && fRatio >= -fDelta) {
-                vec2_t vInvDelta2 = {vDelta2[1], vDelta2[0]};
-
-                if (Square(DotProduct2D(vInvDelta2, pNode->dir)) <= 900) {
+                if (Square(CrossProduct2D(vDelta2, pNode->dir)) <= 900) {
                     return false;
                 }
             }
