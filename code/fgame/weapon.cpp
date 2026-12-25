@@ -1948,7 +1948,7 @@ qboolean Weapon::Drop(void)
 
     temp[0] += G_CRandom(25);
     temp[1] += G_CRandom(25);
-    temp[2]  = G_CRandom(50) + 150;
+    temp[2]  = G_Random(50) + 150;
     velocity = owner->velocity * 0.5 + temp;
 
     avelocity = Vector(0, G_CRandom(120), 0);
