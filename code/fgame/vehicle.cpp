@@ -5654,8 +5654,9 @@ void Vehicle::EventDamage(Event *ev)
         return;
     }
 
+    // Added in 2.30
     pEnt = ev->GetEntity(1);
-    if (pEnt && pEnt == driver.ent) {
+    if (g_target_game >= target_game_e::TG_MOHTT && pEnt && pEnt == driver.ent) {
         return;
     }
 
