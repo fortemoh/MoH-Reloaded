@@ -4565,14 +4565,18 @@ void Player::ClientThink(void)
     }
     last_ucmd = *current_ucmd;
 
+    // Fixed in OPM
+    //  There can't be multiple weapon commands
+    //  So clear the weapon commands and use the latest one, all of it:
+    //  also the bits it shares with the one before
+    const int weaponCommand = current_ucmd->buttons & G_GetWeaponCommandMask();
+
     new_buttons = current_ucmd->buttons & ~buttons;
-    if (new_buttons & G_GetWeaponCommandMask()) {
-        // Fixed in OPM
-        //  There can't be multiple weapon commands
-        //  So clear the weapon commands and use the latest one
+    if (weaponCommand && weaponCommand != (buttons & G_GetWeaponCommandMask())) {
         server_new_buttons &= ~G_GetWeaponCommandMask();
+        new_buttons |= weaponCommand;
     }
-    server_new_buttons |= current_ucmd->buttons & ~buttons;
+    server_new_buttons |= new_buttons;
     buttons = current_ucmd->buttons;
 
     if (camera) {
