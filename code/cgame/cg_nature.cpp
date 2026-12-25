@@ -174,10 +174,14 @@ void CG_Rain(centity_t *cent)
         vStart[0] = (float)(iRandom % (int)(vOe[0] + 1.0)) + vOmins[0];
         iRandom   = ((214013u * iRandom + 2531011) >> 16) & 0x7FFF;
         vStart[1] = (float)(iRandom % (int)(vOe[1] + 1.0)) + vOmins[1];
-        iRandom   = ((214013u * iRandom + 2531011) >> 16) & 0x7FFF;
-        // Fixed in 2.0
-        //  Use random height instead of the max height to avoid waiting for it to fall down
-        vStart[2] = (float)(iRandom % (int)(vOe[2] + 1.0)) + vOmins[2];
+        if (cg_protocol >= PROTOCOL_MOHTA_MIN) {
+            // Fixed in 2.0
+            //  Use random height instead of the max height to avoid waiting for it to fall down
+            iRandom   = ((214013u * iRandom + 2531011) >> 16) & 0x7FFF;
+            vStart[2] = (float)(iRandom % (int)(vOe[2] + 1.0)) + vOmins[2];
+        } else {
+            vStart[2] = vOmaxs[2];
+        }
 
         VectorSubtract(cg.refdef.vieworg, vStart, vLength);
         vLength[2] = 0;
@@ -194,7 +198,7 @@ void CG_Rain(centity_t *cent)
         // Fixed in 2.0
         //  Use individual particle's origin to determine the life rather than the bounding box
         iLife = (int)((vStart[2] - vOmins[2]) / ((float)(iRandom % cg.rain.speed_vary) + cg.rain.speed) * 1000.0);
-        if (iLife > 10000) {
+        if (cg_protocol >= PROTOCOL_MOHTA_MIN && iLife > 10000) {
             // Fixed in 2.0
             //  Rain particles must not last longer than 10 seconds
             iLife = 10000;
