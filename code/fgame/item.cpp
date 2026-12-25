@@ -494,7 +494,26 @@ qboolean Item::Drop(void)
         return false;
     }
 
-    setOrigin(owner->origin + Vector("0 0 40"));
+    const Vector above = owner->origin + Vector(0, 0, 40);
+    Vector       place = above;
+
+    if (g_target_game > target_game_e::TG_MOH) {
+        // Added in 2.0
+        //  Look for room to the sides if there is none above the owner
+        setSolidType(SOLID_NOT);
+
+        for (const Vector& side : {Vector(0, 0, 0), Vector(25, 0, 0), Vector(0, 25, 0), Vector(-25, 0, 0)}) {
+            const Vector  spot  = above + side;
+            const trace_t trace = G_Trace(spot, mins, maxs, spot, owner, MASK_SOLID, false, "Item::Drop");
+
+            if (!trace.startsolid && !trace.allsolid) {
+                place = spot;
+                break;
+            }
+        }
+    }
+
+    setOrigin(place);
 
     // drop the item
     PlaceItem();
