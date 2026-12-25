@@ -238,6 +238,45 @@ int main()
         CHECK(released == (late > PLAYERMOVE_HOLD_KEYS_MSEC));
     }
 
+    // 9. A guess is run again with the commands it stood in for
+    PlayerMove_Reset(&c, 1000, qtrue);
+    c.hasDelay  = qtrue;
+    c.heldDelay = 100;
+    {
+        usercmd_t cmd = MakeCmd(4980, 127, 0, 0, BUTTON_RUN);
+        PlayerMove_PushCmd(&c, &cmd);
+        PlayerMove_BuildTickSteps(&c, 5100, 50, steps, &start, &clock, &released);
+        CHECK(clock == 5000 && c.told == 4980);
+        cmd = MakeCmd(5030, 0, 127, 0, BUTTON_RUN);
+        PlayerMove_PushCmd(&c, &cmd);
+        n = PlayerMove_BuildTickSteps(&c, 5150, 50 + 20, steps, &start, &clock, &released);
+        CHECK(start == 4980 && clock == 5050 && TotalStepMsec(steps, n, start) == 70);
+        CHECK(steps[0].forwardmove == 0 && steps[0].rightmove == 127);
+    }
+
+    // 10. However their delay changes and whatever is run again, a tick never moves them on by more than a
+    //     server frame
+    PlayerMove_Reset(&c, 1000, qtrue);
+    svs = 1200;
+    for (unsigned i = 0, r = 1; i < 2000; i++, svs += 50) {
+        const int last = c.clock;
+
+        r = r * 1103515245 + 12345;
+        if (r >> 16 & 3) {
+            usercmd_t cmd = MakeCmd(svs - 40 - (int)(r >> 18) % 160, 127, 0, 0, BUTTON_RUN);
+            if (PlayerMove_AcceptCmd(&c, cmd.serverTime)) {
+                PlayerMove_PushCmd(&c, &cmd);
+            }
+        }
+        PlayerMove_UpdateDelay(&c, svs, qfalse);
+        if (c.hasDelay) {
+            const int guess = c.told < last && c.told < c.lastCmdTime ? last - c.told : 0;
+
+            n = PlayerMove_BuildTickSteps(&c, svs, 50 + guess, steps, &start, &clock, &released);
+            CHECK(n <= PLAYERMOVE_MAX_STEPS && TotalStepMsec(steps, n, start) == 50 + guess);
+        }
+    }
+
     if (failures) {
         fprintf(stderr, "%d failure(s)\n", failures);
         return 1;
