@@ -626,8 +626,8 @@ static int *CG_SpeedSlot(const playerState_t *ps, qboolean run, qboolean crouche
     if (ps->groundEntityNum == ENTITYNUM_NONE) {
         return &cg.topSpeed.air;
     }
-    // the tick before a jump has crouching speed without crouching
-    if (ps->pm_flags & PMF_VIEW_JUMP_START) {
+    // the tick before a jump has crouching speed without crouching (CG_PredictJump gives it to ours)
+    if ((ps->pm_flags & PMF_VIEW_JUMP_START) && !cg_jumpTime) {
         return NULL;
     }
     if (weapon < 0 || weapon > MAX_WEAPONS) {
@@ -843,6 +843,7 @@ static void CG_PredictJump(qboolean pressed, const vec3_t eye)
         cg_jumpTime = last + Q_max(1, (cmd->serverTime - last + frame - 1) / frame) * frame;
     }
     if (cg_jumpTime && cmd->serverTime > cg_jumpTime) {
+        ps->pm_flags |= PMF_VIEW_JUMP_START; // the eye goes down with it
         ps->speed = BG_SpeedTimes(ps->speed, 0.6f);
         if (cmd->serverTime > cg_jumpTime + 50) {
             ps->velocity[2] += JUMP_VELOCITY(ps);
@@ -1071,6 +1072,7 @@ void CG_PredictPlayerState(void)
 
     cg_lastMove.traceValid = cg_lastMove.pointValid = qfalse;
 
+    cg_jumpTime = 0; // first, or CG_LearnSpeed takes a snapshot's slow tick for ours
     CG_LearnSpeed(&cg.predicted_player_state, current, latestCmd.serverTime);
     CG_LearnMoveDelay(&cg.predicted_player_state);
     snapSpeed     = cg.predicted_player_state.speed;
@@ -1081,7 +1083,6 @@ void CG_PredictPlayerState(void)
     upHeld        = 0;
     sprinting     = cg.topSpeed.sprinting;
     cg_replayTime = cg.predicted_player_state.commandTime;
-    cg_jumpTime   = 0;
     if (cg.predicted_player_state.pm_flags & PMF_VIEW_JUMP_START) {
         cg.jumping = qtrue;
         if (cg.predicted_player_state.groundEntityNum != ENTITYNUM_NONE) {
