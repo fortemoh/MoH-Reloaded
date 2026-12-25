@@ -2344,6 +2344,10 @@ void Player::InitClient(void)
     memset(client, 0, sizeof(*client));
     client->pers = saved;
 
+    // Added in OPM
+    //  Initialize the ground entity
+    client->ps.groundEntityNum = ENTITYNUM_NONE;
+
     client->ps.clientNum   = client - game.clients;
     client->lastActiveTime = level.inttime;
     client->ps.commandTime = level.svsTime;
@@ -3606,7 +3610,7 @@ void Player::GetMoveInfo(pmove_t *pm)
 
     // Set the ground entity
     groundentity = NULL;
-    if (pm->ps->groundEntityNum != ENTITYNUM_NONE) {
+    if (pm->ps->groundEntityNum != ENTITYNUM_NONE && !m_pGlueMaster) {
         groundentity = &g_entities[pm->ps->groundEntityNum];
         airspeed     = 200;
 
@@ -3719,10 +3723,6 @@ void Player::SetMoveInfo(pmove_t *pm, usercmd_t *ucmd)
     }
 
     pm->protocol = g_protocol;
-
-    // Added in OPM
-    //  Initialize the ground entity
-    pm->ps->groundEntityNum = ENTITYNUM_NONE;
 }
 
 pmtype_t Player::GetMovePlayerMoveType(void)
