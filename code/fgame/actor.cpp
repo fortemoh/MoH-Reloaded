@@ -10075,7 +10075,7 @@ bool Actor::CanKickGrenade(Vector& vFrom, Vector& vTo, Vector& vFace, Vector *pv
     }
 
     fDist = VectorLength2D(vDelta);
-    if (fDist < 256 || fDist >= (255401.28f / sv_gravity->value * 0.8f + 192.f)) {
+    if (fDist < 256 || fDist >= (255401.28f / (sv_gravity->value * 0.8f) + 192.f)) {
         return false;
     }
 
@@ -10087,6 +10087,7 @@ bool Actor::CanKickGrenade(Vector& vFrom, Vector& vTo, Vector& vFace, Vector *pv
 
     vDelta.x *= fScale;
     vDelta.y *= fScale;
+    fDist *= fScale;
     vEnd = vStart + vDelta;
 
     *pvVel = CalcKickVelocity(vDelta, fDist);
