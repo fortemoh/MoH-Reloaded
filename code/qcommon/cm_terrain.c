@@ -626,6 +626,11 @@ float CM_CheckTerrainTriSphere(pointtrace_t *pt, float x0, float y0, int iPlane)
             fSpherePlane = 0;
         }
     } else {
+        if (d1 > -sphere.radius) {
+            // already touching it, and on the way out
+            return pt->tw->trace.fraction;
+        }
+
         fSpherePlane = (d1 + sphere.radius) / (d1 - d2) - fMaxFraction;
 
         if (fSpherePlane > 1) {
