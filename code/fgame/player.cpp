@@ -2677,6 +2677,7 @@ void Player::ChooseSpawnPoint(void)
 
     if (p->m_bDeleteOnSpawn) {
         delete p;
+        m_pLastSpawnpoint = NULL;
     } else {
         p->Unregister(STRING_SPAWN);
         m_pLastSpawnpoint = p;
