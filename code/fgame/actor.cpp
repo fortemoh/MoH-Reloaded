@@ -11514,7 +11514,7 @@ bool Actor::ShortenPathToAttack(float fMinDist)
             continue;
         }
 
-        if (CanSeeFrom(pathnode->point - eyeposition, m_Enemy)) {
+        if (CanSeeFrom(eyeposition + pathnode->point, m_Enemy)) {
             m_Path.TrimPathFromEnd(pathnode - LastPathNode());
             return true;
         }
