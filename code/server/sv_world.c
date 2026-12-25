@@ -206,7 +206,8 @@ void SV_LinkEntity( gentity_t *gEnt ) {
 		gEnt->s.solid = 0;
 		break;
 	case SOLID_BBOX:
-		if( !gEnt->r.contents || ( gEnt->r.contents == CONTENTS_SHOOTONLY ) )
+		// Changed in Reloaded: CONTENTS_WEAPONCLIP, which players walk through too
+		if( !gEnt->r.contents || gEnt->r.contents == CONTENTS_SHOOTONLY || gEnt->r.contents == CONTENTS_WEAPONCLIP )
 		{
 			gEnt->s.solid = 0;
 		}
