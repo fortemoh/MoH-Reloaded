@@ -525,7 +525,7 @@ Event EV_Player_SafeHolster
 Event EV_Player_SafeZoom
 (
     "safezoom",
-    EV_DEFAULT,
+    EV_CONSOLE,
     "b",
     "zoomin",
     "0 turns off zoom,"
@@ -534,7 +534,7 @@ Event EV_Player_SafeZoom
 Event EV_Player_ZoomOff
 (
     "zoomoff",
-    EV_DEFAULT,
+    EV_CONSOLE,
     NULL,
     NULL,
     "makes sure that zoom is off",
