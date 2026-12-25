@@ -350,7 +350,6 @@ void CVAR_Init(void)
     timelimit         = gi.Cvar_Get("timelimit", "0", CVAR_SERVERINFO);
     roundlimit        = gi.Cvar_Get("roundlimit", "0", CVAR_SERVERINFO);
     g_allowjointime   = gi.Cvar_Get("g_allowjointime", "30", CVAR_SERVERINFO);
-    g_teamswitchdelay = gi.Cvar_Get("g_teamswitchdelay", "15", 0);
 
     flood_msgs      = gi.Cvar_Get("flood_msgs", "4", 0);
     flood_persecond = gi.Cvar_Get("flood_persecond", "4", 0);
@@ -532,7 +531,10 @@ void CVAR_Init(void)
     g_inactivekick     = gi.Cvar_Get("g_inactivekick", "900", CVAR_ARCHIVE);
     g_teamkillwarn     = gi.Cvar_Get("g_teamkillwarn", "3", CVAR_ARCHIVE);
     g_teamkillkick     = gi.Cvar_Get("g_teamkillkick", "5", CVAR_ARCHIVE);
-    g_teamswitchdelay  = gi.Cvar_Get("g_teamswitchdelay", "15", CVAR_ARCHIVE);
+    // Changed in 2.0
+    //  15 seconds instead of 20
+    g_teamswitchdelay =
+        gi.Cvar_Get("g_teamswitchdelay", g_target_game > target_game_e::TG_MOH ? "15" : "20", CVAR_ARCHIVE);
     g_shownpc          = gi.Cvar_Get("g_shownpc", "0", 0);
 
     // Removed in OPM
