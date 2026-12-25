@@ -839,7 +839,7 @@ void Sentient::EventToggleItemUse(Event *ev)
 
     item = GetActiveWeapon(WEAPON_MAIN);
 
-    if (item && item->IsSubclassOfInventoryItem()) {
+    if (item && (item->GetWeaponClass() & WEAPON_CLASS_ITEM1)) {
         if (lastActiveWeapon.weapon) {
             ActivateLastActiveWeapon();
         }
