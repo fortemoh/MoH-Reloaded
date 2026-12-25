@@ -4280,6 +4280,19 @@ void Player::TurretMove(usercmd_t *ucmd)
     }
 }
 
+void Player::SpectateInactive(void)
+{
+    if (g_protocol >= protocol_e::PROTOCOL_MOHTA_MIN) {
+        PostEvent(EV_Player_Spectator, 0);
+        return;
+    }
+
+    // Changed in 2.0
+    //  In 1.11 the weapon choice is kept
+    SetTeam(TEAM_SPECTATOR);
+    PostEvent(EV_Player_Respawn, 0);
+}
+
 void Player::ClientInactivityTimer(void)
 {
     if (g_gametype->integer == GT_SINGLE_PLAYER) {
@@ -4360,7 +4373,7 @@ void Player::ClientInactivityTimer(void)
             return;
         }
 
-        PostEvent(EV_Player_Spectator, 0);
+        SpectateInactive();
         return;
     }
 
@@ -4369,7 +4382,7 @@ void Player::ClientInactivityTimer(void)
     //  (dead until the next round or respawn wave, or joined too late)
     if (g_inactivespectate->integer && client->lastActiveTime < level.inttime - g_inactivespectate->integer * 1000
         && !IsSpectator()) {
-        PostEvent(EV_Player_Spectator, 0);
+        SpectateInactive();
         return;
     }
 
