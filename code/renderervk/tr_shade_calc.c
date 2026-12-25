@@ -1322,7 +1322,7 @@ void RB_CalcEnvironmentTexCoords2(float* st)
 
     for (i = 0; i < tess.numVertexes; i++, v += 4, normal += 4, st += 2)
     {
-        VectorSubtract(backEnd.ori.viewOrigin, v, viewer);
+        VectorSubtract(v, backEnd.ori.viewOrigin, viewer);
         VectorNormalizeFast(viewer);
 
         d = DotProduct(normal, viewer);
@@ -1342,8 +1342,8 @@ void RB_CalcEnvironmentTexCoords2(float* st)
 		worldReflected[0] = backEnd.ori.axis[2][0] * reflected[2] + worldReflected[0];
 		worldReflected[2] = backEnd.ori.axis[2][2] * reflected[2] + worldReflected[2];
 
-        st[0] = 0.5 + reflected[1] * 0.5;
-        st[1] = 0.5 - reflected[2] * 0.5;
+        st[0] = 0.5 + worldReflected[0] * 0.5;
+        st[1] = 0.5 - worldReflected[2] * 0.5;
     }
 }
 
@@ -1944,7 +1944,8 @@ tr.overbrightMult, the eye position and the distances of distFade; at word
 16, 3 deforms of 8 words (with the temporal path's motion vectors, the
 values of the last frame in the words a deform leaves free: RB_FxDeformMotion);
 at word 40, 2 units of 40 words: source, number
-of modifiers, the vectors of tcGen vector, then 4 modifiers of 8 words; at
+of modifiers, the vectors of tcGen vector or the world's x and z in the
+model's space for tcGen environmentmodel, then 4 modifiers of 8 words; at
 word 120 the draw's constant color (FX_CONSTANT_COLOR: the draw has no
 colors per vertex); at word 128 the min and max of each deform that is a
 flap. Light list: the number of lights, then from word 8 one
@@ -2327,7 +2328,7 @@ static void RB_FxScroll( uint32_t *w, const float scrollSpeed[2] ) {
 // the unit's source and modifiers
 static void RB_FxUnit( uint32_t *w, const textureBundle_t *bundle ) {
 	float *f = (float *)w;
-	int tm, n;
+	int i, tm, n;
 
 	switch ( bundle->tcGen ) {
 	case TCGEN_TEXTURE:
@@ -2341,6 +2342,10 @@ static void RB_FxUnit( uint32_t *w, const textureBundle_t *bundle ) {
 		break;
 	case TCGEN_ENVIRONMENT_MAPPED2:
 		w[0] = FX_TC_ENVIRONMENT2;
+		for ( i = 0; i < 3; i++ ) {
+			f[2 + i] = backEnd.ori.axis[i][0];
+			f[5 + i] = backEnd.ori.axis[i][2];
+		}
 		break;
 	case TCGEN_VECTOR:
 		w[0] = FX_TC_VECTOR;

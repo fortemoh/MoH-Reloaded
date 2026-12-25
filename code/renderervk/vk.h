@@ -532,14 +532,18 @@ to at a lower level of detail, in the surface), bone remap tables (bone of
 a mesh to bone of the entity) and indexes.
 
 Frame data: draw records (vkSkinDraw_t), the bones of each entity
-(skelBoneCache_t, 16 words each) after the view origin in its space (4
-words, for environment mapped passes), its morph weights (ints), and light
-lists (count, ambient RGBA8, then a vkSkinLight_t per light).
+(skelBoneCache_t, 16 words each) after the view origin and the world's x
+and z in its space (VK_SKIN_VIEW_WORDS, for environment mapped passes), its
+morph weights (ints), and light lists (count, ambient RGBA8, then a vkSkinLight_t per light).
 
 ====================================================================
 */
 
 #define VK_SKIN_NONE	0xFFFFFFFFu
+
+// the view origin, the world's x and its z before an entity's bones, 4 words
+// each (the last unused)
+#define VK_SKIN_VIEW_WORDS	12
 
 // in a scene of the temporal path (vk_begin_scene), the 4 words before an
 // entity's view origin in the frame data: the first word of its bones and

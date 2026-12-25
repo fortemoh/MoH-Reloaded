@@ -109,6 +109,11 @@ const uint LIGHT_SPOT_FAST = 3u;
 
 const uint NONE = 0xFFFFFFFFu;
 
+// the words before an entity's bones (vk.h, VK_SKIN_VIEW_WORDS and, before
+// those, VK_SKIN_PREV_WORDS)
+const uint VIEW_WORDS = 12u;
+const uint PREV_WORDS = 4u;
+
 // the texture coordinates (vk.h, VK_SKIN_ENV_*)
 const uint ENV_SHIFT = 30u;
 const uint ENV_MAPPED = 1u;
@@ -353,8 +358,10 @@ void main() {
 	v_color = lights != NONE ? lightColor( lights, xyz, normal ) : unpackColor( frame[draw + 5u] );
 	if ( env == ENV_MAPPED || env == ENV_MAPPED2 ) {
 		// RB_CalcEnvironmentTexCoords, RB_CalcEnvironmentTexCoords2: the view
-		// origin in the entity's space is in front of its bones
-		precise vec3 viewer = frameVec3( frame[draw] - 4u ) - xyz;
+		// origin and the world's x and z in the entity's space are in front of
+		// its bones
+		uint view = frame[draw] - VIEW_WORDS;
+		precise vec3 viewer = env == ENV_MAPPED ? frameVec3( view ) - xyz : xyz - frameVec3( view );
 		precise vec3 reflected;
 		precise float d;
 		precise vec2 st;
@@ -363,14 +370,18 @@ void main() {
 		d = dot3( normal, viewer );
 		if ( env == ENV_MAPPED ) {
 			reflected = ( normal * 2.0 ) * d - viewer;
-		} else if ( d > 0.0 ) {
-			reflected = viewer;
+			st.x = 0.5 + reflected.y * 0.5;
+			st.y = 0.5 - reflected.z * 0.5;
 		} else {
-			d = d * -2.0;
-			reflected = normal * d + viewer;
+			if ( d > 0.0 ) {
+				reflected = viewer;
+			} else {
+				d = d * -2.0;
+				reflected = normal * d + viewer;
+			}
+			st.x = 0.5 + dot3( reflected, frameVec3( view + 4u ) ) * 0.5;
+			st.y = 0.5 - dot3( reflected, frameVec3( view + 8u ) ) * 0.5;
 		}
-		st.x = 0.5 + reflected.y * 0.5;
-		st.y = 0.5 - reflected.z * 0.5;
 		v_st0 = st;
 	} else {
 		v_st0 = vec2( skinFloat( vert + 3u ), skinFloat( vert + 4u ) );
@@ -386,8 +397,9 @@ void main() {
 	if ( TEMPORAL_MOTION ) {
 		// the words before the view origin: the last frame's bones and morph
 		// weights in its frame data, VK_SKIN_NONE without them
-		uint prevBones = frame[frame[draw] - 8u];
-		uint prevMorphs = frame[frame[draw] - 7u];
+		uint prev = frame[draw] - VIEW_WORDS - PREV_WORDS;
+		uint prevBones = frame[prev];
+		uint prevMorphs = frame[prev + 1u];
 		vec3 prevXyz = prevBones != NONE ? prevPosition( draw, vert, prevBones, prevMorphs, scale ) : xyz;
 
 		v_currClip = gl_Position - vec4( pc.jitter.xy * gl_Position.w, 0.0, 0.0 );

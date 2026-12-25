@@ -555,13 +555,14 @@ RB_SkinEntity
 
 The current entity's bones and morph weights in the frame data, once per
 frame (its e.bonestart changes with each view it is added to), the view
-origin in its space before them
+origin and the world's x and z in its space before them
 ===============
 */
 static qboolean RB_SkinEntity( unsigned int serial ) {
 	trRefEntity_t *ent = backEnd.currentEntity;
-	int numBones, numMorphs, first, prevWords;
+	int numBones, numMorphs, first, prevWords, i;
 	uint32_t *data;
+	float *view;
 
 	// in the temporal path's scene, the last frame's bones and morph
 	// weights first (VK_SKIN_PREV_WORDS, tr_temporal.c): its shaders read
@@ -573,7 +574,7 @@ static qboolean RB_SkinEntity( unsigned int serial ) {
 
 	numBones = ri.TIKI_GetNumChannels( ent->e.tiki );
 	numMorphs = ent->e.hasMorph ? ent->numMorphs : 0;
-	first = vk_alloc_skin_frame( prevWords + 4 + numBones * 16 + numMorphs, &data );
+	first = vk_alloc_skin_frame( prevWords + VK_SKIN_VIEW_WORDS + numBones * 16 + numMorphs, &data );
 	if ( first < 0 ) {
 		return qfalse;
 	}
@@ -583,16 +584,23 @@ static qboolean RB_SkinEntity( unsigned int serial ) {
 		data += prevWords;
 		first += prevWords;
 	}
-	Com_Memcpy( data, backEnd.ori.viewOrigin, sizeof( vec3_t ) );
-	data[3] = 0;
-	Com_Memcpy( data + 4, &backEnd.refdef.skelBones[ent->e.bonestart], sizeof( skelBoneCache_t ) * numBones );
-	Com_Memcpy( data + 4 + numBones * 16, &backEnd.refdef.skelMorphs[ent->e.morphstart], sizeof( int ) * numMorphs );
+	view = (float *)data;
+	VectorCopy( backEnd.ori.viewOrigin, view );
+	for ( i = 0; i < 3; i++ ) {
+		view[4 + i] = backEnd.ori.axis[i][0];
+		view[8 + i] = backEnd.ori.axis[i][2];
+	}
+	view[3] = view[7] = view[11] = 0;
+	data += VK_SKIN_VIEW_WORDS;
+	first += VK_SKIN_VIEW_WORDS;
+	Com_Memcpy( data, &backEnd.refdef.skelBones[ent->e.bonestart], sizeof( skelBoneCache_t ) * numBones );
+	Com_Memcpy( data + numBones * 16, &backEnd.refdef.skelMorphs[ent->e.morphstart], sizeof( int ) * numMorphs );
 
 	ent->skinSerial = serial;
 	ent->skinBonestart = ent->e.bonestart;
 	ent->skinPrev = prevWords != 0;
-	ent->skinBones = first + 4;
-	ent->skinMorphs = ent->e.hasMorph ? first + 4 + numBones * 16 : VK_SKIN_NONE;
+	ent->skinBones = first;
+	ent->skinMorphs = ent->e.hasMorph ? first + numBones * 16 : VK_SKIN_NONE;
 	ent->skinLights = VK_SKIN_NONE;
 	if ( prevWords ) {
 		RB_TemporalRecordSkin( numBones, ent->skinBones, ent->skinMorphs );

@@ -351,7 +351,7 @@ vec2 texCoords( uint unit, vec3 xyz, vec3 normal ) {
 		st = in_st1;
 	} else if ( mode == TC_ENVIRONMENT || mode == TC_ENVIRONMENT2 ) {
 		// RB_CalcEnvironmentTexCoords, RB_CalcEnvironmentTexCoords2
-		precise vec3 viewer = recVec3( FX_VIEW ) - xyz;
+		precise vec3 viewer = mode == TC_ENVIRONMENT ? recVec3( FX_VIEW ) - xyz : xyz - recVec3( FX_VIEW );
 		precise vec3 reflected;
 		precise float d;
 
@@ -359,14 +359,18 @@ vec2 texCoords( uint unit, vec3 xyz, vec3 normal ) {
 		d = dot3( normal, viewer );
 		if ( mode == TC_ENVIRONMENT ) {
 			reflected = ( normal * 2.0 ) * d - viewer;
-		} else if ( d > 0.0 ) {
-			reflected = viewer;
+			st.x = 0.5 + reflected.y * 0.5;
+			st.y = 0.5 - reflected.z * 0.5;
 		} else {
-			d = d * -2.0;
-			reflected = normal * d + viewer;
+			if ( d > 0.0 ) {
+				reflected = viewer;
+			} else {
+				d = d * -2.0;
+				reflected = normal * d + viewer;
+			}
+			st.x = 0.5 + dot3( reflected, recVec3( u + 2u ) ) * 0.5;
+			st.y = 0.5 - dot3( reflected, recVec3( u + 5u ) ) * 0.5;
 		}
-		st.x = 0.5 + reflected.y * 0.5;
-		st.y = 0.5 - reflected.z * 0.5;
 	} else if ( mode == TC_VECTOR ) {
 		st.x = dot3( xyz, recVec3( u + 2u ) );
 		st.y = dot3( xyz, recVec3( u + 5u ) );
