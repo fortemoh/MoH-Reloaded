@@ -3428,15 +3428,7 @@ void ScriptThread::SetAllAIOn(Event *ev)
 
 void ScriptThread::CenterPrint(Event *ev)
 {
-    int        j;
-    gentity_t *other;
-
-    for (j = 0; j < game.maxclients; j++) {
-        other = &g_entities[j];
-        if (other->inuse && other->client) {
-            gi.centerprintf(other, ev->GetString(1));
-        }
-    }
+    // Empty in every version of the game
 }
 
 void ScriptThread::LocationPrint(Event *ev)
