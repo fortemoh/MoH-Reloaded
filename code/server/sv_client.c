@@ -1175,7 +1175,7 @@ int SV_WriteDownloadToClient(client_t *cl, msg_t *msg)
 			MSG_WriteByte( msg, svc_download );
 			MSG_WriteShort( msg, 0 ); // client is expecting block zero
 			MSG_WriteLong( msg, -1 ); // illegal file size
-			MSG_WriteString( msg, errorMessage );
+			MSG_WriteScrambledString( msg, errorMessage );
 
 			*cl->downloadName = 0;
 			
