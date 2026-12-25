@@ -25,7 +25,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 //
 // Every server (Allied Assault 1.11, Spearhead, Breakthrough, OpenMoHAA) sends
 // a spectator who follows a player that player's own origin, view angles, eye
-// height, velocity and fov, and a camera behind them (at their eye on Reborn's
+// height, velocity and fov, and a camera behind them (at their eye on some
 // servers), which isn't used here (fgame's Player::SetPlayerView, the same code
 // in the original game libraries).
 //
@@ -91,6 +91,8 @@ typedef struct {
 static struct {
     int      follow;     // the player watched through their eyes in the last snapshot read, -1 none
     int      serverTime; // that snapshot's
+    entityState_t kept[2]; // them and the gun in their hands as in it, and how many that is
+    int      numKept;
     int      weaponEnt; // the gun in their hands, and its animation
     feAnim_t weaponAnim;
     feAnim_t torsoAnim[2]; // the animations in their upper body's two slots, and how long each has run (its time
@@ -599,7 +601,7 @@ static qboolean FE_IsClass(dtiki_t *tiki, const char *classname)
 FE_FindWeapon
 
 The gun in the player's hands: an entity on one of them whose model is a weapon, or Spearhead's packed MG42
-(CarryableTurret, an item with no weapon type). Some servers (Reborn's) show the holstered ones on their body too
+(CarryableTurret, an item with no weapon type). Some servers show the holstered ones on their body too
 ===============
 */
 static const entityState_t *FE_FindWeapon(const snapshot_t *snap, const entityState_t *pl, dtiki_t **tikiOut)
@@ -1297,12 +1299,22 @@ void CG_FollowEyes_Snapshot(snapshot_t *snap)
 
     if (follow >= 0 && follow < MAX_CLIENTS && follow != cg.clientNum) {
         for (i = 0; i < snap->numEntities; i++) {
-            // (elsewhere, the state sent isn't theirs; an entity's origin can come rounded to a quarter)
-            if (snap->entities[i].number == follow && snap->entities[i].eType == ET_PLAYER
-                && DistanceSquared(snap->entities[i].origin, ps->origin) < 1) {
+            if (snap->entities[i].number == follow && snap->entities[i].eType == ET_PLAYER) {
                 pl = &snap->entities[i];
                 break;
             }
+        }
+
+        // not sent while the camera behind them is in a wall or the floor, and sees nothing: as they last were
+        if (!pl && follow == fe.follow && snap->numEntities + fe.numKept <= MAX_ENTITIES_IN_SNAPSHOT) {
+            VectorCopy(ps->origin, fe.kept[0].origin);
+            pl = memcpy(&snap->entities[snap->numEntities], fe.kept, fe.numKept * sizeof(entityState_t));
+            snap->numEntities += fe.numKept;
+        }
+
+        // another camera: the state sent isn't theirs (an entity's origin can come rounded to a quarter)
+        if (pl && DistanceSquared(pl->origin, ps->origin) >= 1) {
+            pl = NULL;
         }
     }
 
@@ -1417,8 +1429,13 @@ void CG_FollowEyes_Snapshot(snapshot_t *snap)
     weapon  = FE_FindWeapon(snap, pl, &tiki);
     vmAnim  = -1;
     vmStart = 0;
+
+    fe.kept[0] = *pl;
+    fe.numKept = 1;
     if (weapon) {
         const frameInfo_t *fi = NULL;
+
+        fe.kept[fe.numKept++] = *weapon;
 
         item = FE_ItemIndex(FE_ServerInitArg(tiki, "name"));
         if (item > 0) {
