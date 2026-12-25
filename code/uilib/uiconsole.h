@@ -92,14 +92,6 @@ public:
     // Added: the line being typed, the caret in it
     const str& getCurrentLine(void) const { return m_currentline; }
     size_t     getCaret(void) const { return m_caret; }
-    // Added: the line being typed dropped, as after one is sent (its place in the history and its completion too)
-    void       ClearCurrentLine(void)
-    {
-        m_currentline             = "";
-        m_caret                   = 0;
-        m_historyposition         = NULL;
-        m_refreshcompletionbuffer = true;
-    }
     void     CalcLineBreaks(item& theItem);
     void     Clear(void);
     void     FrameInitialized(void) override;
@@ -190,6 +182,4 @@ public:
     void     SetQuickMessageMode(qboolean bQuickMessage);
     int      GetMessageMode(void);
     void     SetMessageMode(int iMode);
-    // Added: the console in it
-    UIDMConsole *getConsole(void) { return m_console; }
 };
