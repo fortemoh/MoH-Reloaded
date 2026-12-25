@@ -1447,6 +1447,11 @@ void VK_CreateSwapchain( void ) {
 		if ( imageCount < caps.minImageCount ) {
 			imageCount = caps.minImageCount;
 		}
+	} else if ( imageCount < 3 && ( vk.presentMode == VK_PRESENT_MODE_IMMEDIATE_KHR || vk.presentMode == VK_PRESENT_MODE_MAILBOX_KHR ) ) {
+		// AMD's Windows driver has a minimum of one image. In full screen the
+		// desktop's compositor gives them back late: an uncapped frame took 1.3
+		// to 1.8 ms with the two that made, 0.5 to 1.2 with three (60 Hz display)
+		imageCount = 3;
 	}
 	if ( caps.maxImageCount && imageCount > caps.maxImageCount ) {
 		imageCount = caps.maxImageCount;

@@ -7862,7 +7862,7 @@ selects the sample count (see Implementation notes).
     report its times (`thread*`, `thread_*`).
   - With `r_vkSubmitThread 0` the frames go the way they went before (the
     same code: acquire after the present on the main thread, 2 frames in
-    flight, the surface's minimum + 1 images).
+    flight, the surface's minimum + 1 images, without vsync at least 3).
   - With the render thread (Plan 53, `VK_SubmitOnRenderThread`): the frames
     the render thread ends are submitted there, and the thread only
     presents them (`VK_QueuePresentJob`), then acquires the next frame's
