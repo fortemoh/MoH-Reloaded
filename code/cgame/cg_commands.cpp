@@ -2857,13 +2857,13 @@ void ClientGameCommandManager::EmitterAngles(Event *ev)
 
     MatrixToEulerAngles(m_spawnthing->tag_axis, m_spawnthing->cgd.angles);
     if (ev->NumArgs() > 0) {
-        m_spawnthing->cgd.angles[0] = ev->GetFloat(1);
+        m_spawnthing->cgd.angles[0] += ev->GetFloat(1);
     }
     if (ev->NumArgs() > 1) {
-        m_spawnthing->cgd.angles[1] = ev->GetFloat(2);
+        m_spawnthing->cgd.angles[1] += ev->GetFloat(2);
     }
     if (ev->NumArgs() > 2) {
-        m_spawnthing->cgd.angles[2] = ev->GetFloat(3);
+        m_spawnthing->cgd.angles[2] += ev->GetFloat(3);
     }
 
     m_spawnthing->cgd.flags |= T_ANGLES;
