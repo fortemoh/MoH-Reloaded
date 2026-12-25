@@ -1487,6 +1487,13 @@ void Sentient::ArmorDamage(Event *ev)
     }
 */
 
+    // Added in 2.0
+    //  Someone on a turret or in a vehicle is only pushed by the hit that kills
+    if (g_protocol >= protocol_e::PROTOCOL_MOHTA_MIN && IsSubclassOfPlayer()
+        && !static_cast<Player *>(this)->CanKnockback(damage)) {
+        knockback = 0;
+    }
+
     // Do the kick
     if (!(dflags & DAMAGE_NO_KNOCKBACK)) {
         if ((knockback) && (movetype != MOVETYPE_NONE) && (movetype != MOVETYPE_STATIONARY)
