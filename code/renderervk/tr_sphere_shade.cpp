@@ -1015,9 +1015,10 @@ The line a light reaches an entity lit by sphere along, from its lighting
 origin (worldOrigin; origin in the entity's space, R_Sphere_EntityOrigins):
 the light in the entity's space (lightline), the lighting origin to it
 (newlight) and its falloff there, and for a spot light its axis in the
-entity's space (newdir) and how far along it the origin is (dot). The front
-end's choice of the entity's lights (R_Sphere_LightLights) and the back
-end's lighting with them (RB_Sphere_AddLight) take it from here
+entity's space (newdir), how far along it the origin is (dot) and how wide
+its cone gets (slope). The front end's choice of the entity's lights
+(R_Sphere_LightLights) and the back end's lighting with them
+(RB_Sphere_AddLight) take it from here
 =============
 */
 typedef struct {
@@ -1026,6 +1027,7 @@ typedef struct {
     vec3_t newdir;
     float  falloff;
     float  dot;
+    float  slope;
 } sphereLightLine_t;
 
 static void R_Sphere_LightLine(
@@ -1047,7 +1049,7 @@ static void R_Sphere_LightLine(
         return;
     }
 
-    radiusByDistance = light->spot_radiusbydistance;
+    radiusByDistance = r->slope = light->spot_radiusbydistance;
     if (radiusByDistance < 0) {
         vec3_t proj;
         vec3_t delta;
@@ -1055,7 +1057,7 @@ static void R_Sphere_LightLine(
         float  distfromcentroid;
 
         dot = -(DotProduct(worldOrigin, light->spot_dir) - DotProduct(light->origin, light->spot_dir));
-        VectorMA(light->origin, dot, light->spot_dir, proj);
+        VectorMA(worldOrigin, dot, light->spot_dir, proj);
         VectorSubtract(proj, light->origin, delta);
 
         distfromcentroid = VectorLengthSquared(delta);
@@ -1065,6 +1067,7 @@ static void R_Sphere_LightLine(
 
         VectorSubtract(light->origin, ent->e.origin, lightorigin);
         VectorAdd(lightorigin, delta, lightorigin);
+        r->slope = 1.25f;
     } else {
         VectorSubtract(light->origin, ent->e.origin, lightorigin);
     }
@@ -1104,7 +1107,7 @@ static qboolean R_Sphere_LightLights(const spherel_t *light, const sphereLightLi
         Square(r->newlight[0] + r->newdir[0] * r->dot) + Square(r->newlight[1] + r->newdir[1] * r->dot)
         + Square(r->newlight[2] + r->newdir[2] * r->dot)
     );
-    return fMinDist < light->spot_radiusbydistance * r->dot ? qtrue : qfalse;
+    return fMinDist < r->slope * r->dot ? qtrue : qfalse;
 }
 
 // a light the front end chose for the entity (R_SphereLights): one that
@@ -1138,7 +1141,7 @@ static void RB_Sphere_AddLight(const spherel_t *thislight)
             pLight->fIntensity /= fRadius;
         }
     } else {
-        float radiusByDistance = thislight->spot_radiusbydistance;
+        float radiusByDistance = r.slope;
         float sampleRadius;
         float fRadByDistSquared;
 
