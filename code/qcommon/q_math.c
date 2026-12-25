@@ -1618,6 +1618,12 @@ void IntegerToBoundingBox( int num, vec3_t mins, vec3_t maxs )
 {
 	int x, y, zd, zu;
 
+	if ( !num ) {
+		VectorSet( mins, -4, -4, 0 );
+		VectorSet( maxs, 4, 4, 8 );
+		return;
+	}
+
 	x = num & ( BBOX_MAX_X - 1 );
 	y = ( num >> ( BBOX_XBITS ) ) & ( BBOX_MAX_Y - 1 );
 	zd = ( num >> ( BBOX_XBITS + BBOX_YBITS ) ) & ( BBOX_REALMAX_BOTTOM_Z - 1 );
