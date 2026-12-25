@@ -124,8 +124,8 @@ int BarrelObject::PickBarrelLeak(void)
     iHighest       = 0;
 
     for (int i = 1; i < MAX_BARREL_LEAKS; i++) {
-        if (m_vLeaks[0][2] > fHighestHeight) {
-            fHighestHeight = m_vLeaks[0][2];
+        if (m_vLeaks[i][2] > fHighestHeight) {
+            fHighestHeight = m_vLeaks[i][2];
             iHighest       = i;
         }
     }
@@ -387,7 +387,7 @@ void BarrelObject::BarrelDamaged(Event *ev)
              || iMeansOfDeath == MOD_LANDMINE)
             || (m_iBarrelType == BARREL_GAS && iMeansOfDeath != MOD_BASH))) {
         if (iDamage > health) {
-            PostEvent(EV_Killed, 0.01f);
+            PostEvent(EV_Killed, 0.1f);
             takedamage = DAMAGE_NO;
             return;
         }
@@ -411,28 +411,23 @@ void BarrelObject::BarrelDamaged(Event *ev)
     //  Prevent bashes causing barrel leaks
     //
     if ((m_iBarrelType == BARREL_OIL || m_iBarrelType == BARREL_WATER) && iMeansOfDeath != MOD_BASH) {
+        if (vHitPos[2] > m_fFluidAmount / m_fHeightFluid + origin[2] + mins[2]) {
+            // The hole is above the liquid
+            return;
+        }
+
         int index = PickBarrelLeak();
 
-        if (vHitPos[2] <= m_fFluidAmount / m_fHeightFluid + origin[2] + mins[2]) {
-            m_bLeaksActive[index] = qtrue;
-            m_vLeaks[index]       = vHitPos;
-            m_vLeakNorms[index]   = vHitNormal;
+        m_bLeaksActive[index] = qtrue;
+        m_vLeaks[index]       = vHitPos;
+        m_vLeakNorms[index]   = vHitNormal;
 
-            gi.SetBroadcastVisible(vHitPos, vHitPos);
+        gi.SetBroadcastVisible(vHitPos, vHitPos);
 
-            if (m_iBarrelType == BARREL_OIL) {
-                gi.MSG_StartCGM(BG_MapCGMToProtocol(g_protocol, CGM_MAKE_EFFECT_4));
-            } else {
-                gi.MSG_StartCGM(BG_MapCGMToProtocol(g_protocol, CGM_MAKE_EFFECT_8));
-            }
+        if (m_iBarrelType == BARREL_OIL) {
+            gi.MSG_StartCGM(BG_MapCGMToProtocol(g_protocol, CGM_MAKE_EFFECT_4));
         } else {
-            gi.SetBroadcastVisible(vHitPos, vHitPos);
-
-            if (m_iBarrelType == BARREL_OIL) {
-                gi.MSG_StartCGM(BG_MapCGMToProtocol(g_protocol, CGM_MAKE_EFFECT_3));
-            } else {
-                gi.MSG_StartCGM(BG_MapCGMToProtocol(g_protocol, CGM_MAKE_EFFECT_7));
-            }
+            gi.MSG_StartCGM(BG_MapCGMToProtocol(g_protocol, CGM_MAKE_EFFECT_8));
         }
 
         gi.MSG_WriteCoord(vHitPos[0]);
