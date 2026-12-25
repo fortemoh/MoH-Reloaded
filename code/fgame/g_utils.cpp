@@ -2189,7 +2189,7 @@ void G_CenterPrintToAllClients(const char *pszString)
             continue;
         }
 
-        gi.centerprintf(ent, va("%s\n", pszString));
+        gi.centerprintf(ent, "%s", pszString);
     }
 }
 
