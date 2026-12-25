@@ -127,7 +127,7 @@ void VehicleSoundEntity::DoSoundStuff(void)
         return;
     }
 
-    pitch = (velocity.length() - m_pVehicle->m_fSoundMinSpeed)
+    pitch = (m_pVehicle->velocity.length() - m_pVehicle->m_fSoundMinSpeed)
           / (m_pVehicle->m_fSoundMaxSpeed - m_pVehicle->m_fSoundMinSpeed);
     if (pitch > 1.0f) {
         pitch = 1.0f;
@@ -135,7 +135,7 @@ void VehicleSoundEntity::DoSoundStuff(void)
         pitch = 0.0f;
     }
 
-    pitch *= m_pVehicle->m_fSoundMinPitch + (m_pVehicle->m_fSoundMaxPitch - m_pVehicle->m_fSoundMinPitch);
+    pitch = m_pVehicle->m_fSoundMinPitch + (m_pVehicle->m_fSoundMaxPitch - m_pVehicle->m_fSoundMinPitch) * pitch;
 
     if (m_iTraceSurfaceFlags & SURF_DIRT) {
         LoopSound(m_pVehicle->m_sSoundSet + "tread_snd_dirt", -1.0f, -1.0f, -1.0f, pitch);
