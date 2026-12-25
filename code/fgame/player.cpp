@@ -6168,7 +6168,7 @@ void Player::GodCheat(Event *ev)
 
 void Player::Kill(Event *ev)
 {
-    if ((level.time - respawn_time) < 5) {
+    if (deadflag || (level.time - respawn_time) < 5) {
         return;
     }
 
