@@ -6046,9 +6046,14 @@ void Vehicle::UpdatePassengerSlot(int iSlot)
         Passengers[iSlot].ent->velocity  = velocity;
 
         if (!Passengers[iSlot].ent->IsSubclassOfActor() || !((Actor *)Passengers[iSlot].ent.Pointer())->m_Enemy) {
-            Vector newAngles;
+            Vector newAngles = angles;
 
-            MatrixToEulerAngles(orient.axis, newAngles);
+            if (g_target_game > target_game_e::TG_MOH) {
+                // Added in 2.0
+                //  Turned with the tag
+                MatrixToEulerAngles(orient.axis, newAngles);
+            }
+
             Passengers[iSlot].ent->setAngles(newAngles);
         }
     } else {
@@ -6061,7 +6066,7 @@ void Vehicle::UpdatePassengerSlot(int iSlot)
         Passengers[iSlot].ent->avelocity = avelocity;
         Passengers[iSlot].ent->velocity  = velocity;
 
-        if (!Passengers[iSlot].ent->IsSubclassOfActor() || ((Actor *)Passengers[iSlot].ent.Pointer())->m_Enemy) {
+        if (!Passengers[iSlot].ent->IsSubclassOfActor() || !((Actor *)Passengers[iSlot].ent.Pointer())->m_Enemy) {
             Passengers[iSlot].ent->setAngles(angles);
         }
     }
