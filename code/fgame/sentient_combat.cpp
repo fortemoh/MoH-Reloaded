@@ -623,7 +623,7 @@ void Sentient::SafeHolster(qboolean putaway)
             Holster(qtrue);
         }
     } else {
-        if (weapons_holstered_by_code) {
+        if (!putaway && weapons_holstered_by_code) {
             weapons_holstered_by_code = qfalse;
             Holster(qfalse);
         }
