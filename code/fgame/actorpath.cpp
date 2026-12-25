@@ -430,8 +430,8 @@ void ActorPath::TrimPathFromEnd(int nNodesPop)
 {
     int iLastPos;
 
-    iLastPos = m_path - m_pathpos;
-    if (iLastPos < 0) {
+    iLastPos = (m_pathpos - m_path) - nNodesPop;
+    if (iLastPos <= 0) {
         Clear();
         return;
     }
@@ -444,7 +444,7 @@ void ActorPath::TrimPathFromEnd(int nNodesPop)
 
 void ActorPath::Shorten(float fDistRemove)
 {
-    while (m_path->dist >= fDistRemove) {
+    while (fDistRemove > m_path->dist) {
         fDistRemove -= m_path->dist;
         TrimPathFromEnd(1);
         if (!m_pathpos) {
