@@ -1114,7 +1114,7 @@ Vehicle::Vehicle()
     m_fRollMax     = 10.0f;
     m_fRollCoef    = 0.1f;
     m_fZMin        = -10.0f;
-    m_fZMax        = 10.0f;
+    m_fZMax        = 15.0f;
     m_fZCoef       = 0.1f;
 
     m_vAngularVelocity     = vec_zero;
