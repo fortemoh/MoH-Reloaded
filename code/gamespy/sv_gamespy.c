@@ -164,7 +164,11 @@ static void info_callback(char *outbuf, int maxlen, void *userdata)
     Info_SetValueForKey(infostring, "mapname", ConvertMapFilename(svs.mapName));
     Info_SetValueForKey(infostring, "gametype", g_gametypestring->string);
     Info_SetValueForKey(infostring, "numplayers", va("%i", SV_NumClients()));
-    Info_SetValueForKey(infostring, "maxplayers", va("%i", svs.iNumClients - sv_privateClients->integer));
+    if (com_target_game->integer > TG_MOH) {
+        Info_SetValueForKey(infostring, "maxplayers", va("%i", svs.iNumClients - sv_privateClients->integer));
+    } else {
+        Info_SetValueForKey(infostring, "maxplayers", va("%i", svs.iNumClients));
+    }
     Info_SetValueForKey(infostring, "gamemode", gamemode);
     Info_SetValueForKey(infostring, "gametype_i", va("%i", g_gametype->integer));
 #ifdef DEDICATED
@@ -241,7 +245,7 @@ static void players_callback(char *outbuf, int maxlen, void *userdata)
     for (i = 0, index = 0; i < svs.iNumClients; i++) {
         cl = &svs.clients[i];
 
-        if (cl->state == CS_FREE) {
+        if (cl->state < CS_CONNECTED) {
             // ignore inactive clients
             continue;
         }

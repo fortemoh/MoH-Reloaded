@@ -596,9 +596,12 @@ SV_NumClients
 int SV_NumClients(void) {
 	int i;
 	int numClients = 0;
+	// Changed in 2.0
+	//  Those who have just gone count too
+	const clientState_t minState = com_target_game->integer > TG_MOH ? CS_ZOMBIE : CS_CONNECTED;
 
 	for (i = 0; i < svs.iNumClients; i++) {
-		if (svs.clients[i].state > CS_FREE) {
+		if (svs.clients[i].state >= minState) {
 			++numClients;
 		}
 	}
