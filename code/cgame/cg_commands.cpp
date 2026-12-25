@@ -5313,12 +5313,12 @@ extern "C" {
     void CG_AnimationDebugMessage(int number, const char *fmt, ...);
 }
 
-// Added: set by CG_ProcessEntityLastingCommands
-static qboolean cg_lastingCommandsOnly;
+// Added: the commands CG_ProcessEntityCommands leaves out
+static qboolean (*cg_skipCommand)(const tiki_singlecmd_t *cmd);
 
 // Added: a client command whose effect is over at once: a sound, a spawned effect, a
 // flash of light, a view kick
-static qboolean CG_IsOneTimeCommand(const char *name)
+static qboolean CG_IsOneTimeCommand(const tiki_singlecmd_t *cmd)
 {
     static const char *const oneTime[] = {
         "sound",       "footstep",        "landing",      "bodyfall",   "tagspawn",     "tagspawnlinked",
@@ -5329,11 +5329,20 @@ static qboolean CG_IsOneTimeCommand(const char *name)
     size_t i;
 
     for (i = 0; i < ARRAY_LEN(oneTime); i++) {
-        if (!Q_stricmp(name, oneTime[i])) {
+        if (!Q_stricmp(cmd->args[0], oneTime[i])) {
             return qtrue;
         }
     }
     return qfalse;
+}
+
+// Added: a client command that plays a sound, now or after a delay
+static qboolean CG_IsSoundCommand(const tiki_singlecmd_t *cmd)
+{
+    const char *name = cmd->num_args > 2 && !Q_stricmp(cmd->args[0], "commanddelay") ? cmd->args[2] : cmd->args[0];
+
+    return !Q_stricmp(name, "sound") || !Q_stricmp(name, "footstep") || !Q_stricmp(name, "landing")
+        || !Q_stricmp(name, "bodyfall");
 }
 
 //=================
@@ -5358,7 +5367,7 @@ qboolean CG_ProcessEntityCommands(int frame, int anim, int entnum, refEntity_t *
 
             num_args = tikicmds.cmds[i].num_args;
 
-            if (num_args > 0 && cg_lastingCommandsOnly && CG_IsOneTimeCommand(tikicmds.cmds[i].args[0])) {
+            if (num_args > 0 && cg_skipCommand && cg_skipCommand(&tikicmds.cmds[i])) {
                 continue;
             }
 
@@ -5394,9 +5403,9 @@ qboolean CG_ProcessEntityLastingCommands(int frame, int anim, int entnum, refEnt
 {
     qboolean processed;
 
-    cg_lastingCommandsOnly = qtrue;
-    processed              = CG_ProcessEntityCommands(frame, anim, entnum, ent, cent);
-    cg_lastingCommandsOnly = qfalse;
+    cg_skipCommand = CG_IsOneTimeCommand;
+    processed      = CG_ProcessEntityCommands(frame, anim, entnum, ent, cent);
+    cg_skipCommand = NULL;
     return processed;
 }
 
@@ -5488,10 +5497,14 @@ void CG_ClientCommands(refEntity_t *ent, centity_t *cent, int slot)
             for (i = iStartFrame; i < iEndFrame; i++) {
                 CG_ProcessEntityCommands(i, iAnim, iEntNumber, ent, cent);
             }
-        } else if (iAnim != lastAnim || !((cent->animLastWeight >> slot) & 1)) {
-            // Fixed: only as the animation starts, not on every frame drawn in its first 10 ms
-            // (a frag grenade's throw sound restarted on each and buzzed)
+        } else {
+            // On every frame drawn in the animation's first 10 ms
+            // Fixed: its sounds only as it starts (a frag grenade's throw restarted on each and buzzed)
+            if (iAnim == lastAnim && ((cent->animLastWeight >> slot) & 1)) {
+                cg_skipCommand = CG_IsSoundCommand;
+            }
             CG_ProcessEntityCommands(TIKI_FRAME_FIRST, iAnim, iEntNumber, ent, cent);
+            cg_skipCommand = NULL;
         }
     }
 

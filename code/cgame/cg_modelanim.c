@@ -1687,7 +1687,8 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
                 } else {
                     CG_ProcessEntityCommands(TIKI_FRAME_ENTRY, model.frameInfo[i].index, s1->number, &model, cent);
                 }
-                if (cent->animLastTimes[i] == -1) {
+                if (cent->animLastTimes[i] == -1 && s1->frameInfo[i].time >= 0.01f) {
+                    // seen under way: only what comes from now on
                     cent->animLast[i]      = model.frameInfo[i].index;
                     cent->animLastTimes[i] = model.frameInfo[i].time;
                 } else {
