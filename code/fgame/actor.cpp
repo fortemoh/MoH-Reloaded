@@ -5305,7 +5305,7 @@ void Actor::DeathEmbalm(Event *ev)
         maxs.z -= 4;
 
         if (maxs.z > 8) {
-            PostEvent(EV_Actor_DeathEmbalm, 0.5f);
+            PostEvent(EV_Actor_DeathEmbalm, 0.05f);
         } else {
             maxs.z = 8.0;
         }
