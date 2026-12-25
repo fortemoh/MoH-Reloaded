@@ -4892,7 +4892,12 @@ void Player::Think(void)
     old_v_angle = v_angle;
 
     if (g_gametype->integer == GT_SINGLE_PLAYER) {
-        if ((server_new_buttons & BUTTON_ATTACKLEFT) && (!GetActiveWeapon(WEAPON_MAIN)) && !IsDead()
+        // Changed in 2.0
+        //  In 1.11 the right button does it as well
+        const int itemButtons =
+            g_target_game > target_game_e::TG_MOH ? BUTTON_ATTACKLEFT : BUTTON_ATTACKLEFT | BUTTON_ATTACKRIGHT;
+
+        if ((server_new_buttons & itemButtons) && (!GetActiveWeapon(WEAPON_MAIN)) && !IsDead()
             && !IsNewActiveWeapon() && !LoadingSavegame) {
             Event *ev = new Event("useweaponclass");
             ev->AddString("item1");
