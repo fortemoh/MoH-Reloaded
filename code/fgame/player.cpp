@@ -8950,7 +8950,9 @@ void Player::InitDeathmatch(void)
     m_iInfoClient        = -1;
     m_fWeapSelectTime    = level.time - 9.0f;
 
-    if (!g_realismmode->integer) {
+    // Fixed in Reloaded: stock Allied Assault has no realism mode, always these
+    //  (Linux fgamededmohaa.so 0x291360)
+    if (!g_realismmode->integer || g_target_game < target_game_e::TG_MOHTA) {
         m_fDamageMultipliers[HITLOC_HEAD]        = 2.0f;
         m_fDamageMultipliers[HITLOC_HELMET]      = 2.0f;
         m_fDamageMultipliers[HITLOC_NECK]        = 2.0f;
