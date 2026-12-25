@@ -149,6 +149,7 @@ void CG_PlayerTeamIcon(refEntity_t *pModel, entityState_t *pPlayerState)
         int         iTag;
         float       fAlpha;
         float       fDist;
+        float       fFadeStart, fFadeEnd;
         vec3_t      vTmp;
         refEntity_t iconEnt;
 
@@ -212,16 +213,21 @@ void CG_PlayerTeamIcon(refEntity_t *pModel, entityState_t *pPlayerState)
             iconEnt.scale = 1.0f;
         }
 
-        if (fDist > 256.0) {
+        // Changed in 2.0
+        //  The icons fade from further away, and are fainter for players in a team
+        fFadeStart = cg_protocol >= PROTOCOL_MOHTA_MIN ? 72.0f : 64.0f;
+        fFadeEnd   = cg_protocol >= PROTOCOL_MOHTA_MIN ? 256.0f : 192.0f;
+
+        if (fDist > fFadeEnd) {
             fAlpha = 1.0f;
-        } else if (fDist >= 72.0f) {
-            fAlpha = (fDist - 72.0f) / 184.0f;
+        } else if (fDist >= fFadeStart) {
+            fAlpha = (fDist - fFadeStart) / (fFadeEnd - fFadeStart);
         } else {
             fAlpha = 0.0f;
         }
 
         if (cg.snap->ps.stats[STAT_TEAM] == TEAM_ALLIES || cg.snap->ps.stats[STAT_TEAM] == TEAM_AXIS) {
-            fAlpha = fAlpha * 0.65f;
+            fAlpha = fAlpha * (cg_protocol >= PROTOCOL_MOHTA_MIN ? 0.65f : 1.0f);
         } else {
             fAlpha = fAlpha * 0.4f;
         }
