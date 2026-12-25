@@ -2140,48 +2140,38 @@ static void Comp_Box(float x0, float y0, float x1, float y1, float s)
 
 // the kill feed's box: a small rounded box (or its edge, KF_EDGE wide) baked
 // at the HUD's scale, its corners as they are, its middle texel stretched
-static qhandle_t Comp_FeedBoxShader(float s, qboolean edge, int *corner, int *size)
+static qhandle_t Comp_FeedBoxShader(float s, qboolean edge, int *corner)
 {
     char        layer[64];
     const char *layers[1] = {layer};
     const int   c = Q_max((int)ceilf(KF_RADIUS * s), edge ? Q_max(1, (int)floorf(KF_EDGE * s + 0.5f)) : 1);
+    const int   size = 2 * c + 2;
 
-    *corner = c;
-    *size   = 2 * c + 2;
+    if (corner) {
+        *corner = c;
+    }
     if (edge) {
         Com_sprintf(layer, sizeof(layer), "roundframe %g %g 1 1 1 1", KF_RADIUS, KF_EDGE);
     } else {
         Com_sprintf(layer, sizeof(layer), "roundbox %g 1 1 1 1", KF_RADIUS);
     }
-    return UI_BakeShape("comp_kf", layers, 1, *size, *size, s);
+    return UI_BakeShape("comp_kf", layers, 1, size, size, s);
 }
 
 // a box of design pixels with KF_RADIUS corners (or its edge), in nine parts
 static void Comp_FeedBox(float x0, float y0, float x1, float y1, float s, qboolean edge)
 {
-    int             c, n;
-    const qhandle_t shader = Comp_FeedBoxShader(s, edge, &c, &n);
-    const float     px[4]  = {floorf(x0 * s + 0.5f), floorf(x0 * s + 0.5f) + c, floorf(x1 * s + 0.5f) - c, floorf(x1 * s + 0.5f)};
-    const float     py[4]  = {floorf(y0 * s + 0.5f), floorf(y0 * s + 0.5f) + c, floorf(y1 * s + 0.5f) - c, floorf(y1 * s + 0.5f)};
-    // the texture's parts: a corner, the middle texel (its centre: no neighbour bleeds in), the other corner
-    const float     t[3][2] = {{0.0f, (float)c / n}, {(c + 0.5f) / n, (c + 1.5f) / n}, {(c + 2.0f) / n, 1.0f}};
+    int             c;
+    const qhandle_t shader = Comp_FeedBoxShader(s, edge, &c);
+    const float     px0 = floorf(x0 * s + 0.5f), px1 = floorf(x1 * s + 0.5f), py0 = floorf(y0 * s + 0.5f), py1 = floorf(y1 * s + 0.5f);
 
-    if (!shader || px[2] < px[1] || py[2] < py[1]) {
+    if (!shader || px1 - px0 < 2 * c || py1 - py0 < 2 * c) {
         if (!edge) {
             Comp_Box(x0, y0, x1, y1, s);
         }
         return;
     }
-    for (int row = 0; row < 3; row++) {
-        for (int col = 0; col < 3; col++) {
-            if (edge && row == 1 && col == 1) {
-                continue; // (the edge's middle is clear)
-            }
-            if (px[col + 1] > px[col] && py[row + 1] > py[row]) {
-                uii.Rend_DrawPicStretched(px[col], py[row], px[col + 1] - px[col], py[row + 1] - py[row], t[col][0], t[row][0], t[col][1], t[row][1], shader);
-            }
-        }
-    }
+    UI_DrawNineParts(shader, c, px0, py0, px1, py1, edge);
 }
 
 // a name's color in the feed: the Allies' CS2's blue, the Axis' the HUD's
@@ -3530,7 +3520,8 @@ own, made while the rest loads, so the bake at the load's end finds them made
 */
 void UI_CompHud_PreBake(qboolean ahead)
 {
-    const float s = UI_DesignScale(1920.0f, 1080.0f), k = 248.0f / 220.0f;
+    const float s = UI_DesignScale(1920.0f, 1080.0f);
+    float       k = 248.0f / 220.0f;
     const int   start = Sys_Milliseconds();
     UIWidget   *icons[2] = {NULL, NULL};
     qhandle_t   cards[3];
@@ -3552,6 +3543,10 @@ void UI_CompHud_PreBake(qboolean ahead)
             Comp_PreBakeWidget(m->GetContainerWidget());
         }
     }
+    // (the radar's marks at the size it draws them: its width is on whole pixels)
+    if (rm.width > 0.0f) {
+        k = rm.width / s / 220.0f;
+    }
     for (i = 0; i < ARRAY_LEN(comp_killPics); i++) {
         const compKillPic_t *p = &comp_killPics[i];
         const qboolean       mirror = Comp_Outline(p->allies);
@@ -3564,12 +3559,8 @@ void UI_CompHud_PreBake(qboolean ahead)
     }
     Comp_PictureShader("skull_50", (int)(KF_ICON * s + 0.5f), (int)(KF_ICON * s + 0.5f), s, qfalse);
     Comp_PictureShader("headshot_50", (int)(KF_ICON * s + 0.5f), (int)(KF_ICON * s + 0.5f), s, qfalse);
-    {
-        int c, n;
-
-        Comp_FeedBoxShader(s, qfalse, &c, &n);
-        Comp_FeedBoxShader(s, qtrue, &c, &n);
-    }
+    Comp_FeedBoxShader(s, qfalse, NULL);
+    Comp_FeedBoxShader(s, qtrue, NULL);
     for (i = 0; i < ARRAY_LEN(comp_weapons); i++) {
         const int kind = comp_weapons[i].kind;
         float     w, h;
@@ -3600,6 +3591,7 @@ void UI_CompHud_PreBake(qboolean ahead)
         const rlView_t v = Comp_HudView();
 
         RL_Face(v, TI_TEXT, true, true);
+        RL_Face(v, TI_TEXT, true); // (RL_Ellipsize measures the name without the shadow)
         RL_Face(v, FP_NAME, true);
         rl_bakeOnly = true;
         RL_TeamIcon(v, 0, 0.0f, 0.0f, FP_ICON);
@@ -3942,7 +3934,7 @@ static void Comp_PreBakeWidget(UIWidget *w)
 {
     const bool faces = !UI_BakeAhead(); // (baked where they are now, not made ahead)
 
-    w->BakeShapes();
+    w->BakeShapes(true);
     if (w->getFont() && faces) {
         w->getFont()->getHeight((const float *)NULL);
     }

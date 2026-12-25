@@ -324,7 +324,7 @@ public:
     UIRect2D DesignRect(void);
     void     SetDesignRect(const UIRect2D& r);
     void DrawShapes(void);
-    void BakeShapes(void); // its shape baked at its size now (a load), not at its first draw
+    void BakeShapes(bool around = false); // its shape baked at its size now (a load), not at its first draw
     Container<str>& getShapes(void) { return m_shapes; }
 
     // Added in 2.0
