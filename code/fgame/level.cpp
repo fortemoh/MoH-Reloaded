@@ -2178,7 +2178,7 @@ void Level::EventSetDMRoundLimit(Event *ev)
 {
     int round_limit = ev->GetInteger(1);
 
-    if (round_limit < 0) {
+    if (round_limit <= 0) {
         ScriptError("round limit must be greater than 0");
     }
 
@@ -2224,7 +2224,13 @@ void Level::EventGetTargetsToDestroy(Event *ev)
 
 void Level::EventSetTargetsToDestroy(Event *ev)
 {
-    dmManager.SetTargetsToDestroy(ev->GetInteger(1));
+    int num = ev->GetInteger(1);
+
+    if (num <= 0) {
+        ScriptError("targets_to_destroy must be greater than 0");
+    }
+
+    dmManager.SetTargetsToDestroy(num);
 }
 
 void Level::EventGetTargetsDestroyed(Event *ev)
@@ -2234,7 +2240,13 @@ void Level::EventGetTargetsDestroyed(Event *ev)
 
 void Level::EventSetTargetsDestroyed(Event *ev)
 {
-    dmManager.SetTargetsDestroyed(ev->GetInteger(1));
+    int num = ev->GetInteger(1);
+
+    if (num < 0) {
+        ScriptError("targets_destroyed must be greater than or equal to 0");
+    }
+
+    dmManager.SetTargetsDestroyed(num);
 }
 
 void Level::EventGetBombsPlanted(Event *ev)
@@ -2244,7 +2256,13 @@ void Level::EventGetBombsPlanted(Event *ev)
 
 void Level::EventSetBombsPlanted(Event *ev)
 {
-    dmManager.SetBombsPlanted(ev->GetInteger(1));
+    int num = ev->GetInteger(1);
+
+    if (num < 0) {
+        ScriptError("bombs_planted must be greater than or equal to 0");
+    }
+
+    dmManager.SetBombsPlanted(num);
 }
 
 void Level::EventGetRoundBased(Event *ev)
