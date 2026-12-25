@@ -2896,11 +2896,15 @@ void Sentient::DisbandSquadMate(Sentient *pExFriendly)
 
 bool Sentient::IsSquadMate(Sentient *pFriendly)
 {
-    for (Sentient *pSquadMate = this; pSquadMate != this; pSquadMate = pSquadMate->m_pNextSquadMate) {
+    Sentient *pSquadMate = this;
+
+    do {
         if (pSquadMate == pFriendly) {
             return true;
         }
-    }
+
+        pSquadMate = pSquadMate->m_pNextSquadMate;
+    } while (pSquadMate != this);
 
     return false;
 }
