@@ -280,9 +280,9 @@ static void CG_TransitionSnapshot(qboolean differentServer)
     // this allows the view model to still look normal when the player is on ground
     cg.snap->ps.walking = cg.snap->ps.groundEntityNum != ENTITYNUM_NONE;
 
-    // Added in Reloaded: a change of the player viewed isn't a landing
+    // Added in Reloaded: a change of the player viewed isn't a landing, our own spawn after it is
     if (oldFrame->ps.clientNum != cg.snap->ps.clientNum) {
-        cg.bFPSOnGround = cg.snap->ps.walking;
+        cg.bFPSOnGround = cg.snap->ps.walking && cg.snap->ps.clientNum != cg.clientNum;
     }
 }
 
