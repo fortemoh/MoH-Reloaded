@@ -505,8 +505,8 @@ void TIKI_CalcRadius(dtiki_t *tiki)
 
     for (j = 0; j < 4; j++) {
         tmpVec[0] = bounds[j & 1][0];
-        tmpVec[1] = bounds[j & 1][1];
-        tmpVec[2] = bounds[j & 1][2];
+        tmpVec[1] = bounds[(j >> 1) & 1][1];
+        tmpVec[2] = bounds[(j >> 2) & 1][2];
 
         radius = VectorLength(tmpVec);
         if (radius > tiki->radius) {
@@ -515,7 +515,7 @@ void TIKI_CalcRadius(dtiki_t *tiki)
     }
 
     radius       = tiki->radius * 0.7f;
-    tiki->radius = radius * tiki->lod_scale;
+    tiki->radius = radius * tiki->load_scale;
 }
 
 /*
