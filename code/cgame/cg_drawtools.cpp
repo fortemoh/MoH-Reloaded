@@ -489,7 +489,7 @@ void CG_UpdateAttackerDisplay()
 
     color[3] = 1.0;
     fY       = (float)(cgs.glconfig.vidHeight - 90);
-    fX       = 56.0;
+    fX       = 24.0;
 
     if (cgs.gametype > GT_FFA) {
         qhandle_t handle;
@@ -536,7 +536,7 @@ void CG_UpdateAttackerDisplay()
 
     cgi.R_SetColor(color);
     cgi.R_DrawString(
-        cgs.media.attackerFont, pszName, fX / cgs.uiHiResScale[0] + 32.0, fY / cgs.uiHiResScale[1], -1, cgs.uiHiResScale
+        cgs.media.attackerFont, pszName, fX + 32.0, fY / cgs.uiHiResScale[1], -1, cgs.uiHiResScale
     );
 }
 
