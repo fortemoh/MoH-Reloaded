@@ -4456,7 +4456,7 @@ void ScriptThread::EventPointsWithinDist(Event *ev)
     delta     = v1 - v2;
 
     // check squared distance
-    ev->AddInteger(delta.lengthSquared() < Square(fDistance));
+    ev->AddInteger(delta.lengthSquared() <= Square(fDistance));
 }
 
 bool ScriptThread::CanScriptTracePrint(void)
