@@ -2749,6 +2749,18 @@ void vk_end_frame( void ) {
 	// that keeps the frame rate (tr_smp.c, R_IssueFrameThreaded), and the render
 	// thread at the next frame's first command; with vsync the main thread
 	// waits for this frame, and so for its present (R_IssueFrameThreaded)
+	//
+	// Without either thread the next frame's first command waits for its
+	// frame slot (VK_BeginFrameIfNeeded), the GPU's frame before this one:
+	// the same wait here instead, where nothing of the next frame has been
+	// read yet. The GPU finishes each frame when it would have, from newer
+	// input; where the GPU is done already nothing waits
+	if ( !vk.submitThread && !glConfig.smpActive && !vk_present_waits() ) {
+		uint64_t start = VK_Microseconds();
+
+		VK_CHECK( qvkWaitForFences( vk.device, 1, &vk.frames[vk.frameIndex].fence, VK_TRUE, UINT64_MAX ) );
+		vk.stats.waitUs += VK_Microseconds() - start;
+	}
 	if ( vk.submitThread ) {
 		uint64_t start;
 
