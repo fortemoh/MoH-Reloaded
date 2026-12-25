@@ -415,7 +415,7 @@ void Actor::Begin_Grenade(void)
             m_pGrenade->enemy = this;
             m_eGrenadeState   = AI_GRENSTATE_KICK_ACQUIRE;
 
-            PostponeEvent(EV_Projectile_Explode, 0.25);
+            m_pGrenade->PostponeEvent(EV_Projectile_Explode, 0.25);
             Grenade_KickAcquire();
             return;
         }
@@ -429,7 +429,7 @@ void Actor::Begin_Grenade(void)
         m_pGrenade->enemy = this;
 
         m_eGrenadeState = AI_GRENSTATE_THROW_ACQUIRE;
-        PostponeEvent(EV_Projectile_Explode, 0.75);
+        m_pGrenade->PostponeEvent(EV_Projectile_Explode, 0.75);
 
         Grenade_ThrowAcquire();
     } else if (m_Enemy && !m_Enemy->IsSubclassOfActor()) {
