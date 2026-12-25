@@ -4519,18 +4519,13 @@ Added in Reloaded
 A client sends its camera's offset in whole units as (int)(x + 0.5) (CL_EyeInfo, as
 stock), which rounds a negative x up by 0.5 to 1.5: shots left up to 1.5 units off the
 camera, and hit a corner the camera saw past. n stands for [n - 0.5, n + 0.5) when
-positive, (n - 1.5, n - 0.5] when negative, (-1.5, 0.5) at 0: read as the middle.
+positive, (n - 1.5, n - 0.5] when negative: read as the middle. 0 is what standing
+still and looking level sends: read as it is.
 ====================
 */
 static float G_ClientEyeOffset(int n)
 {
-    if (n > 0) {
-        return n;
-    }
-    if (n < 0) {
-        return n - 1.0f;
-    }
-    return -0.5f;
+    return n < 0 ? n - 1.0f : n;
 }
 
 /*
