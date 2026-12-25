@@ -7625,7 +7625,8 @@ void Player::UpdateStats(void)
                 if (trace.ent && trace.ent->entity->IsSubclassOfPlayer() && !(trace.ent->r.svFlags & SVF_NOCLIENT)) {
                     Player *p = static_cast<Player *>(trace.ent->entity);
 
-                    if (IsSpectator() || p->GetTeam() == GetTeam()) {
+                    if (GetTeam() == TEAM_SPECTATOR
+                        || (g_gametype->integer >= GT_TEAM && p->GetTeam() == GetTeam())) {
                         m_iInfoClient       = trace.ent - g_entities;
                         m_iInfoClientHealth = p->health;
                         m_fInfoClientTime   = level.time;
