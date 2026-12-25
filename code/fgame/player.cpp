@@ -11272,6 +11272,11 @@ void Player::EventDMMessage(Event *ev)
             globalTauntIndex = 3;
         }
 
+        if (!pTmpInstantMsg || !pTmpInstantMsg[0]) {
+            // No message has this number
+            return;
+        }
+
         if (g_gametype->integer != GT_FFA) {
             if (n1 == globalTauntIndex) {
                 // Taunts
