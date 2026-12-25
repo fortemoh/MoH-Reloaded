@@ -688,7 +688,7 @@ static void CG_FootstepMain(trace_t *trace, int iRunning, int iEquipment)
         fVolume = 0.25;
     }
 
-    if (!iRunning && cgs.gametype == GT_SINGLE_PLAYER) {
+    if (!iRunning && cgs.gametype != GT_SINGLE_PLAYER) {
         return;
     }
 
