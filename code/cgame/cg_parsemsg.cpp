@@ -396,18 +396,26 @@ static void CG_MakeBubbleTrail(const vec3_t i_vStart, const vec3_t i_vEnd, int i
     vec3_t vPos;
     float  fDist;
     float  fMove;
+    // Added in 2.0
+    const float fMinMove = cg_protocol >= PROTOCOL_MOHTA_MIN ? 0.5f : 0.f;
 
     VectorSubtract(i_vEnd, i_vStart, vDir);
     fDist = VectorNormalize(vDir);
     VectorCopy(i_vStart, vPos);
 
     fMove = random() * 8.f * alpha;
+    if (fMove < fMinMove) {
+        fMove = fMinMove;
+    }
     fDist -= fMove;
     while (fDist > 0.f) {
         VectorMA(vPos, fMove, vDir, vPos);
         sfxManager.MakeEffect_Angles(SFX_WATER_TRAIL_BUBBLE, vPos, vec_zero);
 
-        fMove = 16.f + crandom() * 8.f * alpha;
+        fMove = (16.f + crandom() * 8.f) * alpha;
+        if (fMove < fMinMove) {
+            fMove = fMinMove;
+        }
         fDist -= fMove;
     }
 }
@@ -653,7 +661,7 @@ static void CG_MakeBulletTracerInternal(
         }
 
         if (bInWater) {
-            CG_MakeBubbleTrail(vTraceStart, trace.endpos, iLarge, alpha);
+            CG_MakeBubbleTrail(vTrailStart, trace.endpos, iLarge, alpha);
         }
 
         if (iTracerVisible) {
