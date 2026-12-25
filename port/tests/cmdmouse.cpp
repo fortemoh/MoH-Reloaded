@@ -12,7 +12,7 @@ clientStatic_t cls;
 clientGameExport_t *cge;
 int anykeydown, com_frameTime;
 static cvar_t zero, unit, scale;
-cvar_t *paused = &zero, *cl_debugMove = &zero, *cl_timeNudge = &zero, *cl_freelook = &unit;
+cvar_t *paused = &zero, *com_protocol = &zero, *cl_debugMove = &zero, *cl_timeNudge = &zero, *cl_freelook = &unit;
 cvar_t *cl_mouseAccel = &zero, *cl_mouseAccelStyle = &zero, *cl_mouseAccelOffset = &unit;
 cvar_t *cl_showMouseRate = &zero, *cl_sensitivity = &unit, *m_filter = &zero;
 cvar_t *m_yaw = &unit, *m_pitch = &unit, *m_side = &scale, *m_forward = &scale;
