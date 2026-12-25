@@ -467,7 +467,7 @@ qboolean ClientGameCommandManager::TempModelRealtimeEffects(ctempmodel_t *p, flo
         if (p->cgd.flags & (T_FADE | T_FADEIN)) {
             p->ent.shaderRGBA[3] *= random;
         } else {
-            p->ent.shaderRGBA[3] = p->cgd.color[3] * random;
+            p->ent.shaderRGBA[3] = tempColor[3] * random;
         }
     }
 
