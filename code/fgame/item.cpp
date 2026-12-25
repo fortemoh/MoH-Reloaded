@@ -649,6 +649,9 @@ Item *Item::ItemPickup(Entity *other, qboolean add_to_inventory)
         PostEvent(EV_Item_Respawn, RespawnTime());
     }
 
+    // Notify scripts about the pickup
+    Unregister(STRING_PICKUP);
+
     return item;
 }
 
