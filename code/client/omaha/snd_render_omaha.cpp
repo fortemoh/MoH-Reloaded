@@ -3402,9 +3402,8 @@ static void Om_ResetState(void)
 		omCmd_t *c = &s_cmdRing[i & (OM_CMD_RING - 1)];
 		delete c->chunk;
 		delete c->retire;
-		c->chunk  = NULL;
-		c->retire = NULL;
 	}
+	memset(s_cmdRing, 0, sizeof(s_cmdRing)); /* its pages too, before a match pushes */
 	s_cmdHead.store(0, std::memory_order_relaxed);
 	s_cmdTail.store(0, std::memory_order_relaxed);
 	while (!s_cmdSpill.empty()) {
@@ -3436,6 +3435,7 @@ static void Om_ResetState(void)
 			delete (omChunk_t *)r->ptr;
 		}
 	}
+	memset(s_retRing, 0, sizeof(s_retRing));
 	s_retHead.store(0, std::memory_order_relaxed);
 	s_retTail.store(0, std::memory_order_relaxed);
 	while (s_soundRetHead) {

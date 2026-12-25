@@ -287,6 +287,7 @@ void CG_RP_Init(void)
     memset(s_ents, 0, sizeof(s_ents));
     memset(s_isWeapon, 0, sizeof(s_isWeapon));
     memset(s_animKey, 0, sizeof(s_animKey));
+    memset(&s_snap, 0, sizeof(s_snap)); // its pages too, before a match reads one
     RP_LearnReset(&s_learn);
     s_server.learn = &s_learn;
     RP_LeadReset(&s_lead);

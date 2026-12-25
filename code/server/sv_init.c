@@ -800,10 +800,22 @@ void SV_SpawnServer( const char *server, qboolean loadgame, qboolean restart, qb
 
 		// Reserve one value per slot for the worst case. Like Hunk_Alloc,
 		// TAG_STATIC lives until Hunk_Clear. Values are written before use,
-		// so leave unused pages untouched and zero only the slot pointers.
+		// so zero only the slot pointers; on Windows hosted matches, also
+		// pre-touch a bounded slice of values so fresh pages don't stall
+		// early local frames.
 		Com_Memset( &svs.snapshotEntities, 0, sizeof( svs.snapshotEntities ) );
 		svs.snapshotEntities.slots = Hunk_Alloc( sizeof( snapshotValue_t * ) * svs.numSnapshotEntities, h_dontcare );
 		svs.snapshotEntities.unused = Z_TagMalloc( sizeof( snapshotValue_t ) * svs.numSnapshotEntities, TAG_STATIC );
+#ifdef _WIN32
+		if ( !com_dedicated->integer ) {
+			const int maxTouch = 20 * PACKET_BACKUP * SNAPSHOT_RING_ENTITIES / 4;
+			int       touch    = svs.numSnapshotEntities / 4;
+			if ( touch > maxTouch ) {
+				touch = maxTouch;
+			}
+			Com_Memset( svs.snapshotEntities.unused, 0, sizeof( snapshotValue_t ) * touch );
+		}
+#endif
 		svs.nextSnapshotEntities = 0;
 
 		// wipe the entire per-level structure
