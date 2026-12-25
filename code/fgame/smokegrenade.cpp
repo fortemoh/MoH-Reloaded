@@ -242,7 +242,7 @@ void SmokeGrenade::Think()
         sp.spawnTime = level.time;
         sp.scale     = scale;
 
-        degrees = angles.y + (((level.inttime / 1000.0 - 176.0) * spinRate) * -0.36);
+        degrees = angles.y - level.inttime * spinRate * 0.36f;
 
         RotatePointAroundAxis(sp.velocity, 2, velocity, degrees);
 
