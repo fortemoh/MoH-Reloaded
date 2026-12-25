@@ -885,13 +885,17 @@ void Projectile::Explode(Event *ev)
         return;
     }
 
-    if (ev->NumArgs() == 1) {
+    if (g_protocol >= protocol_e::PROTOCOL_MOHTA_MIN) {
+        // Added in 2.0
+        //  Also when it's killed: its attacker is spared, the damage it took is dealt evenly
+        if (ev->NumArgs() >= 1) {
+            ignoreEnt = ev->GetEntity(1);
+        }
+        if (ev->NumArgs() >= 2) {
+            flatDamage = ev->GetFloat(2);
+        }
+    } else if (ev->NumArgs() == 1) {
         ignoreEnt = ev->GetEntity(1);
-    }
-    // Added in 2.0
-    //  (a killed projectile's event has ten)
-    if (ev->NumArgs() == 2) {
-        flatDamage = ev->GetFloat(2);
     }
 
     // Get the owner of this projectile
