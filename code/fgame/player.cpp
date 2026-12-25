@@ -2768,7 +2768,7 @@ void Player::Obituary(Entity *attacker, Entity *inflictor, int meansofdeath, int
     s2            = "x";
     bDispLocation = qfalse;
 
-    // AA 1.11's texts and formats where Spearhead's differ (Linux
+    // AA 1.11's texts where Spearhead's differ (Linux
     // fgamededmohaa.so Player::Obituary 0x285fa0, jump tables 0x38aa5c,
     // 0x38aacc and 0x38ab08)
     const bool bStockAA = g_protocol < protocol_e::PROTOCOL_MOHTA_MIN;
@@ -2828,19 +2828,13 @@ void Player::Obituary(Entity *attacker, Entity *inflictor, int meansofdeath, int
             break;
         }
 
-        if (bDispLocation && g_obituarylocation->integer && bStockAA) {
+        if (bDispLocation && g_obituarylocation->integer) {
             // AA prints s1, a space and the location, localized whole (0x286c0e)
             str szConv1 = s1 + " " + G_LocationNumToDispString(iLocation);
 
             G_PrintfClient(edict, "%s\n", szConv1.c_str());
 
             G_PrintDeathMessage(szConv1.c_str(), s2.c_str(), "x", client->pers.netname, this, "s");
-        } else if (bDispLocation && g_obituarylocation->integer) {
-            str szConv2 = s2 + " in the " + G_LocationNumToDispString(iLocation);
-
-            G_PrintfClient(edict, "%s\n", szConv2.c_str());
-
-            G_PrintDeathMessage(s1, szConv2.c_str(), "x", client->pers.netname, this, "s");
         } else {
             G_PrintfClient(edict, "%s\n", s1.c_str());
 
@@ -2953,7 +2947,8 @@ void Player::Obituary(Entity *attacker, Entity *inflictor, int meansofdeath, int
         }
 
         if (bDispLocation && g_obituarylocation->integer) {
-            str szConv2 = s2 + " in the " + G_LocationNumToDispString(iLocation);
+            // without the x, which says that there is no text
+            str szConv2 = (s2 == "x" ? str() : s2) + " in the " + G_LocationNumToDispString(iLocation);
 
             G_PrintDeathMessage(
                 s1.c_str(), szConv2.c_str(), attacker->client->pers.netname, client->pers.netname, this, "p"
@@ -3027,15 +3022,11 @@ void Player::Obituary(Entity *attacker, Entity *inflictor, int meansofdeath, int
             break;
         }
 
-        if (bDispLocation && g_obituarylocation->integer && bStockAA) {
+        if (bDispLocation && g_obituarylocation->integer) {
             // AA prints s1, a space and the location, localized whole (0x2868d8)
             str szConv1 = s1 + " " + G_LocationNumToDispString(iLocation);
 
             G_PrintDeathMessage(szConv1.c_str(), s2.c_str(), "x", client->pers.netname, this, "w");
-        } else if (bDispLocation && g_obituarylocation->integer) {
-            str szConv2 = s2 + " in the " + G_LocationNumToDispString(iLocation);
-
-            G_PrintDeathMessage(s1.c_str(), szConv2.c_str(), "x", client->pers.netname, this, "w");
         } else {
             G_PrintDeathMessage(s1.c_str(), s2.c_str(), "x", client->pers.netname, this, "w");
         }
