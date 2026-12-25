@@ -748,7 +748,7 @@ Sentient::Sentient()
     m_fPlayerSightLevel = 0;
     newWeapon           = NULL;
 
-    eyeposition       = Vector(0, 0, 64);
+    eyeposition       = Vector(0, 0, 88);
     charge_start_time = 0;
     poweruptype       = 0;
     poweruptimer      = 0;
