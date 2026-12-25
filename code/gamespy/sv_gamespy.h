@@ -37,6 +37,7 @@ extern const char* GS_GetCurrentGameKey();
 extern unsigned int GS_GetCurrentGameID();
 extern const char* GS_GetCurrentGameName();
 
+const char *ConvertMapFilename(const char *mapname);
 void SV_CreateGamespyChallenge(char* challenge);
 void SV_GamespyAuthorize(netadr_t from, const char* response);
 void SV_GamespyHeartbeat();
