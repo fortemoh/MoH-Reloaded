@@ -24,6 +24,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "g_local.h"
 #include "g_spawn.h"
+#include "g_realismaa.h"
 #include "g_bot.h"
 #include "level.h"
 #include "parm.h"
@@ -1609,6 +1610,9 @@ void Level::SetMap(const char *themapname)
     // Added in 2.30
     //  Store the map filename in a variable
     gi.cvar_set("mapfilename", m_mapfile.c_str());
+
+    // Added in Reloaded
+    G_InitRealismAA();
 }
 
 void Level::LoadAllScripts(const char *name, const char *extension)
