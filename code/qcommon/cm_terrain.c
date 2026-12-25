@@ -357,7 +357,6 @@ float CM_CheckTerrainPlane(const pointtrace_t *pt, vec4_t plane)
         return 1;
     }
 
-#if 0
     if (d1 <= d2) {
         return 1;
     }
@@ -365,24 +364,6 @@ float CM_CheckTerrainPlane(const pointtrace_t *pt, vec4_t plane)
     f = (d1 - SURFACE_CLIP_EPSILON) / (d1 - d2);
     if (f < 0) {
         f = 0;
-    }
-
-    return f;
-#endif
-
-    // Fixed in OPM
-    //  Also check when leaving the terrain (usually from below).
-    // crosses face
-    if (d1 > d2) { // enter
-        f = (d1 - SURFACE_CLIP_EPSILON) / (d1 - d2);
-        if (f < 0) {
-            f = 0;
-        }
-    } else { // leave
-        f = (d1 + SURFACE_CLIP_EPSILON) / (d1 - d2);
-        if (f > 1) {
-            f = 1;
-        }
     }
 
     return f;
@@ -828,6 +809,116 @@ qboolean CM_ValidateTerrainCollidePointTri(const pointtrace_t *pt, int eMode, fl
 
 /*
 ====================
+CM_TerrainPlaneAt
+
+The triangle over or under a point of a square, NULL where the ground has a hole
+====================
+*/
+static float *CM_TerrainPlaneAt(terrainCollide_t *tc, int i, int j, float fx, float fy)
+{
+    if (i < 0 || i > 7) {
+        return NULL;
+    }
+    if (j < 0 || j > 7) {
+        return NULL;
+    }
+
+    if (!tc->squares[i][j].eMode) {
+        return NULL;
+    }
+
+    if ((i + j) & 1) {
+        if (fx + fy >= 1) {
+            if (tc->squares[i][j].eMode == 6) {
+                return NULL;
+            }
+            return tc->squares[i][j].plane[0];
+        } else {
+            if (tc->squares[i][j].eMode == 3) {
+                return NULL;
+            }
+            return tc->squares[i][j].plane[1];
+        }
+    } else {
+        if (fy >= fx) {
+            if (tc->squares[i][j].eMode == 5) {
+                return NULL;
+            }
+            return tc->squares[i][j].plane[0];
+        } else {
+            if (tc->squares[i][j].eMode == 4) {
+                return NULL;
+            }
+            return tc->squares[i][j].plane[1];
+        }
+    }
+}
+
+/*
+====================
+CM_StartsUnderTerrain
+====================
+*/
+static qboolean CM_StartsUnderTerrain(const pointtrace_t *pt)
+{
+    int i;
+
+    for (i = 0; i < cm.numTerrain; i++) {
+        terrainCollide_t *tc = &cm.terrain[i].tc;
+        const float       fx = (pt->vStart[0] - tc->vBounds[0][0]) / 64;
+        const float       fy = (pt->vStart[1] - tc->vBounds[0][1]) / 64;
+        const int         i0 = (int)floor(fx);
+        const int         j0 = (int)floor(fy);
+        const float      *plane = CM_TerrainPlaneAt(tc, i0, j0, fx - i0, fy - j0);
+
+        if (plane && plane[2] >= 0 && DotProduct(pt->vStart, plane) <= plane[3]) {
+            return qtrue;
+        }
+    }
+
+    return qfalse;
+}
+
+/*
+====================
+CM_TestTerrainLeaveSquare
+
+Added in OPM
+ Nobody shoots out from under the ground. Stock doesn't test a line on its way
+ out, and neither may we when it starts above the ground: over the crests and
+ dips of hills it leaves the planes of the squares in the air.
+====================
+*/
+static qboolean CM_TestTerrainLeaveSquare(const pointtrace_t *pt)
+{
+    const terrainCollideSquare_t *square = &pt->tc->squares[pt->i][pt->j];
+    int                           i;
+
+    for (i = 0; i < (square->eMode <= 2 ? 2 : 1); i++) {
+        const float *plane = square->plane[i];
+        const float  d1    = DotProduct(pt->vStart, plane) - plane[3];
+        const float  d2    = DotProduct(pt->vEnd, plane) - plane[3];
+        float        f;
+
+        if (d1 > 0 || d2 <= 0) {
+            continue;
+        }
+
+        f = Q_max(0, (d1 + SURFACE_CLIP_EPSILON) / (d1 - d2));
+        if (f < pt->tw->trace.fraction && CM_ValidateTerrainCollidePointTri(pt, square->eMode, f)
+            && CM_StartsUnderTerrain(pt)) {
+            pt->tw->trace.fraction = f;
+            VectorCopy(plane, pt->tw->trace.plane.normal);
+            pt->tw->trace.plane.dist = plane[3];
+            return qtrue;
+        }
+    }
+
+    return qfalse;
+}
+
+/*
+====================
 CM_TestTerrainCollideSquare
 ====================
 */
@@ -879,7 +970,7 @@ qboolean CM_TestTerrainCollideSquare(const pointtrace_t *pt)
         }
     }
 
-    return qfalse;
+    return CM_TestTerrainLeaveSquare(pt);
 }
 
 /*
@@ -889,44 +980,11 @@ CM_CheckStartInsideTerrain
 */
 static qboolean CM_CheckStartInsideTerrain(const pointtrace_t *pt, int i, int j, float fx, float fy)
 {
-    float *plane;
-    float  fDot;
+    const float *plane = CM_TerrainPlaneAt(pt->tc, i, j, fx, fy);
+    float        fDot;
 
-    if (i < 0 || i > 7) {
+    if (!plane) {
         return qfalse;
-    }
-    if (j < 0 || j > 7) {
-        return qfalse;
-    }
-
-    if (!pt->tc->squares[i][j].eMode) {
-        return qfalse;
-    }
-
-    if ((i + j) & 1) {
-        if (fx + fy >= 1) {
-            if (pt->tc->squares[i][j].eMode == 6) {
-                return qfalse;
-            }
-            plane = pt->tc->squares[i][j].plane[0];
-        } else {
-            if (pt->tc->squares[i][j].eMode == 3) {
-                return qfalse;
-            }
-            plane = pt->tc->squares[i][j].plane[1];
-        }
-    } else {
-        if (fy >= fx) {
-            if (pt->tc->squares[i][j].eMode == 5) {
-                return qfalse;
-            }
-            plane = pt->tc->squares[i][j].plane[0];
-        } else {
-            if (pt->tc->squares[i][j].eMode == 4) {
-                return qfalse;
-            }
-            plane = pt->tc->squares[i][j].plane[1];
-        }
     }
 
     fDot = DotProduct(pt->vStart, plane);
