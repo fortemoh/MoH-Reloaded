@@ -126,12 +126,14 @@ const char *GS_GetCurrentGameVersion()
     return GS_GetGameVersion(com_target_game->integer);
 }
 
-static const char *ConvertMapFilename(const char *mapname)
+const char *ConvertMapFilename(const char *mapname)
 {
     static char converted[1024];
 
     const char *name = strstr(mapname, "/");
-    if (!name) {
+    // Added in 2.0
+    //  In 1.11 the folder stays
+    if (!name || com_target_game->integer <= TG_MOH) {
         return mapname;
     }
 
