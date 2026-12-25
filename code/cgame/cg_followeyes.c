@@ -93,7 +93,9 @@ static struct {
     int      serverTime; // that snapshot's
     int      weaponEnt; // the gun in their hands, and its animation
     feAnim_t weaponAnim;
-    feAnim_t torsoAnim; // their upper body's newest animation, and its weight then
+    feAnim_t torsoAnim[2]; // the animations in their upper body's two slots, and how long each has run (its time
+    float    torsoRan[2]; // stops at its end)
+    int      torsoSlot; // the slot one last started in, and its weight
     float    torsoWeight;
     qboolean torsoKnown; // seen to start a first-person animation (the stock state machine's names)
     int      vmAnim; // the first-person animation made from them
@@ -371,12 +373,13 @@ static int FE_ItemIndex(const char *name)
 ===============
 FE_AnimChanged
 
-Whether an animation started since it was last read (another one, or the same one again)
+Whether an animation started since it was last read (another one, or the same one again: one seen to start is a
+frame in, one that loops comes round to 0)
 ===============
 */
 static qboolean FE_AnimChanged(feAnim_t *last, int index, float time)
 {
-    qboolean changed = index != last->index || time + 0.01f < last->time;
+    qboolean changed = index != last->index || (time > 0 && time + 0.01f < last->time);
 
     last->index = index;
     last->time  = time;
@@ -1323,8 +1326,8 @@ void CG_FollowEyes_Snapshot(snapshot_t *snap)
         lastServerTime      = 0;
         fe.serverTime       = 0;
         fe.weaponEnt        = -1;
-        fe.torsoAnim.index  = -1;
-        fe.torsoWeight      = 0;
+        fe.torsoAnim[0].index = -1;
+        fe.torsoAnim[1].index = -1;
         fe.weaponAnim.index = -1;
         fe.vmAnim           = VM_ANIM_IDLE;
         fe.health           = -1;
@@ -1450,55 +1453,69 @@ void CG_FollowEyes_Snapshot(snapshot_t *snap)
         fe.weaponEnt = -1;
     }
 
-    // the upper body's, the newest of its two slots: a first-person animation starts with it, and with none
-    // (or one fading out: the state machine is back in a state without one) the first-person one is idle
+    // the upper body's, in either of its two slots: a first-person animation starts with one, and is idle again with
+    // one that has none, or once the last to start fades out (the state machine is back in a state without one)
     {
-        dtiki_t           *ptiki  = cgi.R_Model_GetHandle(cgs.model_draw[pl->modelindex]);
-        const frameInfo_t *fi     = NULL;
-        qboolean           active = qfalse;
+        dtiki_t *ptiki   = cgi.R_Model_GetHandle(cgs.model_draw[pl->modelindex]);
+        int      started = -1;
+        float    weight;
 
-        for (i = FE_TORSO_SLOT; i < FE_TORSO_SLOT + 2; i++) {
-            if (pl->frameInfo[i].weight > 0 && (!fi || pl->frameInfo[i].time < fi->time)) {
-                fi = &pl->frameInfo[i];
+        for (i = 0; i < 2; i++) {
+            const frameInfo_t *fi    = &pl->frameInfo[FE_TORSO_SLOT + i];
+            const feAnim_t     last  = fe.torsoAnim[i];
+            const float        ran   = fe.torsoRan[i];
+            int                frame;
+
+            if (fi->weight <= 0) {
+                fe.torsoAnim[i].index = -1;
+                continue;
             }
-        }
 
-        if (ptiki && fi) {
-            const int   lastIndex = fe.torsoAnim.index;
-            const float lastTime  = fe.torsoAnim.time;
-            const float weight    = fi->weight / (1 - pl->frameInfo[FE_PAIN_SLOT].weight * 0.5f);
-            int         frame;
-
-            if (FE_AnimChanged(&fe.torsoAnim, fi->index, fi->time)) {
-                int torso = FE_TorsoVMAnim(cgi.Anim_NameForNum(ptiki, fi->index));
-
+            if (FE_AnimChanged(&fe.torsoAnim[i], fi->index, fi->time)) {
                 // the frame commands the last one had left as it ended, and the new one's since it started
-                frame = FE_FrameVMAnim(ptiki, fi->index, -1, fi->time);
-                if (frame == -1 && lastIndex >= 0) {
-                    frame = FE_FrameVMAnim(ptiki, lastIndex, lastTime, 1e9f);
+                fe.torsoRan[i] = fi->time;
+                frame          = FE_FrameVMAnim(ptiki, fi->index, -1, fi->time);
+                if (frame == -1) {
+                    frame = FE_FrameVMAnim(ptiki, last.index, ran, 1e9f);
                 }
+                if (started == -1 || fi->time < pl->frameInfo[FE_TORSO_SLOT + started].time) {
+                    started = i;
+                }
+            } else {
+                fe.torsoRan[i] += (snap->serverTime - lastServerTime) / 1000.0f;
+                frame = FE_FrameVMAnim(ptiki, fi->index, ran, fe.torsoRan[i]);
+            }
 
-                if (torso != -1) {
-                    vmAnim        = torso;
-                    vmStart       = FE_VMAnimStart(fi->time);
-                    fe.torsoKnown = qtrue;
-                } else if (frame != -1) {
-                    vmAnim = frame;
-                }
-                fe.torsoWeight = 0;
-            } else if ((frame = FE_FrameVMAnim(ptiki, fi->index, lastTime, fi->time)) != -1) {
+            if (frame != -1) {
                 vmAnim = frame;
             }
-
-            active         = weight + 0.01f >= fe.torsoWeight;
-            fe.torsoWeight = weight;
-        } else {
-            fe.torsoAnim.index = -1;
-            fe.torsoWeight     = 0;
         }
 
-        if (!active && fe.torsoKnown && vmAnim == -1 && fe.vmAnim != VM_ANIM_IDLE) {
+        if (started != -1) {
+            const frameInfo_t *fi    = &pl->frameInfo[FE_TORSO_SLOT + started];
+            const int          torso = ptiki ? FE_TorsoVMAnim(cgi.Anim_NameForNum(ptiki, fi->index)) : -1;
+
+            if (torso != -1) {
+                vmAnim        = torso;
+                vmStart       = FE_VMAnimStart(fi->time);
+                fe.torsoKnown = qtrue;
+            }
+            fe.torsoSlot   = started;
+            fe.torsoWeight = 0;
+        }
+
+        weight = pl->frameInfo[FE_TORSO_SLOT + fe.torsoSlot].weight / (1 - pl->frameInfo[FE_PAIN_SLOT].weight * 0.5f);
+        if (vmAnim == -1 && fe.torsoKnown
+            // (a ladder's own keep the last step's)
+            && ((started != -1 && !((pl->eFlags & EF_CLIMBWALL) && fe.vmAnim == VM_ANIM_LADDERSTEP))
+                || (weight < 0.98f && weight < fe.torsoWeight + 0.01f))) {
             vmAnim = VM_ANIM_IDLE;
+        }
+        fe.torsoWeight = weight;
+
+        // these don't start over, as the server's (Player::ViewModelAnim)
+        if (vmAnim == fe.vmAnim && (vmAnim == VM_ANIM_IDLE || vmAnim == VM_ANIM_PULLOUT)) {
+            vmAnim = -1;
         }
     }
 
