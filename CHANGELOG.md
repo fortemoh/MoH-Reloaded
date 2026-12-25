@@ -57,6 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Allow spectators and dead players to vote (#843).
 - Fix a bug where players who switched to spectator mode immediately after dying would have 0 health and drop DM items (also occurs in the original game).
 - Fix a crash that occurs when the server receives a gamespy cdkey authorize request.
+- Fix a crash of the Windows dedicated server when its output is not a console, but a file or a service.
 - Fix a crash that could occur when starting a `jvbot` game.
 - Fix a possible crash caused by scripts using `angles_pointat` (also occurs in the original game).
 - Fix a rare glitch causing the player to be teleported to (0,0,0) and stuck (also occurs in the original game).
@@ -92,6 +93,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fix sky being partially culled out on some single-player maps (#817).
 - Fix the issue where the network would no longer work after hosting a multiplayer game on Allied Assault using the client.
 - Fix wrong alignment for UI elements using `centery` (#848).
+- Fix the Vulkan renderer ending with an error on AMD on Windows when the display is switched off in exclusive full screen with vertical sync enabled.
+- Rain and snow no longer get denser above 125 frames per second.
 
 ### Changed
 
@@ -104,10 +107,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 #### Clients
 
 - Slightly increase the brightness of red/green chat messages.
+- With vertical sync off, the Vulkan renderer now requests at least three swapchain images where the driver previously created only two (such as AMD on Windows), avoiding compositor waits that limited uncapped frame rates.
+- Without the render thread (`r_smp 0`) or submit thread (`r_vkSubmitThread 0`) and with vertical sync off, the Vulkan renderer now waits for the previous frame's GPU work before reading input, reducing input latency.
+- The Vulkan renderer leaves out rain, snow, and other polygons outside the view and draws the sky after opaque surfaces, improving frame rates on maps with heavy weather or large skies.
+- Reduced mid-match frame stalls from opening the scoreboard, HUD shape baking, dynamic bindless texture updates, first plays of pain and death combat sounds, grenade ground flashes, and the Competitive HUD's radar walk (now bounded per frame).
+- Smoothed view stepping at frame rate caps below 1000 fps.
+- Pre-touch server snapshot (Windows hosted matches), cgame remote-prediction, renderer frame, and sound mixer ring (at startup) buffers to reduce first-touch page faults during a match.
 
 #### Misc
 
 - Completely refactor CMake build system (from [ioquake3's](<https://github.com/ioquake/ioq3>) new CMake build system).
+- Enable compiler function inlining (`/Ob2`) for all targets except `game` and Recast in Windows `RelWithDebInfo` builds.
 
 ## [0.82.1] - 2025-08-05
 
