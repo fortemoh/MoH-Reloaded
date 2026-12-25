@@ -37,7 +37,7 @@ static char *s_shaderText;
 // dynamically allocated memory if it is valid.
 static	shaderStage_t	unfoggedStages[MAX_SHADER_STAGES];		
 static	shader_t		shader;
-static	texModInfo_t	texMods[MAX_SHADER_STAGES][TR_MAX_TEXMODS];
+static	texModInfo_t	texMods[MAX_SHADER_STAGES][NUM_TEXTURE_BUNDLES][TR_MAX_TEXMODS];
 
 #define FILE_HASH_SIZE		8192
 
@@ -3554,7 +3554,7 @@ shader_t* R_FindShader(const char* name, int lightmapIndex, qboolean mipRawImage
 	shader.lightmapIndex = lightmapIndex;
 	for ( i = 0 ; i < MAX_SHADER_STAGES ; i++ ) {
         for (j = 0; j < NUM_TEXTURE_BUNDLES; j++) {
-            unfoggedStages[i].bundle[j].texMods = texMods[i];
+            unfoggedStages[i].bundle[j].texMods = texMods[i][j];
 		}
 	}
 
