@@ -1388,6 +1388,7 @@ void Level::AddLandmarkName(const str& name, const Vector& origin)
     landmark = m_pLandmarks[m_iLandmarksCount] = new landmark_t();
     landmark->m_sName                          = name;
     landmark->m_vOrigin                        = origin;
+    m_iLandmarksCount++;
 }
 
 void Level::FreeLandmarks()
