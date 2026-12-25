@@ -1429,6 +1429,7 @@ void Weapon::Shoot(Event *ev)
             {
                 Vector            vSpread;
                 float             fSpreadFactor;
+                float             damage = bulletdamage[mode];
                 int               tracerFrequency;
                 SafePtr<Sentient> ownerPtr;
 
@@ -1459,6 +1460,12 @@ void Weapon::Shoot(Event *ev)
                     && owner->IsSubclassOfPlayer()) {
                     if (IsSubclassOfTurretGun()) {
                         tracerFrequency = 3;
+
+                        if (g_target_game == TG_MOH) {
+                            // Removed in 2.0
+                            //  A mounted gun always does the same damage for a player
+                            damage = 45;
+                        }
                     } else {
                         tracerFrequency = 0;
                     }
@@ -1480,7 +1487,7 @@ void Weapon::Shoot(Event *ev)
                     right,
                     up,
                     bulletrange[mode],
-                    bulletdamage[mode],
+                    damage,
                     bulletlarge[mode],
                     bulletknockback[mode],
                     0,
