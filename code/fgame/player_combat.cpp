@@ -102,7 +102,9 @@ Vector Player::GunTarget(bool bNoCollision, const vec3_t position, const vec3_t 
             m_pVehicle->SetSlotsNonSolid();
         }
 
-        trace = G_Trace(m_vViewPos, vec_zero, vec_zero, vDest, this, MASK_OPAQUE, qfalse, "Player::GunTarget");
+        trace = G_Trace(
+            m_vViewPos, vec_zero, vec_zero, vDest, this, MASK_GAME_AA(MASK_LOOK), qfalse, "Player::GunTarget"
+        );
 
         vOut = trace.endpos;
     } else {
