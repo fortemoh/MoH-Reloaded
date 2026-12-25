@@ -4033,7 +4033,7 @@ Returns true if actor can see entity from pos.
 */
 bool Actor::CanSeeFrom(vec3_t pos, Entity *ent)
 {
-    if (!WithinFarplaneDistance(pos)) {
+    if (!WithinFarplaneDistance(ent->origin - Vector(pos))) {
         // outside the farplane
         return false;
     }
