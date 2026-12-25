@@ -74,13 +74,17 @@ void Actor::Think_Runner(void)
         parm.movedone = true;
         Unregister(STRING_MOVEDONE);
     } else if (bMoveInRadius) {
-        ClearPatrolCurrentNode();
-        SetThinkIdle(THINK_IDLE);
-        // Added in OPM
-        //  Not sure why it was not cleared originally.
-        //  Once you reach your goal, there is no point
-        //  in leaving it set to true
-        m_bScriptGoalValid = false;
+        // Added in 2.0
+        //  Stop there
+        if (g_target_game > target_game_e::TG_MOH) {
+            ClearPatrolCurrentNode();
+            SetThinkIdle(THINK_IDLE);
+            // Added in OPM
+            //  Not sure why it was not cleared originally.
+            //  Once you reach your goal, there is no point
+            //  in leaving it set to true
+            m_bScriptGoalValid = false;
+        }
 
         parm.movedone = true;
         Unregister(STRING_MOVEDONE);
