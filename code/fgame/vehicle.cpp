@@ -5632,6 +5632,7 @@ Vehicle::KickSuspension
 */
 void Vehicle::KickSuspension(Vector vDirection, float fForce)
 {
+    vDirection[2] = 0;
     VectorNormalizeFast(vDirection);
 
     m_fForwardForce += vDirection * orientation[1] * fForce;
