@@ -1283,7 +1283,7 @@ void Camera::Orbit(Entity *ent, float dist, Entity *watch, float yaw_offset, qbo
         ang = vec_zero;
         ang.y += yaw_offset;
     }
-    ang.AngleVectors(&forward, &left, NULL);
+    ang.AngleVectorsLeft(&forward, &left, NULL);
 
     orbit_dotrace = dotrace;
 
