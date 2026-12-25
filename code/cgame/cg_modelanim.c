@@ -267,7 +267,11 @@ void CG_InterpolateAnimParms(entityState_t *state, entityState_t *sNext, refEnti
                             t1 = (animLength + sNext->frameInfo[i].time - state->frameInfo[i].time) * t
                                + state->frameInfo[i].time;
 
-                            model->frameInfo[i].time = fmod(t1, animLength);
+                            while (t1 > animLength) {
+                                t1 -= animLength;
+                            }
+
+                            model->frameInfo[i].time = t1;
                         }
                     }
                 } else {
