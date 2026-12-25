@@ -193,8 +193,9 @@ void RP_PredictStep(rpPlayer_t *p, int step, float out[2]);
 // leaves the ground jumpIn later). Returns 0 for one on the ground.
 int RP_PredictAir(const rpPlayer_t *p, float horizonMsec, float out[3]);
 // How far one who lands airMsec from now runs on the ground in the rest of the
-// horizon, with the keys they hold in the air, or the forward key (XY)
-void RP_PredictLanded(const rpPlayer_t *p, float airMsec, float horizonMsec, int forward, float out[2]);
+// horizon, with the keys they hold in the air, or the forward key, in water so
+// deep there (XY)
+void RP_PredictLanded(const rpPlayer_t *p, float airMsec, float horizonMsec, int forward, int water, float out[2]);
 // How far somebody on a ladder gets in so long, up and forward (units), doing
 // this (RPC_UP..), so far into its animation (seconds)
 void RP_PredictLadder(int doing, float time, float msec, int frameMsec, float *up, float *forward);

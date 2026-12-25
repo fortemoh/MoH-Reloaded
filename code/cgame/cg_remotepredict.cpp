@@ -1243,7 +1243,8 @@ static qboolean CG_RP_FollowArc(rpEnt_t *e, const rpRecord_t *r, const vec3_t st
         if (landed >= 0) {
             float run[2];
 
-            RP_PredictLanded(&e->rp, from + (to - from) * landed, horizon, 0, run);
+            // (who drops into water is slowed by it from there)
+            RP_PredictLanded(&e->rp, from + (to - from) * landed, horizon, 0, CG_RP_WaterLevel(out, r->obs.legs.crouch), run);
             CG_RP_RunOn(e, out, run, number);
             break;
         }
@@ -1461,7 +1462,7 @@ static void CG_RP_Place(rpEnt_t *e, const rpRecord_t *r, const float d[2], float
                 VectorCopy(start, out);
             }
             out[2] = e->mountZ;
-            RP_PredictLanded(&e->rp, e->mountAt, horizon, 1, run);
+            RP_PredictLanded(&e->rp, e->mountAt, horizon, 1, CG_RP_WaterLevel(out, r->obs.legs.crouch), run);
             CG_RP_RunOn(e, out, run, number);
             *floorAhead = out[2];
             return;
