@@ -9476,7 +9476,7 @@ void Actor::GrenadeNotification(Entity *originator)
         fTimeLand   = fVelDivGrav
                   + sqrt(
                         Square(fVelDivGrav)
-                        + Square(originator->origin[2] - origin[2]) / (sv_gravity->value * m_pGrenade->gravity)
+                        + 2 * (originator->origin[2] - origin[2]) / (sv_gravity->value * m_pGrenade->gravity)
                   );
 
         VectorMA2D(originator->origin, fTimeLand, originator->velocity, vLand);
