@@ -9633,8 +9633,7 @@ void Player::SetPlayerSpectate(bool bNext)
 
         if (!pPlayer->IsDead() && !pPlayer->IsSpectator() && IsValidSpectatePlayer(pPlayer)) {
             m_iPlayerSpectating = i + 1;
-            client->ps.camera_flags &= ~CF_CAMERA_CUT_BIT;
-            client->ps.camera_flags |= (client->ps.camera_flags & CF_CAMERA_CUT_BIT) ^ CF_CAMERA_CUT_BIT;
+            CameraCut();
             return;
         }
     }
@@ -9688,8 +9687,7 @@ void Player::SetPlayerSpectateRandom(void)
             if (!iRandom) {
                 m_iPlayerSpectating = i + 1;
 
-                client->ps.camera_flags &= ~CF_CAMERA_CUT_BIT;
-                client->ps.camera_flags |= (client->ps.camera_flags & CF_CAMERA_CUT_BIT) ^ CF_CAMERA_CUT_BIT;
+                CameraCut();
                 break;
             }
 
@@ -10036,8 +10034,7 @@ void Player::WarpToPoint(Entity *spawnpoint)
         setOrigin(spawnpoint->origin + Vector(0, 0, 1));
         setAngles(spawnpoint->angles);
         SetViewAngles(angles);
-        client->ps.camera_flags &= ~CF_CAMERA_CUT_BIT;
-        client->ps.camera_flags |= (client->ps.camera_flags & CF_CAMERA_CUT_BIT) ^ CF_CAMERA_CUT_BIT;
+        CameraCut();
     }
 }
 
