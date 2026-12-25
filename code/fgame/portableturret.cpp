@@ -748,6 +748,7 @@ void PortableTurret::P_TurretBeginUsed(Player *pEnt)
     Weapon *activeWeap;
 
     TurretGun::P_TurretBeginUsed(pEnt);
+    m_pUserCamera->setOrigin(origin - placementOffset);
 
     activeWeap = pEnt->GetActiveWeapon(WEAPON_MAIN);
     if (activeWeap && activeWeap->GetPutaway()) {
