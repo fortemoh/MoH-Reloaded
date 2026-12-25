@@ -196,7 +196,7 @@ static bool R_FlareLineOfSight(const viewParms_t *vp, const vec3_t end, bool por
 
     VectorCopy(vp->ori.origin, start);
     VectorCopy(end, stop);
-    ri.CM_BoxTrace(&trace, start, stop, vec3_origin, vec3_origin, 0, CONTENTS_SOLID, qfalse);
+    ri.CM_BoxTrace(&trace, start, stop, vec3_origin, vec3_origin, 0, MASK_LIGHT, qfalse);
     if (portalSky) {
         return (trace.surfaceFlags & 4) != 0;
     }
@@ -770,7 +770,7 @@ bool sun_flare_class::SunLineOfSight(const viewParms_t *vp, trRefdef_t *rd)
         || pViewLeaf->numlights && pViewLeaf->lights[0] == &tr.sSunLight) {
         VectorCopy(vp->ori.origin, start);
         VectorMA(start, 16384, s_sun.flaredirection, end);
-        ri.CM_BoxTrace(&trace, start, end, vec3_origin, vec3_origin, 0, CONTENTS_SOLID, qfalse);
+        ri.CM_BoxTrace(&trace, start, end, vec3_origin, vec3_origin, 0, MASK_LIGHT, qfalse);
 
         if (trace.surfaceFlags & SURF_SKY) {
             return true;
