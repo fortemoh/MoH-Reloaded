@@ -6932,7 +6932,6 @@ VehicleCollisionEntity *Vehicle::GetCollisionEntity(void)
 }
 
 CLASS_DECLARATION(Vehicle, DrivableVehicle, "script_drivablevehicle") {
-    {&EV_Damage, &Entity::DamageEvent    },
     {&EV_Killed, &DrivableVehicle::Killed},
     {NULL,       NULL                    }
 };
