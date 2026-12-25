@@ -1136,7 +1136,7 @@ void DM_Manager::InitGame(void)
             gi.cvar_set("g_tempaxisscore", "0");
             gi.cvar_set("g_tempaxiswinsinrow", "0");
             gi.cvar_set("g_tempalliesscore", "0");
-            gi.cvar_set("g_tempaxiswinsinrow", "0");
+            gi.cvar_set("g_tempallieswinsinrow", "0");
 
             m_iTotalMapTime = gi.Cvar_Get("g_tempmaptime", "0", 0)->integer;
             gi.cvar_set("g_tempmaptime", "0");
