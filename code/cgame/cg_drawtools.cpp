@@ -410,6 +410,7 @@ void CG_DrawPlayerEntInfo()
     float       fX, fY;
     float       color[4];
     qhandle_t   handle;
+    const bool  ta = cg_protocol >= PROTOCOL_MOHTA_MIN;
 
     if (!cg_hud->integer) {
         return;
@@ -445,20 +446,23 @@ void CG_DrawPlayerEntInfo()
         );
     }
 
+    // back in the font's own units
+    fX /= cgs.uiHiResScale[0];
+    fY /= cgs.uiHiResScale[1];
+
+    // Changed in 2.0
+    //  Only make room for an icon that is there
+    if (handle || !ta) {
+        fX += 24.0;
+    }
+
     cgi.R_SetColor(color);
-    cgi.R_DrawString(
-        cgs.media.hudDrawFont,
-        (char *)pszName,
-        fX / cgs.uiHiResScale[0] + 24.0,
-        fY / cgs.uiHiResScale[1],
-        -1,
-        cgs.uiHiResScale
-    );
+    cgi.R_DrawString(cgs.media.hudDrawFont, (char *)pszName, fX, fY, -1, cgs.uiHiResScale);
     cgi.R_DrawString(
         cgs.media.hudDrawFont,
         va("%i", cg.snap->ps.stats[STAT_INFOCLIENT_HEALTH]),
-        fX / cgs.uiHiResScale[0] + 24.0,
-        fY / cgs.uiHiResScale[1] + 20.0,
+        fX,
+        fY + (ta ? 18.0 : 20.0),
         -1,
         cgs.uiHiResScale
     );
