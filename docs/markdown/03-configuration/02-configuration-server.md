@@ -138,7 +138,7 @@ Amount of team kills before the player is warned. Defaults to `3`.
 
 ### `g_teamswitchdelay`
 
-The minimum delay to wait before a player can switch teams again. Defaults to `15`.
+The minimum delay to wait before a player can switch teams again. Defaults to `15`, in Allied Assault to `20`.
 
 ### `rconpassword`
 
