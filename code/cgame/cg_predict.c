@@ -708,6 +708,27 @@ static void CG_LearnSpeed(const playerState_t *ps, int current, int latestTime)
 
 /*
 =================
+CG_LearnMoveDelay
+
+With g_evenMoves the server runs our commands at their usual delay, but a snapshot
+tells the time of our newest one. So the delay is worked out here as the server does.
+In a gap it tells the times of guesses after that, and each counts as a delay here: this
+one can be off then until as many of ours have come
+=================
+*/
+static void CG_LearnMoveDelay(const playerState_t *ps)
+{
+    if (!cgs.evenMoves) {
+        cg.moveClock.hasDelay = qfalse;
+    } else if (PlayerMove_AcceptCmd(&cg.moveClock, ps->commandTime)) {
+        cg.moveClock.lastCmdTime = ps->commandTime;
+        cg.moveClock.hasUpdate   = qtrue;
+        PlayerMove_UpdateDelay(&cg.moveClock, cg.physicsTime, VectorCompare(ps->velocity, vec3_origin));
+    }
+}
+
+/*
+=================
 CG_ErrorLeft
 
 How much of cg.predictedError is still to fade, 1 to 0
@@ -817,8 +838,9 @@ static void CG_PredictJump(qboolean pressed, const vec3_t eye)
         && ps->groundEntityNum != ENTITYNUM_NONE && cmd->serverTime > cg.fallTime + 650
         && !(cg_pmove.pointcontents(eye, ps->clientNum) & MASK_WATER)) {
         const int frame = cgs.serverFrameMsec;
+        const int last  = cg.moveClock.hasDelay ? cg.physicsTime - cg.moveClock.heldDelay : cg_replayTime;
 
-        cg_jumpTime = cg_replayTime + (cmd->serverTime - cg_replayTime + frame - 1) / frame * frame;
+        cg_jumpTime = last + Q_max(1, (cmd->serverTime - last + frame - 1) / frame) * frame;
     }
     if (cg_jumpTime && cmd->serverTime > cg_jumpTime) {
         ps->speed = BG_SpeedTimes(ps->speed, 0.6f);
@@ -1050,6 +1072,7 @@ void CG_PredictPlayerState(void)
     cg_lastMove.traceValid = cg_lastMove.pointValid = qfalse;
 
     CG_LearnSpeed(&cg.predicted_player_state, current, latestCmd.serverTime);
+    CG_LearnMoveDelay(&cg.predicted_player_state);
     snapSpeed     = cg.predicted_player_state.speed;
     before        = (cg.predicted_player_state.pm_flags & PMF_DUCKED) != 0;
     crouched      = cg.predicted_player_state.viewheight == CROUCH_VIEWHEIGHT

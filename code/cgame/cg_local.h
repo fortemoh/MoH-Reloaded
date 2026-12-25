@@ -31,6 +31,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../qcommon/q_shared.h"
 #include "tr_types.h"
 #include "../fgame/bg_public.h"
+#include "../fgame/g_playermove.h"
 #include "cm_public.h"
 #include "cg_public.h"
 
@@ -286,6 +287,7 @@ extern "C" {
         qboolean canJump;  // the server's last one was global/mike_legs.st's
         qboolean jumping;  // from the snapshot that shows one to the one that lands
         int      fallTime; // the last command that fell fast enough for a landing to play
+        playerMoveClock_t moveClock; // the delay the server runs our commands at (CG_LearnMoveDelay)
 
         // input state sent to server
         int iWeaponCommand;
@@ -437,6 +439,7 @@ extern "C" {
         int        timelimit;
         int        maxclients;
         int        serverFrameMsec; // parsed sv_fps, independent of the local command rate
+        qboolean   evenMoves;       // g_evenMoves: the server runs players' commands at their usual delay
         int        cinematic;
         int        mapChecksum;
         qboolean   useMapChecksum;

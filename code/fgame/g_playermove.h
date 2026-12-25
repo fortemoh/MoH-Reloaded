@@ -13,7 +13,8 @@ or (at your option) any later version.
 
 // g_playermove.h: step each multiplayer player by one server frame per tick at
 // their own usual command delay, so players with an uneven connection move
-// evenly for everyone else. Kept pure so a unit test can check it.
+// evenly for everyone else. Kept pure so a unit test can check it, and for the
+// client, which works the delay out too (CG_LearnMoveDelay).
 
 #pragma once
 
