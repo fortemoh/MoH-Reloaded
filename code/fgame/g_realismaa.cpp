@@ -76,10 +76,14 @@ static const realismCommand_t realismGuns[] = {
 };
 
 static const realismCommand_t realismGrenades[] = {
-    {"models/weapons/m2frag_grenade.tik",               "dmstartammo 6", "dmstartammo 3"},
-    {"models/weapons/steilhandgranate.tik",             "dmstartammo 6", "dmstartammo 3"},
-    {"models/projectiles/M2FGrenade_primary.tik",       "speed 900",     "speed 1000"   },
-    {"models/projectiles/steilhandgranate_primary.tik", "speed 900",     "speed 1000"   },
+    {"models/projectiles/M2FGrenade_primary.tik",       "speed 900", "speed 1000"},
+    {"models/projectiles/steilhandgranate_primary.tik", "speed 900", "speed 1000"},
+};
+
+// The grenades players start with, in both modes
+static const realismCommand_t grenadeCounts[] = {
+    {"models/weapons/m2frag_grenade.tik",   "dmstartammo 6", "dmstartammo 3"},
+    {"models/weapons/steilhandgranate.tik", "dmstartammo 6", "dmstartammo 3"},
 };
 
 // The seconds it takes to load a single round
@@ -171,6 +175,14 @@ G_ApplyRealismAA
 */
 void G_ApplyRealismAA(Entity *ent)
 {
+    if (g_target_game >= target_game_e::TG_MOHTA) {
+        return;
+    }
+
+    for (const realismCommand_t& command : grenadeCounts) {
+        ApplyCommand(ent, command);
+    }
+
     if (!realismAA) {
         return;
     }
@@ -179,7 +191,6 @@ void G_ApplyRealismAA(Entity *ent)
         ApplyCommand(ent, command);
     }
 
-    // how many there are is often the server's own
     for (const realismCommand_t& command : realismGrenades) {
         ApplyCommand(ent, command);
     }
