@@ -2768,10 +2768,10 @@ void Player::Obituary(Entity *attacker, Entity *inflictor, int meansofdeath, int
     s2            = "x";
     bDispLocation = qfalse;
 
-    // AA 1.11's texts where Spearhead's differ (Linux
+    // Breakthrough's texts where the other two games' differ (Linux 1.11
     // fgamededmohaa.so Player::Obituary 0x285fa0, jump tables 0x38aa5c,
     // 0x38aacc and 0x38ab08)
-    const bool bStockAA = g_protocol < protocol_e::PROTOCOL_MOHTA_MIN;
+    const bool bStockBT = g_target_game >= target_game_e::TG_MOHTT;
 
     if (attacker == this) {
         //
@@ -2785,7 +2785,7 @@ void Player::Obituary(Entity *attacker, Entity *inflictor, int meansofdeath, int
             s1 = "was burned to a crisp";
             break;
         case MOD_SLIME:
-            s1 = bStockAA ? "was burned to a crisp" : "was melted to nothing";
+            s1 = bStockBT ? "was melted to nothing" : "was burned to a crisp";
             break;
         case MOD_FALLING:
             s1 = "cratered";
@@ -2804,14 +2804,6 @@ void Player::Obituary(Entity *attacker, Entity *inflictor, int meansofdeath, int
             s1 = "rocketed himself";
             break;
         case MOD_BULLET:
-            // AA shows the location when there is one, as for MOD_FAST_BULLET
-            if (bStockAA ? (iLocation == HITLOC_GENERAL || iLocation == HITLOC_MISS) : iLocation > -1) {
-                s1 = "shot himself";
-            } else {
-                s1            = "shot himself in the";
-                bDispLocation = qtrue;
-            }
-            break;
         case MOD_FAST_BULLET:
             if (iLocation == HITLOC_GENERAL || iLocation == HITLOC_MISS) {
                 s1 = "shot himself";
@@ -2864,7 +2856,7 @@ void Player::Obituary(Entity *attacker, Entity *inflictor, int meansofdeath, int
             s1 = "was burned up by";
             break;
         case MOD_SLIME:
-            s1 = bStockAA ? "was burned up by" : "was melted by";
+            s1 = bStockBT ? "was melted by" : "was burned up by";
             break;
         case MOD_FALLING:
             s1 = "was pushed over the edge by";
@@ -2991,7 +2983,7 @@ void Player::Obituary(Entity *attacker, Entity *inflictor, int meansofdeath, int
             s1 = "was burned to a crisp";
             break;
         case MOD_SLIME:
-            s1 = bStockAA ? "was burned to a crisp" : "was melted to nothing";
+            s1 = bStockBT ? "was melted to nothing" : "was burned to a crisp";
             break;
         case MOD_FALLING:
             s1 = "cratered";
@@ -3000,7 +2992,7 @@ void Player::Obituary(Entity *attacker, Entity *inflictor, int meansofdeath, int
             s1 = "blew up";
             break;
         case MOD_GRENADE:
-            s1 = bStockAA ? "blew up" : "caught some shrapnel";
+            s1 = bStockBT ? "caught some shrapnel" : "blew up";
             break;
         case MOD_ROCKET:
             s1 = "caught a rocket";
