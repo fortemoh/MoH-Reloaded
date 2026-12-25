@@ -12474,13 +12474,13 @@ void Player::UserSelectWeapon(bool bWait)
         Q_strncpyz(buf, "stufftext \"pushmenu ", sizeof(buf));
     }
 
-    if (dmflags->integer & DF_WEAPON_NO_RIFLE && dmflags->integer & DF_WEAPON_NO_SNIPER
-        && dmflags->integer & DF_WEAPON_NO_SMG && dmflags->integer & DF_WEAPON_NO_MG
-        && dmflags->integer & DF_WEAPON_NO_ROCKET && dmflags->integer & DF_WEAPON_NO_SHOTGUN
-        && dmflags->integer & DF_WEAPON_NO_LANDMINE && !QueryLandminesAllowed()) {
+    // Added in 2.30
+    if (g_target_game >= target_game_e::TG_MOHTT && dmflags->integer & DF_WEAPON_NO_RIFLE
+        && dmflags->integer & DF_WEAPON_NO_SNIPER && dmflags->integer & DF_WEAPON_NO_SMG
+        && dmflags->integer & DF_WEAPON_NO_MG && dmflags->integer & DF_WEAPON_NO_ROCKET
+        && dmflags->integer & DF_WEAPON_NO_SHOTGUN && !QueryLandminesAllowed()) {
         gi.cvar_set("dmflags", va("%i", dmflags->integer & ~DF_WEAPON_NO_RIFLE));
         Com_Printf("No valid weapons -- re-allowing the rifle\n");
-        Q_strncpyz(client->pers.dm_primary, "rifle", sizeof(client->pers.dm_primary));
     }
 
     switch (nationality) {
