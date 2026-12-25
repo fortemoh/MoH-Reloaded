@@ -11285,11 +11285,11 @@ void Player::EventDMMessage(Event *ev)
     Q_strncpyz(szPrintString, "print \"" HUD_MESSAGE_CHAT_WHITE, sizeof(szPrintString));
 
     // Fixed in Reloaded
-    //  A dead player spectating until the next round is marked (spectator), not (dead), as in 1.11
-    if (IsSpectator()) {
+    //  A dead player spectating until the next round is marked (spectator) in 1.11, (dead) since 2.0
+    if (m_bSpectator || (m_bTempSpectator && g_protocol < protocol_e::PROTOCOL_MOHTA_MIN)) {
         Q_strcat(szPrintString, sizeof(szPrintString), gi.CL_LV_ConvertString("(spectator)"));
         Q_strcat(szPrintString, sizeof(szPrintString), " ");
-    } else if (IsDead()) {
+    } else if (IsDead() || m_bTempSpectator) {
         Q_strcat(szPrintString, sizeof(szPrintString), gi.CL_LV_ConvertString("(dead)"));
         Q_strcat(szPrintString, sizeof(szPrintString), " ");
     } else if (iMode < 0) {
