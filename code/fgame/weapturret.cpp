@@ -2085,9 +2085,11 @@ void TurretGun::GetMuzzlePosition(vec3_t position, vec3_t vBarrelPos, vec3_t for
     Vector        delta;
     Vector        aim_angles;
     Sentient     *viewer;
+    Entity       *pTarget;
     orientation_t barrel_or;
     vec3_t        weap_axis[3];
     float         mat[3][3];
+    vec3_t        ang;
     int           i;
 
     viewer = owner;
@@ -2096,7 +2098,14 @@ void TurretGun::GetMuzzlePosition(vec3_t position, vec3_t vBarrelPos, vec3_t for
         viewer                      = vehTurret->GetRemoteOwner();
     }
 
-    if (!viewer) {
+    pTarget = NULL;
+    if (g_target_game <= target_game_e::TG_MOH && (!viewer || !viewer->IsSubclassOfPlayer())) {
+        // Removed in 2.0
+        //  A gun that the game aims shoots at its target
+        pTarget = aim_target;
+    }
+
+    if (!viewer && !pTarget) {
         if (forward || right || up) {
             AngleVectors(angles, forward, right, up);
         }
@@ -2114,8 +2123,9 @@ void TurretGun::GetMuzzlePosition(vec3_t position, vec3_t vBarrelPos, vec3_t for
         if (vBarrelPos) {
             VectorCopy(position, vBarrelPos);
         }
-    } else if (viewer->IsSubclassOfPlayer()) {
+    } else if (pTarget || viewer->IsSubclassOfPlayer()) {
         VectorCopy(origin, position);
+        VectorCopy(angles, ang);
 
         // Changed in OPM
         //  Fallback to camera's origin when there is no barrel
@@ -2125,6 +2135,9 @@ void TurretGun::GetMuzzlePosition(vec3_t position, vec3_t vBarrelPos, vec3_t for
             for (i = 0; i < 3; i++) {
                 VectorMA(position, barrel_or.origin[i], weap_axis[i], position);
             }
+
+            MatrixMultiply(barrel_or.axis, weap_axis, mat);
+            vectoangles(mat[0], ang);
         } else if (m_pUserCamera) {
             VectorCopy(m_pUserCamera->origin, position);
         }
@@ -2133,15 +2146,10 @@ void TurretGun::GetMuzzlePosition(vec3_t position, vec3_t vBarrelPos, vec3_t for
             VectorCopy(position, vBarrelPos);
         }
 
-        delta      = viewer->GunTarget(false, position) - position;
+        delta      = (pTarget ? pTarget->centroid : viewer->GunTarget(false, position)) - position;
         aim_angles = delta.toAngles();
 
-        if (IsSubclassOfVehicleTurretGun()) {
-            vec3_t ang;
-
-            MatrixMultiply(barrel_or.axis, weap_axis, mat);
-            vectoangles(mat[0], ang);
-
+        if (pTarget || IsSubclassOfVehicleTurretGun()) {
             for (i = 0; i < 2; i++) {
                 float diff;
 
