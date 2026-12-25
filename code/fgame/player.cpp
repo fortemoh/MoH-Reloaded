@@ -4395,7 +4395,8 @@ void Player::ClientInactivityTimer(void)
         for (int i = 0; i < 7; i++) {
             if (client->activeWarning < warnkick[i].iLevel && iKickWait < warnkick[i].iTime) {
                 const str sActionIn = gi.LV_ConvertString("You will be kicked for inactivity in");
-                const str sSeconds  = gi.LV_ConvertString("seconds");
+                const bool bOne     = warnkick[i].iTime == 1 && g_protocol >= protocol_e::PROTOCOL_MOHTA_MIN;
+                const str sSeconds  = gi.LV_ConvertString(bOne ? "second" : "seconds");
 
                 client->activeWarning = warnkick[i].iLevel;
 
@@ -4420,7 +4421,8 @@ void Player::ClientInactivityTimer(void)
         for (int i = 0; i < 6; i++) {
             if (client->activeWarning < warnspectate[i].iLevel && iSpectateWait < warnspectate[i].iTime) {
                 const str sActionIn = gi.LV_ConvertString("You will be moved to spectator for inactivity in");
-                const str sSeconds  = gi.LV_ConvertString("seconds");
+                const bool bOne     = warnspectate[i].iTime == 1 && g_protocol >= protocol_e::PROTOCOL_MOHTA_MIN;
+                const str sSeconds  = gi.LV_ConvertString(bOne ? "second" : "seconds");
 
                 client->activeWarning = warnspectate[i].iLevel;
 
@@ -10319,7 +10321,7 @@ void Player::CallVote(Event *ev)
                 level.m_voteName = "Game Type Free-For-All";
                 break;
             case GT_TEAM:
-                level.m_voteName = "Game Type Match";
+                level.m_voteName = "Game Type Team-Match";
                 break;
             case GT_TEAM_ROUNDS:
                 level.m_voteName = "Game Type Round-Based-Match";
@@ -12415,15 +12417,7 @@ void Player::TickTeamSpawn()
     m_fSpawnTimeLeft = timeLeft;
     if (timeLeft) {
         if (AllowTeamRespawn()) {
-            const char *string;
-
-            if (timeLeft == 1) {
-                string = va("Next respawn in 1 second");
-            } else {
-                string = va("Next respawn in %d seconds", timeLeft);
-            }
-
-            gi.centerprintf(edict, string);
+            gi.centerprintf(edict, "Next respawn in %d %s", timeLeft, timeLeft == 1 ? "second." : "seconds.");
         }
     } else if (m_bRespawnWhenReady && AllowTeamRespawn()) {
         m_bRespawnWhenReady = false;
