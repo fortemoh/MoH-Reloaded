@@ -3619,7 +3619,7 @@ void Vehicle::VehicleDestroyed(Event *ev)
     //
     // remove all links
     //
-    for (v = this; v->vlink; v = vlink) {
+    for (v = this; v->vlink; v = v->vlink) {
         v->vlink->PostEvent(EV_Remove, EV_VEHICLE);
     }
 
