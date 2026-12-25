@@ -11960,7 +11960,9 @@ void Actor::BecomeCorpse(void)
     // don't cast shadow
     edict->s.renderfx &= ~RF_SHADOW;
 
-    PostEvent(EV_DeathSinkStart, 10);
+    // Changed in 2.0
+    //  10 seconds instead of 20
+    PostEvent(EV_DeathSinkStart, g_target_game > target_game_e::TG_MOH ? 10 : 20);
 }
 
 /*
