@@ -2722,8 +2722,11 @@ void Player::Respawn(Event *ev)
 
         SetInvulnerable();
 
-        // Clear the center message
-        gi.centerprintf(edict, " ");
+        if (g_protocol >= protocol_e::PROTOCOL_MOHTA_MIN) {
+            // Added in 2.0
+            //  Clear the center message
+            gi.centerprintf(edict, " ");
+        }
         m_bReadyToRespawn = false;
     } else {
         if (g_lastsave->string && *g_lastsave->string) {
