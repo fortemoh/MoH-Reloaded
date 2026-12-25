@@ -198,6 +198,7 @@ void CG_General(centity_t *cent)
 
     // set skin
     IntegerToBoundingBox(s1->solid, vMins, vMaxs);
+    VectorAdd(vMins, vMaxs, ent.lightingOrigin);
     VectorMA(ent.origin, 0.5f, ent.lightingOrigin, ent.lightingOrigin);
     VectorSubtract(vMins, vMaxs, vTmp);
     ent.radius = VectorLength(vTmp) * 0.5;
