@@ -1018,6 +1018,7 @@ void ScriptVariable::evalArrayAt(ScriptVariable& var)
         index = var.intValue();
 
         if (index == 0 || index > m_data.constArrayValue->size) {
+            Clear();
             throw ScriptException("array index %d out of range", index);
         }
 
@@ -1031,6 +1032,7 @@ void ScriptVariable::evalArrayAt(ScriptVariable& var)
         index = var.intValue();
 
         if (!index || index > m_data.containerValue->NumObjects()) {
+            Clear();
             throw ScriptException("array index %d out of range", index);
         }
 
@@ -1040,7 +1042,8 @@ void ScriptVariable::evalArrayAt(ScriptVariable& var)
     case VARIABLE_SAFECONTAINER:
         index = var.intValue();
 
-        if (!*m_data.safeContainerValue || !index || index > m_data.constArrayValue->size) {
+        if (!*m_data.safeContainerValue || !index || index > (*m_data.safeContainerValue)->NumObjects()) {
+            Clear();
             throw ScriptException("array index %d out of range", index);
         }
 
