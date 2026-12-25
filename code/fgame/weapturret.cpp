@@ -562,6 +562,9 @@ void TurretGun::ThinkIdle(void)
 {
     Vector  vDir, vNewAngles, vEnd;
     trace_t trace;
+    // Added in 2.0
+    //  The barrel is held at the limit. In 1.11 its last step takes it past
+    const float fMinPitch = g_target_game > target_game_e::TG_MOH ? m_fMaxIdlePitch : -180.0f;
 
     if (!m_bRestable) {
         return;
@@ -574,7 +577,7 @@ void TurretGun::ThinkIdle(void)
     if (angles[0] <= m_fMaxIdlePitch) {
         m_fIdlePitchSpeed = 0;
         m_iIdleHitCount   = 0;
-        angles[0]         = m_fMaxIdlePitch;
+        angles[0]         = Q_max(angles[0], fMinPitch);
         setAngles(angles);
         return;
     }
@@ -585,7 +588,7 @@ void TurretGun::ThinkIdle(void)
 
     m_fIdlePitchSpeed -= level.frametime * 300.0f;
 
-    vNewAngles = Vector(Q_max(angles[0] + level.frametime * m_fIdlePitchSpeed, m_fMaxIdlePitch), angles[1], angles[2]);
+    vNewAngles = Vector(Q_max(angles[0] + level.frametime * m_fIdlePitchSpeed, fMinPitch), angles[1], angles[2]);
 
     vNewAngles.AngleVectorsLeft(&vDir);
     vEnd = origin + vDir * m_vIdleCheckOffset[0];
@@ -601,7 +604,7 @@ void TurretGun::ThinkIdle(void)
     int iTry;
     for (iTry = 3; iTry > 0; iTry--) {
         vNewAngles[0] = angles[0] + level.frametime * m_fIdlePitchSpeed * iTry * 0.25f;
-        if (vNewAngles[0] < m_fMaxIdlePitch) {
+        if (vNewAngles[0] < fMinPitch) {
             continue;
         }
 
