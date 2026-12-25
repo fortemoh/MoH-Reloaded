@@ -2295,7 +2295,12 @@ void Vehicle::DetachPassengerSlot(int slot, Vector vExitPosition, Vector *vExitA
         return;
     }
 
-    Sound(m_sSoundSet + "snd_dooropen");
+    // Changed in 2.0
+    //  In 1.11 there's no sound when the exit position is given
+    if (g_target_game > target_game_e::TG_MOH || vExitPosition == vec_zero) {
+        Sound(m_sSoundSet + "snd_dooropen");
+    }
+
     Passengers[slot].ent   = NULL;
     Passengers[slot].flags = SLOT_FREE;
 }
