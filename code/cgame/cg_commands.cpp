@@ -2150,8 +2150,10 @@ void ClientGameCommandManager::EndBlock(Event *ev)
     }
 
     endblockfcn = NULL;
-    // Fixed since version 2.0
-    m_spawnthing = NULL;
+    if (cg_protocol >= PROTOCOL_MOHTA_MIN) {
+        // Fixed since version 2.0
+        m_spawnthing = NULL;
+    }
 }
 
 //=============
