@@ -3855,7 +3855,9 @@ void Vehicle::DriverUse(Event *ev)
         dist = pos - ent->origin;
 
         length = dist.length();
-        if (ent->IsSubclassOfPlayer()) {
+        if (g_target_game > target_game_e::TG_MOH && ent->IsSubclassOfPlayer()) {
+            // Added in 2.0
+            //  Players get the driver's place more easily
             length /= 2.0;
         }
 
@@ -3866,7 +3868,9 @@ void Vehicle::DriverUse(Event *ev)
         }
     }
 
-    if (g_gametype->integer == GT_SINGLE_PLAYER || min_type == 2) {
+    // Changed in 2.0
+    //  Only the driver's place in multiplayer
+    if (g_target_game <= target_game_e::TG_MOH || g_gametype->integer == GT_SINGLE_PLAYER || min_type == 2) {
         switch (min_type) {
         case 0:
             AttachPassengerSlot(min_slot, ent, vec_zero);
