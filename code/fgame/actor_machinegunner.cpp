@@ -263,7 +263,7 @@ void Actor::Think_MachineGunner_TurretGun(void)
         return;
     }
 
-    if (m_Enemy && m_iCuriousTime || (m_Enemy && !EnemyIsDisguised() && !m_PotentialEnemies.IsEnemyConfirmed())) {
+    if ((!m_Enemy && m_iCuriousTime) || (m_Enemy && !EnemyIsDisguised() && !m_PotentialEnemies.IsEnemyConfirmed())) {
         m_iCuriousAnimHint = 6;
         BecomeTurretGuy();
         return;
