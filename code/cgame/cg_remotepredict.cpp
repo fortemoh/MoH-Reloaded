@@ -83,6 +83,7 @@ static cvar_t *cl_movesubgrid;
 #define RP_MOUNT_FALL  60.0f     // one who falls faster than this doesn't get onto it any more
 #define RP_RAY_STEPS   16        // steps climbed, or flights followed down, at most on the way to a wall (CG_RP_WallNear)
 #define RP_RAY_DROP    128.0f    // a floor that far below is still followed
+#define RP_WATER_AHEAD 350       // ms: so far ahead who wades is asked for another depth (CG_RP_WaterAhead)
 #define RP_POP         1.0f      // a step this much (units) longer than their speed makes is a jump of the placement
 #define RP_LEAVE_MSEC  30.0f     // from the prediction to where they are without one: two stages of this
 #define RP_LEAVE_FAR   256.0f    // from further off they are there at once (units)
@@ -758,6 +759,7 @@ static qboolean CG_RP_Stumbled(rpEnt_t *e, const rpRecord_t *r, const rpObs_t *o
 }
 
 static qboolean CG_RP_Active(void);
+static void CG_RP_WaterAhead(rpEnt_t *e, rpObs_t *o, int number);
 
 // Added: where they look and how they lean, and who is near them: the opponent they face most
 // nearly, by the angle to them and a little by how far they are (as the fit was made), and the
@@ -908,6 +910,9 @@ static void CG_RP_Ingest(const snapshot_t *snap, qboolean walls)
         if (e->usable && (o.onGround || (o.legs.cls != RPL_JUMP && o.legs.cls != RPL_FALL && (o.onSlope || fabsf(o.velocity[2]) <= 150)))) {
             if (o.reset || (r && r->obs.teleportBit != o.teleportBit)) {
                 e->levelSpeed = 0;
+            }
+            if (walls) {
+                CG_RP_WaterAhead(e, &o, es->number); // (by their speed sideways, before CG_RP_Ground)
             }
             CG_RP_Ground(e, &o, es->number);
             o.stumbled = r && cg_remotePredictionPlace->integer && CG_RP_Stumbled(e, r, &o, es->number);
@@ -1212,6 +1217,24 @@ static qboolean CG_RP_Unstick(rpEnt_t *e, vec3_t origin, int number)
         }
     }
     return qfalse;
+}
+
+// Added: when who wades gets to another depth if they go on like this, and to which.
+// They came out of the water in the snapshot after, and were drawn behind until then
+static void CG_RP_WaterAhead(rpEnt_t *e, rpObs_t *o, int number)
+{
+    const vec3_t move = {o->velocity[0] * 0.05f, o->velocity[1] * 0.05f, 0};
+    vec3_t       at;
+
+    if (!o->water || (move[0] == 0 && move[1] == 0)) {
+        return;
+    }
+    VectorCopy(o->origin, at);
+    for (int msec = 50; !o->waterAt && msec <= RP_WATER_AHEAD; msec += 50) {
+        CG_RP_WalkPiece(e, at, move, number); // (who starts stuck stays there, and in water as deep)
+        o->waterThen = CG_RP_WaterLevel(at, o->legs.crouch);
+        o->waterAt   = o->waterThen != o->water ? msec : 0;
+    }
 }
 
 // so far on along the floor, as a walk. A step off an edge keeps the floor's height

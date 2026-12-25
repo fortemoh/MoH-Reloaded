@@ -1181,11 +1181,26 @@ static void RP_KeepPast(rpPlayer_t *p)
     }
 }
 
+// the keys of each move, in water so deep
+static void RP_MoveKeys(rpPlayer_t *p, int water)
+{
+    const rpRecord_t *r = RP_AtC(p, 0);
+    const int         f = rpKeys[r->key][0], s = rpKeys[r->key][1];
+
+    for (int m = 0; m < RPM_COUNT; m++) {
+        const int key = m == RPM_STOP ? RP_KEY_NONE : m == RPM_FLIP ? RP_KeyIndex(f, -s) : m == RPM_DROP && f && s ? RP_KeyIndex(f, 0) : r->key;
+
+        RP_LaneKeys(&p->lane, m, rpKeys[key][0], rpKeys[key][1], r->W, water, p->oldCmdScale);
+    }
+    p->laneWater = water;
+}
+
 // puts the moves back at the newest record
 static void RP_LanesBack(rpPlayer_t *p)
 {
     const rpRecord_t *r = RP_AtC(p, 0);
 
+    RP_MoveKeys(p, r->obs.water);
     for (int i = 0; i < RP_LANES; i++) {
         p->lane.x[i] = p->lane.y[i] = 0;
         p->lane.vx[i]    = r->obs.velocity[0];
@@ -1302,11 +1317,6 @@ static void RP_StartMoves(rpPlayer_t *p, int frameMsec)
         x[i] = fabsf(x[i]) < 100 ? x[i] : 0; // (none is near that: only a broken server's)
     }
 
-    for (int m = 0; m < RPM_COUNT; m++) {
-        const int key = m == RPM_STOP ? RP_KEY_NONE : m == RPM_FLIP ? RP_KeyIndex(f, -s) : m == RPM_DROP && f && s ? RP_KeyIndex(f, 0) : r->key;
-
-        RP_LaneKeys(&p->lane, m, rpKeys[key][0], rpKeys[key][1], r->W, r->obs.water, p->oldCmdScale);
-    }
     RP_LanesBack(p);
     p->firstStep = 0;
     p->lastStep  = -1;
@@ -1639,7 +1649,7 @@ static void RP_StepMoves(rpPlayer_t *p, int step)
             p->lane.aside[RPM_RIGHT] = s * cosine - c * sine;
         }
     }
-    RP_PmoveLanes<RP_LANES>(&p->lane, RP_PATH_STEP, RP_AtC(p, 0)->obs.water);
+    RP_PmoveLanes<RP_LANES>(&p->lane, RP_PATH_STEP, p->laneWater);
 }
 
 // the place these parts of the moves make at the step they have been run to
@@ -1687,6 +1697,9 @@ static void RP_Reach(rpPlayer_t *p, int first, int last)
         const float t = (float)(i * RP_PATH_STEP);
 
         if (i && p->evenTurn == 0) {
+            if (r->obs.waterAt && t > r->obs.waterAt && p->laneWater != r->obs.waterThen) {
+                RP_MoveKeys(p, r->obs.waterThen);
+            }
             RP_StepMoves(p, i);
         }
         p->lastStep = i;

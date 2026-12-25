@@ -507,6 +507,46 @@ static void test_landing_keys(void)
     }
 }
 
+// who wades is run on to where the water ends, and from there as out of it, or as in it to the feet
+static void test_water_ahead(void)
+{
+    const rpServer_t srv = {0, 50, 800};
+
+    for (int then = 0; then < 2; then++) {
+        rpPlayer_t p;
+        rpObs_t    o;
+        float      at[2], again[2], st[4] = {0, 0, 0, 0};
+
+        RP_Reset(&p);
+        for (int s = 0; s < 24; s++) {
+            memset(&o, 0, sizeof(o));
+            o.serverTime  = 10000 + s * 50;
+            o.trTime      = o.serverTime - 40;
+            o.runSpeed    = 262;
+            o.water       = 2;
+            o.waterAt     = 100;
+            o.waterThen   = then;
+            o.origin[0]   = st[0];
+            o.velocity[0] = st[2];
+            RP_ClassifyAnim("smg_stand_run_fwd", &o.legs);
+            RP_Ingest(&p, &o, &srv);
+            for (int left = 50; left > 0; left -= 8) {
+                RP_PmoveStep(st, left < 8 ? left : 8, 127, 0, 0, 262, 2, 0);
+            }
+        }
+        st[0] = 0, st[2] = o.velocity[0];
+        for (int msec = 0; msec < 200; msec += 10) {
+            RP_PmoveStep(st, 10, 127, 0, 0, 262, msec < 100 ? 2 : then, 0);
+        }
+        RP_Predict(&p, o.serverTime + 200, 0, at, NULL);
+        expect_near(at[0], st[0], 0.5f, "who wades is run on by the depth there");
+        // a lead that falls runs the path again: in the water at first, as before
+        RP_Predict(&p, o.serverTime + 60, 0, again, NULL);
+        RP_Predict(&p, o.serverTime + 200, 0, again, NULL);
+        expect_near(again[0], at[0], 0.001f, "and by it again from the start");
+    }
+}
+
 // a run is taken to end earlier, as some stop (RP_Hold)
 static void test_hold(void)
 {
@@ -1944,6 +1984,7 @@ int main(void)
     test_air_matches_pmove();
     test_landing_matches_pmove();
     test_landing_keys();
+    test_water_ahead();
     test_hold();
     test_walls();
     test_ladder();

@@ -133,6 +133,7 @@ typedef struct {
     int      onGround; // standing on a walkable floor while a jump or fall animation is still finishing
     int      stumbled; // a step under a low ceiling took their speed, not they (CG_RP_Stumbled)
     int      water; // how deep they stand in water, as bg_pmove's waterlevel: 0 not, 1 feet, 2 waist, 3 head
+    int      waterAt, waterThen; // in so many ms, if they go on like this, it is another, this one (0: not so soon)
     int      weapon;   // the model of the weapon they carry, 0 when none is seen
     int      torso;    // what their torso does (RPT_*),
     float    torsoTime; // and for how long (seconds)
@@ -209,7 +210,8 @@ typedef struct {
     float knot[RP_KNOTS][RP_OUT];       // the shares, not yet as parts of one, the shift and the turn at each of rpKnots,
     float holds[RP_HOLDS];              // and how much earlier their run ends at the last of them (ms)
     float facing[2];                    // the way they face
-    rpLanes_t lane;                     // where each move is at lastStep
+    rpLanes_t lane;                     // where each move is at lastStep,
+    int   laneWater;                    // in water so deep
     int   firstStep, lastStep;          // the steps path holds, none when last < first
     float path[RP_PATH_STEPS + 1][2];   // the weighted mean of the moves
 } rpPlayer_t;
