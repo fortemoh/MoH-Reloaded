@@ -133,7 +133,7 @@ void CreateExplosion(
     explosion->BroadcastAIEvent(AI_EVENT_EXPLOSION);
 
     explosion->NewAnim("idle");
-    RadiusDamage(inflictor->origin, inflictor, attacker, damage, ignore, MOD_EXPLOSION);
+    RadiusDamage(inflictor->origin, inflictor, attacker, damage, ignore, MOD_EXPLOSION, damage + 60);
 
     if (explosion->life) {
         ev = new Event(EV_Remove);
