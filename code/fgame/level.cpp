@@ -2030,7 +2030,24 @@ void Level::CheckVote(void)
 
     level.m_numVoters = numVoters;
 
-    if ((svsFloatTime - svsStartFloatTime) * 1000 - m_voteTime >= 30000) {
+    const bool timedOut = (svsFloatTime - svsStartFloatTime) * 1000 - m_voteTime >= 30000;
+
+    if (g_protocol < protocol_e::PROTOCOL_MOHTA_MIN) {
+        // Changed in 2.0
+        //  In 1.11 a vote that passes is carried out at once,
+        //  and clients aren't sent how it stands
+        if (!timedOut && m_voteYes > m_numVoters / 2) {
+            dmManager.PrintAllClients("Vote passed.\n");
+            gi.SendConsoleCommand(va("%s\n", m_voteString.c_str()));
+            m_voteTime = 0;
+        } else if (timedOut || m_voteNo >= m_numVoters / 2) {
+            dmManager.PrintAllClients("Vote failed.\n");
+            m_voteTime = 0;
+        }
+        return;
+    }
+
+    if (timedOut) {
         G_PrintToAllClients(va("%s: %s\n", gi.CL_LV_ConvertString("Vote Failed"), m_voteName.c_str()));
         m_voteTime = 0;
         gi.setConfigstring(CS_VOTE_TIME, "");
@@ -2040,9 +2057,7 @@ void Level::CheckVote(void)
         m_nextVoteTime = level.inttime + 3000;
         m_voteTime     = 0;
         gi.setConfigstring(CS_VOTE_TIME, "");
-    } else if (g_protocol >= protocol_e::PROTOCOL_MOHTA_MIN
-                   ? (m_voteNo > m_numVoters / 2 || m_voteYes + m_voteNo >= m_numVoters)
-                   : m_voteNo >= m_numVoters / 2) {
+    } else if (m_voteNo > m_numVoters / 2 || m_voteYes + m_voteNo >= m_numVoters) {
         G_PrintToAllClients(va("%s: %s\n", gi.CL_LV_ConvertString("Vote Failed"), m_voteName.c_str()));
         m_voteTime = 0;
         gi.setConfigstring(CS_VOTE_TIME, "");

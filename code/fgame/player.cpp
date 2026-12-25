@@ -10446,7 +10446,13 @@ void Player::CallVote(Event *ev)
     }
 
     G_PrintfClient(edict, "called a vote (%s)\n", level.m_voteName.c_str());
-    G_PrintToAllClients(va("%s %s.\n", client->pers.netname, gi.LV_ConvertString("called a vote")));
+    if (g_protocol >= protocol_e::PROTOCOL_MOHTA_MIN) {
+        G_PrintToAllClients(va("%s %s.\n", client->pers.netname, gi.LV_ConvertString("called a vote")));
+    } else {
+        dmManager.PrintAllClients(
+            va("%s %s: %s\n", client->pers.netname, gi.LV_ConvertString("called a vote"), level.m_voteString.c_str())
+        );
+    }
 
     level.m_voteTime = (level.svsFloatTime - level.svsStartFloatTime) * 1000;
     level.m_voteYes  = 1;
