@@ -331,6 +331,9 @@ keyname_t keynames[] = {
     {"LALT",                  K_ALT                  },
     {"LCTRL",                 K_CTRL                 },
     {"LSHIFT",                K_SHIFT                },
+    {"RALT",                  K_RALT                 },
+    {"RCTRL",                 K_RCTRL                },
+    {"RSHIFT",                K_RSHIFT               },
 
     {NULL,                    0                      }
 };
@@ -807,12 +810,12 @@ void CL_InitKeyCommands(void)
 
 static const char *Key_ButtonBinding(int key)
 {
-    if (cl_altbindings->integer && (keys[K_ALT].down || keys[K_INS].down)
-        && key != K_ALT && key != K_INS && altkeys[key].binding && *altkeys[key].binding) {
+    if (cl_altbindings->integer && (keys[K_ALT].down || keys[K_RALT].down)
+        && key != K_ALT && key != K_RALT && altkeys[key].binding && *altkeys[key].binding) {
         return altkeys[key].binding;
     }
-    if (cl_ctrlbindings->integer && (keys[K_CTRL].down || keys[K_DEL].down)
-        && key != K_CTRL && key != K_DEL && ctrlkeys[key].binding && *ctrlkeys[key].binding) {
+    if (cl_ctrlbindings->integer && (keys[K_CTRL].down || keys[K_RCTRL].down)
+        && key != K_CTRL && key != K_RCTRL && ctrlkeys[key].binding && *ctrlkeys[key].binding) {
         return ctrlkeys[key].binding;
     }
     return keys[key].binding;
@@ -894,6 +897,38 @@ static void Key_Buttons(int key, qboolean down, unsigned time)
     }
 }
 
+// The right Alt, Ctrl and Shift do what the left ones do where they have no
+// bind of their own, and wherever the menus or a line of text take the keys.
+static int Key_Modifier(int key, qboolean down)
+{
+    int left;
+
+    switch (key) {
+    case K_RALT:
+        left = K_ALT;
+        break;
+    case K_RCTRL:
+        left = K_CTRL;
+        break;
+    case K_RSHIFT:
+        left = K_SHIFT;
+        break;
+    default:
+        return key;
+    }
+
+    if (keys[key].down) {
+        // held: its repeats and its release go where the press went
+        return key;
+    }
+
+    if (down && (UI_BindActive() || (!Key_GetCatcher() && keys[key].binding && *keys[key].binding))) {
+        return key;
+    }
+
+    return left;
+}
+
 static int last_escape_time;
 
 /*
@@ -908,6 +943,7 @@ void CL_KeyEvent(int key, qboolean down, unsigned time)
     if (key < 0 || key >= MAX_KEYS) {
         return;
     }
+    key = Key_Modifier(key, down);
     if (down) {
         if (!keys[key].down) {
             anykeydown++;
@@ -942,7 +978,7 @@ void CL_KeyEvent(int key, qboolean down, unsigned time)
 
     if (key == K_ENTER) {
         if (down) {
-            if (keys[K_ALT].down) {
+            if (keys[K_ALT].down || keys[K_RALT].down) {
                 Key_ClearStates();
                 Cvar_SetValue("r_fullscreen", !Cvar_VariableIntegerValue("r_fullscreen"));
                 return;

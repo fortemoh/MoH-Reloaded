@@ -167,16 +167,16 @@ static keyNum_t IN_TranslateSDLToQ3Key( const SDL_KeyboardEvent *keysym, qboolea
 			case SDLK_DELETE:       key = K_DEL;           break;
 			case SDLK_PAUSE:        key = K_PAUSE;         break;
 
-			case SDLK_LSHIFT:
-			case SDLK_RSHIFT:       key = K_SHIFT;         break;
+			case SDLK_LSHIFT:       key = K_SHIFT;         break;
+			case SDLK_RSHIFT:       key = K_RSHIFT;        break;
 
-			case SDLK_LCTRL:
-			case SDLK_RCTRL:        key = K_CTRL;          break;
+			case SDLK_LCTRL:        key = K_CTRL;          break;
+			case SDLK_RCTRL:        key = K_RCTRL;         break;
 
 			case SDLK_RGUI:
 			case SDLK_LGUI:         key = K_SUPER;         break;
 
-			case SDLK_RALT:
+			case SDLK_RALT:         key = K_RALT;          break;
 			case SDLK_LALT:         key = K_ALT;           break;
 
 			case SDLK_KP_5:         key = K_KP_5;          break;
