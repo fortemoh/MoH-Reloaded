@@ -895,7 +895,7 @@ void DM_Manager::Score(Player *player)
     pDMTeam = NULL;
 
     // make the winning team at top
-    if (g_gametype->integer >= GT_TEAM_ROUNDS) {
+    if (g_gametype->integer > GT_FFA) {
         if (m_team_allies.m_teamwins <= m_team_axis.m_teamwins) {
             if (m_team_axis.m_teamwins > m_team_allies.m_teamwins) {
                 pDMTeam = &m_team_axis;
@@ -903,24 +903,6 @@ void DM_Manager::Score(Player *player)
                 pDMTeam = &m_team_allies;
             } else if (m_team_axis.m_wins_in_a_row <= m_team_allies.m_wins_in_a_row) {
                 // make the player's current team at top
-                pDMTeam = player->GetDM_Team();
-
-                if (pDMTeam != &m_team_allies && pDMTeam != &m_team_axis) {
-                    pDMTeam = &m_team_allies;
-                }
-            } else {
-                pDMTeam = &m_team_axis;
-            }
-        } else {
-            pDMTeam = &m_team_allies;
-        }
-    } else if (g_gametype->integer > GT_FFA) {
-        if (m_team_allies.m_iKills <= m_team_axis.m_iKills) {
-            if (m_team_axis.m_iKills > m_team_allies.m_iKills) {
-                pDMTeam = &m_team_axis;
-            } else if (m_team_allies.m_iDeaths > m_team_axis.m_iDeaths) {
-                pDMTeam = &m_team_allies;
-            } else if (m_team_axis.m_iDeaths <= m_team_allies.m_iDeaths) {
                 pDMTeam = player->GetDM_Team();
 
                 if (pDMTeam != &m_team_allies && pDMTeam != &m_team_axis) {
