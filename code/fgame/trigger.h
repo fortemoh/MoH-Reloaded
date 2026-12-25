@@ -430,6 +430,7 @@ public:
     CLASS_PROTOTYPE(TriggerHurt);
 
     TriggerHurt();
+    void TriggerStuff(Event *ev);
     void Archive(Archiver& arc) override;
 };
 

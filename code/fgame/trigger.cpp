@@ -2033,11 +2033,13 @@ Event EV_TriggerHurt_SetDamageType
 );
 
 CLASS_DECLARATION(Trigger, TriggerHurt, "trigger_hurt") {
-    {&EV_Trigger_Effect,            &TriggerHurt::Hurt      },
-    {&EV_TriggerHurt_SetDamage,     &TriggerHurt::SetDamage },
-    {&EV_TriggerHurt_SetDamageType, &TriggerHurt::DamageType},
-    {&EV_Touch,                     &Trigger::TriggerStuff  },
-    {NULL,                          NULL                    }
+    {&EV_Trigger_Effect,            &TriggerHurt::Hurt        },
+    {&EV_TriggerHurt_SetDamage,     &TriggerHurt::SetDamage   },
+    {&EV_TriggerHurt_SetDamageType, &TriggerHurt::DamageType  },
+    {&EV_Touch,                     &TriggerHurt::TriggerStuff},
+    {&EV_Activate,                  &TriggerHurt::TriggerStuff},
+    {&EV_Use,                       &TriggerHurt::TriggerStuff},
+    {NULL,                          NULL                      }
 };
 
 TriggerHurt::TriggerHurt()
@@ -2049,6 +2051,17 @@ TriggerHurt::TriggerHurt()
 
     damage      = 10;
     damage_type = MOD_CRUSH;
+}
+
+void TriggerHurt::TriggerStuff(Event *ev)
+{
+    // Changed in 2.0
+    //  In 1.11 it is a trigger_use
+    const bool isTriggerUse = g_target_game <= target_game_e::TG_MOH;
+
+    if ((*ev == EV_Use) == isTriggerUse) {
+        Trigger::TriggerStuff(ev);
+    }
 }
 
 void TriggerHurt::SetDamage(Event *ev)
