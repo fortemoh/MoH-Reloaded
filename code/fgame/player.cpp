@@ -8229,9 +8229,17 @@ void Player::JumpXY(Event *ev)
 void Player::SetViewAngles(Vector newViewangles)
 {
     // set the delta angle
-    client->ps.delta_angles[0] = ANGLE2SHORT(newViewangles.x - client->cmd_angles[0]);
-    client->ps.delta_angles[1] = ANGLE2SHORT(newViewangles.y - client->cmd_angles[1]);
-    client->ps.delta_angles[2] = ANGLE2SHORT(newViewangles.z - client->cmd_angles[2]);
+    for (int i = 0; i < 3; i++) {
+        const float delta = newViewangles[i] - client->cmd_angles[i];
+
+        if (g_target_game > target_game_e::TG_MOH) {
+            // Changed in 2.0
+            //  Rounded, so that a view turned a little each frame loses nothing
+            client->ps.delta_angles[i] = (int)rint(delta * 65536 / 360) & 65535;
+        } else {
+            client->ps.delta_angles[i] = ANGLE2SHORT(delta);
+        }
+    }
 
     v_angle = newViewangles;
     // Fixed in OPM
