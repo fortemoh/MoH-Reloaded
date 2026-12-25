@@ -369,7 +369,7 @@ void RB_CalcFlapVertexes(deformStage_t* ds, texDirection_t coordsToUse)
 			float off;
 
 			off = ((*xyz)[0] + (*xyz)[1] + (*xyz)[2]) * ds->deformationSpread;
-			scale = WAVEVALUE(table, base, amplitude, phase, frequency);
+			scale = WAVEVALUE(table, base, amplitude, phase + off, frequency);
             vertexScale = (max - min) * (*st)[0][coordsToUse] + min;
             offset[0] = scale * vertexScale * (*normal)[0];
             offset[1] = scale * vertexScale * (*normal)[1];
