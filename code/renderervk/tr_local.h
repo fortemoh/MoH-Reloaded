@@ -2327,7 +2327,7 @@ void RB_CheckOverflow( int verts, int indexes );
 #define STATIC_FX_LIGHTING		( 1 << 10 )	// useSpecialLighting
 // the most frame data words a draw's record takes, with its light list of
 // at most numDlights (the scene's)
-#define STATIC_FX_MAX_WORDS( numDlights )	( 128 + 8 + 8 * ( numDlights ) )
+#define STATIC_FX_MAX_WORDS( numDlights )	( 136 + 8 + 8 * ( numDlights ) )
 
 // what a unit of an effects draw reads
 typedef enum {

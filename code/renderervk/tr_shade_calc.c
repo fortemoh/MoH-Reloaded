@@ -369,7 +369,7 @@ void RB_CalcFlapVertexes(deformStage_t* ds, texDirection_t coordsToUse)
 			float off;
 
 			off = ((*xyz)[0] + (*xyz)[1] + (*xyz)[2]) * ds->deformationSpread;
-			scale = WAVEVALUE(table, base, amplitude, phase, frequency);
+			scale = WAVEVALUE(table, base, amplitude, phase + off, frequency);
             vertexScale = (max - min) * (*st)[0][coordsToUse] + min;
             offset[0] = scale * vertexScale * (*normal)[0];
             offset[1] = scale * vertexScale * (*normal)[1];
@@ -1936,7 +1936,7 @@ is computed here, the same way, into a record of the frame data that
 shaders/effects.vert reads, which does the rest per vertex (from JayRewd's
 b26d8a67).
 
-Record, 128 words: flags (number of deforms, STATIC_FX_ALPHA_SHIFT,
+Record, 136 words: flags (number of deforms, STATIC_FX_ALPHA_SHIFT,
 STATIC_FX_LIGHTING, FX_CONSTANT_COLOR, FX_OVERBRIGHT), the first word of
 the wave tables in the skin data, the first word of the light list in the
 frame data, at word 4 the view origin in the model's space,
@@ -1946,16 +1946,18 @@ values of the last frame in the words a deform leaves free: RB_FxDeformMotion);
 at word 40, 2 units of 40 words: source, number
 of modifiers, the vectors of tcGen vector, then 4 modifiers of 8 words; at
 word 120 the draw's constant color (FX_CONSTANT_COLOR: the draw has no
-colors per vertex). Light list: the number of lights, then from word 8 one
+colors per vertex); at word 128 the min and max of each deform that is a
+flap. Light list: the number of lights, then from word 8 one
 light per 8 words: origin in the model's space, 7500 * radius as a
 float-float, color.
 
 ====================================================================
 */
 
-#define FX_WORDS			128
+#define FX_WORDS			136
 #define FX_COLOR			120
 #define FX_TEX_SLOTS		124		// bindless textures: the slots of the two units (vk_bound_texture_slots)
+#define FX_FLAPS			128
 #define FX_CONSTANT_COLOR	( 1 << 11 )
 #define FX_OVERBRIGHT		( 1 << 17 )
 
@@ -2213,14 +2215,16 @@ static void RB_FxDeform( uint32_t *w, const deformStage_t *ds, int time ) {
 		RB_FxWaveParams( &ds->deformationWave, r_static_shaderdata3, &base, &amplitude, &phase, &frequency );
 		w[0] = ds->deformation == DEFORM_FLAP_S ? FX_DEFORM_FLAP_S : FX_DEFORM_FLAP_T;
 		if ( frequency ) {
-			float *table = TableForFunc( ds->deformationWave.func );
-
-			f[1] = WAVEVALUE( table, base, amplitude, phase, frequency );
+			w[1] = RB_FxTable( ds->deformationWave.func );
+			f[2] = base;
+			f[3] = amplitude;
+			f[4] = phase;
+			f[5] = tess.shaderTime * frequency;
+			f[6] = ds->deformationSpread;
 		} else {
-			f[1] = EvalWaveForm( &ds->deformationWave );
+			// with no amplitude, the base is every vertex's
+			f[2] = EvalWaveForm( &ds->deformationWave );
 		}
-		f[2] = ds->bulgeWidth;
-		f[3] = ds->bulgeHeight;
 		break;
 	case DEFORM_BULGE:
 		w[0] = FX_DEFORM_BULGE;
@@ -2250,7 +2254,7 @@ RB_FxDeformMotion
 A deform of the record (RB_FxDeform), and the values it has at the game
 time of the last frame (seconds and msec before this one) in the words it
 leaves free, which shaders/effects.vert reads for the vertex's last
-position (deformPrev): wave's time * frequency at word 7, flap's scale and
+position (deformPrev): wave's and flap's time * frequency at word 7,
 bulge's phase at word 4, move's offset at words 4 to 6. Returns whether the
 deform moves the vertexes over time
 ===============
@@ -2271,10 +2275,10 @@ static qboolean RB_FxDeformMotion( uint32_t *w, const deformStage_t *ds, float s
 
 	switch ( w[0] ) {
 	case FX_DEFORM_WAVE:
-		f[7] = pf[5];
-		return qtrue;
 	case FX_DEFORM_FLAP_S:
 	case FX_DEFORM_FLAP_T:
+		f[7] = pf[5];
+		return qtrue;
 	case FX_DEFORM_BULGE:
 		f[4] = pf[1];
 		return qtrue;
@@ -2512,6 +2516,8 @@ int RB_StaticFxRecord( const shaderStage_t *pStage, int colorFx, const staticFxU
 			if ( RB_FxDeformMotion( &w[16 + i * 8], &tess.shader->deforms[i], seconds, msec ) ) {
 				*motion = qtrue;
 			}
+			f[FX_FLAPS + i * 2] = tess.shader->deforms[i].bulgeWidth;
+			f[FX_FLAPS + i * 2 + 1] = tess.shader->deforms[i].bulgeHeight;
 		}
 		w[0] |= tess.shader->numDeforms;
 	}

@@ -117,6 +117,7 @@ const uint FX_UNITS = 40u;
 const uint FX_UNIT_SIZE = 40u;
 const uint FX_COLOR = 120u;
 const uint FX_TEX = 124u;		// bindless textures: unit 0's slot | unit 1's << 16
+const uint FX_FLAPS = 128u;		// a flap's min and max, 2 words per deform
 
 // flags
 const uint FLAG_OVERBRIGHT = 1u << 17;
@@ -254,21 +255,20 @@ void deform( inout vec3 xyz, vec3 normal, vec2 st ) {
 			scale = recFloat( d + 1u );
 			offset = normal * scale;
 			xyz = xyz + offset;
-		} else if ( type == DEFORM_WAVE ) {
+		} else if ( type == DEFORM_WAVE || type == DEFORM_FLAP_S || type == DEFORM_FLAP_T ) {
 			// WAVEVALUE( table, base, amplitude, phase + off, frequency );
 			// d + 5 is tess.shaderTime * frequency
 			precise float off = ( xyz.x + xyz.y + xyz.z ) * recFloat( d + 6u );
 			precise float arg = ( ( recFloat( d + 4u ) + off ) + recFloat( d + 5u ) ) * 1024.0;
 			scale = recFloat( d + 2u ) + table( frame[rec + d + 1u], int( arg ) ) * recFloat( d + 3u );
+			if ( type != DEFORM_WAVE ) {
+				// RB_CalcFlapVertexes
+				precise float minV = recFloat( FX_FLAPS + i * 2u );
+				precise float maxV = recFloat( FX_FLAPS + i * 2u + 1u );
+				precise float vertexScale = ( maxV - minV ) * ( type == DEFORM_FLAP_S ? st.x : st.y ) + minV;
+				scale = scale * vertexScale;
+			}
 			offset = normal * scale;
-			xyz = xyz + offset;
-		} else if ( type == DEFORM_FLAP_S || type == DEFORM_FLAP_T ) {
-			// RB_CalcFlapVertexes
-			precise float minV = recFloat( d + 2u );
-			precise float maxV = recFloat( d + 3u );
-			precise float vertexScale = ( maxV - minV ) * ( type == DEFORM_FLAP_S ? st.x : st.y ) + minV;
-			scale = recFloat( d + 1u );
-			offset = vec3( scale * vertexScale ) * normal;
 			xyz = xyz + offset;
 		} else if ( type == DEFORM_BULGE ) {
 			// RB_CalcBulgeVertexes
@@ -285,9 +285,9 @@ void deform( inout vec3 xyz, vec3 normal, vec2 st ) {
 
 #ifdef TEMPORAL
 // deform() at the last frame's game time: the same operations on the values
-// RB_FxDeformMotion keeps in the words each deform leaves free (wave's time
-// * frequency at 7, flap's scale and bulge's phase at 4, move's offset at 4
-// to 6), so a deform that didn't change gives the same position, no motion
+// RB_FxDeformMotion keeps in the words each deform leaves free (wave's and
+// flap's time * frequency at 7, bulge's phase at 4, move's offset at 4 to
+// 6), so a deform that didn't change gives the same position, no motion
 vec3 deformPrev( vec3 position, vec3 normal, vec2 st ) {
 	uint flags = frame[rec + FX_FLAGS];
 	uint numDeforms = flags & 3u;
@@ -303,18 +303,17 @@ vec3 deformPrev( vec3 position, vec3 normal, vec2 st ) {
 			scale = recFloat( d + 1u );
 			offset = normal * scale;
 			xyz = xyz + offset;
-		} else if ( type == DEFORM_WAVE ) {
+		} else if ( type == DEFORM_WAVE || type == DEFORM_FLAP_S || type == DEFORM_FLAP_T ) {
 			precise float off = ( xyz.x + xyz.y + xyz.z ) * recFloat( d + 6u );
 			precise float arg = ( ( recFloat( d + 4u ) + off ) + recFloat( d + 7u ) ) * 1024.0;
 			scale = recFloat( d + 2u ) + table( frame[rec + d + 1u], int( arg ) ) * recFloat( d + 3u );
+			if ( type != DEFORM_WAVE ) {
+				precise float minV = recFloat( FX_FLAPS + i * 2u );
+				precise float maxV = recFloat( FX_FLAPS + i * 2u + 1u );
+				precise float vertexScale = ( maxV - minV ) * ( type == DEFORM_FLAP_S ? st.x : st.y ) + minV;
+				scale = scale * vertexScale;
+			}
 			offset = normal * scale;
-			xyz = xyz + offset;
-		} else if ( type == DEFORM_FLAP_S || type == DEFORM_FLAP_T ) {
-			precise float minV = recFloat( d + 2u );
-			precise float maxV = recFloat( d + 3u );
-			precise float vertexScale = ( maxV - minV ) * ( type == DEFORM_FLAP_S ? st.x : st.y ) + minV;
-			scale = recFloat( d + 4u );
-			offset = vec3( scale * vertexScale ) * normal;
 			xyz = xyz + offset;
 		} else if ( type == DEFORM_BULGE ) {
 			precise float arg = 1024.0 * ( st.x * recFloat( d + 2u ) + recFloat( d + 4u ) );
