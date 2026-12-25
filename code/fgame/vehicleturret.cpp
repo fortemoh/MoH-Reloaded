@@ -1069,6 +1069,13 @@ void VehicleTurretGun::GetMuzzlePosition(vec3_t position, vec3_t vBarrelPos, vec
     float         mat[3][3];
     int           i;
 
+    if (g_target_game <= target_game_e::TG_MOH) {
+        // Changed in 2.0
+        //  Vehicle turrets have rules of their own
+        TurretGun::GetMuzzlePosition(position, vBarrelPos, forward, right, up);
+        return;
+    }
+
     viewer = owner;
     if (!owner) {
         viewer = GetRemoteOwner();
@@ -1113,9 +1120,7 @@ void VehicleTurretGun::GetMuzzlePosition(vec3_t position, vec3_t vBarrelPos, vec
         if (vBarrelPos) {
             VectorCopy(position, vBarrelPos);
         }
-    } else if (viewer->IsSubclassOfPlayer() && g_target_game > target_game_e::TG_MOH) {
-        // Added in 2.0
-        //  The tolerance and the offset can be set
+    } else if (viewer->IsSubclassOfPlayer()) {
         VectorCopy(origin, position);
 
         // Changed in OPM
