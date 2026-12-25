@@ -8635,38 +8635,8 @@ void Player::ModifyHeight(Event *ev)
 // Specify the view height of the player and the height of his bounding box
 void Player::ModifyHeightFloat(Event *ev)
 {
-    // params
-    int   height;
-    float max_z;
-
-    height = ev->GetInteger(1);
-    max_z  = ev->GetFloat(2);
-
-    viewheight = height;
-
-    if (max_z >= MAXS_Z) {
-        max_z = MAXS_Z;
-    } else if (max_z >= 74.0 && max_z < MAXS_Z) {
-        max_z = CROUCH_MAXS_Z;
-    } else if (max_z >= 30.0 && max_z < CROUCH_MAXS_Z) {
-        max_z = PRONE_MAXS_Z;
-    } else if (max_z <= PRONE_MAXS_Z) {
-        max_z = PRONE_MAXS_Z;
-    }
-
-    maxs.z = max_z;
-
-    client->ps.pm_flags &= ~(PMF_DUCKED | PMF_VIEW_PRONE | PMF_VIEW_DUCK_RUN | PMF_VIEW_JUMP_START);
-
-    // FIXME...
-    /*
-    gi.MSG_SetClient(edict - g_entities);
-
-    gi.MSG_StartCGM(CGM_MODHEIGHTFLOAT);
-    gi.MSG_WriteLong(height);
-    gi.MSG_WriteFloat(max_z);
-    gi.MSG_EndCGM();
-    */
+    viewheight = ev->GetInteger(1);
+    maxs.z     = ev->GetFloat(2);
 }
 
 void Player::SetMovePosFlags(Event *ev)
