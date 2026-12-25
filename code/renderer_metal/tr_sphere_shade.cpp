@@ -768,7 +768,10 @@ static void RB_Sphere_Light_Sun()
 
         pLight = &pSphere->light[pSphere->numRealLights];
         VectorScale(s_sun.color, r_entlight_scale->value, pLight->color);
-        //VectorScale(s_sun.color, r_entlight_scale->value * tr.overbrightMult, pLight->color);
+        if (r_targetGame->integer <= TG_MOH) {
+            // Removed in 2.0
+            VectorScale(pLight->color, tr.overbrightMult, pLight->color);
+        }
 
         VectorCopy(sunnormal, pLight->vDirection);
         pLight->eType      = LIGHT_DIRECTIONAL;
