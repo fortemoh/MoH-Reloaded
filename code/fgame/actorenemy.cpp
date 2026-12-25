@@ -323,7 +323,9 @@ void ActorEnemySet::FlagBadEnemy(Sentient *pEnemy)
 
     // Added in 2.0.
     //  Set the reaction time
-    pActorEnemy->m_iNextEnemyTime = level.inttime + 5000;
+    if (g_target_game > target_game_e::TG_MOH) {
+        pActorEnemy->m_iNextEnemyTime = level.inttime + 5000;
+    }
 
     pActorEnemy->m_fLastLookTime        = level.time;
     pActorEnemy->m_fVisibility          = 0.0;
