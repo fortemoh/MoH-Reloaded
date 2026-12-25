@@ -3202,6 +3202,8 @@ void Entity::LoopSound(Event *ev)
     str   sound_name;
     float volume   = DEFAULT_VOL;
     float min_dist = DEFAULT_MIN_DIST;
+    float max_dist = -1;
+    float pitch    = -1;
     str   min_dist_string;
 
     if (ev->NumArgs() < 1) {
@@ -3235,9 +3237,17 @@ void Entity::LoopSound(Event *ev)
         }
     }
 
+    if (ev->NumArgs() > 3) {
+        max_dist = ev->GetFloat(4);
+    }
+
+    if (ev->NumArgs() > 4) {
+        pitch = ev->GetFloat(5);
+    }
+
     // Add this sound to loop
 
-    LoopSound(sound_name.c_str(), volume, min_dist);
+    LoopSound(sound_name.c_str(), volume, min_dist, max_dist, pitch);
 }
 
 void Entity::LoopSound(str sound_name, float volume, float min_dist, float max_dist, float pitch)
