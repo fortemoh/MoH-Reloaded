@@ -1010,7 +1010,7 @@ Event EV_Player_SetHasDisguise
 );
 Event EV_Player_ObjectiveCount
 (
-    "objective",
+    "objectivecount",
     EV_DEFAULT,
     "ii",
     "num_completed out_of",
@@ -1261,7 +1261,7 @@ Event EV_Player_AddKills // Added in 2.0
 
 Event EV_Player_KillAxis // Added in 2.30
 (
-    "killaxis",
+    "kill_axis",
     EV_CHEAT,
     "f",
     "radius",
