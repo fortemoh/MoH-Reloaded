@@ -172,9 +172,9 @@ void CG_Rain(centity_t *cent)
 
     for (i = 0; i < iNumSpawn; ++i) {
         vStart[0] = (float)(iRandom % (int)(vOe[0] + 1.0)) + vOmins[0];
-        iRandom   = ((214013 * iRandom + 2531011) >> 16) & 0x7FFF;
+        iRandom   = ((214013u * iRandom + 2531011) >> 16) & 0x7FFF;
         vStart[1] = (float)(iRandom % (int)(vOe[1] + 1.0)) + vOmins[1];
-        iRandom   = ((214013 * iRandom + 2531011) >> 16) & 0x7FFF;
+        iRandom   = ((214013u * iRandom + 2531011) >> 16) & 0x7FFF;
         // Fixed in 2.0
         //  Use random height instead of the max height to avoid waiting for it to fall down
         vStart[2] = (float)(iRandom % (int)(vOe[2] + 1.0)) + vOmins[2];
@@ -186,10 +186,8 @@ void CG_Rain(centity_t *cent)
             continue;
         }
 
-        iRandom = ((214013 * iRandom + 2531011) >> 16) & 0x7FFF;
-
         vEnd[0] = (float)(iRandom % cg.rain.slant) + vStart[0] + vss_wind_x->value;
-        iRandom = ((214013 * iRandom + 2531011) >> 16) & 0x7FFF;
+        iRandom = ((214013u * iRandom + 2531011) >> 16) & 0x7FFF;
         vEnd[1] = (float)(iRandom % cg.rain.slant) + vStart[1] + vss_wind_y->value;
         vEnd[2] = vOmins[2];
 
