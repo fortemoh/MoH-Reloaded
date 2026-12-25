@@ -647,7 +647,7 @@ void Player::EventTeleport(Event *ev)
 
 void Player::EventGetIsEscaping(Event* ev)
 {
-    ev->AddInteger(m_jailstate == JAILSTATE_ESCAPE);
+    ev->AddInteger(m_jailstate != JAILSTATE_NONE);
 }
 
 void Player::EventJailEscapeStop(Event* ev)
