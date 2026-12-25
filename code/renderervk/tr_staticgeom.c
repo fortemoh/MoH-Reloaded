@@ -580,9 +580,10 @@ static qboolean RB_StaticBatchAllowed( void ) {
 	if ( tess.currentStageIteratorFunc == RB_StageIteratorLightmappedMultitextureUnfogged ) {
 		// constant white, texture and lightmap coordinates
 	} else if ( tess.currentStageIteratorFunc == RB_StageIteratorVertexLitTextureUnfogged ) {
-		// the colors of ComputeColors only for static models
+		// the colors of ComputeColors only for static models, and not in
+		// Allied Assault
 		if ( ( backEnd.currentSphere->TessFunction && r_drawspherelights->integer ) || !backEnd.currentStaticModel
-			|| !RB_StaticStageAllowed( tess.xstages[0], &fx ) ) {
+			|| r_targetGame->integer <= TG_MOH || !RB_StaticStageAllowed( tess.xstages[0], &fx ) ) {
 			return qfalse;
 		}
 	} else if ( tess.currentStageIteratorFunc == RB_StageIteratorGeneric ) {

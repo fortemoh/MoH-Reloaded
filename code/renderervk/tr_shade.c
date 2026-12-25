@@ -1812,10 +1812,10 @@ void RB_StageIteratorVertexLitTextureUnfogged( void )
 		//
 		backEnd.currentSphere->TessFunction((unsigned char*)tess.svars.colors);
 	}
-	else if (backEnd.currentStaticModel)
+	else if (backEnd.currentStaticModel && r_targetGame->integer > TG_MOH)
 	{
 		//
-		// compute colors
+		// compute colors (added in 2.0)
 		//
 		if (tess.staticBatch == STATIC_BATCH_ON) {
 			RB_StaticStage(input->xstages[0]);
