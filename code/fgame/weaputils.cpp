@@ -1310,10 +1310,7 @@ void Projectile::Touch(Event *ev)
 
     BroadcastAIEvent(AI_EVENT_WEAPON_IMPACT);
 
-    // Remove the projectile
-    PostEvent(EV_Remove, 0);
-
-    // Call the explosion event
+    // Call the explosion event, which removes the projectile
     Event *explEv;
     explEv = new Event(EV_Projectile_Explode);
     explEv->AddEntity(other);

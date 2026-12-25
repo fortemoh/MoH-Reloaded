@@ -2617,7 +2617,7 @@ void Weapon::PickupWeapon(Event *ev)
         if (Respawnable()) {
             PostEvent(EV_Item_Respawn, RespawnTime());
         } else {
-            PostEvent(EV_Remove, 0);
+            PostEvent(EV_Remove, level.frametime);
         }
 
         Sound(m_sAmmoPickupSound);
