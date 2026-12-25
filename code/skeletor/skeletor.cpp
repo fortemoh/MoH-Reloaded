@@ -1153,9 +1153,9 @@ int skeletor_c::GetMorphWeightFrame(int *data)
         invHeadOrient.TransposeRotOf(headOrient);
 
         SkelVec3 temp = lookPos;
-        lookPos[0]    = temp[0] * invHeadOrient[0][0] * temp[1] * invHeadOrient[1][0] + temp[2] * invHeadOrient[2][0];
-        lookPos[1]    = temp[0] * invHeadOrient[0][1] * temp[1] * invHeadOrient[1][1] + temp[2] * invHeadOrient[2][1];
-        lookPos[2]    = temp[0] * invHeadOrient[0][2] * temp[1] * invHeadOrient[1][2] + temp[2] * invHeadOrient[2][2];
+        lookPos[0]    = temp[0] * invHeadOrient[0][0] + temp[1] * invHeadOrient[1][0] + temp[2] * invHeadOrient[2][0];
+        lookPos[1]    = temp[0] * invHeadOrient[0][1] + temp[1] * invHeadOrient[1][1] + temp[2] * invHeadOrient[2][1];
+        lookPos[2]    = temp[0] * invHeadOrient[0][2] + temp[1] * invHeadOrient[1][2] + temp[2] * invHeadOrient[2][2];
 
         float lookLeftAmount = lookPos[2] * 100 + data[m_targetLookLeft] - data[m_targetLookRight];
         float lookUpAmount   = lookPos[0] * 100 + data[m_targetLookUp] - data[m_targetLookDown];
@@ -1186,7 +1186,7 @@ int skeletor_c::GetMorphWeightFrame(int *data)
                 data[m_targetLookRight] = -lookLeftAmount;
             }
 
-            if (m_targetLookUp > 0.0) {
+            if (lookUpAmount > 0.0) {
                 if (lookUpAmount > 100.0) {
                     lookUpAmount = 100.0;
                 }
