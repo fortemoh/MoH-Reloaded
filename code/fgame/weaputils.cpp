@@ -1456,8 +1456,8 @@ bool Projectile::CheckTeams(void)
 {
     const Entity *pOwner;
 
-    if (g_gametype->integer == GT_SINGLE_PLAYER) {
-        // Ignore when in single-player mode
+    if (g_gametype->integer == GT_SINGLE_PLAYER || g_protocol < protocol_e::PROTOCOL_MOHTA_MIN) {
+        // Ignore when in single-player mode, and before 2.0
         return true;
     }
 
