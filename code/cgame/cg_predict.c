@@ -1000,15 +1000,9 @@ void CG_PredictPlayerState(void)
         cg_pmove.leanSpeed = 2.f;
     } else {
         cg_pmove.alwaysAllowLean = qtrue;
-        if (cgs.gametype != GT_SINGLE_PLAYER) {
-            cg_pmove.leanMax = 40.f;
-        } else {
-            // Don't allow lean in single-player, like in the original game
-            // Changed in OPM
-            //  Unless g_splean is set, as in Player::SetMoveInfo
-            cg_pmove.leanMax = cg_splean->integer ? 40.f : 0;
-        }
 
+        // Changed in Reloaded: in single-player too, as in Player::SetMoveInfo
+        cg_pmove.leanMax = 40.f;
         cg_pmove.leanAdd = 10.f;
         cg_pmove.leanRecoverSpeed = 15.f;
         cg_pmove.leanSpeed = 4.f;

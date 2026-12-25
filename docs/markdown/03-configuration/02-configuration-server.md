@@ -117,10 +117,6 @@ MoHAA Reloaded clients have their own setting for this, Options > Gameplay > Fir
 
 Original game clients don't bob the view of a player they watch in first person, as they only know a player is walking from their own movement prediction. Set it to `1` to have the server add the view bob for them. It is worked out 20 times a second (`sv_fps`) instead of every frame, and the weapon moves with the view without swaying on its own. OpenMoHAA clients bob on their own and are left alone. Defaults to `0`.
 
-### `g_splean`
-
-Set it to `1` to allow leaning in the Allied Assault single-player campaign, which the original game doesn't allow. It uses the Allied Assault multiplayer lean. Defaults to `0`. Spearhead and Breakthrough are not affected.
-
 ### `g_teamdamage`
 
 - `0` (the default): Friendly fire disabled.

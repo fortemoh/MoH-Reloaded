@@ -45,7 +45,6 @@ cvar_t *cg_errorDecay                 = &g_zeroCvar;
 cvar_t *cg_fov                        = &g_zeroCvar;
 cvar_t *cg_nopredict                  = &g_zeroCvar;
 cvar_t *cg_showmiss                   = &g_zeroCvar;
-cvar_t *cg_splean                     = &g_zeroCvar;
 cvar_t *cg_synchronousClients         = &g_zeroCvar;
 cvar_t *cg_traceinfo                  = &g_zeroCvar;
 cvar_t *cl_movefps                    = &g_zeroCvar;

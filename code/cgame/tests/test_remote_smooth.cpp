@@ -69,7 +69,7 @@ cvar_t       *cg_errorDecay = &g_decay;
 cvar_t       *pmove_msec    = &g_pmoveMsec;
 cvar_t       *cg_fov = &g_zero, *cg_nopredict = &g_zero, *cg_showmiss = &g_zero, *cg_synchronousClients = &g_zero;
 cvar_t       *cg_traceinfo = &g_zero, *pmove_fixed = &g_zero, *cg_lagometer = &g_zero;
-cvar_t       *cg_splean = &g_zero, *cl_movefps = &g_zero;
+cvar_t       *cl_movefps = &g_zero;
 
 void        CG_TransitionPlayerState(playerState_t *, playerState_t *) {}
 const char *CG_ConfigString(int id) { return id == CS_MODELS + 2 ? "models/weapons/thompsonsmg.tik" : ""; }
