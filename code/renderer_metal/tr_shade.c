@@ -449,7 +449,7 @@ static void ProjectDlightTexture( void ) {
 				if (fabs(normal[2]) < fabs(normal[0])) {
 					planetype = 0;
 				} else {
-					planetype = 1;
+					planetype = 2;
 				}
 			} else {
 				if (fabs(normal[2]) < fabs(normal[1])) {
