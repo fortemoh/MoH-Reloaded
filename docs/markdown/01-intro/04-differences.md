@@ -413,7 +413,7 @@ Enable this feature with `set sv_netoptimize 2`.
 - Improved portable turret placement
 - Increased the DM message limit in multiplayer
 - Nocliping when dead no longer makes the player animation sketchy
-- Leaning is allowed in the Allied Assault single-player campaign
+- Leaning is always allowed in single-player
 
 ## Planned features
 

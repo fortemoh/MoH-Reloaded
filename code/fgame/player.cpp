@@ -3714,7 +3714,8 @@ void Player::SetMoveInfo(pmove_t *pm, usercmd_t *ucmd)
                 pm->alwaysAllowLean = qfalse;
             }
         } else {
-            pm->alwaysAllowLean = qfalse;
+            // Changed in Reloaded: as in Allied Assault
+            pm->alwaysAllowLean = qtrue;
         }
 
         pm->leanMax          = 45.f;
