@@ -341,6 +341,11 @@ static bool ServerCanStand(const playerState_t &sv)
     return !tr.startsolid && !tr.allsolid;
 }
 
+// a connection that swings: some commands come 30 ms sooner than usual. The server tells the newest
+// one then, except when a jump or a crouch begins (Player::SendNewestMove)
+static bool g_uneven = false;
+static int  g_gapAt  = 0; // the commands of 200 ms from then on all come at the end of them
+
 static World Simulate(
     Input (*inFn)(int t, int t0),
     int  t0,
@@ -422,8 +427,12 @@ static World Simulate(
             nextCmdAt += cmdStep;
         }
 
-        for (; next < w.cmds.size() && w.cmds[next].serverTime + ping / 2 <= t; next++) {
+        for (; next < w.cmds.size(); next++) {
             const usercmd_t &c = w.cmds[next];
+            const int late = g_gapAt && c.serverTime >= g_gapAt ? Q_max(0, g_gapAt + 200 - c.serverTime) : 0;
+            if (c.serverTime + ping / 2 + late - (g_uneven && c.serverTime / 70 % 3 == 0 ? 30 : 0) > t) {
+                break;
+            }
             if (c.upmove < 0) {
                 jumpQueued = false;
             } else if (c.upmove > 0 && !jumpHeld) {
@@ -455,6 +464,7 @@ static World Simulate(
         }
 
         if ((t + phase) % 50 == 0) {
+            playerState_t newest = sv;
             if (sv.groundEntityNum == g_floorEnt) {
                 // a mover takes whoever stands on it along (G_Push)
                 const float turn = DEG2RAD(g_floorTurn * 0.05f);
@@ -491,9 +501,12 @@ static World Simulate(
                         RunServerPmove(eyePs, preview[k]);
                     }
                     w.shots.push_back({pn > 0 ? preview[pn - 1].serverTime : clk, eyePs.origin[1]});
+                    newest = eyePs;
                 }
             }
 
+            const float  velocityZ  = sv.velocity[2];
+            const int    viewheight = sv.viewheight;
             const bool   condCrouch = lastUcmd.upmove < 0;
             const bool   plusCrouch = condCrouch && !prevThinkCrouch;
             const bool   condJump   = jumpQueued || lastUcmd.upmove > 0;
@@ -537,6 +550,11 @@ static World Simulate(
                                                                                   : DEFAULT_VIEWHEIGHT);
 
             Snap sn = {t + ping - ping / 2, t, sv};
+            if (g_uneven && sv.velocity[2] == velocityZ && sv.viewheight == viewheight) {
+                sn.ps.commandTime = newest.commandTime;
+                VectorCopy(newest.origin, sn.ps.origin);
+                VectorCopy(newest.velocity, sn.ps.velocity);
+            }
             for (int i = 0; i < 3; i++) {
                 sn.ps.origin[i]   = truncf(sn.ps.origin[i] * 16.0f) / 16.0f;
                 sn.ps.velocity[i] = truncf(sn.ps.velocity[i] * 8.0f) / 8.0f;
@@ -571,6 +589,7 @@ static Metrics Measure(const World &w, int t0, float decayMs = 100.0f, int proto
     SetupCgameHooks(w.movefpsVal, decayMs, protocol);
     g_world = &w;
     memset(&cg, 0, sizeof(cg));
+    cgs.evenMoves = (qboolean)g_uneven;
 
     static snapshot_t snap, next;
     snap    = {};
@@ -852,6 +871,18 @@ int main()
 
         const Metrics jp = Measure(Simulate(ActJump, 2400, 60, 15, true, 10, 100, false, false), 2400);
         CHECK(jp.jerk < 1.25 && jp.gunDrift < 0.01);
+
+        g_uneven = true;
+        for (int phase : {0, 15, 39, 45}) {
+            const Metrics ju = Measure(Simulate(ActJumpAgain, 4200, 150, phase, true, 10, 100, false, false), 4200);
+            CHECK(ju.fade < 0.2);
+            // nor is our jump half a second after a gap
+            g_gapAt = 3500;
+            const Metrics jg = Measure(Simulate(ActJumpAgain, 4200, 150, phase, true, 10, 100, false, false), 4200);
+            g_gapAt = 0;
+            CHECK(jg.fade < 0.2);
+        }
+        g_uneven = false;
 
         for (int phase : {0, 15, 32, 45}) {
             const Metrics ja = Measure(Simulate(ActJumpAgain, 4200, 150, phase, true, 10, 100, false, false), 4200);

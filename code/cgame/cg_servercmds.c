@@ -139,6 +139,7 @@ void CG_ParseServerinfo(void)
     cgs.timelimit  = atoi(Info_ValueForKey(info, "timelimit"));
     cgs.maxclients = atoi(Info_ValueForKey(info, "sv_maxclients"));
     cgs.serverFrameMsec = CG_ServerFrameMsec(Info_ValueForKey(info, "sv_fps"));
+    cgs.evenMoves       = atoi(Info_ValueForKey(info, "g_evenMoves")) != 0;
 
     version = Info_ValueForKey(info, "version");
     if (strstr(version, "Spearhead")) {
