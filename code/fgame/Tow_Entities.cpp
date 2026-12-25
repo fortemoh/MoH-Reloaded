@@ -86,7 +86,6 @@ void TOWObjectiveMan::TakeOverObjective(eController controller, eController cont
     for (i = 0; i < game.maxclients; i++) {
         gentity_t *ent = &g_entities[i];
         Player    *player;
-        bool       bSameTeam;
 
         if (!ent->inuse || !ent->entity) {
             continue;
@@ -94,19 +93,8 @@ void TOWObjectiveMan::TakeOverObjective(eController controller, eController cont
 
         player = static_cast<Player *>(ent->entity);
 
-        switch (controllingTeam) {
-        case CONTROLLER_ALLIES:
-            bSameTeam = player->GetTeam() == TEAM_ALLIES;
-            break;
-        case CONTROLLER_AXIS:
-            bSameTeam = player->GetTeam() == TEAM_AXIS;
-            break;
-        default:
-            break;
-        }
-
-        // play a different sound for the losing team
-        if (bSameTeam) {
+        // play a different sound for the losing team; spectators hear what Axis hears
+        if (controllingTeam == (player->GetTeam() == TEAM_ALLIES ? CONTROLLER_ALLIES : CONTROLLER_AXIS)) {
             player->PlayInstantMessageSound("success");
         } else {
             player->PlayInstantMessageSound("failure");
