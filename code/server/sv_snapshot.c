@@ -1246,7 +1246,7 @@ void SV_PackNonPVSClient(radarUnpacked_t* unpacked, int* packed) {
 	}
 
 	*packed = (packedY << 13) | unpacked->clientNum | (packedX << 6) | (((valid << 5) | (int)(unpacked->yaw
-		* 0.088f
+		* (32.f / 360.f)
 		+ 32.5f) & 0x1F) << 20);
 }
 
