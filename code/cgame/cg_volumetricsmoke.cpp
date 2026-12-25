@@ -849,7 +849,7 @@ void ClientGameCommandManager::SpawnVSSSource(int count, int timealive)
 
         for (i = 0; i < 3; i++) {
             pSource->newOrigin[i] +=
-                random() * m_spawnthing->origin_offset_base[i] + m_spawnthing->origin_offset_amplitude[i];
+                random() * m_spawnthing->origin_offset_amplitude[i] + m_spawnthing->origin_offset_base[i];
         }
 
         VectorCopy(pSource->newOrigin, pSource->lastOrigin);
