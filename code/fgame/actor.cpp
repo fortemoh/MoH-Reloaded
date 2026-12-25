@@ -9030,7 +9030,8 @@ void Actor::EventShareEnemy(Event *ev)
 
         Actor *pActorSquadMate = static_cast<Actor *>(pSquadMate);
 
-        if (!m_fMaxShareDistSquared || m_fMaxShareDistSquared < (pActorSquadMate->origin - origin).lengthSquared()) {
+        if (!pActorSquadMate->m_fMaxShareDistSquared
+            || (pActorSquadMate->origin - origin).lengthSquared() <= pActorSquadMate->m_fMaxShareDistSquared) {
             pActorSquadMate->m_PotentialEnemies.ConfirmEnemyIfCanSeeSharerOrEnemy(pActorSquadMate, this, m_Enemy);
         }
     }
