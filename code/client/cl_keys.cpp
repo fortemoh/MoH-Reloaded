@@ -1004,7 +1004,7 @@ void CL_KeyEvent(int key, qboolean down, unsigned time)
     }
 
     // keys can still be used for bound actions
-    if (down && (key <= K_BACKSPACE || key == K_MOUSE4) && clc.demoplaying && Key_GetCatcher() == 0) {
+    if (down && (key <= K_BACKSPACE || key == K_MOUSE1) && clc.demoplaying && Key_GetCatcher() == 0) {
         Cvar_Set("nextdemo", "");
         key = K_ESCAPE;
     }
