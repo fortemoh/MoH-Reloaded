@@ -3549,7 +3549,7 @@ void Actor::UpdateBoneControllers(void)
 
         max_change = Q_clamp_float(max_change, min_accel_change, max_accel_change);
         max_change = Q_clamp_float(
-            max_change, level.frametime * -m_fTorsoCurrentTurnSpeed, level.frametime * m_fTorsoCurrentTurnSpeed
+            max_change, level.frametime * -m_fTorsoMaxTurnSpeed, level.frametime * m_fTorsoMaxTurnSpeed
         );
 
         torsoAngles[1] += max_change;
