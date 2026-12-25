@@ -9726,10 +9726,12 @@ void Player::GetSpectateFollowOrientation(Player *pPlayer, Vector& vPos, Vector&
     start = pPlayer->origin;
     start[2] += pPlayer->maxs[2] - 2.0;
 
-    Vector vMins = Vector(-2, -2, 2);
+    Vector vMins = Vector(-2, -2, -2);
     Vector vMaxs = Vector(2, 2, 2);
 
-    trace = G_Trace(start, vMins, vMaxs, vCamOfs, pPlayer, MASK_SHOT, false, "Player::GetSpectateFollowOrientation");
+    trace = G_Trace(
+        start, vMins, vMaxs, vCamOfs, pPlayer, MASK_SPECTATEFOLLOW, false, "Player::GetSpectateFollowOrientation"
+    );
 
     vAng[0] += g_spectatefollow_pitch->value * trace.fraction;
     vPos = trace.endpos;
