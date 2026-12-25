@@ -3342,7 +3342,8 @@ static shader_t *FinishShader( void ) {
 			}
 		}
 
-		if (pStage->stateBits & GLS_MULTITEXTURE_ENV) {
+		// GLS_FOG stands for the word nofog here
+		if (pStage->stateBits & (GLS_MULTITEXTURE_ENV | GLS_FOG)) {
 			pStage->stateBits &= ~GLS_FOG_ENABLED;
 		}
 	}

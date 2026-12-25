@@ -10258,7 +10258,8 @@ selects the sample count (see Implementation notes).
   (`vk_finish`), as GL1 called `glFinish`.
 - `R_State` enables fog on any transition of the external `GLS_FOG` bit,
   whatever the stage's `GLS_FOG_ENABLED` bit.
-- The `nofog` shader keyword sets `GLS_FOG` in the stage bits.
+- The `nofog` shader keyword sets `GLS_FOG` in the stage bits, which takes
+  `GLS_FOG_ENABLED` out.
 
 Accepted difference from GL1 (decided on 2026-10-15 for the speed): the
 dynamic lights of `r_fastdlights 0` are added to the lightmap per pixel
