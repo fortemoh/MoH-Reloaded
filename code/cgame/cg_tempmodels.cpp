@@ -1276,7 +1276,9 @@ void ClientGameCommandManager::SpawnTempModel(int mcount)
         } else if (m_spawnthing->sphereRadius != 0) { // Offset in a spherical pattern
             Vector dir, end;
 
-            dir = Vector(crandom(), crandom(), crandom());
+            do {
+                dir = Vector(crandom(), crandom(), crandom());
+            } while (dir * dir > 1.0);
 
             dir.normalize();
 
