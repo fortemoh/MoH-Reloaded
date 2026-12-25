@@ -1107,7 +1107,9 @@ void VehicleTurretGun::GetMuzzlePosition(vec3_t position, vec3_t vBarrelPos, vec
         if (vBarrelPos) {
             VectorCopy(position, vBarrelPos);
         }
-    } else if (viewer->IsSubclassOfPlayer()) {
+    } else if (viewer->IsSubclassOfPlayer() && g_target_game > target_game_e::TG_MOH) {
+        // Added in 2.0
+        //  The tolerance and the offset can be set
         VectorCopy(origin, position);
 
         // Changed in OPM
