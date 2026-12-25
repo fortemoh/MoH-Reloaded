@@ -8674,9 +8674,8 @@ void Player::SetMovePosFlags(Event *ev)
     if (ev->NumArgs() > 1) {
         sParm = ev->GetString(2);
 
-        if (
-            !sParm.icmp("walking") || !sParm.icmp("walking\"") // there is a mistake in WALK_FORWARD
-        ) {
+        // WALK_FORWARD says walking" with a stray quote, so it counts as standing, as in stock
+        if (!sParm.icmp("walking")) {
             m_iMovePosFlags |= MPF_MOVEMENT_WALKING;
         } else if (!sParm.icmp("running")) {
             m_iMovePosFlags |= MPF_MOVEMENT_RUNNING;
