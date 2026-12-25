@@ -6302,7 +6302,7 @@ float Player::CalcRoll(void)
 //
 void Player::ProcessPmoveEvents(int event)
 {
-    float damage;
+    double damage;
 
     switch (event) {
     case EV_NONE:
@@ -6336,7 +6336,7 @@ void Player::ProcessPmoveEvents(int event)
         if (g_protocol >= protocol_e::PROTOCOL_MOHTA_MIN) {
             // Changed in 2.0
             //  Remove a percentage of the health
-            damage = damage * (max_health / 100.0);
+            damage = damage * max_health * 0.01f;
         }
         if (g_gametype->integer == GT_SINGLE_PLAYER || !DM_FLAG(DF_NO_FALLING)) {
             Damage(this, this, (int)damage, origin, vec_zero, vec_zero, 0, DAMAGE_NO_ARMOR, MOD_FALLING);
