@@ -1652,7 +1652,8 @@ void TurretGun::P_ApplyFiringViewJitter(Vector& vAng)
 
 void TurretGun::AI_TurnSpeed(float speed)
 {
-    m_fTurnSpeed = speed;
+    m_fTurnSpeed    = speed;
+    m_fAIPitchSpeed = speed;
 }
 
 void TurretGun::AI_PitchSpeed(float speed)
