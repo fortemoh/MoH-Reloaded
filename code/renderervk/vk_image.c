@@ -839,16 +839,19 @@ Every frame slot has a descriptor set of every texture slot (set 0 of the
 pipelines, VK_MAX_TEXTURES combined image samplers), bound once per command
 buffer; a draw names its units' slots instead of binding their sets. A set
 is written at its frame's begin, when the frame before it is done, for the
-slots that changed since it was last written. A free slot holds the default
-texture, so every entry is valid.
+slots that changed since it was last written (each set has its own list of
+them). A free slot holds the default texture, so every entry is valid.
 
 The frame being recorded gets a change at once (a texture made or freed
 while it draws: the UI bakes a font page the first time it draws a size).
 Its set can't be written once a draw of the command buffer bound it: that
 makes the command buffer invalid (the layout isn't made for update after
 bind), and the draws before should read the slot as it was. So the change
-goes in the next of the frame slot's VK_TEXTURE_ARRAY_SETS sets, a copy of
-the current one, which the draws after bind; the frame keeps it as its set.
+goes in the next of the frame slot's VK_TEXTURE_ARRAY_SETS sets, up to date
+but for the frame's own changes, which the draws after bind; the frame keeps
+it as its set. (It was made a copy of the current one, 3 to 5 ms on AMD's
+driver, which reads the 4096 entries back from the GPU's memory: a stall for
+every texture made or freed in a match.)
 With every one of them bound in the command buffer, the frame so far is
 submitted and waited for (VK_FlushAndWait), and the new command buffer has
 none bound.
@@ -857,8 +860,9 @@ none bound.
 */
 
 static VkDescriptorPool	vk_textureArrayPool;
-static uint64_t			vk_textureArrayDirty[VK_MAX_FRAMES][VK_MAX_TEXTURES / 64];
-static qboolean			vk_textureArrayAll[VK_MAX_FRAMES];		// every slot dirty
+static uint64_t			vk_textureArrayDirty[VK_MAX_FRAMES][VK_TEXTURE_ARRAY_SETS][VK_MAX_TEXTURES / 64];
+static qboolean			vk_textureArrayAll[VK_MAX_FRAMES][VK_TEXTURE_ARRAY_SETS];	// every slot dirty
+static qboolean			vk_textureArrayStale[VK_MAX_FRAMES];	// any slot of any of its sets
 static unsigned int		vk_slotFreedSerial[VK_MAX_TEXTURES];	// the frame a slot was freed in: not reused in it (its draws read it)
 
 static int VK_TextureArrayLowestBit( uint64_t bits ) {
@@ -879,22 +883,23 @@ static void VK_TextureArrayInfo( int slot, VkDescriptorImageInfo *info ) {
 	info->imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 }
 
-// the set of frame: the dirty slots, written in runs
-void VK_TextureArrayUpdate( vkFrame_t *frame ) {
+// one of the sets of frame, which nothing recorded or submitted binds: its
+// dirty slots, written in runs
+static void VK_TextureArrayUpdateSet( vkFrame_t *frame, int set ) {
 	static VkDescriptorImageInfo infos[VK_MAX_TEXTURES];
 	static VkWriteDescriptorSet writes[256];
 	int f = (int)( frame - vk.frames );
 	int numWrites = 0, numInfos = 0, w, slot;
 
-	if ( !frame->textureArraySet || !vk_defaultTexture ) {
+	if ( !frame->textureArraySets[set] || !vk_defaultTexture ) {
 		return;
 	}
-	if ( vk_textureArrayAll[f] ) {
-		Com_Memset( vk_textureArrayDirty[f], 0xFF, sizeof( vk_textureArrayDirty[f] ) );
-		vk_textureArrayAll[f] = qfalse;
+	if ( vk_textureArrayAll[f][set] ) {
+		Com_Memset( vk_textureArrayDirty[f][set], 0xFF, sizeof( vk_textureArrayDirty[f][set] ) );
+		vk_textureArrayAll[f][set] = qfalse;
 	}
 	for ( w = 0; w < VK_MAX_TEXTURES / 64; w++ ) {
-		uint64_t bits = vk_textureArrayDirty[f][w];
+		uint64_t bits = vk_textureArrayDirty[f][set][w];
 
 		while ( bits ) {
 			int first = VK_TextureArrayLowestBit( bits ), n;
@@ -910,7 +915,7 @@ void VK_TextureArrayUpdate( vkFrame_t *frame ) {
 			}
 			Com_Memset( &writes[numWrites], 0, sizeof( writes[numWrites] ) );
 			writes[numWrites].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-			writes[numWrites].dstSet = frame->textureArraySet;
+			writes[numWrites].dstSet = frame->textureArraySets[set];
 			writes[numWrites].dstBinding = 0;
 			writes[numWrites].dstArrayElement = ( w << 6 ) + first;
 			writes[numWrites].descriptorCount = n;
@@ -922,19 +927,31 @@ void VK_TextureArrayUpdate( vkFrame_t *frame ) {
 				numWrites = numInfos = 0;
 			}
 		}
-		vk_textureArrayDirty[f][w] = 0;
+		vk_textureArrayDirty[f][set][w] = 0;
 	}
 	if ( numWrites ) {
 		qvkUpdateDescriptorSets( vk.device, numWrites, writes, 0, NULL );
 	}
 }
 
-// the frame being recorded gets the dirty slots now: in a copy of its set
-// when a draw of the command buffer bound it
+// a frame begins, the one before it in its slot done: all of the slot's sets
+void VK_TextureArrayUpdate( vkFrame_t *frame ) {
+	const int f = (int)( frame - vk.frames );
+	int set;
+
+	if ( !vk_textureArrayStale[f] || !frame->textureArraySet || !vk_defaultTexture ) {
+		return;
+	}
+	for ( set = 0; set < VK_TEXTURE_ARRAY_SETS; set++ ) {
+		VK_TextureArrayUpdateSet( frame, set );
+	}
+	vk_textureArrayStale[f] = qfalse;
+}
+
+// the frame being recorded gets the dirty slots now: in the next of its sets
+// when a draw of the command buffer bound the current one
 static void VK_TextureArrayUpdateRecording( void ) {
 	vkFrame_t *frame = vk.frame;
-	VkCopyDescriptorSet copy;
-	int next;
 
 	if ( !frame ) {
 		return;
@@ -944,46 +961,42 @@ static void VK_TextureArrayUpdateRecording( void ) {
 		VK_FlushAndWait();
 	}
 	if ( frame->textureArrayBound ) {
-		next = ( frame->textureArrayIndex + 1 ) % VK_TEXTURE_ARRAY_SETS;
-		// (unless every slot is written anyway)
-		if ( !vk_textureArrayAll[frame - vk.frames] ) {
-			Com_Memset( &copy, 0, sizeof( copy ) );
-			copy.sType = VK_STRUCTURE_TYPE_COPY_DESCRIPTOR_SET;
-			copy.srcSet = frame->textureArraySet;
-			copy.dstSet = frame->textureArraySets[next];
-			copy.descriptorCount = VK_MAX_TEXTURES;
-			qvkUpdateDescriptorSets( vk.device, 0, NULL, 1, &copy );
-		}
-		frame->textureArrayIndex = next;
-		frame->textureArraySet = frame->textureArraySets[next];
+		frame->textureArrayIndex = ( frame->textureArrayIndex + 1 ) % VK_TEXTURE_ARRAY_SETS;
+		frame->textureArraySet = frame->textureArraySets[frame->textureArrayIndex];
 		frame->textureArrayCount++;
 		frame->textureArrayBound = qfalse;
 		vk.stats.textureArrayCopies++;
 	}
-	VK_TextureArrayUpdate( frame );
+	VK_TextureArrayUpdateSet( frame, frame->textureArrayIndex );
 }
 
 // a slot changed: every frame's set, the frame being recorded at once
 static void VK_TextureArrayMark( int slot ) {
-	int f;
+	int f, set;
 
 	if ( !vk.bindless ) {
 		return;
 	}
 	for ( f = 0; f < VK_MAX_FRAMES; f++ ) {
-		vk_textureArrayDirty[f][slot >> 6] |= (uint64_t)1 << ( slot & 63 );
+		for ( set = 0; set < VK_TEXTURE_ARRAY_SETS; set++ ) {
+			vk_textureArrayDirty[f][set][slot >> 6] |= (uint64_t)1 << ( slot & 63 );
+		}
+		vk_textureArrayStale[f] = qtrue;
 	}
 	VK_TextureArrayUpdateRecording();
 }
 
 static void VK_TextureArrayMarkAll( void ) {
-	int f;
+	int f, set;
 
 	if ( !vk.bindless ) {
 		return;
 	}
 	for ( f = 0; f < VK_MAX_FRAMES; f++ ) {
-		vk_textureArrayAll[f] = qtrue;
+		for ( set = 0; set < VK_TEXTURE_ARRAY_SETS; set++ ) {
+			vk_textureArrayAll[f][set] = qtrue;
+		}
+		vk_textureArrayStale[f] = qtrue;
 	}
 	VK_TextureArrayUpdateRecording();
 }
@@ -1028,7 +1041,10 @@ void VK_TextureArrayInit( void ) {
 		frame->textureArrayIndex = 0;
 		frame->textureArrayCount = 1;
 		frame->textureArrayBound = qfalse;
-		vk_textureArrayAll[i] = qtrue;
+		for ( int set = 0; set < VK_TEXTURE_ARRAY_SETS; set++ ) {
+			vk_textureArrayAll[i][set] = qtrue;
+		}
+		vk_textureArrayStale[i] = qtrue;
 	}
 	Com_Memset( vk_slotFreedSerial, 0, sizeof( vk_slotFreedSerial ) );
 }
@@ -1044,8 +1060,9 @@ void VK_TextureArrayShutdown( void ) {
 		Com_Memset( vk.frames[i].textureArraySets, 0, sizeof( vk.frames[i].textureArraySets ) );
 		vk.frames[i].textureArraySet = VK_NULL_HANDLE;
 		vk.frames[i].textureArrayBound = qfalse;
-		vk_textureArrayAll[i] = qfalse;
+		vk_textureArrayStale[i] = qfalse;
 	}
+	Com_Memset( vk_textureArrayAll, 0, sizeof( vk_textureArrayAll ) );
 	Com_Memset( vk_textureArrayDirty, 0, sizeof( vk_textureArrayDirty ) );
 }
 

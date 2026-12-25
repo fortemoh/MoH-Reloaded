@@ -379,7 +379,7 @@ typedef struct {
 	uint64_t	skinDraws;			// skinned draws (drawGeometry_t::isSkinned)
 	uint64_t	pipelineBinds;
 	uint64_t	descriptorBinds;	// descriptor sets bound
-	uint64_t	textureArrayCopies;	// bindless textures: sets copied for a slot that changed after a draw bound the set
+	uint64_t	textureArrayCopies;	// bindless textures: times the next set took over, for a slot that changed after a draw bound the set
 	uint64_t	vertexBinds;		// vkCmdBindVertexBuffers calls (the streams, the normals)
 	uint64_t	indexBinds;			// vkCmdBindIndexBuffer calls
 	uint64_t	pushConstants;		// vkCmdPushConstants calls

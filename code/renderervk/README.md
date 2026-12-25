@@ -8117,10 +8117,11 @@ selects the sample count (see Implementation notes).
   destroyed or updated without UPDATE_AFTER_BIND"; the UI baking a font
   page the first time it draws a size did that on the team page and the
   connect screen). After that the change goes in the next of the frame
-  slot's `VK_TEXTURE_ARRAY_SETS` (4) sets, a copy of the current one with
-  the change, which the draws after bind and the frame keeps as its set;
-  the earlier draws keep theirs (`textureArrayCopies` in `vkinfo`, 5 or 6 in a
-  map load and the team page). With all four bound in the command buffer
+  slot's `VK_TEXTURE_ARRAY_SETS` (4) sets, which the draws after bind and
+  the frame keeps as its set; the earlier draws keep theirs (`textureArrayCopies`
+  in `vkinfo`, 5 or 6 in a map load and the team page). Each set has its own list
+  of the slots that changed since it was written: copying the current set took
+  AMD's driver 3 to 5 ms. With all four bound in the command buffer
   the frame so far is submitted and waited for (`VK_FlushAndWait`), which
   begins a command buffer with none bound. A free slot holds the default
   texture, the last slot (which the table never hands out) is the
