@@ -11001,6 +11001,7 @@ Vector Actor::GetAntiBunchPoint(void)
     for (pSquadMate = m_pNextSquadMate; pSquadMate != this; pSquadMate = pSquadMate->m_pNextSquadMate) {
         float fLengthSquared, fLength;
 
+        vDelta         = origin - pSquadMate->origin;
         fLengthSquared = vDelta.lengthSquared();
         if (!fLengthSquared) {
             continue;
@@ -11013,6 +11014,7 @@ Vector Actor::GetAntiBunchPoint(void)
         fLength = sqrt(fLengthSquared);
         vDelta *= 1.0f / fLength;
         vFinalPos += origin + vDelta * (m_fInterval - fLength);
+        nAvoid++;
     }
 
     if (!nAvoid) {
