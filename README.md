@@ -197,7 +197,6 @@ New settings, and upstream's with a new default (upstream's in brackets). Both p
 | `cg_remotePrediction` | `1` | Other players drawn where your shot will find them (stock servers have no lag compensation). `cg_remotePredictionMaxLead`, `cg_remotePredictionPush` and `cg_remotePredictionSmooth` tune it. |
 | `cl_discordPresence` | `0` | `1`: your Discord profile shows what you're playing. |
 | `ui_console` | `1` (`0`) | The console key works. |
-| `g_splean` | `0` | `1`: leaning in the Allied Assault campaign. `vulkan` only (`metal` always allows it). |
 | `cl_latencyStats` | `0` | `1` prints input-to-screen times while you play. `metal` only. |
 
 Every setting in full, with how it was measured: [`metal`](https://github.com/fortemoh/MoH-Reloaded/blob/metal/docs/settings.md), [`vulkan`](https://github.com/fortemoh/MoH-Reloaded/blob/vulkan/docs/settings.md).
