@@ -630,16 +630,24 @@ PlayerStart *SelectSpawnPoint(Player *player)
         }
 
         if (!spot && !level.spawnpoint.length()) {
+            bool isStart;
+            bool foundStart = false;
+
             nFound = 0;
 
             for (i = 1; i <= level.m_SimpleArchivedEntities.NumObjects(); i++) {
                 SimpleArchivedEntity *arc = level.m_SimpleArchivedEntities.ObjectAt(i);
 
                 classID = arc->classinfo()->classID;
+                isStart = !Q_stricmp(classID, "info_player_start");
+                if (isStart && !foundStart) {
+                    foundStart = true;
+                    nFound     = 0;
+                }
+
                 // Fixed in OPM
-                //  If there is no free spot, just use any random player start
-                //  OG wants info_player_start directly
-                if (arc->isSubclassOf(PlayerStart)) {
+                //  If there is no info_player_start, just use any random player start
+                if (isStart == foundStart && arc->isSubclassOf(PlayerStart)) {
                     int randVal;
 
                     spawnpoint = static_cast<PlayerStart *>(arc);
