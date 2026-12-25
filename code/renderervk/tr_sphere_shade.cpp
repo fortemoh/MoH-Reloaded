@@ -630,7 +630,7 @@ static const sunTrace_t *R_Sphere_TraceSun(const vec3_t origin)
     }
 
     VectorMA(origin, 16384.0, s_sun.direction, end);
-    ri.CM_BoxTrace(&trace, origin, end, vec3_origin, vec3_origin, 0, CONTENTS_SOLID | CONTENTS_FENCE, 0);
+    ri.CM_BoxTrace(&trace, origin, end, vec3_origin, vec3_origin, 0, MASK_LIGHT, 0);
 
     VectorCopy(origin, st->origin);
     VectorCopy(s_sun.direction, st->direction);
