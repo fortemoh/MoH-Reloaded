@@ -10108,7 +10108,7 @@ bool Actor::GrenadeWillHurtTeamAt(const Vector& vTo)
 {
     Sentient *pSquadMate;
     for (pSquadMate = m_pNextSquadMate; pSquadMate != this; pSquadMate = pSquadMate->m_pNextSquadMate) {
-        if ((pSquadMate->origin - vTo).length() < 65536) {
+        if ((pSquadMate->origin - vTo).lengthSquared() < Square(256)) {
             return true;
         }
     }
