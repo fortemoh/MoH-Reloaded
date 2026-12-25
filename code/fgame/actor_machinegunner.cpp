@@ -25,6 +25,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "actor.h"
 #include "weapturret.h"
 #include "bg_local.h"
+#include "scriptexception.h"
 
 void Actor::InitMachineGunner(GlobalFuncs_t *func)
 {
@@ -294,6 +295,25 @@ void Actor::FinishedAnimation_MachineGunner(void)
     }
 }
 
+void Actor::CanSee(Event *ev)
+{
+    Entity *ent;
+
+    if (g_target_game > target_game_e::TG_MOH || CurrentThink() != THINK_MACHINEGUNNER || !m_pTurret) {
+        Entity::CanSee(ev);
+        return;
+    }
+
+    ent = ev->GetEntity(1);
+    if (!ent) {
+        ScriptError("NULL entity in parameter 1");
+    }
+
+    ev->AddInteger(MachineGunner_CanSee(
+        ent, ev->NumArgs() > 1 ? ev->GetFloat(2) : 0, ev->NumArgs() > 2 ? ev->GetFloat(3) : 0
+    ));
+}
+
 bool Actor::MachineGunner_CanSee(Entity *ent, float fov, float vision_distance)
 {
     float delta[2];
@@ -305,7 +325,7 @@ bool Actor::MachineGunner_CanSee(Entity *ent, float fov, float vision_distance)
         if (gi.AreasConnected(edict->r.areanum, ent->edict->r.areanum)
             && ((fov <= 0.0f || fov >= 360.0f) || (FovCheck(delta, cos(fov * (0.5 * M_PI / 180.0)))))) {
             return G_SightTrace(
-                centroid,
+                m_pTurret->origin + Vector(0, 0, 8),
                 vec_zero,
                 vec_zero,
                 ent->centroid,
