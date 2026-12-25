@@ -436,7 +436,7 @@ qboolean ClientGameCommandManager::TempModelRealtimeEffects(ctempmodel_t *p, flo
         }
     }
 
-    if (p->cgd.flags & T_COLLISION) {
+    if (p->cgd.flags2 & T2_SPRITEGRIDLIGHTING) {
         vec3_t vLighting;
         cgi.R_GetLightingForSmoke(vLighting, p->ent.origin);
 
