@@ -796,6 +796,11 @@ void Projectile::Prethink(Event *ev)
 {
     Vector end;
 
+    if (m_bArcToTarget) {
+        // Added in 2.0
+        return;
+    }
+
     if (fDrunk >= 0.0f) {
         if (fDrunk) {
             float rnd1 = G_Random();
@@ -2896,6 +2901,18 @@ Projectile *HeavyAttack(Vector start, Vector dir, str projectileModel, float rea
             &proj->dlight_color[2],
             &proj->dlight_radius
         );
+    }
+
+    if (proj->m_bArcToTarget) {
+        // Added in 2.0
+        //  Throw it so that it comes down on what the gun points at
+        const Vector  from = start + dir * 100;
+        const trace_t trace =
+            G_Trace(from, vec_zero, vec_zero, start + dir * 8000, owner, MASK_PROJECTILE, false, "HeavyAttack");
+
+        if (from != Vector(trace.endpos)) {
+            proj->velocity = G_CalculateImpulse(start, trace.endpos, proj->speed, 1);
+        }
     }
 
     // Calc the life of the projectile
