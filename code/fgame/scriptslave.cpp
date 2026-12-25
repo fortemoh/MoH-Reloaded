@@ -1501,6 +1501,12 @@ void ScriptSlave::FollowPathRelativeYaw(Event *ev)
 
 void ScriptSlave::EndPath(Event *ev)
 {
+    if (m_pCurPath) {
+        delete m_pCurPath;
+        m_pCurPath = NULL;
+        m_iCurNode = 0;
+    }
+
     if (!splinePath) {
         return;
     }
