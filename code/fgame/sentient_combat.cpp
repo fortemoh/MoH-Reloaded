@@ -599,7 +599,9 @@ void Sentient::Holster(qboolean putaway)
     if (putaway) {
         if (rightWeap) {
             rightWeap->SetPutAway(true);
-            holsteredWeapon = rightWeap;
+            if (!(rightWeap->GetWeaponClass() & WEAPON_CLASS_ITEM)) {
+                holsteredWeapon = rightWeap;
+            }
         }
     } else {
         if (!putaway) {
@@ -814,7 +816,7 @@ void Sentient::ActivateWeapon(Weapon *weapon, weaponhand_t hand)
 
 void Sentient::ActivateLastActiveWeapon(void)
 {
-    if (lastActiveWeapon.weapon && lastActiveWeapon.weapon != activeWeaponList[WEAPON_MAIN]) {
+    if (lastActiveWeapon.weapon && lastActiveWeapon.weapon != holsteredWeapon) {
         useWeapon(lastActiveWeapon.weapon, lastActiveWeapon.hand);
     }
 }
