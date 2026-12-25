@@ -3178,13 +3178,7 @@ int Weapon::ClipAmmo(firemode_t mode)
 {
     assert((mode >= 0) && (mode < MAX_FIREMODES));
 
-    mode = m_bShareClip ? FIRE_PRIMARY : mode;
-
-    if (ammo_clip_size[mode]) {
-        return ammo_in_clip[mode];
-    } else {
-        return -1;
-    }
+    return ammo_in_clip[m_bShareClip ? FIRE_PRIMARY : mode];
 }
 
 //======================
