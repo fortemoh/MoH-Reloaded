@@ -4784,7 +4784,7 @@ void Actor::IdlePoint(void)
     pointAngles.y -= angles.y;
 
     pointAngles += Vector(0, 30, 0);
-    pointAngles.y = AngleNormalize180(delta.y);
+    pointAngles.y = AngleNormalize180(pointAngles.y);
     pointAngles.y = Q_clamp_float(pointAngles.y, -80, 100);
 
     m_vLUpperArmDesiredAngles[0] = pointAngles[0];
@@ -4836,7 +4836,7 @@ void Actor::PointAt(Listener *l)
     ClearPointEntity();
 
     if (l) {
-        if (l->isSubclassOf(SimpleEntity)) {
+        if (!l->isSubclassOf(SimpleEntity)) {
             ScriptError(
                 "Bad point entity with classname '%s' specified for '%s' at (%f %f %f)\n",
                 l->getClassname(),
