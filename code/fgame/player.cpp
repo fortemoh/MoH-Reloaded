@@ -5162,19 +5162,21 @@ void Player::Think(void)
         }
     }
 
-    //
-    // Added in 2.0: talk icon
-    //
-    if (buttons & BUTTON_TALK) {
-        edict->s.eFlags |= EF_PLAYER_IN_MENU;
-    } else {
-        edict->s.eFlags &= ~EF_PLAYER_IN_MENU;
-    }
+    if (g_protocol >= protocol_e::PROTOCOL_MOHTA_MIN) {
+        //
+        // Added in 2.0: talk icon
+        //
+        if (buttons & BUTTON_TALK) {
+            edict->s.eFlags |= EF_PLAYER_IN_MENU;
+        } else {
+            edict->s.eFlags &= ~EF_PLAYER_IN_MENU;
+        }
 
-    if (m_fTalkTime > level.time) {
-        edict->s.eFlags |= EF_PLAYER_TALKING;
-    } else {
-        edict->s.eFlags &= ~EF_PLAYER_TALKING;
+        if (m_fTalkTime > level.time) {
+            edict->s.eFlags |= EF_PLAYER_TALKING;
+        } else {
+            edict->s.eFlags &= ~EF_PLAYER_TALKING;
+        }
     }
 
 #ifdef OPM_FEATURES
