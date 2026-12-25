@@ -476,7 +476,6 @@ void ScriptCompiler::EmitField(sval_t listener_val, sval_t field_val, unsigned i
 {
     unsigned int eventnum = 0;
     unsigned int index    = -1;
-    unsigned int prev_index;
     const char  *name;
     //str name_lowered;
 
@@ -501,14 +500,13 @@ void ScriptCompiler::EmitField(sval_t listener_val, sval_t field_val, unsigned i
     index    = Director.AddString(name);
     eventnum = Event::FindGetterEventNum(name);
 
-    prev_index = GetOpcodeValue<unsigned int>(sizeof(unsigned int), sizeof(unsigned int));
-
     if (listener_val.node[0].type != ENUM_listener
         || (eventnum && BuiltinReadVariable(sourcePos, listener_val.node[1].intValue, eventnum))) {
         EmitValue(listener_val);
         EmitOpcode(OP_STORE_FIELD, sourcePos);
         EmitOpcodeValue((unsigned int)index, sizeof(unsigned int));
-    } else if (PrevOpcode() != (OP_LOAD_GAME_VAR + listener_val.node[1].intValue) || prev_index != index) {
+    } else if (PrevOpcode() != (OP_LOAD_GAME_VAR + listener_val.node[1].intValue)
+               || GetOpcodeValue<unsigned int>(sizeof(unsigned int), sizeof(unsigned int)) != index) {
         EmitOpcode(OP_STORE_GAME_VAR + listener_val.node[1].intValue, sourcePos);
         EmitOpcodeValue((unsigned int)index, sizeof(unsigned int));
     } else {
