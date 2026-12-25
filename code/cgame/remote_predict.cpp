@@ -37,8 +37,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define RP_ANIM_COST   3.0 // u/s for keys the legs animation contradicts
 #define RP_AIR_SPEED   220.0f // what everyone's keys push with in the air, whatever they carry: airspeed 200 by
                               // sv_dmspeedmult 1.1 (on recorded matches: half of all pushes are 220, to 5 units)
-#define RP_LANDED_RUN  0.8f  // those who run on after a landing do it at their whole speed, but some stop or jump
-                             // again: the nearest for all of them on recorded matches (0.6 to 1 tried)
+#define RP_LANDED_RUN  0.8f  // who lands runs on at no less of their speed than that: some stop or jump again, and it is
+                             // the nearest for all of them on recorded matches (0.6 to 1 tried)
 #define RP_JUMP_CROUCH 0.6f  // the jump's states crouch the player until they leave the ground (sv_crouchspeedmult)
 #define RP_AIR_DOUBT   6.0 // u/s left unexplained from which the keys held in the air aren't believed
 #define RP_SPEED_DOUBT 2.0 // u/s left unexplained from which another run speed is tried
@@ -450,7 +450,7 @@ static double RP_KeyPace(int key, int oldCmdScale, double *angle)
     const double wish  = sqrt(fmove * fmove + smove * smove);
 
     *angle = atan2(-smove, fmove) * (180.0 / 3.14159265358979323846);
-    return wish * mx / (127.0 * (oldCmdScale ? wish : sqrt((double)(f * f + s * s))));
+    return mx ? wish * mx / (127.0 * (oldCmdScale ? wish : sqrt((double)(f * f + s * s)))) : 0;
 }
 
 // Added: the run speed a player who moves evenly shows: their speed over the
@@ -942,17 +942,24 @@ int RP_PredictAir(const rpPlayer_t *p, float horizonMsec, float out[3])
     return RP_RunAir(p, horizonMsec, out, v);
 }
 
-// so long on the ground from that velocity, with these keys
-static void RP_RunOn(const rpPlayer_t *p, int key, float vx, float vy, float msec, float out[2])
+// so long on the ground from that velocity, with these keys, in water so deep
+static void RP_RunOn(const rpPlayer_t *p, int key, float vx, float vy, float msec, int water, float out[2])
 {
     const rpRecord_t *r     = RP_AtC(p, 0);
     const float       run   = (p->ownSpeed > 0 ? p->ownSpeed : (float)r->obs.runSpeed) * (r->obs.legs.crouch ? 0.6f : 1.0f);
     float             st[4] = {0, 0, vx, vy};
+    double            angle;
+    // Added: a jump takes speed, a step off an edge doesn't: who still has what their keys run
+    // at goes on with it. They were drawn a fifth slower over every curb and put forward after
+    // it. (Water slows them by itself)
+    const float       pace  = run * (float)RP_KeyPace(key, p->oldCmdScale, &angle);
+    const float       kept  = water ? 1 : sqrtf(vx * vx + vy * vy) / fmaxf(pace, 1);
+    const float       share = fmaxf(RP_LANDED_RUN, fminf(1, kept));
 
     for (float left = fminf(msec, (float)RP_MAX_HORIZON); left > 0; left -= RP_PATH_STEP) {
         const float x = st[0], y = st[1];
 
-        RP_PmoveStep(st, RP_PATH_STEP, rpKeys[key][0], rpKeys[key][1], r->obs.yaw, (int)(run * RP_LANDED_RUN), r->obs.water, p->oldCmdScale);
+        RP_PmoveStep(st, RP_PATH_STEP, rpKeys[key][0], rpKeys[key][1], r->obs.yaw, (int)(run * share), water, p->oldCmdScale);
         if (left < RP_PATH_STEP) {
             st[0] = x + (st[0] - x) * left / RP_PATH_STEP;
             st[1] = y + (st[1] - y) * left / RP_PATH_STEP;
@@ -962,7 +969,7 @@ static void RP_RunOn(const rpPlayer_t *p, int key, float vx, float vy, float mse
     out[1] = st[1];
 }
 
-void RP_PredictLanded(const rpPlayer_t *p, float airMsec, float horizonMsec, int forward, float out[2])
+void RP_PredictLanded(const rpPlayer_t *p, float airMsec, float horizonMsec, int forward, int water, float out[2])
 {
     const int   key  = forward ? RP_KEY_FORWARD : p->airKey;
     const float left = horizonMsec - airMsec;
@@ -977,7 +984,7 @@ void RP_PredictLanded(const rpPlayer_t *p, float airMsec, float horizonMsec, int
         out[1] = v[1] * left * 0.001f;
         return;
     }
-    RP_RunOn(p, key, v[0], v[1], left, out);
+    RP_RunOn(p, key, v[0], v[1], left, water, out);
 }
 
 // Added: whether a player's jump, announced a snapshot ago, left the ground with

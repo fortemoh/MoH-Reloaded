@@ -253,7 +253,9 @@ static void test_air_matches_pmove(void)
 // who slows on the ground
 static void test_landing_matches_pmove(void)
 {
-    for (int jumpKey = 0; jumpKey < 2; jumpKey++) {
+    for (int k = 0; k < 4; k++) {
+        // (or a runner steps off an edge, at their whole speed, or one lands with their feet in water)
+        const int        jumpKey = k == 1, edge = k == 2, wet = k == 3;
         const rpServer_t srv = {0, 50, 800};
         playerState_t    ps;
         rpPlayer_t       p;
@@ -269,9 +271,24 @@ static void test_landing_matches_pmove(void)
         ps.walking            = jumpKey ? qtrue : qfalse;
         ps.stats[STAT_HEALTH] = 100;
         ps.origin[2]          = jumpKey ? 0.125f : 20;
-        ps.velocity[0]        = jumpKey ? 262 : 170;
+        ps.velocity[0]        = jumpKey || edge ? 262 : 170;
         ps.speed              = 262;
+        s_waterTop            = wet ? 2 : 0;
         RP_Reset(&p);
+        for (int s = -2; s < 0 && edge; s++) {
+            rpObs_t o;
+
+            memset(&o, 0, sizeof(o));
+            o.serverTime  = 20000 + s * 50;
+            o.trTime      = t + s * 50;
+            o.runSpeed    = 262;
+            o.origin[0]   = s * 13.1f;
+            o.origin[2]   = 20;
+            o.velocity[0] = 262;
+            o.onGround    = 1;
+            RP_ClassifyAnim("smg_stand_run_fwd", &o.legs);
+            RP_Ingest(&p, &o, &srv);
+        }
         for (int c = 0; c < 18 + 25; c++) {
             pmove_t pm;
 
@@ -301,6 +318,7 @@ static void test_landing_matches_pmove(void)
             pm.cmd.serverTime  = t;
             pm.cmd.forwardmove = 127;
             pm.cmd.upmove      = jumpKey ? 127 : 0;
+            ps.speed           = ps.groundEntityNum == ENTITYNUM_NONE ? 220 : 262; // (in the air airspeed, 200 by sv_dmspeedmult 1.1)
             Pmove(&pm);
             if (!landed && c >= 18 && ps.groundEntityNum != ENTITYNUM_NONE) {
                 landed = (c - 17) * 8;
@@ -320,16 +338,25 @@ static void test_landing_matches_pmove(void)
             expect_near(ps.origin[0], st[0], 0.1, "and holds them back");
             continue;
         }
+        // (at their whole speed the air tells no keys: they are those they ran off the edge with)
         expect_true(landed > 0 && p.airKey == 7, "they land, running forward");
         RP_PredictAir(&p, (float)landed, at);
         expect_near(at[0], touch[0] - from[0], 0.6, "the way through the air to the landing");
-        RP_PredictLanded(&p, (float)landed, 200, 0, run);
-        // (RP_LANDED_RUN: a little behind one who runs on at once, for those who don't)
-        expect_near(at[0] + run[0], ps.origin[0] - from[0], 5, "and on along the ground");
-        expect_true(at[0] + run[0] < ps.origin[0] - from[0], "no further than one who runs on");
-        RP_PredictLanded(&p, (float)landed, 200, 1, touch);
+        RP_PredictLanded(&p, (float)landed, 200, 0, wet, run);
+        if (wet) {
+            expect_near(at[0] + run[0], ps.origin[0] - from[0], 1, "who lands in water is as slow as it makes them");
+        } else if (edge) {
+            // (with what the air left of their speed: 1.7 units behind one who gains that back, 4.3 with RP_LANDED_RUN of it)
+            expect_near(at[0] + run[0], ps.origin[0] - from[0], 2, "off an edge they run on with their speed");
+        } else {
+            // (RP_LANDED_RUN: a little behind one who runs on at once, for those who don't)
+            expect_near(at[0] + run[0], ps.origin[0] - from[0], 5, "and on along the ground");
+            expect_true(at[0] + run[0] < ps.origin[0] - from[0], "no further than one who runs on");
+        }
+        RP_PredictLanded(&p, (float)landed, 200, 1, wet, touch);
         expect_near(touch[0], run[0], 0.01, "the same with the forward key given");
     }
+    s_waterTop = 0;
 }
 
 // the first snapshot back on the ground after a jump or a fall: its keys are
@@ -1684,8 +1711,8 @@ static void test_stall_step_and_horizon_bounds(void)
     RP_PredictAir(&p, 1000.0f, airCap);
     RP_PredictAir(&p, 60000.0f, airHuge);
     expect_true(airHuge[0] == airCap[0] && airHuge[2] == airCap[2], "air prediction caps multi-second horizon");
-    RP_PredictLanded(&p, 100.0f, 1100.0f, 1, landCap);
-    RP_PredictLanded(&p, 100.0f, 60000.0f, 1, landHuge);
+    RP_PredictLanded(&p, 100.0f, 1100.0f, 1, 0, landCap);
+    RP_PredictLanded(&p, 100.0f, 60000.0f, 1, 0, landHuge);
     expect_true(landHuge[0] == landCap[0] && landHuge[1] == landCap[1], "landed run caps multi-second horizon");
     expect_true(
         RP_PredictLean(5.0f, 10.0f, 60000.0f, 40.0f, 10.0f, 4.0f, 15.0f)
