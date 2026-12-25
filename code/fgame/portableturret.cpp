@@ -287,6 +287,7 @@ void CarryableTurret::EventPlaceTurret(Event *ev)
                 mins  = Vector(-16, -16, 0);
                 maxs  = Vector(16, 16, 95);
                 start = placer->origin;
+                end   = start;
 
                 trace = G_Trace(
                     start, mins, maxs, end, owner, MASK_PLAYERSOLID, qtrue, "CarryableTurret::EventPlaceTurret1"
