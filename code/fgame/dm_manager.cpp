@@ -1592,7 +1592,10 @@ void DM_Manager::StartRound(void)
         }
     }
 
-    level.RemoveWaitTill(STRING_ROUNDSTART);
+    if (g_target_game >= target_game_e::TG_MOHTT) {
+        // Added in 2.30
+        level.RemoveWaitTill(STRING_ROUNDSTART);
+    }
     level.Unregister(STRING_ROUNDSTART);
     gi.setConfigstring(CS_WARMUP, va("%.0f", GetMatchStartTime()));
 }
