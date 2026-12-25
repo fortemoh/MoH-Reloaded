@@ -1888,7 +1888,10 @@ void ScriptVariable::operator&=(const ScriptVariable& value)
         break;
 
     case VARIABLE_INTEGER + VARIABLE_INTEGER *VARIABLE_MAX: // ( int ) &= ( int )
-        m_data.intValue &= value.m_data.intValue;
+    case VARIABLE_INTEGER + VARIABLE_FLOAT *VARIABLE_MAX:   // ( int ) &= ( float )
+    case VARIABLE_FLOAT + VARIABLE_INTEGER *VARIABLE_MAX:   // ( float ) &= ( int )
+    case VARIABLE_FLOAT + VARIABLE_FLOAT *VARIABLE_MAX:     // ( float ) &= ( float )
+        setIntValue(intValue() & value.intValue());
         break;
     }
 }
@@ -1906,7 +1909,10 @@ void ScriptVariable::operator^=(const ScriptVariable& value)
         break;
 
     case VARIABLE_INTEGER + VARIABLE_INTEGER *VARIABLE_MAX: // ( int ) ^= ( int )
-        m_data.intValue ^= value.m_data.intValue;
+    case VARIABLE_INTEGER + VARIABLE_FLOAT *VARIABLE_MAX:   // ( int ) ^= ( float )
+    case VARIABLE_FLOAT + VARIABLE_INTEGER *VARIABLE_MAX:   // ( float ) ^= ( int )
+    case VARIABLE_FLOAT + VARIABLE_FLOAT *VARIABLE_MAX:     // ( float ) ^= ( float )
+        setIntValue(intValue() ^ value.intValue());
         break;
     }
 }
@@ -1924,7 +1930,10 @@ void ScriptVariable::operator|=(const ScriptVariable& value)
         break;
 
     case VARIABLE_INTEGER + VARIABLE_INTEGER *VARIABLE_MAX: // ( int ) |= ( int )
-        m_data.intValue |= value.m_data.intValue;
+    case VARIABLE_INTEGER + VARIABLE_FLOAT *VARIABLE_MAX:   // ( int ) |= ( float )
+    case VARIABLE_FLOAT + VARIABLE_INTEGER *VARIABLE_MAX:   // ( float ) |= ( int )
+    case VARIABLE_FLOAT + VARIABLE_FLOAT *VARIABLE_MAX:     // ( float ) |= ( float )
+        setIntValue(intValue() | value.intValue());
         break;
     }
 }
