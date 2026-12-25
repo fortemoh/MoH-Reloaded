@@ -485,5 +485,5 @@ void BarrelObject::BarrelKilled(Event *ev)
     exp->NewAnim("idle");
 
     exp->PostEvent(EV_Remove, 0.1f);
-    exp->Unregister(STRING_DEATH);
+    Unregister(STRING_DEATH);
 }
