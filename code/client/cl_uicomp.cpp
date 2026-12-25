@@ -2712,7 +2712,7 @@ The floors a player can reach, walked over a grid of 16 units (box traces
 down from a jump's height above each floor, on the world and the brush
 entities: crates, bridges) from the spawn points and the tops of the
 ladders it reaches at the map's load, and again from where a player
-stands that the walk didn't reach (every 250 ms, a few thousand cells a
+stands that the walk didn't reach (every 250 ms, for part of each
 frame); not onto the sky box's floor nor up a gully only its probe fits
 (RM_Floor). Drawn top
 down into a picture: each cell's floor nearest the player's height filled,
@@ -2732,7 +2732,6 @@ same list and uploaded, again at each change of storey
 #define RM_CELL     16.0f
 #define RM_RANGE    1000.0f // units from the radar's middle to its edge at cg_hud_radar_zoom 1 (RM_Range)
 #define RM_STAIR    7.0f    // a floor this much higher beside: a stair (to a ledge's 40)
-#define RM_PER_STEP 2000    // cells walked a frame after the load
 #define RM_PAGE     16384   // the floors' memory in whole pages: the renderer reads it in place
 #define RM_MOST     600000  // floors at most (the largest stock map's walk, Omaha's: 418,674)
 
@@ -2915,10 +2914,14 @@ static void RM_Seed(float x, float y, float top, float bottom)
     }
 }
 
-// out from the floors queued: onto what a jump reaches, and down from any height
-static void RM_Step(size_t most)
+// out from the floors queued: onto what a jump reaches, and down from any
+// height, until all are walked or the time is up (0: none)
+static void RM_Step(int64_t until)
 {
-    for (; rm.queued < rm.queue.size() && most; rm.queued++, most--) {
+    for (int i = 1; rm.queued < rm.queue.size(); rm.queued++, i++) {
+        if (until && !(i & 7) && Sys_Nanoseconds() >= until) {
+            return;
+        }
         const int   c = rm.queueCell[rm.queued], cx = c % rm.cw, cy = c / rm.cw;
         const float z = rm.nodes[rm.queue[rm.queued]].z;
         qboolean    added;
@@ -3048,8 +3051,8 @@ static void RM_Walk(void)
     // out from them, then from the tops of the ladders reached (the floors
     // beside their tops; one seeded unreached led into Flughafen's room),
     // again while a round reaches one more
-    RM_Step((size_t)-1);
-    for (size_t left = (size_t)-1; left != ladders.size(); RM_Step((size_t)-1)) {
+    RM_Step(0);
+    for (size_t left = (size_t)-1; left != ladders.size(); RM_Step(0)) {
         left = ladders.size();
         for (size_t i = 0; i < ladders.size();) {
             const rmSolid_t s = ladders[i];
@@ -3791,7 +3794,11 @@ void UIHudRadar::Draw(void)
         RM_PictureDone();
         if (!rm.worker.joinable()) {
             RM_SeedPlayers(eye);
-            RM_Step(RM_PER_STEP);
+            if (rm.queued < rm.queue.size()) {
+                // for an eighth of a frame, 250 to 1000 us: a part of the map
+                // the load's walk hadn't reached takes 10 ms and more
+                RM_Step(Sys_Nanoseconds() + Q_min(Q_max(cls.frametime * 1000 / 8, 250), 1000) * 1000LL);
+            }
         }
         // the renderer's picture: another storey is a number (also while the
         // floors are listed again: that picture is made for this height)
