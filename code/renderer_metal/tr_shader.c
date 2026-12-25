@@ -2312,6 +2312,12 @@ static qboolean ParseShader( char **text, qboolean picmip )
 			SkipRestOfLine( text );
 			continue;
 		}
+		else if ( !Q_stricmp( token, "subdivisions" ) ) {
+			token = COM_ParseExt( text, qfalse );
+			if (token[0]) {
+				shader.subdivisions = atof(token);
+			}
+		}
 		else if ( !Q_stricmp( token, "clampTime" ) ) {
 			token = COM_ParseExt( text, qfalse );
 			if (token[0]) {
