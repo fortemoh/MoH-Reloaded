@@ -2355,7 +2355,7 @@ void Level::DoEarthquakes(void)
 
             num_earthquakes--;
 
-            for (j = 0; j < num_earthquakes; j++) {
+            for (j = i - 1; j < num_earthquakes; j++) {
                 earthquakes[j] = earthquakes[j + 1];
             }
         } else {
