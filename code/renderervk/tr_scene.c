@@ -118,6 +118,57 @@ DISCRETE POLYS
 
 /*
 =====================
+R_PolyOutside
+
+Whether none of the polygon can show: it is wholly behind one of the view's
+side planes. Rain and snow are thousands of polygons all around the camera,
+most of them were sorted, copied and sent to the GPU for nothing. A snowflake
+(deformVertexes autosprite) turns to the view about its middle, its corners as
+far from it as the first vertex (AutospriteDeform); other deforms may move the
+vertexes anywhere
+=====================
+*/
+static qboolean R_PolyOutside( const srfPoly_t *poly, const shader_t *sh ) {
+	const cplane_t *plane = tr.viewParms.frustum;
+	int i, j;
+
+	if ( r_nocull->integer ) {
+		return qfalse;
+	}
+	if ( sh->numDeforms == 1 && sh->deforms[0].deformation == DEFORM_AUTOSPRITE && poly->numVerts == 4 ) {
+		vec3_t	mid, out;
+		float	radius;
+
+		for ( i = 0; i < 3; i++ ) {
+			mid[i] = 0.25f * ( poly->verts[0].xyz[i] + poly->verts[1].xyz[i] + poly->verts[2].xyz[i] + poly->verts[3].xyz[i] );
+		}
+		VectorSubtract( poly->verts[0].xyz, mid, out );
+		radius = VectorLength( out ) * 1.01f + 0.1f;
+		for ( i = 0; i < 4; i++, plane++ ) {
+			if ( DotProduct( mid, plane->normal ) - plane->dist < -radius ) {
+				return qtrue;
+			}
+		}
+		return qfalse;
+	}
+	if ( sh->numDeforms ) {
+		return qfalse;
+	}
+	for ( i = 0; i < 4; i++, plane++ ) {
+		for ( j = 0; j < poly->numVerts; j++ ) {
+			if ( DotProduct( poly->verts[j].xyz, plane->normal ) - plane->dist >= 0.0f ) {
+				break;
+			}
+		}
+		if ( j == poly->numVerts ) {
+			return qtrue;
+		}
+	}
+	return qfalse;
+}
+
+/*
+=====================
 R_AddPolygonSurfaces
 
 Adds all the scene's polys into this view's drawsurf list
@@ -133,6 +184,9 @@ void R_AddPolygonSurfaces( void ) {
 
 	for ( i = 0, poly = tr.refdef.polys; i < tr.refdef.numPolys ; i++, poly++ ) {
 		sh = R_GetShaderByHandle( poly->hShader );
+		if ( R_PolyOutside( poly, sh ) ) {
+			continue;
+		}
 		R_AddDrawSurf( ( void * )poly, sh, qfalse );
 	}
 }
