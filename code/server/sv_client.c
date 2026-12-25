@@ -674,12 +674,12 @@ gotnewcl:
 	newcl->state = CS_CONNECTED;
 	if (svs.iNumClients > 1) {
 		newcl->lastSnapshotTime = 0;
-		newcl->lastPacketTime = svs.time + 800;
-		newcl->lastConnectTime = svs.time + 800;
-	} else {
-		newcl->lastSnapshotTime = 0;
 		newcl->lastPacketTime = svs.time + 300;
 		newcl->lastConnectTime = svs.time + 300;
+	} else {
+		newcl->lastSnapshotTime = 0;
+		newcl->lastPacketTime = svs.time + 800;
+		newcl->lastConnectTime = svs.time + 800;
 	}
 	
 	// when we receive the first packet from the client, we will
