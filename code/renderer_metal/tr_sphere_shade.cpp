@@ -642,7 +642,7 @@ static void RB_Sphere_SunTrace(const vec3_t start, vec3_t endpos, qboolean *hitS
     }
 
     VectorMA(start, 16384.0, s_sun.direction, end);
-    ri.CM_BoxTrace(&trace, start, end, vec3_origin, vec3_origin, 0, CONTENTS_SOLID | CONTENTS_FENCE, 0);
+    ri.CM_BoxTrace(&trace, start, end, vec3_origin, vec3_origin, 0, MASK_LIGHT, 0);
 
     VectorCopy(start, st->start);
     VectorCopy(s_sun.direction, st->direction);
