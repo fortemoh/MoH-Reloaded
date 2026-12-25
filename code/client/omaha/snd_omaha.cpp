@@ -5179,7 +5179,7 @@ static float S_OMAHA_VoiceAudibleGain(const omaha_channel *pChannel, const vec3_
         clamped = minDist;
     }
     if (maxDist > minDist && clamped > maxDist) {
-        clamped = maxDist;
+        return 0.f;
     }
     if ((pChannel->cur.flags & OM_FLAG_LINEAR) && maxDist > minDist) {
         return g * ((maxDist - clamped) / (maxDist - minDist));

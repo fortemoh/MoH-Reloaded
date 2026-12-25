@@ -1655,7 +1655,9 @@ static void Om_DistanceGain(omVoice_t *v)
 	}
 	if (p->minDist > 0.f) {
 		const float c = Om_Clamp(d, p->minDist, p->maxDist > p->minDist ? p->maxDist : p->minDist);
-		if ((p->flags & OM_FLAG_LINEAR) && p->maxDist > p->minDist) {
+		if (p->maxDist > p->minDist && d > p->maxDist) {
+			v->distScale = 0.f;
+		} else if ((p->flags & OM_FLAG_LINEAR) && p->maxDist > p->minDist) {
 			v->distScale = (p->maxDist - c) / (p->maxDist - p->minDist);
 		} else {
 			v->distScale = p->minDist / c;
