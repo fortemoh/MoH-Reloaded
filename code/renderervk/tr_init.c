@@ -1793,6 +1793,8 @@ void R_Init( void ) {
 		backEndData_t *data;
 
 		ptr = ri.Malloc(size);
+		// its pages are taken now, not as a match first fills them
+		Com_Memset( ptr, 0, size );
 		data = (backEndData_t*)ptr;
 		data->polys = (srfPoly_t*)((char*)ptr + sizeof(*backEndData));
 		data->polyVerts = (polyVert_t*)((char*)ptr + sizeof(*backEndData) + sizeof(srfPoly_t) * max_polys);
@@ -1801,7 +1803,6 @@ void R_Init( void ) {
 		data->terrainIndexes = (glIndex_t*)((char*)data->terrainChanges + sizeof(terrainSlotChange_t) * MAX_TERRAIN_CHANGES);
 		data->skelBones = (skelBoneCache_t*)((char*)data->terrainIndexes + sizeof(glIndex_t) * MAX_TERRAIN_FRAME_INDEXES);
 		data->skelMorphs = (int*)((char*)data->skelBones + sizeof(skelBoneCache_t) * MAX_SKELBONES);
-		Com_Memset( data->terrainOverflow, 0, sizeof( data->terrainOverflow ) );
 		data->staticModels = NULL;
 		data->staticModelData = NULL;
 		backEndDataArray[i] = data;

@@ -767,8 +767,10 @@ refexport_t *VK_FrameLogExports( refexport_t *real ) {
 		ri.Printf( PRINT_ALL, S_COLOR_YELLOW "WARNING: r_vkFrameLog: out of memory\n" );
 		return real;
 	}
+	// all of it now: each new page of records stopped a frame for up to 12 ms
+	// now and then, which the log then showed as the game's
+	Com_Memset( fl.records, 0, sizeof( fl.records[0] ) * ( (size_t)fl.size + 1 ) );
 	fl.cur = fl.records;
-	Com_Memset( fl.cur, 0, sizeof( *fl.cur ) );
 	fl.base = VK_Microseconds();
 	fl.lastPresent = vk.lastPresentUs;
 	fl.lastEndReturn = fl.base;
