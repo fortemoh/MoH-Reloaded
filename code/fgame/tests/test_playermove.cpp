@@ -18,6 +18,7 @@ or (at your option) any later version.
 #include "../g_playermove.h"
 
 #include <cstdio>
+#include <initializer_list>
 
 static int failures;
 
