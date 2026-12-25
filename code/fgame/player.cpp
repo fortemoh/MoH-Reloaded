@@ -9422,9 +9422,9 @@ void Player::EquipWeapons()
         }
     }
 
-    if (g_target_game < target_game_e::TG_MOHTA) {
+    if (g_target_game < target_game_e::TG_MOHTA && Q_stricmp(client->pers.dm_primary, "sniper")) {
         // Removed in 2.0
-        //  Before this version, the player always get binoculars regardless of the weapon.
+        //  Before this version, every player but the sniper gets binoculars.
         //  Since this version, players get binoculars from the primary weapon's startitem.
         giveItem("models/items/binoculars.tik");
     }
