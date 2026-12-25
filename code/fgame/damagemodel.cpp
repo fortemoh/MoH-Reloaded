@@ -153,7 +153,7 @@ void DamageModel::Damaged(Event *ev)
         animname = "pain";
     }
 
-    NewAnim("pain", newev);
+    NewAnim(animname, newev);
 }
 
 void DamageModel::Killed(Event *ev)
@@ -173,7 +173,7 @@ void DamageModel::Killed(Event *ev)
     yaw       = AngleSubtract(delta.toYaw(), angles.y);
 
     num  = (fmod(yaw + 360, 360) + 22.f) / 45.f;
-    anim = "death_" + str(num);
+    anim = "death_" + str(num * 45 % 360);
     // execute the kill thread
     label.Execute(this);
 
