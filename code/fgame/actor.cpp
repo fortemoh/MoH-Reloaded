@@ -5114,7 +5114,10 @@ void Actor::HandlePain(Event *ev)
     }
 
     attacker = ev->GetEntity(1);
-    if (attacker && attacker->IsSubclassOfPlayer() && IsTeamMate(static_cast<Sentient *>(attacker))) {
+    // Added in 2.0
+    //  Ignore a teammate's shots
+    if (g_target_game > target_game_e::TG_MOH && attacker && attacker->IsSubclassOfPlayer()
+        && IsTeamMate(static_cast<Sentient *>(attacker))) {
         return;
     }
 
