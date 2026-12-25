@@ -1740,9 +1740,43 @@ static void Check()
                 }
             }
         }
-        const double limit = ping < 175 ? 4.15 : ping < 225 ? 8.25 : 12.65; // [4.02, 8.10, 12.48 before; without RP_Spare 13.2 at 250]
+        const double limit = ping < 175 ? 4.15 : ping < 225 ? 8.25 : 12.65; // [4.02, 8.10, 12.48 before; without RP_Hold 14.1 at 250]
         Expect(off / frames < limit, "stops at once", ping, 125, "after it they are off by", off / frames, limit);
     }
+    // one who runs and stops to a beat is put off once by every start and stop, out and back: nobody can know them.
+    // What goes back and forth beyond that is shaking: who slid out was moved on by what they may do next, and back
+    double shaken = 0, beats = 0;
+    for (int seed = 1; seed <= 12; seed++) {
+        Config c = Scenario("stop", seed);
+        double way = 0, first = 0, last = 0, high = 0, low = 0;
+        int    beat = 0;
+        SetWorld("stop");
+        c.ping    = 200;
+        c.fps     = 240;
+        c.seconds = 16;
+        c.me      = [](double) { return Keys(); };
+        const Run run = Simulate(c);
+        for (const auto &f : run.frames) {
+            const int now = (int)((f.t - 650) / 1600); // from the middle of one run to that of the next
+            vec3_t    at;
+            PathAt(run.otherPath, f.t + f.lead, at);
+            const double off = f.drawn[0] - at[0];
+            if (now != beat) {
+                if (beat > 2) {
+                    shaken += way - (high - first) - (high - low) - (last - low);
+                    beats++;
+                }
+                beat  = now;
+                way   = 0;
+                first = last = high = low = off;
+            }
+            way += fabs(off - last);
+            last = off;
+            high = std::max(high, off);
+            low  = std::min(low, off);
+        }
+    }
+    Expect(shaken / beats < 4.4, "runs and stops to a beat", 200, 240, "they shake by", shaken / beats, 4.4); // [3.73 before 2026-12-24, 4.79 with the slide drawn on]
     // one who jumps, runs on and stops at once: their keys aren't seen in the air, but how long they have run since is
     g_gameJump = 1;
     for (double ping : {150.0, 200.0}) {

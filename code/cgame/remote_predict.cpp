@@ -32,6 +32,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include <math.h>
 #include <string.h>
 #include <ctype.h>
+#include <initializer_list>
 
 #define RP_SWITCH_COST 1.0 // u/s a key switch must gain to be believed
 #define RP_ANIM_COST   3.0 // u/s for keys the legs animation contradicts
@@ -42,21 +43,20 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define RP_JUMP_CROUCH 0.6f  // the jump's states crouch the player until they leave the ground (sv_crouchspeedmult)
 #define RP_AIR_DOUBT   6.0 // u/s left unexplained from which the keys held in the air aren't believed
 #define RP_SPEED_DOUBT 2.0 // u/s left unexplained from which another run speed is tried
-#define RP_YAW_TAU     150.0 // ms: how fast an extrapolated turn dies out
-#define RP_FACE_TAU    100.0 // ms: and for the way they are drawn facing (the nearest on recorded matches)
-#define RP_TURN_TAU    500.0 // ms: and for RPM_TURN,
-#define RP_SWEEP_TAU   300.0 // RPM_SWEEP
+#define RP_YAW_TAU     150.0f // ms: how fast an extrapolated turn dies out
+#define RP_FACE_TAU    100.0f // ms: and for the way they are drawn facing (the nearest on recorded matches)
+#define RP_TURN_TAU    500.0f // ms: and for RPM_TURN,
+#define RP_SWEEP_TAU   300.0f // RPM_SWEEP
 #define RP_EVEN_TURN   0.08f  // degrees a ms: a turn faster than that (slower ones of people are the same by chance now and then),
 #define RP_EVEN_OFF    0.0025f // and by no more than that differently from the one before is the same
-#define RP_SHARES_FAR  290.0 // ms ahead: the shares stay as they are from here on
-#define RP_SPARE       9.6   // ms: a run ends that much earlier with a lead of 330 ms (none up to 230),
-#define RP_SPARE_EARLY 3.5   // and that much more yet who has just set off (none after 10 snapshots)
-#define RP_SPARE_FAR   0.68  // and this share of a lead past 327.5 ms (up to 20 ms), where paths of 320 ms ended
+#define RP_SHARES_FAR  340.0f // ms ahead: the shares stay as they are from here on
+#define RP_SHIFT       (20.0f / 40000.0f) // units a ms2: how far the network's shift of 1 goes
+#define RP_TURN_ON     0.3f  // degrees a ms: how fast a turn of 1 by the network's reckoning is
 #define RP_SLIDE_EVEN  12.0f // u/s a snapshot: who slides along a wall gains or loses no more
 #define RP_STEADY_TURN 0.02f // degrees a ms: who turns faster than that,
 #define RP_STEADY      0.25f // and by no more than this part of it differently from the snapshot before, turns steadily
-#define RP_VEER        0.35  // degrees a ms: who turns off (RPM_LEFT, RPM_RIGHT) sets off so,
-#define RP_VEER_TAU    300.0 // and it dies out
+#define RP_VEER        0.35f // degrees a ms: who turns off (RPM_LEFT, RPM_RIGHT) sets off so,
+#define RP_VEER_TAU    300.0f // and it dies out
 #define RP_WALL_NEAR   60.0f // units: the walls are told twice, from RP_RAY_REACH on and from here on
 #define RP_PUSH_FULL   30.0  // ms: how late (or early) against their usual a player's last command counts whole,
 #define RP_LATE        10.0f // ms: a command later (or earlier) than that is no matter of where the frame falls between packets
@@ -96,22 +96,6 @@ static float RP_ShortYaw(double yaw)
     return (float)(s * (360.0 / 65536.0));
 }
 
-static float RP_Normalize2(float *x, float *y)
-{
-    float length = *x * *x + *y * *y;
-    if (length > 1.1920929e-07f) {
-        length = (float)sqrt((double)length);
-        float il = 1.0f / length;
-        *x *= il;
-        *y *= il;
-    }
-    return length;
-}
-
-static void RP_PmoveFacing(
-    float st[4], int msec, int forwardmove, int rightmove, const float facing[4], int speed, int water, int oldCmdScale
-);
-
 // Added: in water players walk on the ground (there is no swimming), wishing for
 // no more than this share of their speed (PM_WalkMove): strafing is slower than
 // that anyway in water to the feet
@@ -120,130 +104,85 @@ static float RP_WaterCap(int water)
     return water == 1 ? 0.8f : 0.5f;
 }
 
-// the way a view faces on the ground and the one to its left, as bg_pmove's
-// flat renormalized axes (each normalized on its own, as there: turning the one
-// for the other rounds differently). A snapshot's trials and moves take the same
-// few of them hundreds of times
-static void RP_Facing(float yaw, float facing[4])
+// the way a view faces on the ground
+static void RP_Facing(float yaw, float facing[2])
 {
-    const float angle = (float)(yaw * (3.14159265358979323846 * 2 / 360));
+    facing[0] = cosf(yaw * (float)(3.14159265358979323846 / 180));
+    facing[1] = sinf(yaw * (float)(3.14159265358979323846 / 180));
+}
 
-    facing[1] = (float)sin((double)angle);
-    facing[0] = (float)cos((double)angle);
-    facing[2] = -facing[1];
-    facing[3] = facing[0];
-    RP_Normalize2(&facing[0], &facing[1]);
-    RP_Normalize2(&facing[2], &facing[3]);
+static void RP_LaneKeys(rpLanes_t *l, int i, int forwardmove, int rightmove, int speed, int water, int oldCmdScale)
+{
+    // PM_GetMove, PM_CmdScale
+    const float fmove = forwardmove < 0 ? forwardmove * 0.80f : (float)forwardmove, smove = rightmove * 0.85f;
+    const float wish  = sqrtf(fmove * fmove + smove * smove);
+    const int   mx    = (int)fmaxf(fabsf(fmove), fabsf(smove));
+    float       pace  = 0;
+
+    if (mx) {
+        // (the wish's length is the keys', whichever way they face)
+        pace = (float)speed * mx / (127.0f * (oldCmdScale ? wish : sqrtf((float)(forwardmove * forwardmove + rightmove * rightmove))));
+        if (water) {
+            pace = fminf(pace, speed * RP_WaterCap(water) / wish);
+        }
+    }
+    l->forward[i] = fmove * pace;
+    l->right[i]   = smove * pace;
+    l->wish[i]    = wish * pace;
+}
+
+// Changed: several moves at once, each with its own keys and facing, one after the other in
+// memory and without a branch, so that the compiler can run them side by side
+template<int COUNT>
+static void RP_PmoveLanes(rpLanes_t *l, int msec, int water)
+{
+    const float t = msec * 0.001f, drag = 6.0f * t, wet = 2.0f * water * t;
+
+    for (int i = 0; i < COUNT; i++) {
+        // PM_Friction
+        const float speed   = sqrtf(l->vx[i] * l->vx[i] + l->vy[i] * l->vy[i]);
+        const float control = speed < 50.0f ? 50.0f : speed;
+        const float kept    = speed - control * drag - speed * wet;
+        const float part    = speed < 1.0f || kept < 0.0f ? 0.0f : kept / (speed < 1.0f ? 1.0f : speed);
+        const float vx = l->vx[i] * part, vy = l->vy[i] * part;
+        // PM_WalkMove
+        const float wx = l->ahead[i] * l->forward[i] + l->aside[i] * l->right[i];
+        const float wy = l->aside[i] * l->forward[i] - l->ahead[i] * l->right[i];
+        // PM_Accelerate
+        const float px = wx - vx, py = wy - vy;
+        const float push = sqrtf(px * px + py * py), can = 8.0f * t * l->wish[i];
+        const float gain = push < 0.0003f ? 0.0f : (can > push ? 1.0f : can / (push < 0.0003f ? 1.0f : push));
+        const float nx = vx + gain * px, ny = vy + gain * py;
+        // PM_ClipVelocity on a floor stops a crawl; PM_SlideMove moves flat
+        const float still = nx * nx + ny * ny < 0.005f ? 0.0f : 1.0f;
+
+        l->vx[i] = nx * still;
+        l->vy[i] = ny * still;
+        l->x[i] += l->vx[i] * t;
+        l->y[i] += l->vy[i] * t;
+    }
 }
 
 void RP_PmoveStep(
     float st[4], int msec, int forwardmove, int rightmove, float yaw, int speed, int water, int oldCmdScale
 )
 {
-    float facing[4];
+    rpLanes_t one;
+    float     facing[2];
 
     RP_Facing(yaw, facing);
-    RP_PmoveFacing(st, msec, forwardmove, rightmove, facing, speed, water, oldCmdScale);
-}
-
-static void RP_PmoveFacing(
-    float st[4], int msec, int forwardmove, int rightmove, const float facing[4], int speed, int water, int oldCmdScale
-)
-{
-    float frametime, fx, fy, lx, ly, vx, vy;
-    float fmove, smove, scale, wx, wy, wishspeed;
-    int   mx;
-
-    if (msec < 1) {
-        msec = 1;
-    } else if (msec > 200) {
-        msec = 200;
-    }
-    frametime = (float)(msec * 0.001);
-    fx        = facing[0];
-    fy        = facing[1];
-    lx        = facing[2];
-    ly        = facing[3];
-    vx        = st[2];
-    vy        = st[3];
-
-    // PM_Friction
-    {
-        float spd = (float)sqrt((double)(vx * vx + vy * vy));
-        if (spd < 1) {
-            vx = 0;
-            vy = 0;
-        } else {
-            float control  = spd < 50.0f ? 50.0f : spd;
-            float drop     = 0.0f + control * 6.0f * frametime;
-            if (water) {
-                drop += spd * 2.0f * water * frametime;
-            }
-            float newspeed = spd - drop;
-            if (newspeed < 0) {
-                newspeed = 0;
-            }
-            newspeed /= spd;
-            vx = vx * newspeed;
-            vy = vy * newspeed;
-        }
-    }
-
-    // PM_GetMove, PM_CmdScale
-    fmove = (float)forwardmove;
-    if (fmove < 0) {
-        fmove *= 0.80f;
-    }
-    smove = (float)rightmove * 0.85f;
-    mx    = (int)fabsf(fmove);
-    if (fabsf(smove) > mx) {
-        mx = (int)fabsf(smove);
-    }
-    if (!mx) {
-        scale = 0;
-    } else {
-        float total;
-        if (oldCmdScale) {
-            total = (float)sqrt((double)(fmove * fmove + smove * smove + 0.0f));
-        } else {
-            total = (float)sqrt((double)(float)(forwardmove * forwardmove + rightmove * rightmove));
-        }
-        scale = (float)((double)((float)speed * (float)mx) / (127.0 * (double)total));
-    }
-
-    // PM_WalkMove: renormalized flat axes, wish direction and speed
-    wx        = fx * fmove - lx * smove;
-    wy        = fy * fmove - ly * smove;
-    wishspeed = RP_Normalize2(&wx, &wy);
-    wishspeed *= scale;
-    if (water && wishspeed > speed * RP_WaterCap(water)) {
-        wishspeed = speed * RP_WaterCap(water);
-    }
-
-    // PM_Accelerate
-    {
-        float px = wx * wishspeed - vx;
-        float py = wy * wishspeed - vy;
-        float plen = RP_Normalize2(&px, &py);
-        float can  = 8.0f * frametime * wishspeed;
-        if (can > plen) {
-            can = plen;
-        }
-        vx = vx + can * px;
-        vy = vy + can * py;
-    }
-
-    // PM_ClipVelocity on a floor stops a crawl; PM_SlideMove moves flat
-    if ((double)(vx * vx + vy * vy) < 0.005) {
-        vx = 0;
-        vy = 0;
-    }
-    if (vx != 0 || vy != 0) {
-        st[0] = st[0] + vx * frametime;
-        st[1] = st[1] + vy * frametime;
-    }
-    st[2] = vx;
-    st[3] = vy;
+    RP_LaneKeys(&one, 0, forwardmove, rightmove, speed, water, oldCmdScale);
+    one.x[0]     = st[0];
+    one.y[0]     = st[1];
+    one.vx[0]    = st[2];
+    one.vy[0]    = st[3];
+    one.ahead[0] = facing[0];
+    one.aside[0] = facing[1];
+    RP_PmoveLanes<1>(&one, msec < 1 ? 1 : msec > 200 ? 200 : msec, water);
+    st[0] = one.x[0];
+    st[1] = one.y[0];
+    st[2] = one.vx[0];
+    st[3] = one.vy[0];
 }
 
 /*
@@ -267,6 +206,24 @@ void RP_ClassifyAnim(const char *name, rpAnim_t *out)
     buf[sizeof(buf) - 1] = 0;
     for (s = buf; *s; s++) {
         *s = (char)tolower((unsigned char)*s);
+    }
+    // Added: what a torso's animation does
+    {
+        static const struct {
+            const char *part;
+            int         does;
+        } torsos[] = {
+            {"reload", RPT_RELOAD}, {"rechamber", RPT_RECHAMBER}, {"pain", RPT_PAIN},    {"charge", RPT_CHARGE},
+            {"bash", RPT_BASH},     {"throw", RPT_BASH},          {"fire", RPT_FIRE},    {"attack", RPT_FIRE},
+            {"raise", RPT_RAISE},   {"lower", RPT_LOWER},         {"putaway", RPT_LOWER}, {"holster", RPT_LOWER},
+        };
+
+        for (const auto &t : torsos) {
+            if (strstr(buf, t.part)) {
+                out->torso = t.does;
+                break;
+            }
+        }
     }
     if (!strncmp(buf, "ladder_", 7)) {
         out->cls    = RPL_OTHER;
@@ -534,21 +491,52 @@ static void RP_InferKeys(rpPlayer_t *p, const rpServer_t *srv)
     const int n = (total + RP_PATH_STEP - 1) / RP_PATH_STEP;
     const double dyaw = RP_Wrap180((double)cur->obs.yaw - (double)prev->obs.yaw);
     struct {
-        float vx, vy, facing[4];
+        float vx, vy, facing[2];
         int msec;
     } step[(RP_MAX_INTERVAL + RP_PATH_STEP - 1) / RP_PATH_STEP];
     float held[4] = {0, 0, prev->obs.velocity[0], prev->obs.velocity[1]};
     for (int i = 0; i < n; i++) {
         const int end = i + 1 == n ? total : (i + 1) * RP_PATH_STEP;
         step[i].msec = end - i * RP_PATH_STEP;
-        RP_Facing(RP_ShortYaw(prev->obs.yaw + dyaw * end / total), step[i].facing);
+        const float yaw = RP_ShortYaw(prev->obs.yaw + dyaw * end / total);
+        RP_Facing(yaw, step[i].facing);
         step[i].vx = held[2];
         step[i].vy = held[3];
         if (prev->key >= 0 && i + 1 < full) {
-            RP_PmoveFacing(held, RP_PATH_STEP, rpKeys[prev->key][0], rpKeys[prev->key][1], step[i].facing,
-                         cur->W, cur->obs.water, srv->oldCmdScale);
+            RP_PmoveStep(held, RP_PATH_STEP, rpKeys[prev->key][0], rpKeys[prev->key][1], yaw, cur->W, cur->obs.water, srv->oldCmdScale);
         }
     }
+
+    // how far each of the keys ends off their velocity, taken after so many steps (Changed:
+    // all keys side by side, only for the switches that are asked for)
+    float     off[RP_MAX_INTERVAL / RP_PATH_STEP + 1][9];
+    bool      ran[RP_MAX_INTERVAL / RP_PATH_STEP + 1] = {false};
+    rpLanes_t lanes;
+
+    memset(&lanes, 0, sizeof(lanes));
+    for (int k = 0; k < 9; k++) {
+        RP_LaneKeys(&lanes, k, rpKeys[k][0], rpKeys[k][1], cur->W, cur->obs.water, srv->oldCmdScale);
+    }
+    auto miss = [&](int k, int s) {
+        if (!ran[s]) {
+            ran[s] = true;
+            for (int j = 0; j < 9; j++) {
+                lanes.vx[j] = step[s].vx;
+                lanes.vy[j] = step[s].vy;
+            }
+            for (int i = s; i < n; i++) {
+                for (int j = 0; j < RP_LANES; j++) {
+                    lanes.ahead[j] = step[i].facing[0];
+                    lanes.aside[j] = step[i].facing[1];
+                }
+                RP_PmoveLanes<RP_LANES>(&lanes, step[i].msec, cur->obs.water);
+            }
+            for (int j = 0; j < 9; j++) {
+                off[s][j] = hypotf(lanes.vx[j] - cur->obs.velocity[0], lanes.vy[j] - cur->obs.velocity[1]);
+            }
+        }
+        return off[s][k];
+    };
 
     // the keys they held before first: they mostly still do, and then no switch is tried
     for (int i9 = prev->key >= 0 ? -1 : 0; i9 < 9; i9++) {
@@ -567,12 +555,7 @@ static void RP_InferKeys(rpPlayer_t *p, const rpServer_t *srv)
             if (cost + pen >= beat) {
                 break;
             }
-            float st[4] = {0, 0, step[s].vx, step[s].vy};
-            for (int i = s; i < n; ++i) {
-                RP_PmoveFacing(st, step[i].msec, rpKeys[k][0], rpKeys[k][1], step[i].facing, cur->W, cur->obs.water, srv->oldCmdScale);
-            }
-            const double e = hypot((double)(st[2] - cur->obs.velocity[0]), (double)(st[3] - cur->obs.velocity[1]))
-                           + cost + pen;
+            const double e = miss(k, s) + cost + pen;
             if (e < beat) {
                 best = e;
                 bk   = k;
@@ -650,10 +633,9 @@ static void RP_InferLanding(rpPlayer_t *p, const rpServer_t *srv)
                     landed = 1;
                 }
             } else {
-                float st[4] = {0, 0, v[0], v[1]}, facing[4];
+                float st[4] = {0, 0, v[0], v[1]};
 
-                RP_Facing(yaw, facing);
-                RP_PmoveFacing(st, msec, rpKeys[k][0], rpKeys[k][1], facing, cur->W, cur->obs.water, srv->oldCmdScale);
+                RP_PmoveStep(st, msec, rpKeys[k][0], rpKeys[k][1], yaw, cur->W, cur->obs.water, srv->oldCmdScale);
                 v[0] = st[2];
                 v[1] = st[3];
             }
@@ -1012,8 +994,6 @@ static int RP_KeyIndex(int forwardmove, int rightmove)
     return (forwardmove > 0 ? 2 : forwardmove < 0 ? 0 : 1) * 3 + (rightmove > 0 ? 2 : rightmove < 0 ? 0 : 1);
 }
 
-// Added: gets the moves from the newest record ready to run (RP_Reach), and what
-// their shares are told
 // Added: the rate a bot turns at (degrees a ms), 0 when it isn't one or doesn't turn. The
 // server moves bots itself, by the same angle each frame: over the last three snapshots
 // the turn is exactly the same, and the command time is exactly one frame on each time.
@@ -1072,6 +1052,151 @@ static float RP_SteadyTurn(const rpPlayer_t *p)
     return later > 0 ? 0.25f * n : -0.25f * n;
 }
 
+static float RP_Within(double value, double most)
+{
+    return (float)fmax(-most, fmin(value, most));
+}
+
+static float RP_Ago(int now, int then, float msec)
+{
+    return then ? msec / (now - then + msec) : 0;
+}
+
+// how many snapshots 50 ms are. By how far apart they come, and not by the server's frames: a
+// client that asks for 20 a second (snaps, the default) gets no more from one that runs 40
+static int RP_Every(const rpPlayer_t *p)
+{
+    const rpRecord_t *older = RP_AtC(p, 4);
+    const int         apart = older ? (RP_AtC(p, 0)->obs.serverTime - older->obs.serverTime) / 4 : 50;
+
+    return apart < 50 ? (50 + apart / 2) / (apart > 10 ? apart : 10) : 1;
+}
+
+// Added: what the shares are told of the time before: how they moved and turned at the
+// last snapshots, the way they face now as forward, and what their torso does. (The fit
+// was made with exactly these)
+static void RP_AddPast(rpPlayer_t *p, int every)
+{
+    const rpRecord_t *r = RP_AtC(p, 0);
+    const float       W = r->W > 60 ? r->W : 60;
+    const int         now = r->obs.serverTime;
+    float            *x = p->facts + RP_FACTS_NOW;
+
+    for (int i = 0; i < RP_PAST; i++, x += RP_PAST_FACTS) {
+        const rpRecord_t *q = RP_AtC(p, i * every), *older = RP_AtC(p, (i + 1) * every);
+
+        if (!q) {
+            continue;
+        }
+        const float *v = q->obs.velocity;
+
+        x[0] = 1;
+        x[1] = RP_Within((v[0] * p->facing[0] + v[1] * p->facing[1]) / W, 2);
+        x[2] = RP_Within((v[1] * p->facing[0] - v[0] * p->facing[1]) / W, 2);
+        if (older) {
+            const double dt = fmax(1.0, q->obs.trTime - older->obs.trTime);
+
+            x[3] = RP_Within(RP_Wrap180((double)q->obs.yaw - older->obs.yaw) / dt * 10, 4);
+            x[4] = RP_Within(dt / 50 - 1, 2);
+        }
+        if (q->key >= 0) {
+            x[5] = 1;
+            x[6] = (float)((rpKeys[q->key][0] > 0) - (rpKeys[q->key][0] < 0));
+            x[7] = (float)((rpKeys[q->key][1] < 0) - (rpKeys[q->key][1] > 0));
+        }
+    }
+    // (a time a server left out is worked out from what it sends besides, and may be anything)
+    const float in = fminf(fmaxf(r->obs.torsoTime, 0), 60);
+
+    x[r->obs.torso] = 1;
+    x += RPT_COUNT;
+    x[0] = in / (in + 0.3f);
+    x[1] = RP_Ago(now, p->firedAt, 300);
+    x[2] = RP_Ago(now, p->stoodAt, 500);
+    x[3] = RP_Ago(now, p->movedAt, 500);
+    x[4] = RP_Ago(now, p->airAt, 300);
+    x[5] = W / 264.0f;
+    x[6] = RP_Within(r->obs.velocity[2] / 100, 2);
+    x[7] = r->obs.legs.cls == RPL_LAND;
+    x[8] = r->obs.legs.cls == RPL_MOVE;
+}
+
+// Added: and what they look at, how they lean, and who is near them
+static void RP_AddLook(rpPlayer_t *p, int every)
+{
+    const rpRecord_t *r = RP_AtC(p, 0), *q = RP_AtC(p, every), *older = RP_AtC(p, 3 * every);
+    const rpOther_t  *foe = &r->obs.foe, *mate = &r->obs.mate;
+    const float       c = p->facing[0], s = p->facing[1];
+    float            *x = p->facts + RP_FACTS - RP_LOOK_FACTS;
+
+    x[0] = r->obs.pitch / 45;
+    x[1] = q ? fabsf(r->obs.pitch - q->obs.pitch) / 45 * 4 : 0;
+    x[2] = r->obs.lean / 40;
+    x[3] = q ? q->obs.lean / 40 : 0;
+    x[4] = older ? older->obs.lean / 40 : 0;
+    x[5] = fabsf(x[2]);
+    if (foe->there) {
+        const float ahead = foe->at[0] * c + foe->at[1] * s, left = foe->at[1] * c - foe->at[0] * s;
+        const float angle = atan2f(left, ahead);
+
+        x[6]  = 1;
+        x[7]  = 400 / (401 + hypotf(ahead, left));
+        x[8]  = 1 / (1 + 15 * fabsf(angle));
+        x[9]  = angle / (0.1f + fabsf(angle));
+        x[10] = hypotf(foe->velocity[0], foe->velocity[1]) / 264;
+        x[11] = RP_Within((foe->velocity[0] * c + foe->velocity[1] * s) / 264, 1.5);
+        x[12] = RP_Within((foe->velocity[1] * c - foe->velocity[0] * s) / 264, 1.5);
+    }
+    if (mate->there) {
+        const float far = hypotf(mate->at[0], mate->at[1]) + 1, near = 60 / (60 + far);
+
+        x[13] = 1;
+        x[14] = near * (mate->at[0] * c + mate->at[1] * s) / far;
+        x[15] = near * (mate->at[1] * c - mate->at[0] * s) / far;
+        x[16] = near * RP_Within((mate->velocity[0] * c + mate->velocity[1] * s) / 264, 1.5);
+        x[17] = near * RP_Within((mate->velocity[1] * c - mate->velocity[0] * s) / 264, 1.5);
+        x[18] = near;
+    }
+    x[19] = r->obs.upper;
+}
+
+// Added: keeps when they last fired, stood, moved, were in the air and on a slope
+static void RP_KeepPast(rpPlayer_t *p)
+{
+    const rpRecord_t *r   = RP_AtC(p, 0), *q = RP_AtC(p, 1);
+    const int         now = r->obs.serverTime;
+
+    if (r->obs.torso == RPT_FIRE) {
+        p->firedAt = now;
+    }
+    if (r->air) {
+        p->airAt = now;
+    } else if (q && fabsf(r->obs.velocity[2]) >= 20 && fabsf(r->obs.origin[2] - q->obs.origin[2]) >= 0.02f * (now - q->obs.serverTime)) {
+        p->slopeAt = now; // (after a long command their speed downward shows on the level too, but they stay as high)
+    }
+    if (hypotf(r->obs.velocity[0], r->obs.velocity[1]) < 5) {
+        p->stoodAt = now;
+    } else {
+        p->movedAt = now;
+    }
+}
+
+// puts the moves back at the newest record
+static void RP_LanesBack(rpPlayer_t *p)
+{
+    const rpRecord_t *r = RP_AtC(p, 0);
+
+    for (int i = 0; i < RP_LANES; i++) {
+        p->lane.x[i] = p->lane.y[i] = 0;
+        p->lane.vx[i]    = r->obs.velocity[0];
+        p->lane.vy[i]    = r->obs.velocity[1];
+        p->lane.ahead[i] = p->facing[0];
+        p->lane.aside[i] = p->facing[1];
+    }
+}
+
+// Added: gets the moves from the newest record ready to run (RP_Reach), and what
+// their shares are told
 static void RP_StartMoves(rpPlayer_t *p, int frameMsec)
 {
     int               back = 0, further;
@@ -1107,7 +1232,7 @@ static void RP_StartMoves(rpPlayer_t *p, int frameMsec)
 
             // (after a jump, or when they came into view with them, the time they took the keys
             // isn't known, but how long they have been seen with them is: it was 0 then)
-            p->holdBefore = p->changeTime ? (float)(at - p->changeTime) : (float)(q->dwell * frameMsec);
+            p->holdBefore = p->changeTime ? (float)(at - p->changeTime) : (float)(q->dwell * (r->obs.serverTime - q->obs.serverTime));
             p->changeTime = at;
         }
     } else {
@@ -1125,34 +1250,39 @@ static void RP_StartMoves(rpPlayer_t *p, int frameMsec)
         changes += a->key != b->key;
     }
 
-    // (the fit was made with exactly these: x[1] and x[2], the horizon, come with RP_Reach)
+    // (the fit was made with exactly these, on servers of 20 frames a second. Who gets 30 or 40
+    // snapshots a second is told the past by nearly the same times: every so many of them. The
+    // last two turns and how often the keys changed are by snapshots all the same)
+    const int every = RP_Every(p);
+    const int dwell = r->dwell / every;
+
     memset(x, 0, sizeof(p->facts));
     x[0]  = 1;
-    x[3]  = (float)fmin(speed / ((r->W > 1 ? r->W : 1) * (r->obs.water ? RP_WaterCap(r->obs.water) * 8 / (6 + 2 * r->obs.water) : 1)), 1.5);
-    x[4]  = (float)fmin(r->res / 8.0, 3.0);
-    x[5]  = r->dwell == 0;
-    x[6]  = r->dwell == 1;
-    x[7]  = (float)fmin(r->dwell / 10.0, 2.0);
-    x[8]  = (float)fmin(change / dt * 10.0, 4.0);
-    x[9]  = (float)fmin(fabs(p->turn[0]) * 10.0, 4.0);
-    x[10] = f == 0 && s == 0;
-    x[11] = f > 0 && s == 0;
-    x[12] = f < 0 && s == 0;
-    x[13] = f == 0 && s != 0;
-    x[14] = f != 0 && s != 0;
-    x[15] = seen ? 2.0f * changes / seen : 0;
-    x[16] = (float)fmin(held / 500.0, 2.0);
-    x[17] = (float)fmin(p->holdBefore / 500.0, 2.0);
-    x[18] = p->holdBefore > 0 && held > p->holdBefore;
-    x[19] = !r->obs.legs.run;
-    x[20] = r->obs.legs.crouch;
-    x[21] = RP_AnimPenalty(r->key, r->obs.legs.dir) > 0;
-    x[22] = r->obs.legs.cls == RPL_IDLE;
-    x[23] = seen < 4;
-    x[24] = (float)fmin(fabs(p->turn[1]) * 10.0, 4.0);
-    x[25] = (float)fmin(fabs(p->turn[1] - p->turn[0]) * 10.0, 4.0);
-    x[26] = (float)fmax(0.0, fmin(p->late / 30.0, 2.0));
-    x[27] = (float)fmax(0.0, fmin(-p->late / 30.0, 2.0));
+    x[1]  = (float)fmin(speed / ((r->W > 1 ? r->W : 1) * (r->obs.water ? RP_WaterCap(r->obs.water) * 8 / (6 + 2 * r->obs.water) : 1)), 1.5);
+    x[2]  = (float)fmin(r->res / 8.0, 3.0);
+    x[3]  = dwell == 0;
+    x[4]  = dwell == 1;
+    x[5]  = (float)fmin(dwell / 10.0, 2.0);
+    x[6]  = (float)fmin(change / dt * 10.0, 4.0);
+    x[7]  = (float)fmin(fabs(p->turn[0]) * 10.0, 4.0);
+    x[8]  = f == 0 && s == 0;
+    x[9]  = f > 0 && s == 0;
+    x[10] = f < 0 && s == 0;
+    x[11] = f == 0 && s != 0;
+    x[12] = f != 0 && s != 0;
+    x[13] = seen ? 2.0f * changes / seen : 0;
+    x[14] = (float)fmin(held / 500.0, 2.0);
+    x[15] = (float)fmin(p->holdBefore / 500.0, 2.0);
+    x[16] = p->holdBefore > 0 && held > p->holdBefore;
+    x[17] = !r->obs.legs.run;
+    x[18] = r->obs.legs.crouch;
+    x[19] = RP_AnimPenalty(r->key, r->obs.legs.dir) > 0;
+    x[20] = r->obs.legs.cls == RPL_IDLE;
+    x[21] = seen < 4;
+    x[22] = (float)fmin(fabs(p->turn[1]) * 10.0, 4.0);
+    x[23] = (float)fmin(fabs(p->turn[1] - p->turn[0]) * 10.0, 4.0);
+    x[24] = (float)fmax(0.0, fmin(p->late / 30.0, 2.0));
+    x[25] = (float)fmax(0.0, fmin(-p->late / 30.0, 2.0));
     // Added: the walls around, and which way they turn and strafe already
     for (int i = 0; i < RP_RAYS; i++) {
         const float wall = r->obs.wall[i];
@@ -1160,34 +1290,24 @@ static void RP_StartMoves(rpPlayer_t *p, int frameMsec)
         x[RP_SIDED + i]           = wall;
         x[RP_SIDED + RP_RAYS + i] = fmaxf(0, 1 - (1 - wall) * RP_RAY_REACH / RP_WALL_NEAR);
     }
-    x[46] = (float)fmax(-4.0, fmin(p->turn[0] * 10.0, 4.0));
-    x[47] = (float)fmax(-4.0, fmin(p->turn[1] * 10.0, 4.0));
-    x[48] = s > 0 ? -1.0f : s < 0 ? 1.0f : 0.0f;
-    x[49] = f < 0 ? -x[48] : 0.0f;
-    x[50] = RP_SteadyTurn(p);
+    x[44] = RP_Within(p->turn[0] * 10.0, 4);
+    x[45] = RP_Within(p->turn[1] * 10.0, 4);
+    x[46] = s > 0 ? -1.0f : s < 0 ? 1.0f : 0.0f;
+    x[47] = f < 0 ? -x[46] : 0.0f;
+    x[48] = RP_SteadyTurn(p);
+    RP_Facing(r->obs.yaw, p->facing);
+    RP_AddPast(p, every);
+    RP_AddLook(p, every);
+    for (int i = 0; i < RP_FACTS; i++) {
+        x[i] = fabsf(x[i]) < 100 ? x[i] : 0; // (none is near that: only a broken server's)
+    }
 
-    // moves that are the same here are run once
     for (int m = 0; m < RPM_COUNT; m++) {
-        p->sameAs[m]   = m;
-        p->state[m][0] = p->state[m][1] = 0;
-        p->state[m][2] = r->obs.velocity[0];
-        p->state[m][3] = r->obs.velocity[1];
+        const int key = m == RPM_STOP ? RP_KEY_NONE : m == RPM_FLIP ? RP_KeyIndex(f, -s) : m == RPM_DROP && f && s ? RP_KeyIndex(f, 0) : r->key;
+
+        RP_LaneKeys(&p->lane, m, rpKeys[key][0], rpKeys[key][1], r->W, r->obs.water, p->oldCmdScale);
     }
-    if (r->key == RP_KEY_NONE) {
-        p->sameAs[RPM_STOP] = p->sameAs[RPM_LEFT] = p->sameAs[RPM_RIGHT] = RPM_KEEP;
-    }
-    if (p->turn[0] == 0) {
-        p->sameAs[RPM_STRAIGHT] = p->sameAs[RPM_TURN] = RPM_KEEP;
-        if (p->turn[1] == 0) {
-            p->sameAs[RPM_SWEEP] = RPM_KEEP;
-        }
-    }
-    if (!s) {
-        p->sameAs[RPM_FLIP] = RPM_KEEP;
-    }
-    if (!f || !s) {
-        p->sameAs[RPM_DROP] = RPM_KEEP;
-    }
+    RP_LanesBack(p);
     p->firstStep = 0;
     p->lastStep  = -1;
     p->pathValid = 1;
@@ -1313,6 +1433,7 @@ void RP_Ingest(rpPlayer_t *p, const rpObs_t *obs, const rpServer_t *srv)
         RP_AirKeys(p, srv);
     }
 
+    RP_KeepPast(p);
     p->pathValid = 0;
     if (cur->key >= 0 && !cur->air) {
         RP_StartMoves(p, srv->frameMsec);
@@ -1323,100 +1444,164 @@ void RP_Ingest(rpPlayer_t *p, const rpObs_t *obs, const rpServer_t *srv)
 ==================
 Where they will be
 
-Added: the share of each move, by a small network of one hidden layer, fitted on
-recorded matches: 807,000 snapshots of 133 matches on stock 1.11 and OpenMoHAA
-servers, for the smallest distance between where a player is drawn and where the
-server had them, with little change from one snapshot to the next. On matches it
-was not fitted on, at 30 to 250 ms of ping, it draws players nearer to where the
-server has them than the blend of three before did, less far behind, and each
-snapshot moves them less.
-(Changed: it is told of the walls around them too, CG_RP_Walls, and has the two
-moves of turning off. Nobody runs on into a wall, and a corner is seen before the
-turn: that is as much again nearer as all the rest of the fit was, also on a map
-it was not fitted on)
+Added: the share of each move, by a small network fitted on recorded matches
+(807,000 snapshots of 133 matches on stock 1.11 and OpenMoHAA servers), for the
+smallest distance between where a player is drawn and where the server had them,
+with little change from one snapshot to the next. Its weights are fixed: the same
+for every player on every server, and nothing is learned from anybody in a game.
+It is told of the walls around them (CG_RP_Walls): nobody runs on into a wall, and
+a corner is seen before the turn.
+
+Changed: two hidden layers, and it is told how they moved, turned and held their
+keys at the last five snapshots, a quarter of a second, what their torso does (who
+fires was drawn 1.4 units too far on), where they look, how they lean and who is near
+them. Beside the shares it gives a small shift of their mean, how their view turns on
+(RP_PredictYaw), and how much earlier a run ends (RP_Hold; fitted last, with the rest as
+it is). It was taught by the mean of larger ones, which has less of the matches' chance
+in it than one fit has, and also by players of the simulation and by bots, so that who
+moves like clockwork is no worse off
 ==================
 */
 
-// the facts from RP_SIDED on have a side: this one's of the same scene turned over,
-// left for right
-static float RP_Turned(const float x[RP_FACTS], int i)
+// the times ahead at which the network gives the shares (ms). Between two of them they go straight
+static const float rpKnots[RP_KNOTS] = {0, 40, 80, 120, 160, 210, 270, RP_SHARES_FAR};
+
+// the same scene turned over, left for right: the walls change sides, and what is to a side its sign
+static void RP_Turn(float x[RP_FACTS])
 {
-    if (i >= RP_SIDED + 2 * RP_RAYS) {
-        return -x[i];
+    for (int i = 0; i < RP_RAYS / 2; i++) {
+        for (int first = RP_SIDED; first < RP_SIDED + 2 * RP_RAYS; first += RP_RAYS) {
+            const float right = x[first + i];
+
+            x[first + i]               = x[first + RP_RAYS - 1 - i];
+            x[first + RP_RAYS - 1 - i] = right;
+        }
     }
-    i -= RP_SIDED;
-    return x[RP_SIDED + (i < RP_RAYS ? 0 : RP_RAYS) + RP_RAYS - 1 - i % RP_RAYS];
+    for (int i = RP_SIDED + 2 * RP_RAYS; i < RP_FACTS_NOW; i++) {
+        x[i] = -x[i];
+    }
+    x += RP_FACTS_NOW;
+    for (int i = 0; i < RP_PAST; i++, x += RP_PAST_FACTS) {
+        x[2] = -x[2];
+        x[3] = -x[3];
+        x[7] = -x[7];
+    }
+    x += RPT_COUNT + RP_BODY_FACTS;
+    for (int i : {2, 3, 4, 9, 12, 15, 17}) {
+        x[i] = -x[i]; // RP_AddLook's
+    }
 }
 
-// what the network makes of the facts but the time (1 and 2), which is all that
-// changes from one step of the path to the next: once a snapshot
-static void RP_AddFacts(rpPlayer_t *p)
+// a layer of the network, for two scenes at once: adds its rows, each times its value in the
+// scene. Four rows at a time: a snapshot of every player goes through here in one frame
+template<int IN, int OUT>
+static void RP_AddRows(const float in[2][IN], const float (*rows)[OUT], float out[2][OUT])
 {
-    const float *x = p->facts;
+    int   at[IN], count = 0; // the rows that count
+    float a[4], b[4];
 
-    memset(p->hidden, 0, sizeof(p->hidden));
-    memset(p->side, 0, sizeof(p->side));
-    // twice, for the scene as it is and turned over, so that both sides are the same
-    for (int i = 0; i < RP_SIDED; i++) {
-        if (x[i] == 0 || i == 1 || i == 2) {
-            continue;
-        }
-        for (int j = 0; j < RP_FIT_HIDDEN; j++) {
-            p->hidden[0][j] += x[i] * rpFitIn[i][j];
-        }
-        for (int m = 0; m < RPM_COUNT; m++) {
-            p->side[0][m] += x[i] * rpFitDirect[i][m];
+    for (int i = 0; i < IN; i++) {
+        if (in[0][i] != 0 || in[1][i] != 0) {
+            at[count++] = i;
         }
     }
-    memcpy(p->hidden[1], p->hidden[0], sizeof(p->hidden[0]));
-    memcpy(p->side[1], p->side[0], sizeof(p->side[0]));
-    for (int k = 0; k < 2; k++) {
-        for (int i = RP_SIDED; i < RP_FACTS; i++) {
-            const float fact = k ? RP_Turned(x, i) : x[i];
+    for (int i = 0; i < count; i += 4) {
+        const float *row[4];
 
-            if (fact == 0) {
-                continue;
-            }
-            for (int j = 0; j < RP_FIT_HIDDEN; j++) {
-                p->hidden[k][j] += fact * rpFitIn[i][j];
-            }
-            for (int m = 0; m < RPM_COUNT; m++) {
-                p->side[k][m] += fact * rpFitDirect[i][m];
-            }
+        for (int n = 0; n < 4; n++) {
+            const int r = i + n < count ? at[i + n] : -1;
+
+            row[n] = rows[r < 0 ? 0 : r];
+            a[n]   = r < 0 ? 0 : in[0][r];
+            b[n]   = r < 0 ? 0 : in[1][r];
         }
+        for (int j = 0; j < OUT; j++) {
+            out[0][j] += a[0] * row[0][j] + a[1] * row[1][j] + a[2] * row[2][j] + a[3] * row[3][j];
+            out[1][j] += b[0] * row[0][j] + b[1] * row[1][j] + b[2] * row[2][j] + b[3] * row[3][j];
+        }
+    }
+}
+
+template<int N>
+static void RP_Squash(float x[2][N])
+{
+    for (int side = 0; side < 2; side++) {
+        for (int i = 0; i < N; i++) {
+            x[side][i] /= 1.0f + fabsf(x[side][i]);
+        }
+    }
+}
+
+// what the network makes of the facts, at each of rpKnots: once a snapshot, for the scene as
+// it is and turned over, so that both sides are the same
+static void RP_AddFacts(rpPlayer_t *p)
+{
+    static_assert(RP_FIT_FACTS == RP_FACTS && RP_FIT_OUT == RP_KNOTS * RP_OUT, "remote_predict_fit.h has another size");
+    if (p->factsAdded) {
+        return;
+    }
+    float x[2][RP_FACTS], first[2][RP_FIT_FIRST] = {{0}}, second[2][RP_FIT_SECOND], out[2][RP_FIT_OUT], hold[2][RP_HOLDS];
+
+    for (int side = 0; side < 2; side++) {
+        // (the last row of a layer is added as it is)
+        memcpy(x[side], p->facts, sizeof(x[side]));
+        memcpy(second[side], rpFitSecond[RP_FIT_FIRST], sizeof(second[side]));
+        memcpy(out[side], rpFitOut[RP_FIT_SECOND], sizeof(out[side]));
+        memcpy(hold[side], rpFitHold[RP_FIT_FIRST + 1], sizeof(hold[side]));
+    }
+    RP_Turn(x[1]);
+    RP_AddRows(x, rpFitFirst, first);
+    RP_Squash(first);
+    RP_AddRows(first, rpFitHold, hold);
+    RP_AddRows(first, rpFitSecond, second);
+    RP_Squash(second);
+    RP_AddRows(second, rpFitOut, out);
+    for (int k = 0; k < RP_KNOTS; k++) {
+        const float *is = out[0] + k * RP_OUT, *over = out[1] + k * RP_OUT;
+
+        for (int i = 0; i < RP_OUT; i++) {
+            p->knot[k][i] = 0.5f * (is[i] + (i > RPM_COUNT ? -over[i] : over[i])); // (the shift aside and the turn have a side)
+        }
+        p->knot[k][RPM_LEFT]  = 0.5f * (is[RPM_LEFT] + over[RPM_RIGHT]);
+        p->knot[k][RPM_RIGHT] = 0.5f * (is[RPM_RIGHT] + over[RPM_LEFT]);
+    }
+    // (how long ago they were on a slope counts for the hold alone, which was fitted when the rest was done)
+    for (int i = 0; i < RP_HOLDS; i++) {
+        p->holds[i] = 0.5f * (hold[0][i] + hold[1][i]) + RP_Ago(RP_AtC(p, 0)->obs.serverTime, p->slopeAt, 1000) * rpFitHold[RP_FIT_FIRST][i];
     }
     p->factsAdded = 1;
 }
 
-// the shares at t ms after the newest record
-static void RP_Shares(rpPlayer_t *p, double t, float share[RPM_COUNT])
+// the first of the two of rpKnots around a time ahead, and what the network gives at both
+static int RP_Between(rpPlayer_t *p, float at, const float **from, const float **to)
+{
+    int k = 0;
+
+    RP_AddFacts(p);
+    while (k < RP_KNOTS - 2 && at >= rpKnots[k + 1]) {
+        k++;
+    }
+    *from = p->knot[k];
+    *to   = p->knot[k + 1];
+    return k;
+}
+
+// the shares at t ms after the newest record, and how far the mean of the moves is off
+// on average (units, along the way they face and to its left)
+static void RP_Shares(rpPlayer_t *p, double t, float share[RPM_COUNT], float shift[2])
 {
     // (further ahead than they were fitted for, as at the end of that)
-    const float late = (float)(fmin(t, RP_SHARES_FAR) / 100.0), later = late * late;
-    float       side[2][RPM_COUNT];
-    float       most, sum = 0;
+    const float  at = (float)fmin(t, RP_SHARES_FAR);
+    const float *from, *to;
+    const int    k    = RP_Between(p, at, &from, &to);
+    const float  part = (at - rpKnots[k]) / (rpKnots[k + 1] - rpKnots[k]);
+    float        most, sum = 0;
 
-    static_assert(RP_HIDDEN == RP_FIT_HIDDEN, "remote_predict_fit.h has another size");
-    if (!p->factsAdded) {
-        RP_AddFacts(p);
-    }
-    for (int k = 0; k < 2; k++) {
-        for (int m = 0; m < RPM_COUNT; m++) {
-            side[k][m] = p->side[k][m] + late * rpFitDirect[1][m] + later * rpFitDirect[2][m];
-        }
-        for (int j = 0; j < RP_FIT_HIDDEN; j++) {
-            const float in = p->hidden[k][j] + late * rpFitIn[1][j] + later * rpFitIn[2][j];
-            const float h  = in / (1.0f + fabsf(in));
-
-            for (int m = 0; m < RPM_COUNT; m++) {
-                side[k][m] += h * rpFitOut[j][m];
-            }
-        }
-    }
     for (int m = 0; m < RPM_COUNT; m++) {
-        const int other = m == RPM_LEFT ? RPM_RIGHT : m == RPM_RIGHT ? RPM_LEFT : m;
-
-        share[m] = 0.5f * (side[0][m] + side[1][other]);
+        share[m] = from[m] + part * (to[m] - from[m]);
+    }
+    for (int i = 0; i < 2; i++) {
+        shift[i] = at * at * RP_SHIFT * (from[RPM_COUNT + i] + part * (to[RPM_COUNT + i] - from[RPM_COUNT + i]));
     }
     most = share[0];
     for (int m = 1; m < RPM_COUNT; m++) {
@@ -1431,30 +1616,57 @@ static void RP_Shares(rpPlayer_t *p, double t, float share[RPM_COUNT])
     }
 }
 
-// runs the moves on by one step, to the time t after the newest record
-static void RP_StepMoves(rpPlayer_t *p, double t)
+// runs the moves on by one step, to that step of the path
+static void RP_StepMoves(rpPlayer_t *p, int step)
 {
-    static const float taus[6] = {0, (float)RP_YAW_TAU, (float)RP_TURN_TAU, (float)RP_SWEEP_TAU, (float)RP_VEER_TAU, (float)RP_VEER_TAU};
-    const rpRecord_t *r = RP_AtC(p, 0);
-    const int         f = rpKeys[r->key][0], s = rpKeys[r->key][1];
-    float             facing[6][4]; // with no turn, with each of the three, and turning off
-    int               known = 0;
+    // how fast each move turns at first (degrees a ms), and how soon that has died out
+    const float        turns[RPM_RIGHT] = {p->turn[0], 0, 0, 0, p->turn[0], p->turn[0], p->turn[0], p->turn[1], RP_VEER};
+    static const float taus[RPM_RIGHT]  = {RP_YAW_TAU, 1, 1, 1, RP_YAW_TAU, RP_YAW_TAU, RP_TURN_TAU, RP_SWEEP_TAU, RP_VEER_TAU};
+    const float        c = p->facing[0], s = p->facing[1];
 
-    for (int m = 0; m < RPM_COUNT; m++) {
-        const int turn = m == RPM_STRAIGHT ? 0 : m == RPM_TURN ? 2 : m == RPM_SWEEP ? 3 : m == RPM_LEFT ? 4 : m == RPM_RIGHT ? 5 : 1;
-        const int key  = m == RPM_STOP ? RP_KEY_NONE : m == RPM_FLIP ? RP_KeyIndex(f, -s) : m == RPM_DROP ? RP_KeyIndex(f, 0) : r->key;
-
-        if (p->sameAs[m] != m || m == RPM_COAST) {
+    for (int m = 0; m < RPM_RIGHT; m++) {
+        if (turns[m] == 0) {
             continue;
         }
-        if (!(known & (1 << turn))) {
-            const double omega = turn == 4 ? RP_VEER : turn == 5 ? -RP_VEER : p->turn[turn == 3], tau = taus[turn];
+        const float gone   = taus[m] * (1 - expf(-step * RP_PATH_STEP / taus[m]));
+        const float angle  = turns[m] * gone * (float)(3.14159265358979323846 / 180);
+        const float cosine = cosf(angle), sine = sinf(angle);
 
-            RP_Facing(RP_ShortYaw(r->obs.yaw + (turn && omega ? omega * tau * (1.0 - exp(-t / tau)) : 0.0)), facing[turn]);
-            known |= 1 << turn;
+        p->lane.ahead[m] = c * cosine - s * sine;
+        p->lane.aside[m] = s * cosine + c * sine;
+        if (m == RPM_LEFT) {
+            p->lane.ahead[RPM_RIGHT] = c * cosine + s * sine;
+            p->lane.aside[RPM_RIGHT] = s * cosine - c * sine;
         }
-        RP_PmoveFacing(p->state[m], RP_PATH_STEP, rpKeys[key][0], rpKeys[key][1], facing[turn], r->W, r->obs.water, p->oldCmdScale);
     }
+    RP_PmoveLanes<RP_LANES>(&p->lane, RP_PATH_STEP, RP_AtC(p, 0)->obs.water);
+}
+
+// the place these parts of the moves make at the step they have been run to
+static void RP_Mean(const rpPlayer_t *p, const float part[RPM_COUNT], float t, float out[2])
+{
+    const rpRecord_t *r = RP_AtC(p, 0);
+
+    out[0] = out[1] = 0;
+    for (int m = 0; m < RPM_COUNT; m++) {
+        out[0] += part[m] * (m == RPM_COAST ? r->obs.velocity[0] * (t / 1000) : p->lane.x[m]);
+        out[1] += part[m] * (m == RPM_COAST ? r->obs.velocity[1] * (t / 1000) : p->lane.y[m]);
+    }
+}
+
+// the mean of all the moves at the step they have been run to, with the network's shift
+static void RP_Expect(rpPlayer_t *p, float t, float out[2])
+{
+    const float *v = RP_AtC(p, 0)->obs.velocity;
+    float        share[RPM_COUNT], shift[2];
+
+    RP_Shares(p, t, share, shift);
+    RP_Mean(p, share, t, out);
+    if (v[0] * v[0] + v[1] * v[1] < 1) {
+        return; // (who stands, or was stopped by a wall, isn't shifted)
+    }
+    out[0] += shift[0] * p->facing[0] - shift[1] * p->facing[1];
+    out[1] += shift[0] * p->facing[1] + shift[1] * p->facing[0];
 }
 
 // makes the path hold the steps from first to last. Only what a frame needs is
@@ -1465,22 +1677,17 @@ static void RP_Reach(rpPlayer_t *p, int first, int last)
 
     if (p->lastStep >= 0 && first < p->firstStep) {
         // earlier than before (the lead fell): from the start again
-        for (int m = 0; m < RPM_COUNT; m++) {
-            p->state[m][0] = p->state[m][1] = 0;
-            p->state[m][2] = r->obs.velocity[0];
-            p->state[m][3] = r->obs.velocity[1];
-        }
+        RP_LanesBack(p);
         p->lastStep = -1;
     }
     if (p->lastStep < 0 || first > p->lastStep + 1) {
         p->firstStep = first; // (the steps between are run but not weighed)
     }
     for (int i = p->lastStep + 1; i <= last; i++) {
-        const double t = i * RP_PATH_STEP;
-        float        share[RPM_COUNT];
+        const float t = (float)(i * RP_PATH_STEP);
 
         if (i && p->evenTurn == 0) {
-            RP_StepMoves(p, t);
+            RP_StepMoves(p, i);
         }
         p->lastStep = i;
         if (i < first) {
@@ -1493,15 +1700,8 @@ static void RP_Reach(rpPlayer_t *p, int first, int last)
 
             p->path[i][0] = (float)((vx * sin(angle) - vy * (1 - cos(angle))) / omega);
             p->path[i][1] = (float)((vy * sin(angle) + vx * (1 - cos(angle))) / omega);
-            continue;
-        }
-        RP_Shares(p, t, share);
-        p->path[i][0] = p->path[i][1] = 0;
-        for (int m = 0; m < RPM_COUNT; m++) {
-            const float *at = p->state[p->sameAs[m]];
-
-            p->path[i][0] += share[m] * (m == RPM_COAST ? (float)(r->obs.velocity[0] * (t / 1000.0)) : at[0]);
-            p->path[i][1] += share[m] * (m == RPM_COAST ? (float)(r->obs.velocity[1] * (t / 1000.0)) : at[1]);
+        } else {
+            RP_Expect(p, t, p->path[i]);
         }
     }
 }
@@ -1560,31 +1760,28 @@ static int RP_Slides(const rpPlayer_t *p)
 static double RP_Push(const rpPlayer_t *p, double late)
 {
     static const double part[4] = {1, 0.75, 0.35, 0.1};
-    const double        whole   = RP_EvenFor(p) >= RP_PUSH_DWELL ? fmax(-RP_PUSH_FULL, fmin(late, RP_PUSH_FULL)) : 0;
+    const double        whole   = RP_EvenFor(p) >= RP_PUSH_DWELL ? RP_Within(late, RP_PUSH_FULL) : 0;
 
     return part[p->lateFor] * (whole + 0.5 * (late - whole));
 }
 
-// Added: how much earlier a run is taken to end (ms), by the lead (the ping and some 90 ms).
-// Some stop before the shot, and nobody can know until the snapshot with the stop is here:
-// until then they are drawn past it, by as much more as they are less far behind on the
-// run. This much, and at 150 to 250 ms of ping no run of 0.35 to 4 s is drawn further past
-// its end than before the prediction learned to run on, and running on they are still less
-// far behind than then. The same for everybody, and the same all through a snapshot: a part
-// of the way instead drew them slower within each and made them jump with the next
-double RP_Spare(const rpPlayer_t *p, double lead)
+// Added: how much earlier a run is taken to end (ms), by the lead (the ping and some 90 ms). Some
+// stop before the shot, and nobody can know until the snapshot with the stop is here: until then
+// they are drawn past it, by as much more as they are less far behind on the run. From some
+// 120 ms of ping on the network says how much of that is worth it, from what it sees of them.
+// The same all through a snapshot: a part of the way instead drew them slower within each and
+// made them jump with the next
+double RP_Hold(rpPlayer_t *p, double lead)
 {
-    const rpRecord_t *r      = RP_AtC(p, 0);
-    const int         strafe = r && r->key >= 0 && rpKeys[r->key][1];
-    const double      over   = fmin(1.1, (lead - (strafe ? RP_SHARES_FAR : 230.0)) / 100.0);
+    const float *at = rpKnots + RP_KNOTS - 1 - RP_HOLDS; // (none at the first of these)
+    const double t  = fmin(lead, at[2]);
 
-    // (who slides along a wall was never behind: they are drawn on as fast as they are;
-    // and who strafes already has RPM_FLIP and RPM_DROP growing up to RP_SHARES_FAR)
-    if (!r || r->air || over <= 0 || RP_Slides(p)) {
-        return 0;
+    if (!p->pathValid || t <= at[0]) {
+        return 0; // (nobody stops in the air)
     }
-    return over * (RP_SPARE + RP_SPARE_EARLY * fmin(1.0, fmax(0.0, (10 - r->dwell) / 8.0)))
-         + (!strafe ? RP_SPARE_FAR * fmin(20.0, fmax(0.0, lead - 327.5)) : 0.0);
+    RP_AddFacts(p);
+    return fmax(0, t < at[1] ? p->holds[0] * (t - at[0]) / (at[1] - at[0])
+                             : p->holds[0] + (p->holds[1] - p->holds[0]) * (t - at[1]) / (at[2] - at[1]));
 }
 
 int RP_Predict(rpPlayer_t *p, double targetTime, int maxPushMsec, float out[2], float *horizonMsec)
@@ -1632,10 +1829,7 @@ int RP_Predict(rpPlayer_t *p, double targetTime, int maxPushMsec, float out[2], 
     if (maxPushMsec >= 0 && push > maxPushMsec) {
         push = maxPushMsec;
     }
-    h = lead + push;
-    if (p->spare > 0) {
-        h -= p->spare;
-    }
+    h = lead + push - p->hold;
     if (!(h > 0)) {
         h = 0; // a target before the newest record: nothing to run, and never read before the paths
     } else if (h > RP_MAX_HORIZON) {
@@ -1771,22 +1965,38 @@ Pose
 ==================
 */
 
-float RP_PredictYaw(const rpPlayer_t *p, float horizonMsec, float *speed)
+float RP_PredictYaw(rpPlayer_t *p, float horizonMsec, float *speed)
 {
     int               at;
-    const rpRecord_t *r = RP_AtC(p, 0), *q = RP_MovedBefore(p, 0, &at);
-    double            turn = 0, left;
+    const rpRecord_t *r     = RP_AtC(p, 0), *q = RP_MovedBefore(p, 0, &at);
+    const float       ahead = fmaxf(0, horizonMsec);
+    float             turn  = 0, left;
 
     *speed = 0;
     if (!r) {
         return 0;
     }
     if (q && r->obs.trTime > q->obs.trTime && r->obs.trTime - q->obs.trTime <= RP_MAX_INTERVAL) {
-        turn = RP_Wrap180((double)r->obs.yaw - (double)q->obs.yaw) / (r->obs.trTime - q->obs.trTime);
+        turn = (float)(RP_Wrap180((double)r->obs.yaw - (double)q->obs.yaw) / (r->obs.trTime - q->obs.trTime));
     }
-    left   = exp(-fmax(0.0, horizonMsec) / RP_FACE_TAU);
-    *speed = (float)(turn * left);
-    return (float)(r->obs.yaw + turn * RP_FACE_TAU * (1.0 - left));
+    left   = expf(-ahead / RP_FACE_TAU);
+    *speed = turn * left;
+    turn *= RP_FACE_TAU * (1 - left);
+    // Added: what the turns before it, whom they face and what they do say of it. (Not of one
+    // who stands and looks nowhere else: a turn that hasn't begun can't be seen)
+    if (p->pathValid && (p->turn[0] != 0 || p->turn[1] != 0 || r->obs.velocity[0] != 0 || r->obs.velocity[1] != 0)) {
+        const float *from, *to;
+        const float  t    = fminf(ahead, RP_SHARES_FAR);
+        const int    k    = RP_Between(p, t, &from, &to);
+        const float  each = (to[RPM_COUNT + 2] - from[RPM_COUNT + 2]) / (rpKnots[k + 1] - rpKnots[k]);
+        const float  is   = from[RPM_COUNT + 2] + each * (t - rpKnots[k]);
+
+        turn += RP_TURN_ON * t * is;
+        if (t == ahead) {
+            *speed += RP_TURN_ON * (is + t * each);
+        }
+    }
+    return r->obs.yaw + turn;
 }
 
 #define RP_LEAN_EPS  0.05f  // degrees: a smaller change between snapshots is no change

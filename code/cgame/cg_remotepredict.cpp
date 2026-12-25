@@ -75,7 +75,7 @@ static cvar_t *cl_movesubgrid;
 #define RP_POSE_SLOTS  4         // a player's legs are animation slots 0 and 1, the torso 2 and 3
 #define RP_POSE_FADE_MSEC 30.0f  // a new snapshot's change of pose fades in this fast (a third left after it)
 #define RP_LEAN_MSEC   14.0f     // a new snapshot's change of the lean fades in two stages of this
-#define RP_FACE_MSEC   30.0f     // a new snapshot's change of the way they face fades in two stages of this
+#define RP_FACE_MSEC   34.0f     // a new snapshot's change of the way they face fades in two stages of this
 #define RP_PELVIS_BONE 3         // bg_local.h's PELVIS_TAG: its roll is 0.8 of the lean (PmoveAdjustAngleSettings)
 #define RP_LEAN_PELVIS 0.8f
 #define RP_ARC_MSEC    25.0f     // a fall the straight way of which is blocked is traced in pieces of this,
@@ -734,6 +734,53 @@ static qboolean CG_RP_Stumbled(rpEnt_t *e, const rpRecord_t *r, const rpObs_t *o
 
 static qboolean CG_RP_Active(void);
 
+// Added: where they look and how they lean, and who is near them: the opponent they face most
+// nearly, by the angle to them and a little by how far they are (as the fit was made), and the
+// nearest teammate. We are one of them
+static void CG_RP_Look(const snapshot_t *snap, const entityState_t *es, rpObs_t *o)
+{
+    const int   team = es->eFlags & EF_ANY_TEAM;
+    const float yaw = es->netangles[YAW] * (float)(M_PI / 180), c = cosf(yaw), s = sinf(yaw);
+    float       best = 1e9f, nearest = 1e9f;
+
+    auto see = [&](const vec3_t origin, const vec3_t velocity, int theirs) {
+        const float     dx = origin[0] - es->netorigin[0], dy = origin[1] - es->netorigin[1], far = hypotf(dx, dy) + 1;
+        const rpOther_t other = {1, {dx, dy}, {velocity[0], velocity[1]}};
+
+        if (theirs && theirs == team) {
+            if (far < nearest) {
+                nearest = far;
+                o->mate = other;
+            }
+            return;
+        }
+        const float angle = fabsf(atan2f(dy * c - dx * s, dx * c + dy * s));
+
+        if (angle < 1.2f && angle * 600 + far * 0.3f < best) {
+            best   = angle * 600 + far * 0.3f;
+            o->foe = other;
+        }
+    };
+
+    for (int i = 0; i < 3; i++) {
+        o->pitch += AngleNormalize180(es->bone_angles[i][PITCH]); // (of the head, the torso and the arms)
+    }
+    o->lean  = -AngleNormalize180(es->bone_angles[RP_PELVIS_BONE][ROLL]) / RP_LEAN_PELVIS;
+    o->upper = es->actionWeight;
+    for (int i = 0; i < snap->numEntities; i++) {
+        const entityState_t *other = &snap->entities[i];
+
+        if (other->eType == ET_PLAYER && other->number != es->number && other->solid
+            && !(other->eFlags & (EF_DEAD | EF_CLIMBWALL | EF_PLAYER_ARTILLERY))) {
+            see(other->netorigin, other->pos.trDelta, other->eFlags & EF_ANY_TEAM);
+        }
+    }
+    const int ours = snap->ps.stats[STAT_TEAM];
+    if (ours > TEAM_SPECTATOR) {
+        see(snap->ps.origin, snap->ps.velocity, ours == TEAM_ALLIES ? EF_ALLIES : ours == TEAM_AXIS ? EF_AXIS : 0);
+    }
+}
+
 static void CG_RP_Ingest(const snapshot_t *snap, qboolean walls)
 {
     s_server.gravity = (float)snap->ps.gravity;
@@ -768,6 +815,13 @@ static void CG_RP_Ingest(const snapshot_t *snap, qboolean walls)
         o.weapon      = weapons[es->number];
         VectorCopy(es->netorigin, o.origin);
         VectorCopy(es->pos.trDelta, o.velocity);
+        // Added: what their torso does. On a ladder it tells how they climb
+        const frameInfo_t &arms = es->frameInfo[2].weight >= es->frameInfo[3].weight ? es->frameInfo[2] : es->frameInfo[3];
+        rpAnim_t           torso;
+        CG_RP_Anim(es->modelindex, arms.weight > 0 && arms.index > 0 ? arms.index : -1, &torso);
+        o.torso     = torso.torso;
+        o.torsoTime = arms.time;
+        CG_RP_Look(snap, es, &o);
 
         weapon     = weapons[es->number];
         o.runSpeed = RP_LearnRunSpeed(&s_learn, weapon);
@@ -780,12 +834,8 @@ static void CG_RP_Ingest(const snapshot_t *snap, qboolean walls)
         e->ladder = 0;
         if ((es->eFlags & EF_CLIMBWALL) && !(es->eFlags & EF_DEAD) && es->solid && o.legs.cls != RPL_DEAD) {
             // Added: they climb by the torso's animation (RP_PredictLadder)
-            const int slot = es->frameInfo[2].weight >= es->frameInfo[3].weight ? 2 : 3;
-            rpAnim_t  torso;
-
-            CG_RP_Anim(es->modelindex, es->frameInfo[slot].weight > 0 ? es->frameInfo[slot].index : -1, &torso);
             e->ladder     = torso.ladder ? torso.ladder : RPC_HOLD;
-            e->ladderTime = es->frameInfo[slot].time;
+            e->ladderTime = arms.time;
             if (r && r->obs.teleportBit != o.teleportBit) {
                 e->shownValid = 0; // moved there by the server
             }
@@ -1749,10 +1799,10 @@ static void CG_RP_FadeSteadily(float *off, float *speed, float msec)
 // Stock turns them from one snapshot to the next at cg.time, a lead behind: 4.4, 7.0
 // and 9.4 degrees off the server's at 50, 100 and 150 ms on recorded matches. Their
 // turn is run on instead, and what a new snapshot changes fades in two stages, from
-// the turn they were drawn making: 3.4, 5.7 and 8.1 degrees off, and evener than
+// the turn they were drawn making: 3.1, 5.3 and 7.5 degrees off, and evener than
 // stock's, which has a kink at every snapshot (the turn's speed changes from frame
-// to frame by 16 to 18 degrees a second, 22 in stock's; stages of 20 ms were half a
-// degree nearer, and less even)
+// to frame by 14 to 17 degrees a second, 22 in stock's; stages of 30 ms are 0.2
+// nearer, and less even than before the network reckoned the turn)
 static void CG_RP_Face(rpEnt_t *e, const rpRecord_t *r, float horizon, qboolean fresh, centity_t *cent)
 {
     float       turn;
@@ -1988,7 +2038,7 @@ void CG_RP_UpdateEntity(centity_t *cent)
         return;
     }
     e->onLadder = 0;
-    e->rp.spare = (float)RP_Spare(&e->rp, s_frameLead);
+    e->rp.hold = (float)RP_Hold(&e->rp, s_frameLead);
     if (!s_frameActive || !e->usable || !r || e->lastServerTime < s_latestTime - RP_GONE_FRAMES * s_server.frameMsec
         || s_frameLead < 0 || !RP_Predict(&e->rp, s_frameMoment + s_frameLead, CG_RP_MaxPush(), d, &horizon)) {
         CG_RP_Leave(e, r, cent);
