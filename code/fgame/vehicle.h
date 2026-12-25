@@ -95,6 +95,7 @@ public:
     CLASS_PROTOTYPE(VehicleBase);
 
     VehicleBase(void);
+    ~VehicleBase();
     void Archive(Archiver& arc) override;
 };
 

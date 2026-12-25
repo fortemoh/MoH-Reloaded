@@ -855,6 +855,22 @@ VehicleBase::VehicleBase()
     PostEvent(EV_BecomeNonSolid, EV_POSTSPAWN);
 }
 
+VehicleBase::~VehicleBase()
+{
+    Entity *ent;
+
+    // Whoever is linked to this one goes on to the next
+    for (ent = G_NextEntity(NULL); ent; ent = G_NextEntity(ent)) {
+        if (ent->isSubclassOf(VehicleBase)) {
+            VehicleBase *base = static_cast<VehicleBase *>(ent);
+
+            if (base->vlink == this) {
+                base->vlink = vlink;
+            }
+        }
+    }
+}
+
 CLASS_DECLARATION(VehicleBase, Vehicle, "script_vehicle") {
     {&EV_Blocked,                            &Vehicle::VehicleBlocked            },
     {&EV_Touch,                              &Vehicle::VehicleTouched            },
