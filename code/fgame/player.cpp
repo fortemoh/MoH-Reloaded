@@ -10079,16 +10079,16 @@ void Player::ArmorDamage(Event *ev)
 
     if (g_gametype->integer != GT_SINGLE_PLAYER) {
         // players that are not allowed fighting mustn't take damage
-        if (!m_bAllowFighting && mod != MOD_TELEFRAG) {
+        if (!m_bAllowFighting) {
             return;
         }
 
         Player *attacker = (Player *)ev->GetEntity(1);
 
         if (attacker && attacker->IsSubclassOfPlayer() && attacker != this) {
-            if (g_gametype->integer >= GT_TEAM && attacker->GetDM_Team() == GetDM_Team() && mod != MOD_TELEFRAG) {
+            if (g_gametype->integer >= GT_TEAM && attacker->GetDM_Team() == GetDM_Team()) {
                 // check for team damage
-                if (g_teamdamage->integer & 2) {
+                if ((g_teamdamage->integer & 2) && mod != MOD_TELEFRAG) {
                     // Reflective team-damage
                     attacker->ProcessEvent(*ev);
                 }
