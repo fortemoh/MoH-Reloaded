@@ -1164,6 +1164,8 @@ void DM_Manager::InitGame(void)
 
 bool DM_Manager::CheckEndMatch()
 {
+    const char *bombSet = g_protocol < protocol_e::PROTOCOL_MOHTA_MIN ? "A bomb is still set!" : "A Bomb is Still Set!";
+
     if (fraglimit) {
         if (fraglimit->integer < 0) {
             gi.cvar_set("fraglimit", "0");
@@ -1290,7 +1292,7 @@ bool DM_Manager::CheckEndMatch()
 
                     m_bIgnoringClockForBomb = false;
                 } else if (m_iNumBombsPlanted > 0) {
-                    G_PrintToAllClients(va("%s\n", gi.LV_ConvertString("A Bomb is Still Set!")));
+                    G_PrintToAllClients(va("%s\n", gi.LV_ConvertString(bombSet)));
                     m_bIgnoringClockForBomb = true;
                     return false;
                 }
@@ -1372,7 +1374,7 @@ bool DM_Manager::CheckEndMatch()
             return true;
         } else if (m_iNumBombsPlanted >= m_iNumTargetsToDestroy - m_iNumTargetsDestroyed) {
             if (!m_bIgnoringClockForBomb) {
-                G_PrintToAllClients(va("%s\n", gi.LV_ConvertString("A Bomb is Still Set!")));
+                G_PrintToAllClients(va("%s\n", gi.LV_ConvertString(bombSet)));
                 m_bIgnoringClockForBomb = true;
             }
         } else {
