@@ -920,6 +920,9 @@ void Projectile::Explode(Event *ev)
             vec3_t forward;
             AngleVectors(angles, forward, NULL, NULL);
             dir = forward;
+        } else if (g_protocol < protocol_e::PROTOCOL_MOHTA_MIN) {
+            // Removed in 2.0
+            setOrigin(origin - dir * 36);
         }
         v = origin;
 
