@@ -1095,9 +1095,11 @@ void CG_MakeExplosionEffect(const vec3_t vPos, int iType)
         }
     }
 
-    CG_Trace(
-        &trace, vPos, vec_zero, vec_zero, vEnd, ENTITYNUM_NONE, MASK_EXPLOSION, qfalse, qtrue, "CG_MakeExplosionEffect"
-    );
+    // Fences were added in 2.0
+    const int iMask =
+        cg_protocol >= protocol_e::PROTOCOL_MOHTA_MIN ? MASK_EXPLOSION | CONTENTS_FENCE : MASK_EXPLOSION;
+
+    CG_Trace(&trace, vPos, vec_zero, vec_zero, vEnd, ENTITYNUM_NONE, iMask, qfalse, qtrue, "CG_MakeExplosionEffect");
 
     if (trace.fraction == 1.0 || trace.startsolid) {
         // exploded in the air
