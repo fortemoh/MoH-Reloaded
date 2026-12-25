@@ -10643,7 +10643,7 @@ Vector Actor::GunTarget(bool bNoCollision, const vec3_t position, const vec3_t f
         doInit      = false;
     }
 
-    if (m_aimNode) {
+    if (m_aimNode && g_target_game > target_game_e::TG_MOH) {
         Vector centroid = m_aimNode->centroid;
 
         if (m_aimNode->IsSubclassOfActor()) {
@@ -10690,6 +10690,60 @@ Vector Actor::GunTarget(bool bNoCollision, const vec3_t position, const vec3_t f
     float   scatterMult = 1.f;
     Vector  vPos;
     Vector  vDelta;
+
+    if (g_target_game == target_game_e::TG_MOH) {
+        //
+        // Removed in 2.0
+        //  A shot either hits or misses, and a miss goes to where the player was
+        //
+        bool bHit;
+
+        fAccuracy = mAccuracy;
+
+        if (m_Enemy && m_Enemy->IsSubclassOfPlayer()) {
+            player = static_cast<Player *>(m_Enemy.Pointer());
+            weapon = GetActiveWeapon(WEAPON_MAIN);
+            if (weapon) {
+                scatterMult = (player->centroid - centroid).length() / aiRanges[weapon->mAIRange]->value;
+                if (scatterMult > 1) {
+                    fAccuracy /= scatterMult;
+                }
+            }
+        }
+
+        bHit = random() <= fAccuracy;
+
+        if (player) {
+            const int trail = (player->mCurTrailOrigin + 1) % MAX_TRAILS;
+
+            vPos = bHit ? player->centroid : player->mvTrail[trail];
+            if (!G_SightTrace(
+                    GunPosition(), vec_zero, vec_zero, vPos, player, this, MASK_CANSEE, false, "Actor::GunTarget 1"
+                )) {
+                vPos = bHit ? player->EyePosition() : player->mvTrailEyes[trail];
+            }
+
+            if (!bHit) {
+                vPos[0] += scatterMult * aiScatterWide->value * crandom();
+                vPos[1] += scatterMult * aiScatterWide->value * crandom();
+                vPos[2] += scatterMult * aiScatterHeight->value * crandom();
+            }
+        } else {
+            vPos = mTargetPos;
+
+            if (!bHit) {
+                vPos[0] += (random() > 0.5f ? 32.f : -32.f) * (1.f + random());
+                vPos[1] += (random() > 0.5f ? 32.f : -32.f) * (1.f + random());
+                vPos[2] += (random() > 0.5f ? 48.f : -48.f) * (1.f + random());
+            }
+        }
+
+        if (m_Enemy && m_Enemy->GetVehicleTank()) {
+            vPos.z -= 128;
+        }
+
+        return vPos;
+    }
 
     if (m_Enemy) {
         if (!m_Enemy->IsSubclassOfPlayer() && fabs(m_Enemy->origin.z - origin.z) >= 128) {
