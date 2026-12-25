@@ -1508,7 +1508,8 @@ void Level::PreSpawnSentient(Event *ev)
 
 bool Level::RoundStarted()
 {
-    return !WaitTillDefined(STRING_ROUNDSTART);
+    // Only Breakthrough removes the waittill when the round starts
+    return !WaitTillDefined(STRING_ROUNDSTART) || dmManager.IsGameActive();
 }
 
 bool Level::PreSpawned(void)
