@@ -4420,6 +4420,15 @@ ScriptRemove
 */
 void Listener::ScriptRemove(Event *ev)
 {
+#if defined(GAME_DLL)
+    if (g_target_game <= target_game_e::TG_MOH) {
+        // Changed in 2.0
+        //  In 1.11 it's removed at once
+        ProcessEvent(EV_Remove);
+        return;
+    }
+#endif
+
     PostEvent(EV_Remove, 0);
 }
 
