@@ -72,6 +72,8 @@ typedef struct sndHost_s {
     void (*FreeSfx)(sfx_t *sfx);
     // Makes the renderer sound of a registered sfx before its first play (s_loadBuffers)
     void (*PreloadSfx)(sfx_t *sfx);
+    // While a map loads: what is named only at its first play (s_loadBuffers)
+    void (*RegisterAhead)(void);
 
     // Public sound API implemented by the host (dispatched in snd_host.cpp)
     void (*MusicNewSoundtrack)(const char *name);

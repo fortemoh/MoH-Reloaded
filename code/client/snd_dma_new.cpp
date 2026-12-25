@@ -570,7 +570,16 @@ void S_EndRegistration()
         }
     }
 
+    while (s_numSfx > 1 && !s_knownSfx[s_numSfx - 1].name[0]) {
+        s_numSfx--;
+    }
+
     if (s_loadBuffers->integer) {
+        // the sounds the server names only when it first plays them
+        if (S_Driver_RegisterAhead) {
+            S_Driver_RegisterAhead();
+        }
+
         // the decode of a sound's samples for the mixer on its first play
         // took up to 0.6 ms in the frame of the match that played it
         // (not a cinematic sound that would be silent: S_CinematicVolume)

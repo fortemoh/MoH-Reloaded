@@ -252,6 +252,7 @@ qboolean S_LoadSound(const char *fileName, sfx_t *sfx, int streamed, qboolean fo
 #define S_Driver_GetMusicLoopCount      s_sndHost->GetMusicLoopCount
 #define S_Driver_GetMusicOffset         s_sndHost->GetMusicOffset
 #define S_Driver_PreloadSfx             s_sndHost->PreloadSfx
+#define S_Driver_RegisterAhead          s_sndHost->RegisterAhead
 #define S_Driver_FreeSfx                s_sndHost->FreeSfx
 
 void S_PrintInfo();

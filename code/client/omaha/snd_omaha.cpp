@@ -47,6 +47,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // Host-internal; the public sound API reaches these through s_sndHostOmaha.
 static void S_OMAHA_FadeSound(float fTime);
 static void S_OMAHA_PreloadSfx(sfx_t *pSfx);
+static void S_OMAHA_RegisterAhead(void);
 static sndCategory_t S_OMAHA_ResolveCategory(const sfx_t *pSfx, int iEntChannel);
 static qboolean S_OMAHA_TryPromoteCombatVo(sfx_t *pSfx);
 static float S_OMAHA_GetBaseVolume(void);
@@ -4126,6 +4127,69 @@ static void S_OMAHA_PreloadSfx(sfx_t *pSfx)
 
 /*
 ==============
+S_OMAHA_RegisterCombatVo
+
+The players' pain and death sounds, registered while a multiplayer map loads
+(S_OMAHA_PreloadSfx then loads them for 3D). In a match this game hosts, each
+one's file was opened, read and decoded in the frame that first played it, as
+a player was hit or killed: 21 to 23 of them in 45 seconds with 16 bots, 0.5
+to 1.9 ms each. A client of a dedicated server didn't do this
+==============
+*/
+#define OM_SFX_SPARE 300 // of MAX_SFX, for what the match itself registers
+
+static int S_OMAHA_CountActiveSfx(void)
+{
+    int count = 0, i;
+
+    for (i = 0; i < s_numSfx; i++) {
+        if (s_knownSfx[i].name[0]) {
+            count++;
+        }
+    }
+    return count;
+}
+
+static void S_OMAHA_RegisterCombatVo(void)
+{
+    const AliasList_t     *list = Alias_GetGlobalList();
+    const AliasListNode_t *node;
+    int                    active;
+
+    if (!g_sndRenderer || !s_pain_hrtf || !s_pain_hrtf->integer || !list) {
+        return;
+    }
+    active = S_OMAHA_CountActiveSfx();
+    for (node = list->data_list; node && active < MAX_SFX - OM_SFX_SPARE; node = node->next) {
+        if (!node->streamed || !S_OMAHA_IsCombatVoAlias(node->alias_name)) {
+            continue;
+        }
+        if (S_RegisterSound(node->real_name, qtrue, qfalse) > 0) {
+            active++;
+        }
+    }
+    Com_DPrintf("Omaha: %d active sounds registered with the players' pain and death\n", S_OMAHA_CountActiveSfx());
+}
+
+/*
+==============
+S_OMAHA_RegisterAhead
+
+While a map loads: register sounds that the server only names at their first play
+==============
+*/
+static void S_OMAHA_RegisterAhead(void)
+{
+    const char *info = CL_ConfigString(CS_SERVERINFO);
+
+    if (!s_soundReady || atoi(Info_ValueForKey(info, "g_gametype")) <= 0) {
+        return;
+    }
+    S_OMAHA_RegisterCombatVo();
+}
+
+/*
+==============
 omaha_channel::set_sfx
 ==============
 */
@@ -6352,6 +6416,7 @@ const sndHost_t s_sndHostOmaha = {
     S_OMAHA_GetMusicOffset,
     S_OMAHA_FreeSfx,
     S_OMAHA_PreloadSfx,
+    S_OMAHA_RegisterAhead,
 
     S_OMAHA_MUSIC_NewSoundtrack,
     S_OMAHA_MUSIC_UpdateMood,
