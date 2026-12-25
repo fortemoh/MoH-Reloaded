@@ -1212,22 +1212,6 @@ void TurretGun::AI_DoFiring()
     float minBurstTime, maxBurstTime;
     float minBurstDelay, maxBurstDelay;
 
-    if (g_target_game == target_game_e::TG_MOH) {
-        //
-        // Removed in 2.0
-        //  The fire delay is always constant on 1.11 and below
-        //
-        if (m_iFiring == TURRETFIRESTATE_BEGIN_FIRE) {
-            m_iFiring = TURRETFIRESTATE_FIRING;
-        }
-
-        if (IsFiring() && ReadyToFire(FIRE_PRIMARY)) {
-            Fire(FIRE_PRIMARY);
-        }
-
-        return;
-    }
-
     minBurstTime  = m_fMinBurstTime;
     maxBurstTime  = m_fMaxBurstTime;
     minBurstDelay = m_fMinBurstDelay;
@@ -1247,12 +1231,22 @@ void TurretGun::AI_DoFiring()
                 m_iFiring         = TURRETFIRESTATE_FIRING;
                 m_fFireToggleTime = level.time + m_fMinBurstTime + (m_fMaxBurstTime - m_fMinBurstTime) * random();
             }
-        } else {
-            m_iFiring = TURRETFIRESTATE_FIRING;
+            break;
         }
-        break;
+
+        m_iFiring = TURRETFIRESTATE_FIRING;
+        if (g_target_game > target_game_e::TG_MOH) {
+            // Changed in 2.0
+            //  The first shot comes a frame later
+            break;
+        }
+        // fall through
     case TURRETFIRESTATE_FIRING:
-        Fire(FIRE_PRIMARY);
+        // Changed in 2.0
+        //  1.11 and below keep to the fire delay
+        if (g_target_game > target_game_e::TG_MOH || ReadyToFire(FIRE_PRIMARY)) {
+            Fire(FIRE_PRIMARY);
+        }
 
         if (m_fMaxBurstTime > 0) {
             if (m_fFireToggleTime < level.time) {
@@ -1570,7 +1564,9 @@ void TurretGun::AI_EventClearAimTarget(Event *ev)
 
 void TurretGun::AI_EventStartFiring(Event *ev)
 {
-    if (m_iFiring == TURRETFIRESTATE_NONE) {
+    // Changed in 2.0
+    //  1.11 and below start again even when firing
+    if (m_iFiring == TURRETFIRESTATE_NONE || g_target_game == target_game_e::TG_MOH) {
         m_iFiring = TURRETFIRESTATE_BEGIN_FIRE;
     }
 }
