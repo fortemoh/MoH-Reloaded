@@ -1087,7 +1087,11 @@ void CG_BodyFallSound(centity_t *ent, refEntity_t *pREnt, float volume)
         cgi.DPrintf("BodyFall: %s    volume: %.2f   effect = %i\n", sSoundName.c_str(), volume, iEffectNum);
     }
 
-    commandManager.PlaySound(sSoundName, trace.endpos, -1, volume, -1, -1, 1);
+    // Changed in 2.0
+    //  It stays where the body fell
+    commandManager.PlaySound(
+        sSoundName, cg_protocol >= PROTOCOL_MOHTA_MIN ? trace.endpos : NULL, -1, volume, -1, -1, 1
+    );
 
     if (iEffectNum != -1) {
         sfxManager.MakeEffect_Angles(iEffectNum, trace.endpos, Vector(270, 0, 0));
