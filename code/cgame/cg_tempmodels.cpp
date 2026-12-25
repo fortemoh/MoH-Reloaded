@@ -583,7 +583,7 @@ qboolean ClientGameCommandManager::TempModelPhysics(ctempmodel_t *p, float ftime
         parentOrigin = e->origin;
         vectoangles(e->axis[0], parentAngles);
     } else if (p->cgd.flags & T_SWARM) {
-        p->cgd.parentOrigin = p->cgd.velocity + p->cgd.accel * ftime * scale;
+        p->cgd.parentOrigin = p->cgd.parentOrigin + p->cgd.accel * ftime * scale;
     }
 
     if (p->cgd.flags2 & T2_WATERONLY) {
@@ -1257,7 +1257,7 @@ void ClientGameCommandManager::SpawnTempModel(int mcount)
             }
 
             fHeight *= m_spawnthing->coneHeight;
-            fRadius = m_spawnthing->sphereRadius;
+            fRadius *= m_spawnthing->sphereRadius;
 
             fAngle = random() * M_PI * 2;
             sina   = sin(fAngle);
@@ -1378,8 +1378,10 @@ void ClientGameCommandManager::SpawnTempModel(int mcount)
         }
 
         if (p->cgd.flags2 & T2_VARYCOLOR) {
+            const float vary = 0.8f + random() * 0.2f;
+
             for (i = 0; i < 3; i++) {
-                p->cgd.color[i] *= 0.8f + random() * 0.2f;
+                p->cgd.color[i] *= vary;
             }
         }
 

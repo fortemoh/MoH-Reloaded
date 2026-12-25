@@ -829,8 +829,8 @@ void ClientGameCommandManager::SpawnVSSSource(int count, int timealive)
             sina   = sin(fAngle);
 
             VectorMA(m_spawnthing->cgd.origin, fHeight, m_spawnthing->axis[0], pSource->newOrigin);
-            VectorMA(m_spawnthing->cgd.origin, fRadius * cosa, m_spawnthing->axis[1], pSource->newOrigin);
-            VectorMA(m_spawnthing->cgd.origin, fRadius * sina, m_spawnthing->axis[2], pSource->newOrigin);
+            VectorMA(pSource->newOrigin, fRadius * cosa, m_spawnthing->axis[1], pSource->newOrigin);
+            VectorMA(pSource->newOrigin, fRadius * sina, m_spawnthing->axis[2], pSource->newOrigin);
         } else if (m_spawnthing->sphereRadius) {
             Vector dir, end;
             do {
