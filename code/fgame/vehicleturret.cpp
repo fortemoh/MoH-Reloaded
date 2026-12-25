@@ -816,7 +816,10 @@ void VehicleTurretGun::UpdateSound(void)
     case STT_OFF_TRANS_MOVING:
         m_fNextSoundState = level.time;
         m_eSoundState     = STT_MOVING;
-        Sound(m_sSoundSet + "snd_move_start");
+        if (g_target_game > target_game_e::TG_MOH) {
+            // Added in 2.0
+            Sound(m_sSoundSet + "snd_move_start");
+        }
         break;
 
     case STT_MOVING:
@@ -831,7 +834,10 @@ void VehicleTurretGun::UpdateSound(void)
         m_fNextSoundState = level.time;
         m_eSoundState     = STT_OFF;
         StopLoopSound();
-        Sound(m_sSoundSet + "snd_move_stop");
+        if (g_target_game > target_game_e::TG_MOH) {
+            // Added in 2.0
+            Sound(m_sSoundSet + "snd_move_stop");
+        }
         break;
 
     default:
