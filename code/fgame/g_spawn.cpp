@@ -437,7 +437,7 @@ Listener *SpawnArgs::SpawnInternal(void)
             eventnum = Event::FindSetterEventNum(keyname);
 
             if (!eventnum || !(def = cls->GetDef(eventnum))) {
-                if (strchr(keyname.c_str(), '.')) {
+                if (strchr(value, '.')) {
                     // it's a float
                     varList->SetVariable(keyname, (float)atof(value));
                 } else {
@@ -448,7 +448,7 @@ Listener *SpawnArgs::SpawnInternal(void)
             } else {
                 ev = new Event(keyname, EV_SETTER);
 
-                if (strchr(keyname.c_str(), '.')) {
+                if (strchr(value, '.')) {
                     ev->AddFloat(atof(value));
                 } else {
                     ev->AddInteger(atoi(value));
