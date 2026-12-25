@@ -786,7 +786,7 @@ void CG_MeleeImpact(vec3_t vStart, vec3_t vEnd)
 
     VectorSet(vMins, -4, -4, 0);
     VectorSet(vMaxs, 4, 4, 2);
-    CG_Trace(&trace, vStart, vMins, vMaxs, vEnd, ENTITYNUM_NONE, MASK_PLAYERSOLID, qtrue, qtrue, "CG_MeleeImpact");
+    CG_Trace(&trace, vStart, vMins, vMaxs, vEnd, ENTITYNUM_NONE, MASK_SHOT, qtrue, qtrue, "CG_MeleeImpact");
 
     if (trace.fraction != 1.0) {
         CG_FootstepMain(&trace, qtrue, qfalse);
