@@ -1322,7 +1322,7 @@ void RB_CalcEnvironmentTexCoords2(float* st)
 
     for (i = 0; i < tess.numVertexes; i++, v += 4, normal += 4, st += 2)
     {
-        VectorSubtract(backEnd.ori.viewOrigin, v, viewer);
+        VectorSubtract(v, backEnd.ori.viewOrigin, viewer);
         VectorNormalizeFast(viewer);
 
         d = DotProduct(normal, viewer);
@@ -1342,8 +1342,8 @@ void RB_CalcEnvironmentTexCoords2(float* st)
 		worldReflected[0] = backEnd.ori.axis[2][0] * reflected[2] + worldReflected[0];
 		worldReflected[2] = backEnd.ori.axis[2][2] * reflected[2] + worldReflected[2];
 
-        st[0] = 0.5 + reflected[1] * 0.5;
-        st[1] = 0.5 - reflected[2] * 0.5;
+        st[0] = 0.5 + worldReflected[0] * 0.5;
+        st[1] = 0.5 - worldReflected[2] * 0.5;
     }
 }
 
