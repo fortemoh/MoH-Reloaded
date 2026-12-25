@@ -1930,9 +1930,14 @@ static void SV_UserMove( client_t *cl, msg_t *msg, qboolean delta ) {
 	}
 
 	// save time for ping calculation, unless that message has left the
-	// history and its slot belongs to a newer one
-	if ( cl->netchan.outgoingSequence - cl->messageAcknowledge <= PACKET_BACKUP ) {
+	// history and its slot belongs to a newer one. The last packet that
+	// acknowledges a message counts, so a client that sends more of them
+	// than the original showed a higher ping: only as many count.
+	// (unsigned: the time starts again with a new map)
+	if ( cl->netchan.outgoingSequence - cl->messageAcknowledge <= PACKET_BACKUP
+		&& (unsigned)( oldcmd->serverTime - cl->lastPingCmdTime ) >= PING_PACKET_MSEC ) {
 		cl->frames[ cl->messageAcknowledge & PACKET_MASK ].messageAcked = svs.time;
+		cl->lastPingCmdTime = oldcmd->serverTime;
 	}
 
 	// TTimo

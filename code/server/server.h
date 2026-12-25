@@ -183,6 +183,7 @@ typedef struct client_s {
 	int				deltaMessage;		// frame last client usercmd message
 	int				nextReliableTime;	// svs.time when another reliable command will be allowed
 	int				lastPacketTime;		// svs.time when packet was last received
+	int				lastPingCmdTime;	// serverTime of the last usercmd whose packet counted for the ping
 	int				lastConnectTime;	// svs.time when connection started
 	int				lastSnapshotTime;	// svs.time of last sent snapshot
 	qboolean		rateDelayed;		// true if nextSnapshotTime was set based on rate instead of snapshotMsec
@@ -568,6 +569,9 @@ void SV_SendClientSnapshot( client_t *client );
 // Leave room in the history for in-flight snapshots.
 #define SNAPSHOT_DELTA_LIMIT (PACKET_BACKUP - 3)
 #define SNAPSHOT_SILENCE_MSEC 1000
+
+// Packets count for the ping this far apart, a little under the original client's 33 ms.
+#define PING_PACKET_MSEC 30
 
 // A stock client keeps the entities of the snapshots it parsed in a ring of
 // 2048 and refuses a delta whose base started more than 1920 entries back
