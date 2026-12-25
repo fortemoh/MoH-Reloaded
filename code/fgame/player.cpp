@@ -4142,6 +4142,10 @@ void Player::ClientMove(usercmd_t *ucmd)
         }
 
         ProcessPmoveEvents(pm.pmoveEvent);
+        if (pm.pmoveEvent) {
+            // a fall or a splash counts once: not to be run again
+            m_newestMove.commandTime = 0;
+        }
 
         // if we're not moving, set the blocked flag in case the user is trying to move
         if ((ucmd->forwardmove || ucmd->rightmove) && ((oldpos - origin).length() < 0.005f)) {
@@ -4803,6 +4807,7 @@ void Player::MoveOnServerClock(int frameMsec)
     int       clock     = 0;
     qboolean  released  = qfalse;
     qboolean  standingStill;
+    int       guess = 0;
     int       n;
 
     if (!ActiveOnMoveClock() || EventPending(EV_Player_Respawn)) {
@@ -4820,15 +4825,28 @@ void Player::MoveOnServerClock(int frameMsec)
 
     const Vector frameOldOrigin = origin;
     if (m_newestMove.commandTime) {
+        // SendNewestMove left the client's state as the newest command did
+        const playerState_t *from = &m_clockMove;
+
         if (LeftMoveClock()) {
             m_newestMove.commandTime = 0;
+        } else if (m_newestMove.commandTime < m_moveClock.clock && m_newestMove.commandTime < m_moveClock.lastCmdTime
+                   && !G_TestEntityPosition(this, m_newestMove.origin)) {
+            // the commands the last tick had to guess are here: run them in its place, so that their
+            // client, which has run them too, needs no correction
+            from         = &m_newestMove;
+            guess        = m_moveClock.clock - from->commandTime;
+            origin       = from->origin; // the first of them links it
+            velocity     = from->velocity;
+            groundentity = from->groundEntityNum != ENTITYNUM_NONE ? &g_entities[from->groundEntityNum] : NULL;
+            client->ps.groundEntityNum = from->groundEntityNum;
         }
-        // SendNewestMove left the client's state as the newest command did
-        client->ps.fLeanAngle  = m_clockMove.fLeanAngle;
-        client->ps.feetfalling = m_clockMove.feetfalling;
+        client->ps.fLeanAngle  = from->fLeanAngle;
+        client->ps.feetfalling = from->feetfalling;
+        VectorCopy(from->falldir, client->ps.falldir);
     }
 
-    n = PlayerMove_BuildTickSteps(&m_moveClock, level.svsTime, frameMsec, steps, &startTime, &clock, &released);
+    n = PlayerMove_BuildTickSteps(&m_moveClock, level.svsTime, frameMsec + guess, steps, &startTime, &clock, &released);
 
     moveresult             = MOVERESULT_NONE;
     client->ps.commandTime = startTime;
