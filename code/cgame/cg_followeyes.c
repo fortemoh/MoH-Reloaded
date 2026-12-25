@@ -49,6 +49,9 @@ cvar_t *cg_spectatefirstperson;
 // the player's model's animation slots: the legs in 0 and 1, the upper body in 2 and 3
 #define FE_TORSO_SLOT 2
 
+// a hit's pain animation, which takes up to half off the others' weights (Player::AdjustAnimBlends)
+#define FE_PAIN_SLOT 4
+
 // bg_local.h's PELVIS_TAG: its roll is 0.8 of the lean (PmoveAdjustAngleSettings)
 #define FE_PELVIS_BONE 3
 
@@ -1462,6 +1465,7 @@ void CG_FollowEyes_Snapshot(snapshot_t *snap)
         if (ptiki && fi) {
             const int   lastIndex = fe.torsoAnim.index;
             const float lastTime  = fe.torsoAnim.time;
+            const float weight    = fi->weight / (1 - pl->frameInfo[FE_PAIN_SLOT].weight * 0.5f);
             int         frame;
 
             if (FE_AnimChanged(&fe.torsoAnim, fi->index, fi->time)) {
@@ -1485,8 +1489,8 @@ void CG_FollowEyes_Snapshot(snapshot_t *snap)
                 vmAnim = frame;
             }
 
-            active         = fi->weight + 0.01f >= fe.torsoWeight;
-            fe.torsoWeight = fi->weight;
+            active         = weight + 0.01f >= fe.torsoWeight;
+            fe.torsoWeight = weight;
         } else {
             fe.torsoAnim.index = -1;
             fe.torsoWeight     = 0;
