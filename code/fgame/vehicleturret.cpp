@@ -1138,7 +1138,8 @@ void VehicleTurretGun::GetMuzzlePosition(vec3_t position, vec3_t vBarrelPos, vec
             for (i = 0; i < 2; i++) {
                 float diff;
 
-                diff = abs(AngleSubtract(aim_angles[i], ang[i]));
+                // In whole degrees
+                diff = abs((int)AngleSubtract(aim_angles[i], ang[i]));
                 if (diff > m_vAimTolerance[i]) {
                     aim_angles[i] = m_vAimOffset[i] + ang[i];
                 }
