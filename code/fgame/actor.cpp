@@ -5480,7 +5480,7 @@ void Actor::MovePath(float fMoveSpeed)
             if (level.inttime >= m_iWallDodgeTimeout) {
                 m_WallDir = 0;
             } else if (DotProduct2D(mm.desired_dir, m_PrevObstacleNormal) > 0
-                       && CrossProduct2D(mm.desired_dir, m_PrevObstacleNormal) < 0) {
+                       && CrossProduct2D(mm.desired_dir, m_PrevObstacleNormal) * m_WallDir < 0) {
                 m_iWallDodgeTimeout = level.inttime + 1000;
                 m_WallDir           = -m_WallDir;
             }
@@ -5509,6 +5509,7 @@ void Actor::MovePath(float fMoveSpeed)
             mm.desired_dir[0] = -mm.obstacle_normal[1];
             mm.desired_dir[1] = mm.obstacle_normal[0];
         } else {
+            m_WallDir         = 1;
             mm.desired_dir[0] = mm.obstacle_normal[1];
             mm.desired_dir[1] = -mm.obstacle_normal[0];
         }
