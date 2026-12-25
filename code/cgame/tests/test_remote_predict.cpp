@@ -507,39 +507,50 @@ static void test_landing_keys(void)
     }
 }
 
-// strafers already have RPM_FLIP and RPM_DROP growing up to RP_SHARES_FAR (290 ms),
-// so RP_Spare takes nothing from them below that and ramps up past it
-static void test_strafe_spare(void)
+// a run is taken to end earlier, as some stop (RP_Hold)
+static void test_hold(void)
 {
     const rpServer_t srv = {0, 50, 800};
-    rpPlayer_t       fwd, str;
+    double           hold[4]; // who has run for four seconds on the level, up a slope, and strafed to either side
 
-    RP_Reset(&fwd);
-    RP_Reset(&str);
-    for (int s = 0; s < 3; s++) {
-        rpObs_t o;
+    for (int who = 0; who < 4; who++) {
+        const float side = who < 2 ? 0 : who == 2 ? -1.0f : 1.0f;
+        rpPlayer_t  p;
+        rpObs_t     o;
 
-        memset(&o, 0, sizeof(o));
-        o.serverTime  = 10000 + s * 50;
-        o.trTime      = 9900 + s * 50;
-        o.runSpeed    = 262;
-        o.legs.cls    = RPL_MOVE;
-        o.legs.run    = 1;
-        o.legs.dir    = RPD_FWD;
-        o.velocity[0] = 262;
-        o.origin[0]   = s * 13.1f;
-        RP_Ingest(&fwd, &o, &srv);
+        RP_Reset(&p);
+        for (int s = 0; s <= 80; s++) {
+            memset(&o, 0, sizeof(o));
+            o.serverTime  = 10000 + s * 50;
+            o.trTime      = 9900 + s * 50;
+            o.runSpeed    = 262;
+            o.legs.cls    = RPL_MOVE;
+            o.legs.run    = 1;
+            o.legs.dir    = side ? side < 0 ? RPD_RIGHT : RPD_LEFT : RPD_FWD;
+            o.velocity[0] = side ? 0 : 262;
+            o.velocity[1] = side * 209.6f;
+            o.velocity[2] = side ? 0 : 30; // (a long command's shows on the level too)
+            o.origin[0]   = s * o.velocity[0] / 20;
+            o.origin[1]   = s * o.velocity[1] / 20;
+            o.origin[2]   = who == 1 ? s * 1.5f : 0;
+            RP_Ingest(&p, &o, &srv);
+        }
+        hold[who] = RP_Hold(&p, 340);
+        expect_true(RP_Hold(&p, 210) == 0, "nobody is held back up to some 120 ms of ping");
+        expect_true(RP_Hold(&p, 240) <= RP_Hold(&p, 270) && RP_Hold(&p, 270) < hold[who], "and more and more from there on");
+        expect_near(RP_Hold(&p, 400), hold[who], 0.001, "up to a lead of 340 ms");
 
-        o.legs.dir    = RPD_RIGHT;
-        o.velocity[0] = 0;
-        o.velocity[1] = -209.6f;
-        o.origin[0]   = 0;
-        o.origin[1]   = -s * 10.48f;
-        RP_Ingest(&str, &o, &srv);
+        o.serverTime += 50;
+        o.trTime += 50;
+        o.legs.cls    = RPL_FALL;
+        o.velocity[2] = -200;
+        o.origin[2] -= 10;
+        RP_Ingest(&p, &o, &srv);
+        expect_true(RP_Hold(&p, 340) == 0, "and nobody in the air");
+        expect_true(who == 1 || !p.slopeAt, "and a fall is no slope");
     }
-    expect_true(RP_Spare(&fwd, 285.0) > 5.0, "forward runs trim horizon at 200 ms ping");
-    expect_true(RP_Spare(&str, 285.0) == 0.0, "strafing keeps full horizon up to RP_SHARES_FAR");
-    expect_true(RP_Spare(&str, 340.0) > 3.0 && RP_Spare(&str, 340.0) < RP_Spare(&fwd, 340.0), "strafing trims less past RP_SHARES_FAR");
+    expect_true(hold[0] < hold[1], "less on the level than on a slope");
+    expect_near(hold[2], hold[3], 0.02, "and as much to both sides");
 }
 
 // a runner toward a wall: not on into it, but slower and to the side that is open
@@ -575,7 +586,8 @@ static void test_walls(void)
         expect_true(RP_Predict(&p, o.serverTime + 200, 0, at[k], &horizon), "a runner toward a wall");
     }
     expect_near(at[0][1], 0, 1.5, "straight on with nothing there");
-    expect_true(at[1][0] < at[0][0] - 3 && at[2][0] < at[0][0] - 3, "less far with a wall ahead");
+    // (2.4 units; 3.2 before the network was told of the time before. Near the walls of the matches it is nearer than then)
+    expect_true(at[1][0] < at[0][0] - 2.2f && at[2][0] < at[0][0] - 2.2f, "less far with a wall ahead");
     expect_true(at[1][1] > 2 && at[2][1] < -2, "to the side that is open");
     expect_near(at[1][1], -at[2][1], 0.01, "the same to both sides");
     expect_near(at[1][0], at[2][0], 0.01, "and as far");
@@ -646,6 +658,201 @@ static void test_classify(void)
     expect_true(a.cls == RPL_OTHER, "a torso animation");
     RP_ClassifyAnim(NULL, &a);
     expect_true(a.cls == RPL_NONE, "no name");
+
+    // what the torso does, which the shares are told
+    static const struct {
+        const char *name;
+        int         does;
+    } torsos[] = {
+        {"mp40_stand_fire", RPT_FIRE},        {"mp40_reload", RPT_RELOAD},     {"kar98_stand_rechamber", RPT_RECHAMBER},
+        {"rifle_stand_raise", RPT_RAISE},     {"mg_crouch_lower", RPT_LOWER},  {"grenade_stand_charge", RPT_CHARGE},
+        {"pistol_pain_ducked", RPT_PAIN},     {"rifle_stand_idle", RPT_NONE},  {"mp40_stand_run_fwd", RPT_NONE},
+    };
+    for (const auto &t : torsos) {
+        RP_ClassifyAnim(t.name, &a);
+        expect_true(a.torso == t.does, t.name);
+    }
+}
+
+// somebody dodges, turning, near a wall, with a history of it: the same scene turned over is
+// drawn turned over, but for rounding
+static void test_sides_alike(void)
+{
+    const rpServer_t srv = {0, 50, 800};
+    float            at[2][2], yaw[2], turn[2];
+
+    for (int side = 0; side < 2; side++) {
+        const float sign = side ? -1.0f : 1.0f;
+        rpPlayer_t  p;
+        rpObs_t     o;
+
+        RP_Reset(&p);
+        for (int i = 0; i < 14; i++) {
+            const int   left = i / 4 % 2;
+            const float a    = 0.05f * i;
+
+            memset(&o, 0, sizeof(o));
+            o.serverTime  = 10000 + i * 50;
+            o.trTime      = o.serverTime - 40;
+            o.runSpeed    = 262;
+            o.yaw         = sign * a * (180.0f / (float)M_PI);
+            o.velocity[0] = 180 * cosf(a) - (left ? 120.0f : -120.0f) * sinf(a);
+            o.velocity[1] = sign * (180 * sinf(a) + (left ? 120.0f : -120.0f) * cosf(a));
+            o.origin[0]   = i * 9.0f;
+            o.torso       = i > 8 ? RPT_FIRE : RPT_NONE;
+            o.pitch       = 5;
+            o.lean        = sign * 3.0f * i;
+            o.foe         = {1, {300, sign * 90}, {-50, sign * 150}};
+            o.mate        = {1, {-20, sign * -45}, {200, sign * 30}};
+            RP_ClassifyAnim("smg_stand_run_fwd", &o.legs);
+            for (int r = 0; r < 4; r++) {
+                o.wall[side ? RP_RAYS - 1 - r : r] = 0.2f + 0.1f * r;
+            }
+            RP_Ingest(&p, &o, &srv);
+        }
+        expect_true(p.pathValid && RP_Predict(&p, o.serverTime + 180, 0, at[side], NULL), "one who dodges");
+        yaw[side] = RP_PredictYaw(&p, 130, &turn[side]);
+
+        // the turn's speed is the turn's: a ms later they face as much further
+        float       other;
+        const float later = RP_PredictYaw(&p, 131, &other);
+        expect_near(later - yaw[side], (turn[side] + other) / 2, 0.002, "the speed they turn at");
+    }
+    expect_near(yaw[0], -yaw[1], 0.02, "facing as far to both sides");
+    expect_near(turn[0], -turn[1], 0.001, "and turning as fast");
+    expect_near(at[0][0], at[1][0], 0.02, "as far to both sides");
+    expect_near(at[0][1], -at[1][1], 0.02, "and as far to the side");
+    expect_true(fabsf(at[0][1]) > 1, "which is to a side at all");
+}
+
+// who runs in a circle is drawn turning on for longer than a turn that dies out (RP_FACE_TAU)
+static void test_turns_on(void)
+{
+    const rpServer_t srv = {0, 50, 800};
+    rpPlayer_t       p;
+    float            speed;
+
+    RP_Reset(&p);
+    for (int i = 0; i < 20; i++) {
+        const float a = i * 3 * (float)M_PI / 180;
+        rpObs_t     o;
+
+        memset(&o, 0, sizeof(o));
+        o.serverTime  = 10000 + i * 50;
+        o.trTime      = o.serverTime - 40;
+        o.runSpeed    = 262;
+        o.yaw         = i * 3.0f;
+        o.velocity[0] = 262 * cosf(a);
+        o.velocity[1] = 262 * sinf(a);
+        o.origin[0]   = 250 * sinf(a);
+        o.origin[1]   = 250 * (1 - cosf(a));
+        RP_ClassifyAnim("smg_stand_run_fwd", &o.legs);
+        RP_Ingest(&p, &o, &srv);
+    }
+    const float turned = RP_PredictYaw(&p, 150, &speed) - 57; // (of the 9 degrees they go on to turn; 4.7 when it dies out)
+    expect_true(turned > 6 && turned < 9, "who runs in a circle turns on");
+}
+
+// who runs straight on past an enemy, and is then stopped by a wall that no keys explain, isn't
+// drawn to the side for it
+static void test_aside(void)
+{
+    const rpServer_t srv = {0, 50, 800};
+
+    for (int side = -1; side <= 1; side += 2) {
+        rpPlayer_t p;
+        rpObs_t    o;
+        float      at[2];
+
+        RP_Reset(&p);
+        for (int i = 0; i < 21; i++) {
+            const int runs = i < 20;
+
+            memset(&o, 0, sizeof(o));
+            o.serverTime  = 10000 + i * 50;
+            o.trTime      = o.serverTime - 40;
+            o.origin[0]   = (runs ? i : 20) * 13.1f;
+            o.velocity[0] = runs ? 262 : 0;
+            o.runSpeed    = 262;
+            o.foe         = {1, {300, side * 200.0f}, {0, 0}};
+            RP_ClassifyAnim("smg_stand_run_fwd", &o.legs);
+            RP_Ingest(&p, &o, &srv);
+            expect_true(RP_Predict(&p, o.serverTime + 300, 0, at, NULL), "one who passes an enemy");
+            if (i > 6) { // (who has just come into view may do anything. It was 0.4 before the network was taught to leave out small guesses)
+                expect_true(fabsf(at[1]) < 0.25f, runs ? "straight on is drawn straight on" : "and stopped by a wall, not to the side");
+            }
+        }
+    }
+}
+
+// a client that gets 20 snapshots a second is told the same past by a server of 20 frames a
+// second and by one of 40; and one that gets all 40 has it at the same times
+static void test_past(void)
+{
+    rpPlayer_t p[3];
+
+    for (int k = 0; k < 3; k++) {
+        const rpServer_t srv  = {0, k ? 25 : 50, 800};
+        const int        apart = k == 2 ? 25 : 50;
+
+        RP_Reset(&p[k]);
+        for (int t = 0; t <= 600; t += apart) {
+            const int left = t / 200 % 2;
+            rpObs_t   o;
+
+            memset(&o, 0, sizeof(o));
+            o.serverTime  = 10000 + t;
+            o.trTime      = o.serverTime - 40;
+            o.runSpeed    = 262;
+            o.yaw         = 0.02f * t;
+            o.lean        = 0.05f * t;
+            o.velocity[0] = 180;
+            o.velocity[1] = left ? 120 : -120;
+            o.origin[0]   = t * 0.18f;
+            RP_ClassifyAnim("smg_stand_run_fwd", &o.legs);
+            RP_Ingest(&p[k], &o, &srv);
+        }
+    }
+    for (int i = 0; i < RP_FACTS; i++) {
+        expect_near(p[1].facts[i], p[0].facts[i], 0.001, "the same past from a faster server");
+        const int past = i >= RP_FACTS_NOW && i < RP_FACTS_NOW + RP_PAST * RP_PAST_FACTS && (i - RP_FACTS_NOW) % RP_PAST_FACTS < 4;
+        const int look = i >= RP_FACTS - RP_LOOK_FACTS && i < RP_FACTS - RP_LOOK_FACTS + 5;
+
+        if (past || look) {
+            expect_near(p[2].facts[i], p[0].facts[i], 0.02, "and at the same times with more snapshots");
+        }
+    }
+}
+
+// what a broken server sends makes nobody's place no number
+static void test_broken(void)
+{
+    const rpServer_t srv = {0, 50, 800};
+
+    for (float bad : {-0.3f, -1.0f, INFINITY, -INFINITY, NAN}) {
+        for (int what = 0; what < 4; what++) {
+            rpPlayer_t p;
+            rpObs_t    o;
+            float      at[2], turn;
+
+            RP_Reset(&p);
+            for (int i = 0; i < 6; i++) {
+                memset(&o, 0, sizeof(o));
+                o.serverTime  = 10000 + i * 50;
+                o.trTime      = o.serverTime - 40;
+                o.runSpeed    = 262;
+                o.velocity[0] = 262;
+                o.origin[0]   = i * 13.1f;
+                o.torso       = RPT_FIRE;
+                RP_ClassifyAnim("smg_stand_run_fwd", &o.legs);
+                (what == 0 ? o.torsoTime : what == 1 ? o.pitch : what == 2 ? o.lean : o.foe.at[0]) = bad;
+                o.foe.there = 1;
+                RP_Ingest(&p, &o, &srv);
+            }
+            expect_true(RP_Predict(&p, o.serverTime + 180, 0, at, NULL) && isfinite(at[0]) && isfinite(at[1]), "a place from a broken server");
+            expect_true(isfinite(RP_PredictYaw(&p, 130, &turn)) && isfinite(turn), "and a way they face");
+        }
+    }
 }
 
 // a player runs forward, then strafes right, as a server would show them
@@ -695,7 +902,7 @@ static void test_keys_from_velocity(void)
         float d[2], h;
         int   ok   = RP_Predict(&p, 20000 + 39 * 50 + 100, -1, d, &h);
         float v    = sqrtf(st[2] * st[2] + st[3] * st[3]);
-        const float *keep = p.state[RPM_KEEP];
+        const float  keep[4] = {p.lane.x[RPM_KEEP], p.lane.y[RPM_KEEP], p.lane.vx[RPM_KEEP], p.lane.vy[RPM_KEEP]};
         float held = sqrtf(keep[0] * keep[0] + keep[1] * keep[1]);
         float dist = sqrtf(d[0] * d[0] + d[1] * d[1]);
         expect_true(ok, "a prediction");
@@ -1329,7 +1536,7 @@ static void test_even_run_speed(void)
         expect_true(r->res < 1, c.what);
         RP_Predict(&p, r->obs.serverTime + 150, -1, d, &h);
         for (int i = 0; i < 2; i++) {
-            expect_near(p.state[RPM_KEEP][i], r->obs.velocity[i] * p.lastStep * 0.008f, 0.5f, c.what);
+            expect_near((i ? p.lane.y : p.lane.x)[RPM_KEEP], r->obs.velocity[i] * p.lastStep * 0.008f, 0.5f, c.what);
         }
     }
 
@@ -1737,10 +1944,15 @@ int main(void)
     test_air_matches_pmove();
     test_landing_matches_pmove();
     test_landing_keys();
-    test_strafe_spare();
+    test_hold();
     test_walls();
     test_ladder();
     test_classify();
+    test_sides_alike();
+    test_turns_on();
+    test_aside();
+    test_past();
+    test_broken();
     test_keys_from_velocity();
     test_even_run_speed();
     test_path_order();

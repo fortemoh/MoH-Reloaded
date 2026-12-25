@@ -45,9 +45,17 @@ extern "C" {
 #define RP_HISTORY    16
 #define RP_PATH_STEP  8   // ms per simulated command
 #define RP_PATH_STEPS 64  // so paths reach 512 ms
-#define RP_HIDDEN     48  // hidden values of the network that has them
-#define RP_FACTS      51  // what the shares of the moves are told of a player,
-#define RP_SIDED      28  // from here on what has a left and a right: the walls, their turn and strafe
+#define RP_FACTS_NOW  49  // what the shares of the moves are told of a player now,
+#define RP_SIDED      26  // from here on what has a left and a right: the walls, their turn and strafe
+#define RP_PAST       5   // how they moved and turned at so many snapshots, the newest first,
+#define RP_PAST_FACTS 8   // each with so many facts
+#define RP_BODY_FACTS 9   // what their torso does (RPT_COUNT more) and for how long, how long ago they fired, stood,
+                          // moved and were in the air, how fast they run and climb, and what the legs do,
+#define RP_LOOK_FACTS 20  // and what they look at, how they lean, and who is near them
+#define RP_FACTS      (RP_FACTS_NOW + RP_PAST * RP_PAST_FACTS + RPT_COUNT + RP_BODY_FACTS + RP_LOOK_FACTS)
+#define RP_KNOTS      8   // the shares are known at so many times ahead (rpKnots), and go straight between them
+#define RP_OUT        (RPM_COUNT + 3) // the shares, a shift along and across the way they face, and how that turns on
+#define RP_HOLDS      2   // how much earlier a run ends is known at the last so many of them (RP_Hold)
 #define RP_RAYS       9   // ways around a runner in which the walls are looked for: 90 degrees to their right
                           // to 90 to their left of the way they go, every 22.5
 #define RP_RAY_REACH  200 // that far (units)
@@ -63,6 +71,9 @@ enum { RPD_NONE, RPD_FWD, RPD_BACK, RPD_LEFT, RPD_RIGHT };
 // what somebody on a ladder does, by the torso's animation (RP_PredictLadder)
 enum { RPC_NONE, RPC_HOLD, RPC_UP, RPC_DOWN, RPC_GETON, RPC_GETOFF, RPC_GETON_DOWN, RPC_GETOFF_DOWN };
 
+// what the torso does (RP_ClassifyAnim): who fires, reloads or changes weapons moves another way
+enum { RPT_NONE, RPT_FIRE, RPT_RELOAD, RPT_RECHAMBER, RPT_RAISE, RPT_LOWER, RPT_CHARGE, RPT_PAIN, RPT_BASH, RPT_COUNT };
+
 typedef struct {
     int cls;
     int dir;
@@ -70,6 +81,7 @@ typedef struct {
     int run;
     int takeoff; // a jump's takeoff animation
     int ladder;  // RPC_UP..: one of the ladder's
+    int torso;   // RPT_FIRE..: one of the torso's
 } rpAnim_t;
 
 // Classifies a player animation by name, from the right: <prefix>_<stand|crouch>_<run|walk>_<dir>
@@ -97,6 +109,13 @@ typedef struct {
     float gravity;   // units/s2, 0: 800
 } rpServer_t;
 
+// another player near them
+typedef struct {
+    int   there;
+    float at[2];       // from them (units)
+    float velocity[2];
+} rpOther_t;
+
 // one snapshot of one player
 typedef struct {
     int      serverTime;
@@ -115,6 +134,13 @@ typedef struct {
     int      stumbled; // a step under a low ceiling took their speed, not they (CG_RP_Stumbled)
     int      water; // how deep they stand in water, as bg_pmove's waterlevel: 0 not, 1 feet, 2 waist, 3 head
     int      weapon;   // the model of the weapon they carry, 0 when none is seen
+    int      torso;    // what their torso does (RPT_*),
+    float    torsoTime; // and for how long (seconds)
+    float    upper;     // how much of the torso's animation is over the legs' (actionWeight)
+    float    pitch;     // how far down they look
+    float    lean;      // and how far they lean out to the left (degrees)
+    rpOther_t foe;      // the opponent they face most nearly,
+    rpOther_t mate;     // and the nearest teammate
 } rpObs_t;
 
 typedef struct {
@@ -128,6 +154,16 @@ typedef struct {
     float   res;   // velocity residual of the inference (u/s)
     int     dwell; // snapshots the keys have been held
 } rpRecord_t;
+
+// several moves run side by side (RP_PmoveLanes): a multiple of four that holds the nine keys and the ten moves
+#define RP_LANES 12
+
+typedef struct {
+    float x[RP_LANES], y[RP_LANES], vx[RP_LANES], vy[RP_LANES];
+    float forward[RP_LANES], right[RP_LANES]; // the speed the keys ask for (PM_CmdScale), each way
+    float wish[RP_LANES];                     // and in all
+    float ahead[RP_LANES], aside[RP_LANES];   // the facing
+} rpLanes_t;
 
 typedef struct {
     rpRecord_t rec[RP_HISTORY];
@@ -148,6 +184,9 @@ typedef struct {
     int   changeTime;
     float holdBefore;
 
+    // Added: the serverTime of the last snapshot that had them so, 0 none
+    int   firedAt, stoodAt, movedAt, airAt, slopeAt;
+
     // in the air: the keys they hold there (-1 unknown) and the share of their
     // speed those push with (RP_AirKeys)
     int   airKey;
@@ -163,13 +202,14 @@ typedef struct {
     float late;                         // how much older than usual their last command is (ms)
     int   lateFor;                      // and how many snapshots before had it so already (up to 3)
     float turn[2];                      // their turn: over the last snapshot and over two (degrees a ms)
-    float facts[RP_FACTS];              // what the shares are told, all but the horizon
+    float facts[RP_FACTS];              // what the shares are told
     float evenTurn;                     // the server turns them, a bot, at this rate (degrees a ms), 0 if not
-    float spare;                        // how much earlier their run is taken to end (ms, RP_Spare), set for each frame
-    int   factsAdded;                   // and what the network makes of them, by the scene as it is
-    float hidden[2][RP_HIDDEN], side[2][RPM_COUNT]; // and turned over
-    int   sameAs[RPM_COUNT];            // the first move that is the same as this one here
-    float state[RPM_COUNT][4];          // where each move is at that step: x, y, vx, vy
+    float hold;                         // how much earlier RP_Predict ends their run (ms): RP_Hold's, set by the caller
+    int   factsAdded;                   // and what the network makes of them, once it has been asked:
+    float knot[RP_KNOTS][RP_OUT];       // the shares, not yet as parts of one, the shift and the turn at each of rpKnots,
+    float holds[RP_HOLDS];              // and how much earlier their run ends at the last of them (ms)
+    float facing[2];                    // the way they face
+    rpLanes_t lane;                     // where each move is at lastStep
     int   firstStep, lastStep;          // the steps path holds, none when last < first
     float path[RP_PATH_STEPS + 1][2];   // the weighted mean of the moves
 } rpPlayer_t;
@@ -177,15 +217,16 @@ typedef struct {
 void RP_Reset(rpPlayer_t *p);
 // adds the player's state in a new snapshot, infers keys and rebuilds the paths
 void RP_Ingest(rpPlayer_t *p, const rpObs_t *obs, const rpServer_t *srv);
+// How much earlier than the target a run is taken to end (ms) with that lead, for p->hold
+double RP_Hold(rpPlayer_t *p, double lead);
 // The predicted XY displacement from the newest origin for a target server time
 // (the frame the shot will be traced on, as a continuous time). Returns 0 when
 // there is nothing to predict from. horizonMsec gets the horizon in the
 // player's command time: the lead to the target plus a push by how much later
 // than usual their last command is (half of it; for a player who has held their
-// keys for a while all of it up to RP_PUSH_FULL and half of the rest), which adds at most maxPushMsec (0: no push, < 0: no limit). A player
+// keys for a while all of it up to RP_PUSH_FULL and half of the rest), which adds at most maxPushMsec (0: no push, < 0: no limit), less p->hold. A player
 // none of whose commands the server has run for RP_STALL_FRAMES frames is held
 // where the server has them (displacement 0, horizon 0).
-double RP_Spare(const rpPlayer_t *p, double lead);
 int RP_Predict(rpPlayer_t *p, double targetTime, int maxPushMsec, float out[2], float *horizonMsec);
 void RP_PredictStep(rpPlayer_t *p, int step, float out[2]);
 // Where a player in the air is horizonMsec of their command time later, as an
@@ -200,8 +241,9 @@ void RP_PredictLanded(const rpPlayer_t *p, float airMsec, float horizonMsec, int
 // this (RPC_UP..), so far into its animation (seconds)
 void RP_PredictLadder(int doing, float time, float msec, int frameMsec, float *up, float *forward);
 // The way they face horizonMsec of their command time after the newest record
-// (degrees), their turn dying out; speed: how fast they turn then (degrees a ms)
-float RP_PredictYaw(const rpPlayer_t *p, float horizonMsec, float *speed);
+// (degrees), their turn dying out, by the network's reckoning of it; speed: how fast they
+// turn then (degrees a ms)
+float RP_PredictYaw(rpPlayer_t *p, float horizonMsec, float *speed);
 // the newest record, or NULL
 const rpRecord_t *RP_Newest(const rpPlayer_t *p);
 
