@@ -1243,7 +1243,7 @@ void SV_Init (void)
 	sv_showloss = Cvar_Get ("sv_showloss", "0", 0);
 	sv_padPackets = Cvar_Get ("sv_padPackets", "0", 0);
 	sv_killserver = Cvar_Get ("sv_killserver", "0", 0);
-	sv_mapChecksum = Cvar_Get ("sv_mapChecksum", "", CVAR_ROM | CVAR_SERVERINFO);
+	sv_mapChecksum = Cvar_Get ("sv_mapChecksum", "", CVAR_ROM | (com_target_game->integer > TG_MOH ? CVAR_SERVERINFO : 0));
 	sv_drawentities = Cvar_Get( "sv_drawentities", "1", 0 );
 	sv_deeptracedebug = Cvar_Get( "sv_deeptracedebug", "0", 0 );
     sv_netoptimize = Cvar_Get("sv_netoptimize", "0", 0);
