@@ -173,7 +173,7 @@ float skelAnimDataGameHeader_s::GetAngularDeltaOverTime(float time1, float time2
         delta += m_frame[frameNum2 % numFrames].angleDelta * s;
     } else {
         s     = s - (1.0 - d);
-        delta = m_frame[frameNum2 % numFrames].angleDelta;
+        delta = m_frame[frameNum2 % numFrames].angleDelta * s;
     }
 
     if (delta > -0.001f && delta < 0.001f) {
