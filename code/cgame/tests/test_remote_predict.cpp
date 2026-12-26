@@ -1029,9 +1029,12 @@ static void test_lost_snapshot(void)
     r = feed_lost(&p, -1, 1, 12);
     expect_true(r->key == 7 && r->dwell == dwell + 2, "after one lost snapshot: no change of keys");
 
-    // a strafe from the 6th of the 12 commands between the two
-    r = feed_lost(&p, 66, 1, 11);
-    expect_true(r->trans && r->key == 5 && r->sw == 48, "over one lost snapshot: the strafe, from the 6th command");
+    // The first 60 commands ran before the gap. Switch from forward
+    // to right at each of the 12 possible times in the missing interval.
+    for (int step = 0; step < 12; step++) {
+        r = feed_lost(&p, 60 + step, 1, 11);
+        expect_true(r->trans && r->key == 5 && r->sw == step * 8, "recover each switch time across a lost snapshot");
+    }
     r = feed_lost(&p, 66, 1, 12);
     expect_true(r->key == 5 && r->dwell == 1, "after one lost snapshot: the strafe held on");
 

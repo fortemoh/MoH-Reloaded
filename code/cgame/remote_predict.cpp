@@ -495,17 +495,13 @@ static void RP_InferKeys(rpPlayer_t *p, const rpServer_t *srv)
         float vx, vy, facing[2];
         int msec;
     } step[(RP_MAX_INTERVAL + RP_PATH_STEP - 1) / RP_PATH_STEP];
-    float held[4] = {0, 0, prev->obs.velocity[0], prev->obs.velocity[1]};
+    step[0].vx = prev->obs.velocity[0];
+    step[0].vy = prev->obs.velocity[1];
     for (int i = 0; i < n; i++) {
         const int end = i + 1 == n ? total : (i + 1) * RP_PATH_STEP;
         step[i].msec = end - i * RP_PATH_STEP;
         const float yaw = RP_ShortYaw(prev->obs.yaw + dyaw * end / total);
         RP_Facing(yaw, step[i].facing);
-        step[i].vx = held[2];
-        step[i].vy = held[3];
-        if (prev->key >= 0 && i + 1 < full) {
-            RP_PmoveStep(held, RP_PATH_STEP, rpKeys[prev->key][0], rpKeys[prev->key][1], yaw, cur->W, cur->obs.water, srv->oldCmdScale);
-        }
     }
 
     // how far each of the keys ends off their velocity, taken after so many steps (Changed:
@@ -531,6 +527,12 @@ static void RP_InferKeys(rpPlayer_t *p, const rpServer_t *srv)
                     lanes.aside[j] = step[i].facing[1];
                 }
                 RP_PmoveLanes<RP_LANES>(&lanes, step[i].msec, cur->obs.water);
+                // The first pass runs all keys, including the previous ones.
+                // Reuse that velocity at every possible switch.
+                if (s == 0 && prev->key >= 0 && i + 1 < full) {
+                    step[i + 1].vx = lanes.vx[prev->key];
+                    step[i + 1].vy = lanes.vy[prev->key];
+                }
             }
             for (int j = 0; j < 9; j++) {
                 off[s][j] = hypotf(lanes.vx[j] - cur->obs.velocity[0], lanes.vy[j] - cur->obs.velocity[1]);
