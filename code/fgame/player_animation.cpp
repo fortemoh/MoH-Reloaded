@@ -108,6 +108,7 @@ void Player::SetPartAnim(const char *anim, bodypart_t slot)
 
     if (slot != legs) {
         animdone_Torso = false;
+        CancelEventsOfType(EV_Player_AnimLoop_Torso);
     } else {
         animdone_Legs = false;
     }
@@ -119,11 +120,16 @@ void Player::SetPartAnim(const char *anim, bodypart_t slot)
     if (slot != legs) {
         NewAnim(animnum, EV_Player_AnimLoop_Torso, m_iPartSlot[slot]);
 
-        // Added in Reloaded: realism mode in Allied Assault
+        // Added in Reloaded: realism mode in Allied Assault. The animation keeps its
+        //  length, which clients rely on, and only its end is reported later.
         if (client->ps.iViewModelAnim == VM_ANIM_RELOAD_SINGLE) {
-            float& time = animtimes[m_iPartSlot[slot]];
+            const int   part = m_iPartSlot[slot];
+            const float time = G_SingleReloadTimeAA(GetActiveWeapon(WEAPON_MAIN), AnimTime(part));
 
-            time = G_SingleReloadTimeAA(GetActiveWeapon(WEAPON_MAIN), time);
+            if (time > AnimTime(part)) {
+                SetAnimDoneEvent(NULL, part);
+                PostEvent(EV_Player_AnimLoop_Torso, time, 1 << part);
+            }
         }
     } else {
         NewAnim(animnum, EV_Player_AnimLoop_Legs, m_iPartSlot[legs]);
@@ -155,6 +161,7 @@ void Player::StopPartAnimating(bodypart_t part)
 
     if (part != legs) {
         animdone_Torso = false;
+        CancelEventsOfType(EV_Player_AnimLoop_Torso);
     } else {
         animdone_Legs = false;
     }
