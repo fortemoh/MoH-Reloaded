@@ -3190,7 +3190,7 @@ void Player::Killed(Event *ev)
             // manon_death doesn't exist in 2.0 anymore.
             // The code is left just in case
             //
-            Sound("manon_death", CHAN_VOICE, -1.0f, 160, NULL, -1.0f, 1, 0, 1, 1200);
+            Sound("manon_death", CHAN_DIALOG, -1.0f, 160, NULL, -1.0f, 1, 0, 1, 1200);
         } else {
             Sound("player_death");
         }
