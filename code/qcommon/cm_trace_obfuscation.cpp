@@ -239,6 +239,7 @@ void CM_ObfuscationForShader(obfuscation_t *list, const char *shaderName, float 
         if (!Q_stricmp(shaderName, current->name)) {
             *widthDensity  = current->widthDensity;
             *heightDensity = current->heightDensity;
+            return;
         }
     }
 
@@ -363,6 +364,7 @@ float CM_ObfuscationTraceThroughTree(traceWork_t *tw, int num, float p1f, float 
     vec3_t    mid;
     int       side;
     float     midf;
+    float     obfuscation;
 
     // if < 0, we are in a leaf node
     if (num < 0) {
@@ -423,7 +425,7 @@ float CM_ObfuscationTraceThroughTree(traceWork_t *tw, int num, float p1f, float 
     mid[1] = p1[1] + frac * (p2[1] - p1[1]);
     mid[2] = p1[2] + frac * (p2[2] - p1[2]);
 
-    CM_ObfuscationTraceThroughTree(tw, node->children[side], p1f, midf, p1, mid);
+    obfuscation = CM_ObfuscationTraceThroughTree(tw, node->children[side], p1f, midf, p1, mid);
 
     // go past the node
     if (frac2 < 0) {
@@ -438,7 +440,7 @@ float CM_ObfuscationTraceThroughTree(traceWork_t *tw, int num, float p1f, float 
     mid[1] = p1[1] + frac2 * (p2[1] - p1[1]);
     mid[2] = p1[2] + frac2 * (p2[2] - p1[2]);
 
-    return CM_ObfuscationTraceThroughTree(tw, node->children[side ^ 1], midf, p2f, mid, p2);
+    return obfuscation + CM_ObfuscationTraceThroughTree(tw, node->children[side ^ 1], midf, p2f, mid, p2);
 }
 
 /*
