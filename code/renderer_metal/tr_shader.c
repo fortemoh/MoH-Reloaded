@@ -2266,8 +2266,8 @@ static qboolean ParseShader( char **text, qboolean picmip )
 						ri.Printf(PRINT_WARNING, "WARNING: shader '%s' has depthmask enabled after stage 0!!!\n", shader.name);
 					}
 				}
+				s++;
 			}
-			s++;
 			continue;
 		}
 		// skip stuff that only the QuakeEdRadient needs
