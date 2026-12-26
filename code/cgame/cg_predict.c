@@ -44,6 +44,358 @@ static int        cg_numSolidEntities;
 static centity_t *cg_solidEntities[MAX_ENTITIES_IN_SNAPSHOT];
 static int        cg_numTriggerEntities;
 
+// Incremental closed-command prediction cache (Job 3):
+// Caches predicted state across frames while the base snapshot is unchanged,
+// and advances incrementally by 1+ closed commands when new cl_movefps commands
+// close. Swept trajectory bounds keep distant moving entities from invalidating
+// the cache while any overlapping solid entity change triggers a clean replay.
+#define CG_PREDICT_MAX_NEAR_SOLIDS 64
+
+typedef struct {
+    int    number;
+    int    solid;
+    int    modelindex;
+    int    eFlags;
+    vec3_t netLerpOrigin;
+    vec3_t lerpAngles;
+    vec3_t origin;
+    vec3_t angles;
+} cgPredictSolid_t;
+
+typedef struct {
+    qboolean      valid;
+
+    // Base snapshot & pmove configuration keys
+    int           basePhysicsTime;
+    playerState_t basePs;
+    int           entryTracemask;
+    qboolean      noFootsteps;
+    qboolean      alwaysAllowLean;
+    float         leanMax;
+    float         leanAdd;
+    float         leanRecoverSpeed;
+    float         leanSpeed;
+    int           protocol;
+    int           pmove_fixed;
+    int           pmove_msec;
+    int           serverFrameMsec;
+    int           entryWaterlevel;
+
+    // Learned prediction state at loop entry
+    int           snapSpeed;
+    qboolean      before;
+    qboolean      entryCrouched;
+    qboolean      entryCrouchPending;
+    qboolean      entrySprinting;
+    qboolean      entryCanJump;
+    qboolean      entryJumping;
+    int           entryJumpTime;
+    qboolean      entryMoveHasDelay;
+    int           entryMoveHeldDelay;
+    int           entryFallTime;
+    int           topSpeedLastTime;
+    int           topSpeedAir;
+    int           topSpeedWeapon;
+    int           topSpeedGround[2][2][2];
+    int           topSpeedSprint;
+
+    // Closed-command range covered by cache (before liveCmd)
+    int           firstUsedCmdNum;
+    int           lastPreBefore50CmdNum;
+    int           firstPostCmdTime;
+    int           uptoCmdNum;
+    int           uptoCmdTime;
+    usercmd_t     uptoCmd;
+    usercmd_t     uptoLastPmoveCmd;
+    qboolean      anyJumpPress;
+    qboolean      anySkippedFutureCmd;
+    qboolean      anyUncenteredTrace;
+
+    // Saved post-closed-command state (before liveCmd)
+    playerState_t uptoPs;
+    int           uptoWaterlevel;
+    int           uptoTracemask;
+    qboolean      uptoCrouched;
+    int           uptoUpHeld;
+    qboolean      uptoCrouchPending;
+    qboolean      uptoSprinting;
+    int           uptoJumpTime;
+    qboolean      uptoMoved;
+    qboolean      uptoRanNewest;
+
+    // Swept trajectory bounds across all closed-command traces & pointcontents
+    qboolean      hasTrajBounds;
+    qboolean      hasTrajStart;
+    vec3_t        trajMin;
+    vec3_t        trajMax;
+    float         trajStartMin[2];
+    float         trajStartMax[2];
+
+    // Solid entities overlapping the swept trajectory bounds
+    qboolean         solidsOverflow;
+    int              numNearSolids;
+    cgPredictSolid_t nearSolids[CG_PREDICT_MAX_NEAR_SOLIDS];
+} cgPredictCache_t;
+
+static cgPredictCache_t cg_predictCache;
+static qboolean         cg_recordingTraj;
+
+static void CG_PredictRecordPoint(const vec3_t point)
+{
+    int i;
+
+    if (!cg_predictCache.hasTrajBounds) {
+        VectorCopy(point, cg_predictCache.trajMin);
+        VectorCopy(point, cg_predictCache.trajMax);
+        cg_predictCache.hasTrajBounds = qtrue;
+        return;
+    }
+    for (i = 0; i < 3; i++) {
+        if (point[i] < cg_predictCache.trajMin[i]) {
+            cg_predictCache.trajMin[i] = point[i];
+        }
+        if (point[i] > cg_predictCache.trajMax[i]) {
+            cg_predictCache.trajMax[i] = point[i];
+        }
+    }
+}
+
+static void CG_PredictRecordTrace(
+    const vec3_t start, const vec3_t mins, const vec3_t maxs, const vec3_t end, qboolean cylinder
+)
+{
+    int i;
+
+    if (!mins || !maxs || mins[0] != -maxs[0] || mins[1] != -maxs[1] || (cylinder && maxs[0] > maxs[1])) {
+        cg_predictCache.anyUncenteredTrace = qtrue;
+    }
+
+    if (!cg_predictCache.hasTrajStart) {
+        cg_predictCache.trajStartMin[0] = cg_predictCache.trajStartMax[0] = start[0];
+        cg_predictCache.trajStartMin[1] = cg_predictCache.trajStartMax[1] = start[1];
+        cg_predictCache.hasTrajStart    = qtrue;
+    } else {
+        if (start[0] < cg_predictCache.trajStartMin[0]) {
+            cg_predictCache.trajStartMin[0] = start[0];
+        }
+        if (start[0] > cg_predictCache.trajStartMax[0]) {
+            cg_predictCache.trajStartMax[0] = start[0];
+        }
+        if (start[1] < cg_predictCache.trajStartMin[1]) {
+            cg_predictCache.trajStartMin[1] = start[1];
+        }
+        if (start[1] > cg_predictCache.trajStartMax[1]) {
+            cg_predictCache.trajStartMax[1] = start[1];
+        }
+    }
+
+    for (i = 0; i < 3; i++) {
+        const float lo = Q_min(start[i], end[i]) + (mins ? mins[i] : 0.0f);
+        const float hi = Q_max(start[i], end[i]) + (maxs ? maxs[i] : 0.0f);
+
+        if (!cg_predictCache.hasTrajBounds) {
+            cg_predictCache.trajMin[i] = lo;
+            cg_predictCache.trajMax[i] = hi;
+        } else {
+            if (lo < cg_predictCache.trajMin[i]) {
+                cg_predictCache.trajMin[i] = lo;
+            }
+            if (hi > cg_predictCache.trajMax[i]) {
+                cg_predictCache.trajMax[i] = hi;
+            }
+        }
+    }
+    cg_predictCache.hasTrajBounds = qtrue;
+}
+
+static qboolean CG_PredictBoxesOverlap3D(
+    const vec3_t aMin, const vec3_t aMax, const vec3_t bMin, const vec3_t bMax, float pad
+)
+{
+    return aMin[0] <= bMax[0] + pad && aMax[0] >= bMin[0] - pad && aMin[1] <= bMax[1] + pad
+        && aMax[1] >= bMin[1] - pad && aMin[2] <= bMax[2] + pad && aMax[2] >= bMin[2] - pad;
+}
+
+static qboolean CG_PredictSolidAffectsTraj(
+    const centity_t *cent, const cgPredictCache_t *cache, int checkTime0, int checkTime1, qboolean *rpOverlap
+)
+{
+    const entityState_t *ent = &cent->currentState;
+    vec3_t               bmins, bmaxs, rmins, rmaxs, ang;
+
+    if (!cache->hasTrajBounds) {
+        return qfalse;
+    }
+
+    if (ent->solid == SOLID_BMODEL) {
+        clipHandle_t cmodel = cgi.CM_InlineModel(ent->modelindex);
+        if (!cmodel) {
+            return qfalse;
+        }
+        if (!cgi.R_GetInlineModelBounds) {
+            return qtrue;
+        }
+        cgi.R_GetInlineModelBounds(cmodel, bmins, bmaxs);
+
+        // Trace transform bounds (netLerpOrigin + lerpAngles when EF_LINKANGLES)
+        VectorCopy(bmins, rmins);
+        VectorCopy(bmaxs, rmaxs);
+        if ((ent->eFlags & EF_LINKANGLES) && (cent->lerpAngles[0] || cent->lerpAngles[1] || cent->lerpAngles[2])) {
+            VectorCopy(cent->lerpAngles, ang);
+            CalculateRotatedBounds(ang, rmins, rmaxs);
+        }
+        VectorAdd(rmins, cent->netLerpOrigin, rmins);
+        VectorAdd(rmaxs, cent->netLerpOrigin, rmaxs);
+        if (CG_PredictBoxesOverlap3D(rmins, rmaxs, cache->trajMin, cache->trajMax, 2.0f)) {
+            return qtrue;
+        }
+
+        // PointContents transform bounds (ent->origin + ent->angles)
+        VectorCopy(bmins, rmins);
+        VectorCopy(bmaxs, rmaxs);
+        if (ent->angles[0] || ent->angles[1] || ent->angles[2]) {
+            VectorCopy(ent->angles, ang);
+            CalculateRotatedBounds(ang, rmins, rmaxs);
+        }
+        VectorAdd(rmins, ent->origin, rmins);
+        VectorAdd(rmaxs, ent->origin, rmaxs);
+        return CG_PredictBoxesOverlap3D(rmins, rmaxs, cache->trajMin, cache->trajMax, 2.0f);
+    }
+
+    if (!(cache->entryTracemask & CONTENTS_BBOX)) {
+        return qfalse;
+    }
+
+    IntegerToBoundingBox(ent->solid, bmins, bmaxs);
+    if (ent->eFlags & EF_LINKANGLES) {
+        VectorCopy(bmins, rmins);
+        VectorCopy(bmaxs, rmaxs);
+        if (cent->lerpAngles[0] || cent->lerpAngles[1] || cent->lerpAngles[2]) {
+            VectorCopy(cent->lerpAngles, ang);
+            CalculateRotatedBounds(ang, rmins, rmaxs);
+        }
+        VectorAdd(rmins, cent->netLerpOrigin, rmins);
+        VectorAdd(rmaxs, cent->netLerpOrigin, rmaxs);
+        return CG_PredictBoxesOverlap3D(rmins, rmaxs, cache->trajMin, cache->trajMax, 2.0f);
+    }
+
+    {
+        const float   *o        = cent->netLerpOrigin;
+        const qboolean stockHit = (o[0] + bmaxs[0] >= cache->trajMin[0] - 2.0f
+                                && o[0] + bmins[0] <= cache->trajMax[0] + 2.0f
+                                && o[1] + bmaxs[1] >= cache->trajMin[1] - 2.0f
+                                && o[1] + bmins[1] <= cache->trajMax[1] + 2.0f);
+
+        // Players within 256u XY of any trace start may be relocated by CG_RP_ServerOrigin
+        // linearly between checkTime0 and checkTime1.
+        if (cache->hasTrajStart && ent->eType == ET_PLAYER
+            && o[0] > cache->trajStartMin[0] - 256.0f && o[0] < cache->trajStartMax[0] + 256.0f
+            && o[1] > cache->trajStartMin[1] - 256.0f && o[1] < cache->trajStartMax[1] + 256.0f) {
+            vec3_t rp0, rp1;
+            if (CG_RP_ServerOrigin(cent, checkTime0, rp0)) {
+                CG_RP_ServerOrigin(cent, checkTime1, rp1);
+                {
+                    const float    rminX = Q_min(rp0[0], rp1[0]);
+                    const float    rmaxX = Q_max(rp0[0], rp1[0]);
+                    const float    rminY = Q_min(rp0[1], rp1[1]);
+                    const float    rmaxY = Q_max(rp0[1], rp1[1]);
+                    const qboolean rpHit = (rmaxX + bmaxs[0] >= cache->trajMin[0] - 2.0f
+                                         && rminX + bmins[0] <= cache->trajMax[0] + 2.0f
+                                         && rmaxY + bmaxs[1] >= cache->trajMin[1] - 2.0f
+                                         && rminY + bmins[1] <= cache->trajMax[1] + 2.0f);
+                    if (stockHit || rpHit) {
+                        *rpOverlap = qtrue;
+                        return qtrue;
+                    }
+                    return qfalse;
+                }
+            }
+        }
+        return stockHit;
+    }
+}
+
+static void CG_PredictCaptureNearSolids(cgPredictCache_t *cache, int skipNumber)
+{
+    const int checkTime0 = cache->firstPostCmdTime ? cache->firstPostCmdTime : cache->uptoCmdTime;
+    const int checkTime1 = cache->uptoCmdTime;
+    int       i;
+
+    cache->numNearSolids  = 0;
+    cache->solidsOverflow = qfalse;
+    if (!cache->hasTrajBounds) {
+        return;
+    }
+
+    for (i = 0; i < cg_numSolidEntities; i++) {
+        const centity_t     *cent = cg_solidEntities[i];
+        const entityState_t *ent  = &cent->currentState;
+        qboolean             rpOverlap = qfalse;
+
+        if (ent->number == skipNumber) {
+            continue;
+        }
+        if (!CG_PredictSolidAffectsTraj(cent, cache, checkTime0, checkTime1, &rpOverlap)) {
+            continue;
+        }
+        if (rpOverlap || cache->numNearSolids >= CG_PREDICT_MAX_NEAR_SOLIDS) {
+            cache->solidsOverflow = qtrue;
+            return;
+        }
+        {
+            cgPredictSolid_t *dst = &cache->nearSolids[cache->numNearSolids++];
+            dst->number     = ent->number;
+            dst->solid      = ent->solid;
+            dst->modelindex = ent->modelindex;
+            dst->eFlags     = ent->eFlags;
+            VectorCopy(cent->netLerpOrigin, dst->netLerpOrigin);
+            VectorCopy(cent->lerpAngles, dst->lerpAngles);
+            VectorCopy(ent->origin, dst->origin);
+            VectorCopy(ent->angles, dst->angles);
+        }
+    }
+}
+
+static qboolean CG_PredictSolidsMatch(const cgPredictCache_t *cache, int skipNumber)
+{
+    const int checkTime0 = cache->firstPostCmdTime ? cache->firstPostCmdTime : cache->uptoCmdTime;
+    const int checkTime1 = cache->uptoCmdTime;
+    int       i, matched = 0;
+
+    if (cache->solidsOverflow) {
+        return qfalse;
+    }
+    if (!cache->hasTrajBounds) {
+        return cache->numNearSolids == 0;
+    }
+
+    for (i = 0; i < cg_numSolidEntities; i++) {
+        const centity_t        *cent = cg_solidEntities[i];
+        const entityState_t    *ent  = &cent->currentState;
+        const cgPredictSolid_t *ref;
+        qboolean                rpOverlap = qfalse;
+
+        if (ent->number == skipNumber) {
+            continue;
+        }
+        if (!CG_PredictSolidAffectsTraj(cent, cache, checkTime0, checkTime1, &rpOverlap)) {
+            continue;
+        }
+        if (rpOverlap || matched >= cache->numNearSolids) {
+            return qfalse;
+        }
+        ref = &cache->nearSolids[matched++];
+        if (ref->number != ent->number || ref->solid != ent->solid || ref->modelindex != ent->modelindex
+            || ref->eFlags != ent->eFlags || !VectorCompare(ref->netLerpOrigin, cent->netLerpOrigin)
+            || ((ent->eFlags & EF_LINKANGLES) && !VectorCompare(ref->lerpAngles, cent->lerpAngles))
+            || (ent->solid == SOLID_BMODEL
+                && (!VectorCompare(ref->origin, ent->origin) || !VectorCompare(ref->angles, ent->angles)))) {
+            return qfalse;
+        }
+    }
+    return matched == cache->numNearSolids;
+}
+
 // static	centity_t	*cg_triggerEntities[MAX_ENTITIES_IN_SNAPSHOT];
 
 /*
@@ -474,6 +826,28 @@ static int CG_MovePointContents(const vec3_t point, int passEntityNum)
     cg_lastMove.contents   = CG_PointContents(point, passEntityNum);
     cg_lastMove.pointValid = qtrue;
     return cg_lastMove.contents;
+}
+
+static void CG_RecordPlayerTrace(
+    trace_t     *result,
+    const vec3_t start,
+    const vec3_t mins,
+    const vec3_t maxs,
+    const vec3_t end,
+    int          skipNumber,
+    int          mask,
+    qboolean     cylinder,
+    qboolean     tracedeep
+)
+{
+    CG_PredictRecordTrace(start, mins, maxs, end, cylinder);
+    CG_PlayerTrace(result, start, mins, maxs, end, skipNumber, mask, cylinder, tracedeep);
+}
+
+static int CG_RecordPointContents(const vec3_t point, int passEntityNum)
+{
+    CG_PredictRecordPoint(point);
+    return CG_MovePointContents(point, passEntityNum);
 }
 
 /*
@@ -935,6 +1309,9 @@ static void CG_PredictMove(
         }
     }
     if (jump || cg_jumpTime) {
+        if (jump && cg_recordingTraj) {
+            cg_predictCache.anyJumpPress = qtrue;
+        }
         CG_PredictJump(jump, eye);
     }
     Pmove(&cg_pmove);
@@ -989,19 +1366,27 @@ void CG_PredictPlayerState(void)
     int           snapSpeed;
     qboolean      before, crouched, crouchPending, sprinting;
     int           upHeld;
+    qboolean      wasValidPPS;
+    qboolean      cacheAllowed;
+    qboolean      cacheHit;
+    int           startCmdNum;
+    int           weapon;
 
     cg.hyperspace = qfalse; // will be set if touching a trigger_teleport
 
     // if this is the first frame we must guarantee
     // predicted_player_state is valid even if there is some
     // other error condition
+    wasValidPPS = cg.validPPS;
     if (!cg.validPPS) {
         cg.validPPS               = qtrue;
         cg.predicted_player_state = cg.snap->ps;
+        cg_predictCache.valid     = qfalse;
     }
 
     // demo playback just copies the moves
     if (cg.demoPlayback || (cg.snap->ps.pm_flags & PMF_NO_PREDICTION) || (cg.snap->ps.pm_flags & PMF_FROZEN)) {
+        cg_predictCache.valid = qfalse;
         CG_InterpolatePlayerState(qfalse);
         return;
     }
@@ -1011,6 +1396,7 @@ void CG_PredictPlayerState(void)
     //  Noclip is jittery for some reason, so I'm disabling prediction while
     //  noclipping
     if (cg_nopredict->integer || cg_synchronousClients->integer || (cg.snap->ps.pm_type == PM_NOCLIP)) {
+        cg_predictCache.valid = qfalse;
         CG_InterpolatePlayerState(qtrue);
         return;
     }
@@ -1121,74 +1507,249 @@ void CG_PredictPlayerState(void)
         crouched = crouchPending = qfalse;
     }
 
-    // run cmds
-    moved     = qfalse;
-    ranNewest = qfalse;
-    for (cmdNum = current - CMD_BACKUP + 1; cmdNum <= current; cmdNum++) {
-        // get the command
-        cgi.GetUserCmd(cmdNum, &cg_pmove.cmd);
-
-        if (cg_pmove.pmove_fixed) {
-            PM_UpdateViewAngles(cg_pmove.ps, &cg_pmove.cmd);
+    // run cmds (reusing or incrementally advancing cached closed-command replay when valid)
+    weapon       = cg.predicted_player_state.activeItems[ITEM_WEAPON] + 1;
+    cacheAllowed = wasValidPPS && !cg.thisFrameTeleport && !cg.nextFrameTeleport && !cg_traceinfo->integer;
+    cacheHit     = qfalse;
+    if (cacheAllowed && cg_predictCache.valid && !cg_predictCache.anyUncenteredTrace
+        && cg.physicsTime == cg_predictCache.basePhysicsTime
+        && cg_pmove.tracemask == cg_predictCache.entryTracemask
+        && cg_pmove.noFootsteps == cg_predictCache.noFootsteps
+        && cg_pmove.alwaysAllowLean == cg_predictCache.alwaysAllowLean
+        && cg_pmove.leanMax == cg_predictCache.leanMax && cg_pmove.leanAdd == cg_predictCache.leanAdd
+        && cg_pmove.leanRecoverSpeed == cg_predictCache.leanRecoverSpeed
+        && cg_pmove.leanSpeed == cg_predictCache.leanSpeed && cg_pmove.protocol == cg_predictCache.protocol
+        && cg_pmove.pmove_fixed == cg_predictCache.pmove_fixed && cg_pmove.pmove_msec == cg_predictCache.pmove_msec
+        && cgs.serverFrameMsec == cg_predictCache.serverFrameMsec
+        && snapSpeed == cg_predictCache.snapSpeed && before == cg_predictCache.before
+        && crouched == cg_predictCache.entryCrouched && crouchPending == cg_predictCache.entryCrouchPending
+        && sprinting == cg_predictCache.entrySprinting && cg.canJump == cg_predictCache.entryCanJump
+        && cg.jumping == cg_predictCache.entryJumping && cg_jumpTime == cg_predictCache.entryJumpTime
+        && cg.moveClock.hasDelay == cg_predictCache.entryMoveHasDelay
+        && cg.moveClock.heldDelay == cg_predictCache.entryMoveHeldDelay
+        && (!cg_predictCache.anyJumpPress || cg.fallTime == cg_predictCache.entryFallTime)
+        && cg.topSpeed.lastTime == cg_predictCache.topSpeedLastTime && cg.topSpeed.air == cg_predictCache.topSpeedAir
+        && weapon == cg_predictCache.topSpeedWeapon
+        && (!cg_predictCache.basePs.feetfalling || (cg_pmove.waterlevel < 2) == (cg_predictCache.entryWaterlevel < 2))
+        && current >= cg_predictCache.uptoCmdNum
+        && current - CMD_BACKUP + 1 <= cg_predictCache.firstUsedCmdNum
+        && latestCmd.serverTime >= cg_predictCache.uptoCmdTime
+        && (!cg_predictCache.anySkippedFutureCmd || latestCmd.serverTime == cg_predictCache.uptoCmdTime)
+        && (!cg.lastPredicted.commandTime || cg.lastPredicted.commandTime == cg_predictCache.uptoPs.commandTime)
+        && !memcmp(&cg.predicted_player_state, &cg_predictCache.basePs, sizeof(playerState_t))) {
+        qboolean speedOk = qtrue;
+        if (weapon >= 0 && weapon <= MAX_WEAPONS) {
+            speedOk = cg.topSpeed.sprint[weapon] == cg_predictCache.topSpeedSprint
+                   && !memcmp(
+                       cg.topSpeed.ground[weapon], cg_predictCache.topSpeedGround, sizeof(cg_predictCache.topSpeedGround)
+                   );
         }
-
-        // don't do anything if the time is before the snapshot player time
-        if (cg_pmove.cmd.serverTime <= cg.predicted_player_state.commandTime) {
-            if (cg_pmove.cmd.serverTime > 0 && cg_pmove.cmd.serverTime <= latestCmd.serverTime) {
-                const qboolean down = cg_pmove.cmd.upmove < 0;
-
-                if (cg_pmove.cmd.serverTime > cg.predicted_player_state.commandTime - 50
-                    && ((down && upHeld >= 0) || (before && cg_pmove.cmd.upmove > 0))) {
-                    crouchPending = qfalse;
+        if (speedOk) {
+            qboolean cmdOk = qfalse;
+            if (current == cg_predictCache.uptoCmdNum) {
+                cmdOk = latestCmd.serverTime == cg_predictCache.uptoCmdTime
+                     && !memcmp(&latestCmd, &cg_predictCache.uptoCmd, sizeof(usercmd_t));
+            } else {
+                usercmd_t prevCmd;
+                if (cgi.GetUserCmd(cg_predictCache.uptoCmdNum, &prevCmd)) {
+                    cmdOk = !memcmp(&prevCmd, &cg_predictCache.uptoCmd, sizeof(usercmd_t));
                 }
-                upHeld = cg_pmove.cmd.upmove;
             }
-            continue;
+            if (cmdOk && CG_PredictSolidsMatch(&cg_predictCache, cg.predicted_player_state.clientNum)) {
+                cacheHit = qtrue;
+            }
         }
+    }
 
-        // don't do anything if the command was from a previous map_restart
-        if (cg_pmove.cmd.serverTime > latestCmd.serverTime) {
-            continue;
+    if (cacheHit) {
+        cg.predicted_player_state = cg_predictCache.uptoPs;
+        cg_pmove.waterlevel       = cg_predictCache.uptoWaterlevel;
+        cg_pmove.tracemask        = cg_predictCache.uptoTracemask;
+        cg_pmove.cmd              = cg_predictCache.uptoLastPmoveCmd;
+        crouched                  = cg_predictCache.uptoCrouched;
+        upHeld                    = cg_predictCache.uptoUpHeld;
+        crouchPending             = cg_predictCache.uptoCrouchPending;
+        sprinting                 = cg_predictCache.uptoSprinting;
+        cg_jumpTime               = cg_predictCache.uptoJumpTime;
+        moved                     = cg_predictCache.uptoMoved;
+        ranNewest                 = (current == cg_predictCache.uptoCmdNum) ? cg_predictCache.uptoRanNewest : qfalse;
+        startCmdNum               = cg_predictCache.uptoCmdNum + 1;
+    } else {
+        cg_predictCache.valid = qfalse;
+        if (cacheAllowed) {
+            cg_predictCache.basePhysicsTime     = cg.physicsTime;
+            cg_predictCache.basePs              = cg.predicted_player_state;
+            cg_predictCache.entryTracemask      = cg_pmove.tracemask;
+            cg_predictCache.noFootsteps         = cg_pmove.noFootsteps;
+            cg_predictCache.alwaysAllowLean     = cg_pmove.alwaysAllowLean;
+            cg_predictCache.leanMax             = cg_pmove.leanMax;
+            cg_predictCache.leanAdd             = cg_pmove.leanAdd;
+            cg_predictCache.leanRecoverSpeed    = cg_pmove.leanRecoverSpeed;
+            cg_predictCache.leanSpeed           = cg_pmove.leanSpeed;
+            cg_predictCache.protocol            = cg_pmove.protocol;
+            cg_predictCache.pmove_fixed         = cg_pmove.pmove_fixed;
+            cg_predictCache.pmove_msec          = cg_pmove.pmove_msec;
+            cg_predictCache.serverFrameMsec     = cgs.serverFrameMsec;
+            cg_predictCache.entryWaterlevel     = cg_pmove.waterlevel;
+            cg_predictCache.snapSpeed           = snapSpeed;
+            cg_predictCache.before              = before;
+            cg_predictCache.entryCrouched       = crouched;
+            cg_predictCache.entryCrouchPending  = crouchPending;
+            cg_predictCache.entrySprinting      = sprinting;
+            cg_predictCache.entryCanJump        = cg.canJump;
+            cg_predictCache.entryJumping        = cg.jumping;
+            cg_predictCache.entryJumpTime       = cg_jumpTime;
+            cg_predictCache.entryMoveHasDelay   = cg.moveClock.hasDelay;
+            cg_predictCache.entryMoveHeldDelay  = cg.moveClock.heldDelay;
+            cg_predictCache.entryFallTime       = cg.fallTime;
+            cg_predictCache.topSpeedLastTime    = cg.topSpeed.lastTime;
+            cg_predictCache.topSpeedAir         = cg.topSpeed.air;
+            cg_predictCache.topSpeedWeapon      = weapon;
+            if (weapon >= 0 && weapon <= MAX_WEAPONS) {
+                cg_predictCache.topSpeedSprint = cg.topSpeed.sprint[weapon];
+                memcpy(
+                    cg_predictCache.topSpeedGround, cg.topSpeed.ground[weapon], sizeof(cg_predictCache.topSpeedGround)
+                );
+            } else {
+                cg_predictCache.topSpeedSprint = 0;
+                memset(cg_predictCache.topSpeedGround, 0, sizeof(cg_predictCache.topSpeedGround));
+            }
+            cg_predictCache.firstUsedCmdNum       = current + 1;
+            cg_predictCache.lastPreBefore50CmdNum = -1;
+            cg_predictCache.firstPostCmdTime      = 0;
+            cg_predictCache.anyJumpPress        = qfalse;
+            cg_predictCache.anySkippedFutureCmd = qfalse;
+            cg_predictCache.anyUncenteredTrace  = qfalse;
+            cg_predictCache.hasTrajBounds       = qfalse;
+            cg_predictCache.hasTrajStart        = qfalse;
+            cg_predictCache.solidsOverflow      = qfalse;
+            cg_predictCache.numNearSolids       = 0;
         }
+        moved       = qfalse;
+        ranNewest   = qfalse;
+        startCmdNum = current - CMD_BACKUP + 1;
+    }
 
-        CG_CheckPredictionError();
+    if (startCmdNum <= current) {
+        cg_recordingTraj = cacheAllowed;
+        if (cacheAllowed) {
+            cg_pmove.trace         = CG_RecordPlayerTrace;
+            cg_pmove.pointcontents = CG_RecordPointContents;
+        }
+        for (cmdNum = current - (current - startCmdNum); cmdNum <= current; cmdNum++) {
+            // get the command
+            cgi.GetUserCmd(cmdNum, &cg_pmove.cmd);
 
-        // check for a prediction error from last frame
-        // on a lan, this will often be the exact value
-        // from the snapshot, but on a wan we will have
-        // to predict several commands to get to the point
-        // we want to compare
-        if (cg.predicted_player_state.commandTime == oldPlayerState.commandTime) {
-            if (cg.thisFrameTeleport) {
-                // a teleport will not cause an error decay
-                VectorClear(cg.predictedError);
-                cg.thisFrameTeleport = qfalse;
-                if (cg_showmiss->integer) {
-                    cgi.Printf("PredictionTeleport\n");
+            if (cg_pmove.pmove_fixed) {
+                PM_UpdateViewAngles(cg_pmove.ps, &cg_pmove.cmd);
+            }
+
+            // don't do anything if the time is before the snapshot player time
+            if (cg_pmove.cmd.serverTime <= cg.predicted_player_state.commandTime) {
+                if (cg_pmove.cmd.serverTime > 0 && cg_pmove.cmd.serverTime <= latestCmd.serverTime) {
+                    const qboolean down = cg_pmove.cmd.upmove < 0;
+
+                    if (cg_pmove.cmd.serverTime > cg.predicted_player_state.commandTime - 50) {
+                        if (cacheAllowed && cmdNum < cg_predictCache.firstUsedCmdNum) {
+                            cg_predictCache.firstUsedCmdNum = cmdNum;
+                        }
+                        if ((down && upHeld >= 0) || (before && cg_pmove.cmd.upmove > 0)) {
+                            crouchPending = qfalse;
+                        }
+                    } else if (cacheAllowed) {
+                        // Earlier pre-snapshot cmds <= commandTime-50 only set upHeld, so only
+                        // the last one before the 50ms window can affect later commands.
+                        cg_predictCache.lastPreBefore50CmdNum = cmdNum;
+                    }
+                    upHeld = cg_pmove.cmd.upmove;
+                }
+                continue;
+            }
+
+            // don't do anything if the command was from a previous map_restart
+            if (cg_pmove.cmd.serverTime > latestCmd.serverTime) {
+                if (cacheAllowed) {
+                    cg_predictCache.anySkippedFutureCmd = qtrue;
+                }
+                continue;
+            }
+
+            CG_CheckPredictionError();
+
+            // check for a prediction error from last frame
+            // on a lan, this will often be the exact value
+            // from the snapshot, but on a wan we will have
+            // to predict several commands to get to the point
+            // we want to compare
+            if (cg.predicted_player_state.commandTime == oldPlayerState.commandTime) {
+                if (cg.thisFrameTeleport) {
+                    // a teleport will not cause an error decay
+                    VectorClear(cg.predictedError);
+                    cg.thisFrameTeleport = qfalse;
+                    if (cg_showmiss->integer) {
+                        cgi.Printf("PredictionTeleport\n");
+                    }
                 }
             }
+
+            // if our feet are falling, don't try to move
+            if (cg_pmove.ps->feetfalling && (cg_pmove.waterlevel < 2)) {
+                cg_pmove.cmd.forwardmove = 0;
+                cg_pmove.cmd.rightmove   = 0;
+            }
+
+            if (cg_pmove.pmove_fixed) {
+                cg_pmove.cmd.serverTime =
+                    pmove_msec->integer * ((cg_pmove.cmd.serverTime + pmove_msec->integer - 1) / pmove_msec->integer);
+            }
+
+            if (cacheAllowed) {
+                if (cmdNum < cg_predictCache.firstUsedCmdNum) {
+                    cg_predictCache.firstUsedCmdNum = cmdNum;
+                }
+                if (!cg_predictCache.firstPostCmdTime) {
+                    cg_predictCache.firstPostCmdTime = cg_pmove.cmd.serverTime;
+                }
+            }
+
+            CG_PredictMove(snapSpeed, &crouched, &upHeld, &crouchPending, &sprinting);
+
+            moved = qtrue;
+            if (cmdNum == current) {
+                ranNewest = qtrue;
+            }
+
+            // add push trigger movement effects
+            // CG_TouchTriggerPrediction();
         }
+        cg_recordingTraj       = qfalse;
+        cg_pmove.trace         = CG_PlayerTrace;
+        cg_pmove.pointcontents = CG_MovePointContents;
 
-        // if our feet are falling, don't try to move
-        if (cg_pmove.ps->feetfalling && (cg_pmove.waterlevel < 2)) {
-            cg_pmove.cmd.forwardmove = 0;
-            cg_pmove.cmd.rightmove   = 0;
+        if (cacheAllowed && !cg_predictCache.anyUncenteredTrace) {
+            if (cg_predictCache.lastPreBefore50CmdNum >= 0
+                && cg_predictCache.lastPreBefore50CmdNum < cg_predictCache.firstUsedCmdNum) {
+                cg_predictCache.firstUsedCmdNum = cg_predictCache.lastPreBefore50CmdNum;
+            }
+            cg_predictCache.uptoCmdNum        = current;
+            cg_predictCache.uptoCmdTime       = latestCmd.serverTime;
+            cg_predictCache.uptoCmd           = latestCmd;
+            cg_predictCache.uptoLastPmoveCmd  = cg_pmove.cmd;
+            cg_predictCache.uptoPs            = cg.predicted_player_state;
+            cg_predictCache.uptoWaterlevel    = cg_pmove.waterlevel;
+            cg_predictCache.uptoTracemask     = cg_pmove.tracemask;
+            cg_predictCache.uptoCrouched      = crouched;
+            cg_predictCache.uptoUpHeld        = upHeld;
+            cg_predictCache.uptoCrouchPending = crouchPending;
+            cg_predictCache.uptoSprinting     = sprinting;
+            cg_predictCache.uptoJumpTime      = cg_jumpTime;
+            cg_predictCache.uptoMoved         = moved;
+            cg_predictCache.uptoRanNewest     = ranNewest;
+            CG_PredictCaptureNearSolids(&cg_predictCache, cg_predictCache.basePs.clientNum);
+            cg_predictCache.valid = !cg_predictCache.solidsOverflow;
+        } else {
+            cg_predictCache.valid = qfalse;
         }
-
-        if (cg_pmove.pmove_fixed) {
-            cg_pmove.cmd.serverTime =
-                pmove_msec->integer * ((cg_pmove.cmd.serverTime + pmove_msec->integer - 1) / pmove_msec->integer);
-        }
-
-        CG_PredictMove(snapSpeed, &crouched, &upHeld, &crouchPending, &sprinting);
-
-        moved = qtrue;
-        if (cmdNum == current) {
-            ranNewest = qtrue;
-        }
-
-        // add push trigger movement effects
-        // CG_TouchTriggerPrediction();
     }
 
     CG_CheckPredictionError();
