@@ -30,6 +30,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../fgame/bg_lean.h"
 
 #include <math.h>
+#include <stdint.h>
 #include <string.h>
 #include <ctype.h>
 #include <initializer_list>
