@@ -1517,6 +1517,48 @@ static Result Shots(const char *name, double ping)
 // The limits lie between what is drawn now and what was before 2026-12-22 (in brackets: at 150 ms, three runs)
 static void Check()
 {
+    // Our entity and the private player state can disagree. Use the entity once, including
+    // its exclusions, and fall back to player state only when the entity is missing.
+    {
+        static snapshot_t snap;
+        entityState_t     target = {};
+        entityState_t    &us = snap.entities[0];
+        target.number = 1;
+        target.eFlags = EF_ALLIES;
+        us.eType = ET_PLAYER;
+        us.solid = 1;
+        us.netorigin[0] = 100;
+        snap.ps.origin[0] = 50;
+        snap.ps.stats[STAT_TEAM] = TEAM_AXIS;
+        snap.ps.stats[STAT_HEALTH] = 100;
+        auto checkFoe = [&](const char *what, float expected) {
+            rpObs_t o = {};
+            CG_RP_Look(&snap, &target, &o);
+            const float x = o.foe.there ? o.foe.at[0] : 0;
+            Expect(x == expected, "look", 0, 0, what, x, expected);
+        };
+        snap.numEntities = 1;
+        checkFoe("one local entity", 100);
+        for (int flags : {EF_DEAD, EF_CLIMBWALL, EF_PLAYER_ARTILLERY}) {
+            us.eFlags = flags;
+            checkFoe("inactive entity", 0);
+        }
+        us.eFlags = us.solid = 0;
+        checkFoe("non-solid entity", 0);
+        snap.numEntities = 0;
+        checkFoe("missing entity", 50);
+        snap.ps.stats[STAT_HEALTH] = 0;
+        checkFoe("dead", 0);
+        snap.ps.stats[STAT_HEALTH] = 100;
+        snap.ps.pm_type = PM_CLIMBWALL;
+        checkFoe("ladder", 0);
+        snap.ps.pm_type = PM_NORMAL;
+        for (int flag : {PMF_SPECTATING, PMF_TURRET}) {
+            snap.ps.pm_flags = flag;
+            checkFoe("inactive player state", 0);
+        }
+    }
+
     struct Limit {
         const char *name;
         double      wobble; // of the other player beside the view, units

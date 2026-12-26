@@ -829,11 +829,12 @@ static void test_aside(void)
 // second and by one of 40; and one that gets all 40 has it at the same times
 static void test_past(void)
 {
-    rpPlayer_t p[3];
+    const int intervals[] = {50, 50, 25, 12, 10};
+    rpPlayer_t p[5];
 
-    for (int k = 0; k < 3; k++) {
-        const rpServer_t srv  = {0, k ? 25 : 50, 800};
-        const int        apart = k == 2 ? 25 : 50;
+    for (int k = 0; k < 5; k++) {
+        const int        apart = intervals[k];
+        const rpServer_t srv   = {0, k == 1 ? 25 : apart, 800};
 
         RP_Reset(&p[k]);
         for (int t = 0; t <= 600; t += apart) {
@@ -860,6 +861,13 @@ static void test_past(void)
 
         if (past || look) {
             expect_near(p[2].facts[i], p[0].facts[i], 0.02, "and at the same times with more snapshots");
+        }
+    }
+    // At 80 and 100 Hz even the oldest sample needs its predecessor for the turn rate.
+    for (int k : {3, 4}) {
+        for (int i = RP_FACTS_NOW; i < RP_FACTS_NOW + RP_PAST * RP_PAST_FACTS; i += RP_PAST_FACTS) {
+            expect_near(p[k].facts[i], 1, 0, "full history at high snapshot rates");
+            expect_near(p[k].facts[i + 3], 0.2, 0.001, "turn rate at high snapshot rates");
         }
     }
 }

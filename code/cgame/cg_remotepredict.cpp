@@ -794,16 +794,24 @@ static void CG_RP_Look(const snapshot_t *snap, const entityState_t *es, rpObs_t 
     }
     o->lean  = -AngleNormalize180(es->bone_angles[RP_PELVIS_BONE][ROLL]) / RP_LEAN_PELVIS;
     o->upper = es->actionWeight;
+
+    bool haveLocal = false;
     for (int i = 0; i < snap->numEntities; i++) {
         const entityState_t *other = &snap->entities[i];
 
-        if (other->eType == ET_PLAYER && other->number != es->number && other->solid
-            && !(other->eFlags & (EF_DEAD | EF_CLIMBWALL | EF_PLAYER_ARTILLERY))) {
+        if (other->eType != ET_PLAYER || other->number == es->number) {
+            continue;
+        }
+        if (other->number == snap->ps.clientNum) {
+            haveLocal = true;
+        }
+        if (other->solid && !(other->eFlags & (EF_DEAD | EF_CLIMBWALL | EF_PLAYER_ARTILLERY))) {
             see(other->netorigin, other->pos.trDelta, other->eFlags & EF_ANY_TEAM);
         }
     }
     const int ours = snap->ps.stats[STAT_TEAM];
-    if (ours > TEAM_SPECTATOR) {
+    if (!haveLocal && snap->ps.clientNum != es->number && ours > TEAM_SPECTATOR && snap->ps.stats[STAT_HEALTH] > 0
+        && snap->ps.pm_type == PM_NORMAL && !(snap->ps.pm_flags & (PMF_SPECTATING | PMF_TURRET))) {
         see(snap->ps.origin, snap->ps.velocity, ours == TEAM_ALLIES ? EF_ALLIES : ours == TEAM_AXIS ? EF_AXIS : 0);
     }
 }
