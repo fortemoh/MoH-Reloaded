@@ -42,12 +42,13 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 extern "C" {
 #endif
 
-#define RP_HISTORY    16
+#define RP_RECENT     16  // window for command timing and stalls
 #define RP_PATH_STEP  8   // ms per simulated command
 #define RP_PATH_STEPS 64  // so paths reach 512 ms
 #define RP_FACTS_NOW  49  // what the shares of the moves are told of a player now,
 #define RP_SIDED      26  // from here on what has a left and a right: the walls, their turn and strafe
 #define RP_PAST       5   // how they moved and turned at so many snapshots, the newest first,
+#define RP_HISTORY    (RP_PAST * 5 + 1) // at 100 Hz each 50 ms interval spans five records, plus the starting point
 #define RP_PAST_FACTS 8   // each with so many facts
 #define RP_BODY_FACTS 9   // what their torso does (RPT_COUNT more) and for how long, how long ago they fired, stood,
                           // moved and were in the air, how fast they run and climb, and what the legs do,

@@ -329,9 +329,9 @@ static rpRecord_t *RP_At(rpPlayer_t *p, int back)
     return &p->rec[(p->head - back + RP_HISTORY) % RP_HISTORY];
 }
 
-static const rpRecord_t *RP_AtC(const rpPlayer_t *p, int back)
+static const rpRecord_t *RP_AtC(const rpPlayer_t *p, int back, int limit = RP_RECENT)
 {
-    if (back >= p->count) {
+    if (back >= p->count || back >= limit) {
         return NULL;
     }
     return &p->rec[(p->head - back + RP_HISTORY) % RP_HISTORY];
@@ -726,7 +726,7 @@ static double RP_UsualOffset(const rpPlayer_t *p, int frameMsec)
     // stall for a while after they resume; without them it stays their usual
     // offset. When every record is one (a long stall), use them all.
     for (int pass = 0; pass < 2 && !n; pass++) {
-        for (int i = 0; i < RP_HISTORY; i++) {
+        for (int i = 0; i < RP_RECENT; i++) {
             const rpRecord_t *r = RP_AtC(p, i);
             if (!r) {
                 break;
@@ -1083,7 +1083,8 @@ static void RP_AddPast(rpPlayer_t *p, int every)
     float            *x = p->facts + RP_FACTS_NOW;
 
     for (int i = 0; i < RP_PAST; i++, x += RP_PAST_FACTS) {
-        const rpRecord_t *q = RP_AtC(p, i * every), *older = RP_AtC(p, (i + 1) * every);
+        const rpRecord_t *q     = RP_AtC(p, i * every, RP_HISTORY);
+        const rpRecord_t *older = RP_AtC(p, (i + 1) * every, RP_HISTORY);
 
         if (!q) {
             continue;
