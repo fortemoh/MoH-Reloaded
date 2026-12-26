@@ -342,7 +342,7 @@ static bool ServerCanStand(const playerState_t &sv)
 }
 
 // a connection that swings: some commands come 30 ms sooner than usual. The server tells the newest
-// one then, except when a jump or a crouch begins (Player::SendNewestMove)
+// one then, except when a jump or a crouch begins (Player::EndFrame)
 static bool g_uneven = false;
 static int  g_gapAt  = 0; // the commands of 200 ms from then on all come at the end of them
 
@@ -391,10 +391,10 @@ static World Simulate(
     int       nextCmdAt       = cmdStep;
     usercmd_t lastUcmd        = {};
 
-    auto calcSpeed = [&](const usercmd_t &c, int svTime) -> int {
+    auto calcSpeed = [&](playerState_t &ps, const usercmd_t &c, int svTime) -> int {
         const int gun     = inFn(c.serverTime, t0).gun;
-        sv.activeItems[1] = gun;
-        if (sv.groundEntityNum == ENTITYNUM_NONE) {
+        ps.activeItems[1] = gun;
+        if (ps.groundEntityNum == ENTITYNUM_NONE) {
             return BG_SpeedTimes(200, 1.1f);
         }
         const bool sprinting = shSprint && (c.buttons & BUTTON_RUN) && sprintStart && (svTime - sprintStart) > 5000;
@@ -454,7 +454,7 @@ static World Simulate(
                     PlayerMove_PushCmd(&mc, &c);
                 }
             } else {
-                sv.speed    = calcSpeed(c, t);
+                sv.speed    = calcSpeed(sv, c, t);
                 sv.pm_flags = (sv.pm_flags & ~(PMF_DUCKED | PMF_VIEW_JUMP_START))
                             | (duck ? PMF_DUCKED : 0)
                             | (jumpStart ? PMF_VIEW_JUMP_START : 0);
@@ -486,7 +486,7 @@ static World Simulate(
                     const int n   = PlayerMove_BuildTickSteps(&mc, t, 50, steps, &st, &clk, &rel);
                     sv.commandTime = st;
                     for (int k = 0; k < n; k++) {
-                        sv.speed    = calcSpeed(steps[k], t);
+                        sv.speed    = calcSpeed(sv, steps[k], t);
                         sv.pm_flags = (sv.pm_flags & ~(PMF_DUCKED | PMF_VIEW_JUMP_START))
                                     | (duck ? PMF_DUCKED : 0)
                                     | (jumpStart ? PMF_VIEW_JUMP_START : 0);
@@ -498,6 +498,7 @@ static World Simulate(
                     usercmd_t     preview[PLAYERMOVE_CMD_CAP];
                     const int     pn = n > 0 ? PlayerMove_BuildPreviewSteps(&mc, clk, 50, preview) : 0;
                     for (int k = 0; k < pn; k++) {
+                        eyePs.speed = calcSpeed(eyePs, preview[k], t);
                         RunServerPmove(eyePs, preview[k]);
                     }
                     w.shots.push_back({pn > 0 ? preview[pn - 1].serverTime : clk, eyePs.origin[1]});
@@ -551,9 +552,7 @@ static World Simulate(
 
             Snap sn = {t + ping - ping / 2, t, sv};
             if (g_uneven && sv.velocity[2] == velocityZ && sv.viewheight == viewheight) {
-                sn.ps.commandTime = newest.commandTime;
-                VectorCopy(newest.origin, sn.ps.origin);
-                VectorCopy(newest.velocity, sn.ps.velocity);
+                PlayerMove_Report(&sn.ps, &newest);
             }
             for (int i = 0; i < 3; i++) {
                 sn.ps.origin[i]   = truncf(sn.ps.origin[i] * 16.0f) / 16.0f;
@@ -823,8 +822,72 @@ static Input ActShSprintCycle(int t, int t0)
     return i;
 }
 
+// A brief walk ends on the server tick, between two acknowledged runs.
+static void CheckPreviewSpeed()
+{
+    auto briefWalk = [](int t, int t0) {
+        Input in;
+        in.f = 1;
+        in.run = t <= t0 - 50 || t > t0;
+        return in;
+    };
+    g_uneven = true;
+    const World w = Simulate(briefWalk, 2100, 200, 0, true, 10, 0, false, false);
+    g_uneven = false;
+    SetupCgameHooks(0, 100.0f);
+    g_world = &w;
+    memset(&cg, 0, sizeof(cg));
+    static snapshot_t snap;
+    cg.snap = &snap;
+    cgs.evenMoves = qtrue;
+    for (const Snap &s : w.snaps) {
+        if (s.svTime < 2000 || s.svTime > 2200) {
+            continue;
+        }
+        snap.ps = s.ps;
+        snap.serverTime = cg.time = s.svTime;
+        g_cmdNow = cg.time / 10 - 1;
+        CG_PredictPlayerState();
+    }
+    CHECK(snap.ps.commandTime == 2130 && snap.ps.speed == 262);
+    CHECK(cg.topSpeed.ground[1][0][1][0] == 262);
+    cgs.evenMoves = qfalse;
+}
+
+static void CheckMoveDelayReset()
+{
+    // While moving, a 20 ms change would keep the previous delay indefinitely.
+    const World w = Simulate(ActWalk, 5000, 60, 0, false, 10, 100, false, false);
+    SetupCgameHooks(0, 100.0f);
+    g_world = &w;
+    memset(&cg, 0, sizeof(cg));
+    static snapshot_t snap;
+    snap.ps = w.snaps[0].ps;
+    snap.ps.velocity[0] = 262;
+    cg.snap = &snap;
+    for (int t = 1000; t <= 5050; t += 50) {
+        CG_SetEvenMoves(t != 2000 ? qtrue : qfalse);
+        if (t == 2000) {
+            CHECK(!cg.moveClock.hasDelay && !cg.moveClock.delayCount);
+            continue; // no predicted frame between the two changes
+        }
+        snap.serverTime = cg.time = t;
+        snap.ps.commandTime = t - (t < 2000 ? 120 : 100);
+        g_cmdNow = t / 10 - 1;
+        CG_PredictPlayerState();
+        if (t == 1950) {
+            CHECK(cg.moveClock.heldDelay == 120);
+        } else if (t == 2050 || t == 5050) {
+            CHECK(cg.moveClock.hasDelay && cg.physicsTime - cg.moveClock.heldDelay == snap.ps.commandTime);
+        }
+    }
+    cgs.evenMoves = qfalse;
+}
+
 int main()
 {
+    CheckMoveDelayReset();
+    CheckPreviewSpeed();
     g_ceilingZ = 0.0f;
     g_wallY    = 0.0f;
     g_waterZ   = 0.0f;

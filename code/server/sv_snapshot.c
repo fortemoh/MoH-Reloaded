@@ -21,6 +21,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 */
 
 #include "server.h"
+#include "../fgame/g_playermove.h"
 #include "../qcommon/bg_compat.h"
 #include "sv_farplane.h"
 
@@ -1420,6 +1421,9 @@ static void SV_BuildClientSnapshot( client_t *client ) {
 	// grab the current playerState_t
 	ps = SV_GameClientNum( client - svs.clients );
 	frame->ps = *ps;
+	if ( (clent->r.svFlags & SVF_NEWESTMOVE) && clent->client && clent->client->newestMove.commandTime ) {
+		PlayerMove_Report( &frame->ps, &clent->client->newestMove );
+	}
     frame->ps.net_pm_flags = CPT_DenormalizePlayerStateFlags(ps->pm_flags);
     frame->ps.iNetViewModelAnim = CPT_DenormalizeViewModelAnim(ps->iViewModelAnim);
 

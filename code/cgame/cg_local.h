@@ -550,6 +550,15 @@ extern "C" {
         return fps > 0 && fps <= 1000 ? 1000 / (int)fps : 50;
     }
 
+    // Clear the delay even if prediction is suspended throughout the mode change.
+    static inline void CG_SetEvenMoves(qboolean enabled)
+    {
+        if (cgs.evenMoves != enabled) {
+            PlayerMove_Reset(&cg.moveClock, 0, qtrue);
+            cgs.evenMoves = enabled;
+        }
+    }
+
     const char *CG_ConfigString(int index);
     void        CG_AddToTeamChat(const char *str);
     void        CG_NewClientinfo(int clientNum);

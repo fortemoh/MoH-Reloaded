@@ -183,6 +183,17 @@ static inline int PlayerMove_ToldTime(const playerMoveClock_t *c, int clock)
     return Q_max(c->lastCmdTime, clock - Q_max(0, c->clock - c->told) / 2);
 }
 
+// A rewind adds the old guess to the frame. It can only start at the saved state
+// if the new frame starts where the old one ended, even when the delay changes.
+static inline int PlayerMove_ReplayMsec(const playerMoveClock_t *c, int svsTime, int frameMsec, int savedTime)
+{
+    if (!savedTime || savedTime >= c->clock || savedTime >= c->lastCmdTime
+        || svsTime - c->heldDelay - frameMsec != c->clock) {
+        return 0;
+    }
+    return c->clock - savedTime;
+}
+
 static inline int PlayerMove_BuildTickSteps(
     playerMoveClock_t *c,
     int                svsTime,
@@ -299,6 +310,31 @@ static inline int PlayerMove_BuildPreviewSteps(
     }
 
     return n;
+}
+
+// On the last clock tick, run the entire unplayed tail before accepting direct input.
+// The network layer has already accepted these commands and will skip duplicates.
+static inline int PlayerMove_Drain(const playerMoveClock_t *c, int *clock, usercmd_t steps[PLAYERMOVE_CMD_CAP])
+{
+    const int n = PlayerMove_BuildPreviewSteps(c, *clock, c->lastCmdTime - *clock, steps);
+    if (n) {
+        *clock = steps[n - 1].serverTime;
+    }
+    return n;
+}
+
+// Only the owner's outgoing copy follows the acknowledged command. Keep ground
+// contact on the server tick so an early landing cannot look like a crouch.
+static inline void PlayerMove_Report(playerState_t *ps, const playerState_t *move)
+{
+    ps->commandTime = move->commandTime;
+    ps->fLeanAngle  = move->fLeanAngle;
+    ps->feetfalling = move->feetfalling;
+    VectorCopy(move->origin, ps->origin);
+    VectorCopy(move->velocity, ps->velocity);
+    if (ps->groundEntityNum != ENTITYNUM_NONE && move->groundEntityNum != ENTITYNUM_NONE) {
+        ps->speed = move->speed;
+    }
 }
 
 static inline int PlayerMove_TrTime(const playerMoveClock_t *c, int svsTime, int fallbackCommandTime)

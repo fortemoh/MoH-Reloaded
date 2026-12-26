@@ -61,6 +61,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define SVF_VIEWCLIENT                  (1<<17) // Added in Reloaded: build this client's snapshots from
                                                 // the point of view of another client (entityShared_t->viewClient).
                                                 // Used for first-person spectating
+#define SVF_NEWESTMOVE                  (1<<18) // gclient_t::newestMove is valid for the owner's snapshot
 
 typedef struct gclient_s   gclient_t;
 typedef struct dtiki_s     dtiki_t;
@@ -156,6 +157,7 @@ typedef struct {
 struct gclient_s {
     // ps MUST be the first element, because the server expects it
     playerState_t ps; // communicated by server to clients
+    playerState_t newestMove; // last acknowledged move, shared only with SVF_NEWESTMOVE
 
 #ifdef GAME_DLL
     // the rest of the structure is private to game
