@@ -80,10 +80,10 @@ static const realismCommand_t realismGrenades[] = {
     {"models/projectiles/steilhandgranate_primary.tik", "speed 900", "speed 1000"},
 };
 
-// The grenades players start with, in both modes
-static const realismCommand_t grenadeCounts[] = {
-    {"models/weapons/m2frag_grenade.tik",   "dmstartammo 6", "dmstartammo 3"},
-    {"models/weapons/steilhandgranate.tik", "dmstartammo 6", "dmstartammo 3"},
+// Players start with g_nades of them, in both modes
+static const char *const grenadeModels[] = {
+    "models/weapons/m2frag_grenade.tik",
+    "models/weapons/steilhandgranate.tik",
 };
 
 // The seconds it takes to load a single round
@@ -179,8 +179,8 @@ void G_ApplyRealismAA(Entity *ent)
         return;
     }
 
-    for (const realismCommand_t& command : grenadeCounts) {
-        ApplyCommand(ent, command);
+    for (const char *model : grenadeModels) {
+        ApplyCommand(ent, {model, "dmstartammo 6", va("dmstartammo %i", g_nades->integer)});
     }
 
     if (!realismAA) {
