@@ -259,10 +259,10 @@ void CG_RP_RegisterCvars(void)
 // together so an empty slot cannot break a collision chain.
 void CG_RP_ModelUnloaded(int modelindex)
 {
-    static_assert(MAX_MODELS <= (int)(sizeof(s_learn.runCount) / sizeof(s_learn.runCount[0])), "rpLearn_t model table");
+    static_assert(MAX_MODELS <= RP_WEAPONS, "rpLearn_t model table");
     memset(s_animKey, 0, sizeof(s_animKey));
-    if (modelindex >= 0 && modelindex < (int)(sizeof(s_learn.runCount) / sizeof(s_learn.runCount[0]))) {
-        s_learn.runCount[modelindex] = 0;
+    if (modelindex >= 0 && modelindex < RP_WEAPONS) {
+        s_learn.weapon[modelindex] = {};
     }
     for (rpEnt_t &e : s_ents) {
         if (e.modelindex == modelindex) {
@@ -276,6 +276,7 @@ void CG_RP_Init(void)
     memset(s_ents, 0, sizeof(s_ents));
     memset(s_animKey, 0, sizeof(s_animKey));
     RP_LearnReset(&s_learn);
+    s_server.learn = &s_learn;
     RP_LeadReset(&s_lead);
     RP_ClickReset(&s_clickLead);
     s_server.oldCmdScale = 0;

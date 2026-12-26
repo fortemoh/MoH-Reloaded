@@ -656,7 +656,69 @@ static void RP_InferLanding(rpPlayer_t *p, const rpServer_t *srv)
     cur->dwell = prior >= 0 && bk == prior ? 1 : 0;
 }
 
-static void RP_Infer(rpPlayer_t *p, const rpServer_t *srv)
+static void RP_AddSpeed(rpSpeeds_t &speeds, int speed)
+{
+    auto &v = speeds.sample;
+
+    memmove(v + 1, v, sizeof(v) - sizeof(v[0]));
+    v[0] = (unsigned short)speed;
+}
+
+static int RP_SpeedMedian(const rpSpeeds_t &speeds)
+{
+    rpSpeeds_t sorted = {};
+    auto      &v      = sorted.sample;
+    int        n      = 0;
+
+    for (int x : speeds.sample) {
+        if (!x) {
+            break;
+        }
+        int j = n++;
+        while (j && v[j - 1] > x) {
+            v[j] = v[j - 1];
+            j--;
+        }
+        v[j] = (unsigned short)x;
+    }
+    return v[n / 2];
+}
+
+// Walking need not be a fixed fraction of running. Both tables store
+// the equivalent run speed so RP_WishSpeed applies the stance just once.
+static int RP_MoveSpeed(const rpObs_t &o, const rpRecord_t *prev, int oldCmdScale, rpSpeeds_t *speeds, int fallback)
+{
+    if (prev && o.legs.cls == RPL_MOVE && o.trTime != prev->obs.trTime && o.water == prev->obs.water) {
+        const rpObs_t &q = prev->obs;
+        const bool steady = fabsf(o.velocity[0] - q.velocity[0]) < 0.5f && fabsf(o.velocity[1] - q.velocity[1]) < 0.5f
+                         && fabs(RP_Wrap180((double)o.yaw - q.yaw)) < 0.5;
+
+        // A turn can preserve speed. Allow twice the normal tolerance
+        // for a dip while turning before accepting a new speed.
+        if (steady || fabsf(hypotf(o.velocity[0], o.velocity[1]) - hypotf(q.velocity[0], q.velocity[1])) < 0.5f) {
+            const float along[3] = {o.velocity[0], o.velocity[1], o.level ? 0 : o.velocity[2]};
+            const int   speed    = (int)(RP_EvenRunSpeed(along, o.yaw, &o.legs, o.water, oldCmdScale, 0) + 0.5f);
+
+            if (speed && (steady || fabsf((float)speed - o.runSpeed) > 2 * RP_SPEED_DOUBT)) {
+                // Keep slope and weapon transitions out of the shared table.
+                // Even on flat ground a command can leave some vertical speed.
+                if (speeds && o.weapon == q.weapon && fabsf(o.velocity[2]) <= 16) {
+                    RP_AddSpeed(*speeds, speed);
+                }
+                return speed;
+            }
+        }
+    }
+    const int speed = speeds ? RP_SpeedMedian(*speeds) : 0;
+
+    // Keep the newest measurement when it agrees with the median.
+    if (speed && fabsf((float)speeds->sample[0] - speed) <= RP_SPEED_DOUBT) {
+        return speeds->sample[0];
+    }
+    return speed ? speed : fallback;
+}
+
+static void RP_Infer(rpPlayer_t *p, const rpServer_t *srv, const rpSpeeds_t *speeds, int fallback)
 {
     rpRecord_t       *cur  = RP_At(p, 0);
     const rpRecord_t *prev = RP_At(p, 1);
@@ -673,18 +735,30 @@ static void RP_Infer(rpPlayer_t *p, const rpServer_t *srv)
         return;
     }
     RP_InferKeys(p, srv);
-    // Added: no keys explain the move at that speed: they may have changed weapons
-    // since it was seen. The speed they had before, and their weapon's
+    // Zooming can change a weapon's speed. Try alternatives only if
+    // the usual speed fails to explain the movement.
     if (cur->trans && cur->res >= RP_SPEED_DOUBT) {
-        const int tries[2] = {(int)(p->ownSpeedBefore + 0.5f), cur->obs.runSpeed};
+        int other = 0;
+        if (speeds) {
+            for (int speed : speeds->sample) {
+                if (!speed) {
+                    break;
+                }
+                if (fabsf((float)RP_WishSpeed(&cur->obs, speed) - cur->W) > RP_SPEED_DOUBT) {
+                    other = speed;
+                    break;
+                }
+            }
+        }
+        const int tries[] = {other, cur->obs.runSpeed, fallback};
 
         for (int speed : tries) {
-            const rpRecord_t was = *cur;
-            const int        W   = speed > 0 ? RP_WishSpeed(&cur->obs, speed) : 0;
+            const int W = speed > 0 ? RP_WishSpeed(&cur->obs, speed) : 0;
 
-            if (!W || W == was.W) {
+            if (!W || W == cur->W) {
                 continue;
             }
+            const rpRecord_t was = *cur;
             cur->W = W;
             RP_InferKeys(p, srv);
             if (cur->res + RP_SWITCH_COST >= was.res) {
@@ -880,7 +954,7 @@ static int RP_RunAir(const rpPlayer_t *p, float horizonMsec, float out[3], float
         // speed left when they leave (40 to 55 % of it on recorded matches)
         const float ground = fminf(fmaxf(left, 0), (float)r->jumpIn);
         const int   key    = p->airKey >= 0 ? p->airKey : RP_KEY_NONE;
-        const float run    = p->ownSpeed > 0 ? p->ownSpeed : (float)r->obs.runSpeed;
+        const float run    = (float)r->obs.runSpeed;
         float       st[4]  = {0, 0, v[0], v[1]};
 
         if (p->airKey < 0) {
@@ -928,7 +1002,7 @@ int RP_PredictAir(const rpPlayer_t *p, float horizonMsec, float out[3])
 static void RP_RunOn(const rpPlayer_t *p, int key, float vx, float vy, float msec, int water, float out[2])
 {
     const rpRecord_t *r     = RP_AtC(p, 0);
-    const float       run   = (p->ownSpeed > 0 ? p->ownSpeed : (float)r->obs.runSpeed) * (r->obs.legs.crouch ? 0.6f : 1.0f);
+    const float       run   = (float)r->obs.runSpeed * (r->obs.legs.crouch ? 0.6f : 1.0f);
     float             st[4] = {0, 0, vx, vy};
     double            angle;
     // Added: a jump takes speed, a step off an edge doesn't: who still has what their keys run
@@ -1346,7 +1420,7 @@ void RP_Ingest(rpPlayer_t *p, const rpObs_t *obs, const rpServer_t *srv)
         int   ms = obs->serverTime - prev->obs.serverTime;
         // Changed: over the time their commands ran for, when that is longer:
         // after a stall they land at once, and 250 ms of running counted as a
-        // teleport, which forgets the player's speed and keys
+        // teleport, which forgets the player's keys
         if (obs->trTime && prev->obs.trTime && obs->trTime - prev->obs.trTime > ms) {
             ms = obs->trTime - prev->obs.trTime < 1000 ? obs->trTime - prev->obs.trTime : 1000;
         }
@@ -1368,35 +1442,14 @@ void RP_Ingest(rpPlayer_t *p, const rpObs_t *obs, const rpServer_t *srv)
     cur = &p->rec[p->head];
     memset(cur, 0, sizeof(*cur));
     cur->obs = *obs;
-    if (prev) {
-        // Added: their own run speed, as their even movement shows it
-        if (prev->obs.weapon != obs->weapon) {
-            if (p->ownSpeed > 0) {
-                p->ownSpeedBefore = p->ownSpeed;
-            }
-            p->ownSpeed = p->ownWalk = 0;
-        }
-        // (not over a frame that ran none of their commands: the same speed again)
-        // (and in water as deep as then)
-        if (obs->trTime != prev->obs.trTime && obs->water == prev->obs.water
-            && fabsf(obs->velocity[0] - prev->obs.velocity[0]) < 0.5f
-            && fabsf(obs->velocity[1] - prev->obs.velocity[1]) < 0.5f
-            && fabs(RP_Wrap180((double)obs->yaw - (double)prev->obs.yaw)) < 0.5) {
-            const float along[3] = {obs->velocity[0], obs->velocity[1], obs->level ? 0 : obs->velocity[2]};
-            const float run = RP_EvenRunSpeed(along, obs->yaw, &obs->legs, obs->water, srv->oldCmdScale, 0);
 
-            if (run > 0 && !obs->legs.run) {
-                p->ownWalk = run;
-            } else if (run > 0) {
-                if (p->ownSpeed > 0 && fabsf(run - p->ownSpeed) > 2) {
-                    p->ownSpeedBefore = p->ownSpeed;
-                }
-                p->ownSpeed = run;
-            }
-        }
-    }
-    const float own = obs->legs.cls == RPL_MOVE && !obs->legs.run && p->ownWalk > 0 ? p->ownWalk : p->ownSpeed;
-    cur->W   = RP_WishSpeed(obs, own > 0 ? (int)(own + 0.5f) : obs->runSpeed);
+    const int   w       = obs->weapon;
+    rpWeapon_t *weapon  = srv->learn && w >= 0 && w < RP_WEAPONS && obs->runSpeed > 0 ? &srv->learn->weapon[w] : nullptr;
+    const bool  walking = obs->legs.cls == RPL_MOVE && !obs->legs.run;
+    rpSpeeds_t *speeds  = weapon ? (walking ? &weapon->walk : &weapon->run) : nullptr;
+    const int   backup  = weapon ? RP_SpeedMedian(walking ? weapon->run : weapon->walk) : 0;
+
+    cur->W   = RP_WishSpeed(obs, RP_MoveSpeed(*obs, prev, srv->oldCmdScale, speeds, backup ? backup : obs->runSpeed));
     vz       = obs->velocity[2];
     cur->air = !obs->onGround && (obs->legs.cls == RPL_JUMP || obs->legs.cls == RPL_FALL || (fabsf(vz) > 150 && !obs->onSlope));
     // Added: a takeoff animation on a player still on the ground (on a slope
@@ -1421,7 +1474,7 @@ void RP_Ingest(rpPlayer_t *p, const rpObs_t *obs, const rpServer_t *srv)
                   && (step == srv->frameMsec || step == 2 * srv->frameMsec) && dtr > 0 && dtr <= RP_MAX_INTERVAL && !cur->air
                   && !prev->air;
     }
-    RP_Infer(p, srv);
+    RP_Infer(p, srv, speeds, backup);
     p->silent      = RP_StalledFrames(p, srv->frameMsec);
     p->usualOffset = RP_UsualOffset(p, srv->frameMsec);
 
@@ -2570,15 +2623,13 @@ void RP_LearnObserve(
 {
     float run;
 
-    if (weaponModel < 0 || weaponModel >= 1024) {
+    if (weaponModel < 0 || weaponModel >= RP_WEAPONS) {
         return;
     }
-    // Changed: only from a run straight ahead (RP_EvenRunSpeed says why), crouched
-    // too, and with no weapon in the hands. Not from a walk, whose speed is its own
+    // Keep a straight-ahead reference independent of strafe scaling.
     run = legs->run ? RP_EvenRunSpeed(velocity, yaw, legs, 0, srv->oldCmdScale, 1) : 0;
     if (run > 0) {
-        l->runSpeed[weaponModel][l->runCount[weaponModel] % 8] = (int)(run + 0.5f);
-        l->runCount[weaponModel]++;
+        RP_AddSpeed(l->weapon[weaponModel].forward, (int)(run + 0.5f));
         return;
     }
     run = (float)RP_LearnRunSpeed(l, weaponModel);
@@ -2596,23 +2647,7 @@ void RP_LearnObserve(
 
 int RP_LearnRunSpeed(const rpLearn_t *l, int weaponModel)
 {
-    int v[8];
-    int n;
-
-    if (weaponModel < 0 || weaponModel >= 1024 || !l->runCount[weaponModel]) {
-        return 0;
-    }
-    n = l->runCount[weaponModel] < 8 ? l->runCount[weaponModel] : 8;
-    memcpy(v, l->runSpeed[weaponModel], sizeof(int) * n);
-    for (int i = 1; i < n; i++) {
-        int x = v[i], j = i - 1;
-        while (j >= 0 && v[j] > x) {
-            v[j + 1] = v[j];
-            j--;
-        }
-        v[j + 1] = x;
-    }
-    return v[n / 2];
+    return weaponModel >= 0 && weaponModel < RP_WEAPONS ? RP_SpeedMedian(l->weapon[weaponModel].forward) : 0;
 }
 
 /*

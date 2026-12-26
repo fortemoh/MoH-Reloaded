@@ -1602,6 +1602,64 @@ static void test_even_run_speed(void)
     expect_true(RP_LearnRunSpeed(&l, 0) == 262, "a run forward and sideways teaches no run speed");
 }
 
+// A new track gets the server's speeds for this weapon, including a
+// separate walk speed. No estimate follows the player to another weapon.
+static void test_shared_speeds(void)
+{
+    rpLearn_t  learn = {};
+    rpServer_t srv   = {0, 50, 800, &learn};
+    rpPlayer_t a = {}, b = {};
+    rpObs_t    o = {};
+
+    o.weapon   = 51;
+    o.runSpeed = 264;
+    o.legs     = {RPL_MOVE, RPD_FWD, 0, 1};
+    auto move = [&](rpPlayer_t &p, float x, float y) {
+        o.serverTime += 50;
+        o.trTime += 50;
+        o.velocity[0] = x;
+        o.velocity[1] = y;
+        RP_Ingest(&p, &o, &srv);
+        return RP_Newest(&p)->W;
+    };
+
+    move(a, 260, 0);
+    o.yaw = 90;
+    move(a, 0, 260);
+    expect_true(move(b, 0, 0) == 264, "small dip in a turn leaves the weapon speed alone");
+
+    RP_Reset(&b);
+    o.yaw = 0;
+    move(a, 220, 0);
+    o.yaw = 90;
+    move(a, 0, 220);
+    expect_true(move(b, 0, 0) == 220, "a steady turn tells another runner the weapon speed");
+    o.legs.run = 0;
+    move(a, 0, 135);
+    move(a, 0, 135);
+    RP_Reset(&b);
+    expect_true(move(b, 0, 0) == 135, "walk speed shared separately");
+    o.legs.run = 1;
+    RP_Reset(&b);
+    expect_true(move(b, 0, 0) == 220, "walking leaves the run speed intact");
+
+    o.weapon = 52;
+    expect_true(move(a, 0, 0) == 264, "weapon switch uses the new weapon");
+    o.weapon = 51;
+    RP_LearnReset(&learn);
+    expect_true(move(b, 0, 0) == 264, "clearing the server leaves no player speed");
+
+    // A slope or a repeated command must not set a speed for others.
+    o.velocity[2] = 90;
+    move(a, 0, 200);
+    move(a, 0, 200);
+    o.velocity[2] = 0;
+    o.trTime -= 50;
+    move(a, 0, 200);
+    RP_Reset(&b);
+    expect_true(move(b, 0, 0) == 264, "no speed from a slope or a stalled command");
+}
+
 // the path is run only as far as a frame needs it: in whatever order the
 // frames ask, they get what a fresh one does
 static void test_path_order(void)
@@ -2002,6 +2060,7 @@ int main(void)
     test_broken();
     test_keys_from_velocity();
     test_even_run_speed();
+    test_shared_speeds();
     test_path_order();
     test_rounded_anim_time();
     test_lost_snapshot();

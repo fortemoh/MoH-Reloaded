@@ -104,10 +104,28 @@ enum {
     RPM_COUNT
 };
 
+// Shared by all players on this server. Speeds are in units per second,
+// newest first. Zero marks an unused sample.
 typedef struct {
-    int oldCmdScale; // upstream OpenMoHAA's PM_CmdScale (faster backpedal and strafe)
-    int frameMsec;   // 1000 / sv_fps
-    float gravity;   // units/s2, 0: 800
+    unsigned short sample[6];
+} rpSpeeds_t;
+
+typedef struct {
+    rpSpeeds_t forward; // straight runs also identify the server's PM_CmdScale
+    rpSpeeds_t run, walk;
+} rpWeapon_t;
+
+#define RP_WEAPONS 1024
+typedef struct {
+    rpWeapon_t weapon[RP_WEAPONS];
+    float      strafeStock, strafeOld;
+} rpLearn_t;
+
+typedef struct {
+    int        oldCmdScale; // upstream OpenMoHAA's PM_CmdScale (faster backpedal and strafe)
+    int        frameMsec;   // 1000 / sv_fps
+    float      gravity;     // units/s2, 0: 800
+    rpLearn_t *learn;       // optional shared weapon measurements
 } rpServer_t;
 
 // another player near them
@@ -174,12 +192,6 @@ typedef struct {
 
     double usualOffset; // how much older than the snapshot their last command usually is (ms)
     int    silent;      // server frames in a row, up to the newest, on which none of their commands ran
-
-    // Added: the run speed their own even movement showed last (0: none yet), and
-    // the one before it, which a change of weapon often brings back
-    float ownSpeed;
-    float ownSpeedBefore;
-    float ownWalk; // the run speed their walk would be 0.6 of: AA walks at a speed of its own (sv_walkspeed)
 
     // their last change of keys: the command time (0: none seen), and for how long
     // they had held the keys before (ms, 0 unknown)
@@ -332,15 +344,6 @@ float RP_AnimTimeGap(float shown, float now, float length, int loop);
 // new one comes in from nothing. A slot drawn empty or all but weightless has
 // nothing to fade out.
 int RP_SlotReplaced(int shownAnim, float shownWeight, int anim);
-
-// Server-wide learning: the steady speeds players reach tell the run speed of
-// each weapon and which PM_CmdScale the server runs.
-typedef struct {
-    int   runSpeed[1024][8]; // last steady forward speeds per weapon model
-    int   runCount[1024];
-    float strafeStock;       // evidence weights for the two CmdScale versions
-    float strafeOld;
-} rpLearn_t;
 
 void RP_LearnReset(rpLearn_t *l);
 // feeds one steady observation (velocity and view not changing) of a player with
