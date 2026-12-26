@@ -1476,71 +1476,278 @@ moves like clockwork is no worse off
 // the times ahead at which the network gives the shares (ms). Between two of them they go straight
 static const float rpKnots[RP_KNOTS] = {0, 40, 80, 120, 160, 210, 270, RP_SHARES_FAR};
 
-// the same scene turned over, left for right: the walls change sides, and what is to a side its sign
-static void RP_Turn(float x[RP_FACTS])
-{
-    for (int i = 0; i < RP_RAYS / 2; i++) {
-        for (int first = RP_SIDED; first < RP_SIDED + 2 * RP_RAYS; first += RP_RAYS) {
-            const float right = x[first + i];
+// Folded & register-tiled portable MLP tables built once at runtime from remote_predict_fit.h.
+// Exploits RP_Turn left/right mirror symmetry in both Layer 1 (inputs) and Layer 3 (outputs),
+// fuses rpFitHold linearly into the Layer 1 squash pass, and keeps dense Layer 2/3 accumulators
+// in wide SIMD register tiles (32/24 floats) to saturate FMA pipelines without stack writeback.
+namespace {
 
-            x[first + i]               = x[first + RP_RAYS - 1 - i];
-            x[first + RP_RAYS - 1 - i] = right;
+constexpr int RP_L1_EVEN_SING  = 83;                        // non-bias even inputs (row 0 is bias)
+constexpr int RP_L1_PAIRS      = 8;                         // 2 * (RP_RAYS / 2) swapped wall ray pairs
+constexpr int RP_L1_EVEN_ROWS  = RP_L1_EVEN_SING + RP_L1_PAIRS; // 91
+constexpr int RP_L1_ODD_SING   = 27;
+constexpr int RP_L1_ODD_ROWS   = RP_L1_ODD_SING + RP_L1_PAIRS;  // 35
+
+constexpr int RP_L2_TILE       = 32;
+constexpr int RP_L2_TILES      = RP_FIT_SECOND / RP_L2_TILE; // 64 / 32 = 2
+
+// Layer 3 symmetry split per knot:
+//   Even (10/knot -> 80 total = 32 + 32 + 16): RPM_KEEP..RPM_SWEEP (0..7), shift_along (10), LR_avg
+//   Odd  ( 3/knot -> 24 total): shift_aside (11), turn (12), LR_diff
+constexpr int RP_L3_EVEN_KNOT  = 10;
+constexpr int RP_L3_ODD_KNOT   = 3;
+constexpr int RP_L3_EVEN_OUT   = RP_KNOTS * RP_L3_EVEN_KNOT; // 80
+constexpr int RP_L3_ODD_OUT    = RP_KNOTS * RP_L3_ODD_KNOT;  // 24
+
+static_assert(RP_FIT_FIRST % 16 == 0, "RP_FIT_FIRST must be a multiple of 16");
+static_assert(RP_FIT_SECOND % RP_L2_TILE == 0, "RP_FIT_SECOND must be a multiple of 32");
+static_assert(RP_L3_EVEN_OUT == 80 && RP_L3_ODD_OUT == 24, "unexpected Layer 3 symmetry dimensions");
+static_assert(RP_FACTS == 1 + RP_L1_EVEN_SING + RP_L1_ODD_SING + 2 * RP_L1_PAIRS, "symmetry index count mismatch");
+
+struct rpFoldedNet_t {
+    uint8_t evenIdx[RP_L1_EVEN_SING];
+    uint8_t oddIdx[RP_L1_ODD_SING];
+    uint8_t pairA[RP_L1_PAIRS];
+    uint8_t pairB[RP_L1_PAIRS];
+
+    // Layer 1 row-major (contiguous 352-float streaming rows, 4 rows per accumulator pass)
+    alignas(64) float l1Bias[RP_FIT_FIRST];
+    alignas(64) float l1Even[RP_L1_EVEN_ROWS][RP_FIT_FIRST];
+    alignas(64) float l1Odd[RP_L1_ODD_ROWS][RP_FIT_FIRST];
+    alignas(64) float holdT[RP_HOLDS][RP_FIT_FIRST];
+
+    // Layer 2 blocked into 2 tiles of 32 outputs (8+8 SIMD regs per tile)
+    alignas(64) float l2Bias[RP_L2_TILES][RP_L2_TILE];
+    alignas(64) float l2W[RP_L2_TILES][RP_FIT_FIRST][RP_L2_TILE];
+
+    // Layer 3 symmetry-folded: 80 even outputs (32 + 32 + 16) + 24 odd outputs
+    alignas(64) float l3EvenBias[RP_L3_EVEN_OUT];
+    alignas(64) float l3EvenW0[RP_FIT_SECOND][32];
+    alignas(64) float l3EvenW1[RP_FIT_SECOND][32];
+    alignas(64) float l3EvenW2[RP_FIT_SECOND][16];
+    alignas(64) float l3OddW[RP_FIT_SECOND][RP_L3_ODD_OUT];
+
+    rpFoldedNet_t()
+    {
+        int8_t kind[RP_FACTS] = {}; // 0: even, 1: odd, 2: pair
+        int    nPair = 0;
+        for (int i = 0; i < RP_RAYS / 2; i++) {
+            for (int first = RP_SIDED; first < RP_SIDED + 2 * RP_RAYS; first += RP_RAYS) {
+                const int a  = first + i;
+                const int b  = first + RP_RAYS - 1 - i;
+                pairA[nPair] = (uint8_t)a;
+                pairB[nPair] = (uint8_t)b;
+                kind[a] = kind[b] = 2;
+                nPair++;
+            }
+        }
+        for (int i = RP_SIDED + 2 * RP_RAYS; i < RP_FACTS_NOW; i++) {
+            kind[i] = 1;
+        }
+        for (int i = 0; i < RP_PAST; i++) {
+            const int base = RP_FACTS_NOW + i * RP_PAST_FACTS;
+            kind[base + 2] = 1;
+            kind[base + 3] = 1;
+            kind[base + 7] = 1;
+        }
+        {
+            const int lookBase = RP_FACTS - RP_LOOK_FACTS;
+            for (int i : {2, 3, 4, 9, 12, 15, 17}) {
+                kind[lookBase + i] = 1;
+            }
+        }
+        int nEven = 0, nOdd = 0;
+        for (int i = 1; i < RP_FACTS; i++) {
+            if (kind[i] == 0) {
+                evenIdx[nEven++] = (uint8_t)i;
+            } else if (kind[i] == 1) {
+                oddIdx[nOdd++] = (uint8_t)i;
+            }
+        }
+
+        // Pack Layer 1 row-major
+        memcpy(l1Bias, rpFitFirst[0], sizeof(l1Bias));
+        for (int r = 0; r < RP_L1_EVEN_SING; r++) {
+            memcpy(l1Even[r], rpFitFirst[evenIdx[r]], sizeof(l1Even[r]));
+        }
+        for (int r = 0; r < RP_L1_ODD_SING; r++) {
+            memcpy(l1Odd[r], rpFitFirst[oddIdx[r]], sizeof(l1Odd[r]));
+        }
+        for (int q = 0; q < RP_L1_PAIRS; q++) {
+            const int a = pairA[q], b = pairB[q];
+            for (int j = 0; j < RP_FIT_FIRST; j++) {
+                l1Even[RP_L1_EVEN_SING + q][j] = rpFitFirst[a][j] + rpFitFirst[b][j];
+                l1Odd[RP_L1_ODD_SING + q][j]   = rpFitFirst[a][j] - rpFitFirst[b][j];
+            }
+        }
+
+        // Transpose rpFitHold (first 352 rows -> [2][352])
+        for (int j = 0; j < RP_FIT_FIRST; j++) {
+            for (int h = 0; h < RP_HOLDS; h++) {
+                holdT[h][j] = rpFitHold[j][h];
+            }
+        }
+
+        // Pack Layer 2 into 2 tiles of 32 outputs
+        for (int t = 0; t < RP_L2_TILES; t++) {
+            const int j0 = t * RP_L2_TILE;
+            for (int c = 0; c < RP_L2_TILE; c++) {
+                l2Bias[t][c] = rpFitSecond[RP_FIT_FIRST][j0 + c];
+            }
+            for (int i = 0; i < RP_FIT_FIRST; i++) {
+                for (int c = 0; c < RP_L2_TILE; c++) {
+                    l2W[t][i][c] = rpFitSecond[i][j0 + c];
+                }
+            }
+        }
+
+        // Pack Layer 3 with output symmetry folding
+        auto setEven = [&](int dst, float bias, auto weightAt) {
+            l3EvenBias[dst] = bias;
+            for (int i = 0; i < RP_FIT_SECOND; i++) {
+                const float w = weightAt(i);
+                if (dst < 32) {
+                    l3EvenW0[i][dst] = w;
+                } else if (dst < 64) {
+                    l3EvenW1[i][dst - 32] = w;
+                } else {
+                    l3EvenW2[i][dst - 64] = w;
+                }
+            }
+        };
+        static const int evenMap[9] = {0, 1, 2, 3, 4, 5, 6, 7, 10};
+        for (int k = 0; k < RP_KNOTS; k++) {
+            const int oBase = k * RP_OUT;
+            const int eBase = k * RP_L3_EVEN_KNOT;
+            const int dBase = k * RP_L3_ODD_KNOT;
+
+            for (int m = 0; m < 9; m++) {
+                const int col = oBase + evenMap[m];
+                setEven(eBase + m, rpFitOut[RP_FIT_SECOND][col], [&](int i) { return rpFitOut[i][col]; });
+            }
+            {
+                const int colL = oBase + RPM_LEFT;
+                const int colR = oBase + RPM_RIGHT;
+                setEven(
+                    eBase + 9,
+                    0.5f * (rpFitOut[RP_FIT_SECOND][colL] + rpFitOut[RP_FIT_SECOND][colR]),
+                    [&](int i) { return 0.5f * (rpFitOut[i][colL] + rpFitOut[i][colR]); }
+                );
+                for (int i = 0; i < RP_FIT_SECOND; i++) {
+                    l3OddW[i][dBase + 2] = 0.5f * (rpFitOut[i][colL] - rpFitOut[i][colR]);
+                }
+            }
+            for (int m = 0; m < 2; m++) {
+                const int col = oBase + RPM_COUNT + 1 + m;
+                for (int i = 0; i < RP_FIT_SECOND; i++) {
+                    l3OddW[i][dBase + m] = rpFitOut[i][col];
+                }
+            }
         }
     }
-    for (int i = RP_SIDED + 2 * RP_RAYS; i < RP_FACTS_NOW; i++) {
-        x[i] = -x[i];
-    }
-    x += RP_FACTS_NOW;
-    for (int i = 0; i < RP_PAST; i++, x += RP_PAST_FACTS) {
-        x[2] = -x[2];
-        x[3] = -x[3];
-        x[7] = -x[7];
-    }
-    x += RPT_COUNT + RP_BODY_FACTS;
-    for (int i : {2, 3, 4, 9, 12, 15, 17}) {
-        x[i] = -x[i]; // RP_AddLook's
-    }
+};
+
+static const rpFoldedNet_t &RP_FoldedNet(void)
+{
+    static const rpFoldedNet_t net;
+    return net;
 }
 
-// a layer of the network, for two scenes at once: adds its rows, each times its value in the
-// scene. Four rows at a time: a snapshot of every player goes through here in one frame
-template<int IN, int OUT>
-static void RP_AddRows(const float in[2][IN], const float (*rows)[OUT], float out[2][OUT])
+static void RP_AccumSparse(
+    const float (*__restrict weights)[RP_FIT_FIRST],
+    const uint8_t *__restrict idx,
+    const float *__restrict val,
+    int count,
+    float *__restrict acc
+)
 {
-    int   at[IN], count = 0; // the rows that count
-    float a[4], b[4];
-
-    for (int i = 0; i < IN; i++) {
-        if (in[0][i] != 0 || in[1][i] != 0) {
-            at[count++] = i;
+    for (int j0 = 0; j0 < RP_FIT_FIRST; j0 += 32) {
+        float a[32];
+        for (int c = 0; c < 32; c++) {
+            a[c] = acc[j0 + c];
         }
-    }
-    for (int i = 0; i < count; i += 4) {
-        const float *row[4];
-
-        for (int n = 0; n < 4; n++) {
-            const int r = i + n < count ? at[i + n] : -1;
-
-            row[n] = rows[r < 0 ? 0 : r];
-            a[n]   = r < 0 ? 0 : in[0][r];
-            b[n]   = r < 0 ? 0 : in[1][r];
+        int k = 0;
+        for (; k + 2 <= count; k += 2) {
+            const float             v0 = val[k], v1 = val[k + 1];
+            const float *__restrict r0 = weights[idx[k]] + j0;
+            const float *__restrict r1 = weights[idx[k + 1]] + j0;
+            for (int c = 0; c < 32; c++) {
+                a[c] += v0 * r0[c];
+                a[c] += v1 * r1[c];
+            }
         }
-        for (int j = 0; j < OUT; j++) {
-            out[0][j] += a[0] * row[0][j] + a[1] * row[1][j] + a[2] * row[2][j] + a[3] * row[3][j];
-            out[1][j] += b[0] * row[0][j] + b[1] * row[1][j] + b[2] * row[2][j] + b[3] * row[3][j];
+        if (k < count) {
+            const float             v0 = val[k];
+            const float *__restrict r0 = weights[idx[k]] + j0;
+            for (int c = 0; c < 32; c++) {
+                a[c] += v0 * r0[c];
+            }
+        }
+        for (int c = 0; c < 32; c++) {
+            acc[j0 + c] = a[c];
         }
     }
 }
 
 template<int N>
-static void RP_Squash(float x[2][N])
+static void RP_DenseTile(
+    const float *__restrict in,
+    const float (*__restrict w)[N],
+    const float *__restrict bias,
+    float *__restrict out
+)
 {
-    for (int side = 0; side < 2; side++) {
-        for (int i = 0; i < N; i++) {
-            x[side][i] /= 1.0f + fabsf(x[side][i]);
+    alignas(64) float acc[N];
+    if (bias) {
+        for (int c = 0; c < N; c++) {
+            acc[c] = bias[c];
+        }
+    } else {
+        for (int c = 0; c < N; c++) {
+            acc[c] = 0.0f;
         }
     }
+    for (int i = 0; i < RP_FIT_SECOND; i++) {
+        const float             v  = in[i];
+        const float *__restrict wi = w[i];
+        for (int c = 0; c < N; c++) {
+            acc[c] += v * wi[c];
+        }
+    }
+    for (int c = 0; c < N; c++) {
+        out[c] = acc[c];
+    }
 }
+
+struct rpStepLut_t {
+    float yawGoneRad[RP_PATH_STEPS + 1];
+    float turnGoneRad[RP_PATH_STEPS + 1];
+    float sweepGoneRad[RP_PATH_STEPS + 1];
+    float veerCos[RP_PATH_STEPS + 1];
+    float veerSin[RP_PATH_STEPS + 1];
+
+    rpStepLut_t()
+    {
+        const float degToRad = (float)(3.14159265358979323846 / 180.0);
+        for (int step = 0; step <= RP_PATH_STEPS; step++) {
+            const float dt     = (float)(step * RP_PATH_STEP);
+            yawGoneRad[step]   = RP_YAW_TAU * (1.0f - expf(-dt / RP_YAW_TAU)) * degToRad;
+            turnGoneRad[step]  = RP_TURN_TAU * (1.0f - expf(-dt / RP_TURN_TAU)) * degToRad;
+            sweepGoneRad[step] = RP_SWEEP_TAU * (1.0f - expf(-dt / RP_SWEEP_TAU)) * degToRad;
+            const float vAngle = RP_VEER * RP_VEER_TAU * (1.0f - expf(-dt / RP_VEER_TAU)) * degToRad;
+            veerCos[step]      = cosf(vAngle);
+            veerSin[step]      = sinf(vAngle);
+        }
+    }
+};
+
+static const rpStepLut_t &RP_StepLut(void)
+{
+    static const rpStepLut_t lut;
+    return lut;
+}
+
+} // namespace
 
 // what the network makes of the facts, at each of rpKnots: once a snapshot, for the scene as
 // it is and turned over, so that both sides are the same
@@ -1550,34 +1757,138 @@ static void RP_AddFacts(rpPlayer_t *p)
     if (p->factsAdded) {
         return;
     }
-    float x[2][RP_FACTS], first[2][RP_FIT_FIRST] = {{0}}, second[2][RP_FIT_SECOND], out[2][RP_FIT_OUT], hold[2][RP_HOLDS];
+    const rpFoldedNet_t &net = RP_FoldedNet();
+    const float         *x   = p->facts;
+    const float          x0  = x[0];
 
-    for (int side = 0; side < 2; side++) {
-        // (the last row of a layer is added as it is)
-        memcpy(x[side], p->facts, sizeof(x[side]));
-        memcpy(second[side], rpFitSecond[RP_FIT_FIRST], sizeof(second[side]));
-        memcpy(out[side], rpFitOut[RP_FIT_SECOND], sizeof(out[side]));
-        memcpy(hold[side], rpFitHold[RP_FIT_FIRST + 1], sizeof(hold[side]));
-    }
-    RP_Turn(x[1]);
-    RP_AddRows(x, rpFitFirst, first);
-    RP_Squash(first);
-    RP_AddRows(first, rpFitHold, hold);
-    RP_AddRows(first, rpFitSecond, second);
-    RP_Squash(second);
-    RP_AddRows(second, rpFitOut, out);
-    for (int k = 0; k < RP_KNOTS; k++) {
-        const float *is = out[0] + k * RP_OUT, *over = out[1] + k * RP_OUT;
-
-        for (int i = 0; i < RP_OUT; i++) {
-            p->knot[k][i] = 0.5f * (is[i] + (i > RPM_COUNT ? -over[i] : over[i])); // (the shift aside and the turn have a side)
+    // Collect sparse non-zero even and odd inputs once
+    uint8_t evenAt[RP_L1_EVEN_ROWS];
+    float   evenVal[RP_L1_EVEN_ROWS];
+    int     nEven = 0;
+#if defined(__clang__)
+#pragma clang loop unroll(disable)
+#endif
+    for (int r = 0; r < RP_L1_EVEN_SING; r++) {
+        const float v = x[net.evenIdx[r]];
+        if (v != 0.0f) {
+            evenAt[nEven]  = (uint8_t)r;
+            evenVal[nEven] = v;
+            nEven++;
         }
-        p->knot[k][RPM_LEFT]  = 0.5f * (is[RPM_LEFT] + over[RPM_RIGHT]);
-        p->knot[k][RPM_RIGHT] = 0.5f * (is[RPM_RIGHT] + over[RPM_LEFT]);
     }
-    // (how long ago they were on a slope counts for the hold alone, which was fitted when the rest was done)
-    for (int i = 0; i < RP_HOLDS; i++) {
-        p->holds[i] = 0.5f * (hold[0][i] + hold[1][i]) + RP_Ago(RP_AtC(p, 0)->obs.serverTime, p->slopeAt, 1000) * rpFitHold[RP_FIT_FIRST][i];
+    uint8_t oddAt[RP_L1_ODD_ROWS];
+    float   oddVal[RP_L1_ODD_ROWS];
+    int     nOdd = 0;
+#if defined(__clang__)
+#pragma clang loop unroll(disable)
+#endif
+    for (int r = 0; r < RP_L1_ODD_SING; r++) {
+        const float v = x[net.oddIdx[r]];
+        if (v != 0.0f) {
+            oddAt[nOdd]  = (uint8_t)r;
+            oddVal[nOdd] = v;
+            nOdd++;
+        }
+    }
+    for (int q = 0; q < RP_L1_PAIRS; q++) {
+        const float a = x[net.pairA[q]], b = x[net.pairB[q]];
+        const float s = 0.5f * (a + b);
+        const float d = 0.5f * (a - b);
+        if (s != 0.0f) {
+            evenAt[nEven]  = (uint8_t)(RP_L1_EVEN_SING + q);
+            evenVal[nEven] = s;
+            nEven++;
+        }
+        if (d != 0.0f) {
+            oddAt[nOdd]  = (uint8_t)(RP_L1_ODD_SING + q);
+            oddVal[nOdd] = d;
+            nOdd++;
+        }
+    }
+
+    // Layer 1 (mirror-folded, 4-row streaming)
+    alignas(64) float evenAcc[RP_FIT_FIRST];
+    alignas(64) float oddAcc[RP_FIT_FIRST] = {};
+    for (int j = 0; j < RP_FIT_FIRST; j++) {
+        evenAcc[j] = x0 * net.l1Bias[j];
+    }
+    RP_AccumSparse(net.l1Even, evenAt, evenVal, nEven, evenAcc);
+    RP_AccumSparse(net.l1Odd, oddAt, oddVal, nOdd, oddAcc);
+
+    // Fuse Layer 1 squash + linear rpFitHold fold (4-lane SIMD reduction)
+    alignas(64) float first0[RP_FIT_FIRST];
+    alignas(64) float first1[RP_FIT_FIRST];
+    float             h0v[4] = {}, h1v[4] = {};
+    const float *__restrict h0W = net.holdT[0];
+    const float *__restrict h1W = net.holdT[1];
+    for (int j = 0; j < RP_FIT_FIRST; j += 4) {
+        for (int c = 0; c < 4; c++) {
+            const float e   = evenAcc[j + c];
+            const float o   = oddAcc[j + c];
+            const float a   = e + o;
+            const float b   = e - o;
+            const float sa  = a / (1.0f + fabsf(a));
+            const float sb  = b / (1.0f + fabsf(b));
+            first0[j + c]   = sa;
+            first1[j + c]   = sb;
+            const float avg = 0.5f * (sa + sb);
+            h0v[c] += avg * h0W[j + c];
+            h1v[c] += avg * h1W[j + c];
+        }
+    }
+    const float slopeAgo = RP_Ago(RP_AtC(p, 0)->obs.serverTime, p->slopeAt, 1000);
+    p->holds[0] = rpFitHold[RP_FIT_FIRST + 1][0] + (h0v[0] + h0v[1]) + (h0v[2] + h0v[3]) + slopeAgo * rpFitHold[RP_FIT_FIRST][0];
+    p->holds[1] = rpFitHold[RP_FIT_FIRST + 1][1] + (h1v[0] + h1v[1]) + (h1v[2] + h1v[3]) + slopeAgo * rpFitHold[RP_FIT_FIRST][1];
+
+    // Layer 2 (352 -> 64 dense, 2 tiles of 32 outputs, 16 SIMD accumulators/tile) + squash + even/odd split
+    alignas(64) float sEven[RP_FIT_SECOND];
+    alignas(64) float sOdd[RP_FIT_SECOND];
+    for (int t = 0; t < RP_L2_TILES; t++) {
+        float acc0[RP_L2_TILE], acc1[RP_L2_TILE];
+        const float *__restrict bias = net.l2Bias[t];
+        for (int c = 0; c < RP_L2_TILE; c++) {
+            acc0[c] = bias[c];
+            acc1[c] = bias[c];
+        }
+        for (int i = 0; i < RP_FIT_FIRST; i++) {
+            const float             a = first0[i];
+            const float             b = first1[i];
+            const float *__restrict w = net.l2W[t][i];
+            for (int c = 0; c < RP_L2_TILE; c++) {
+                acc0[c] += a * w[c];
+                acc1[c] += b * w[c];
+            }
+        }
+        const int j0 = t * RP_L2_TILE;
+        for (int c = 0; c < RP_L2_TILE; c++) {
+            const float s0 = acc0[c] / (1.0f + fabsf(acc0[c]));
+            const float s1 = acc1[c] / (1.0f + fabsf(acc1[c]));
+            sEven[j0 + c]  = 0.5f * (s0 + s1);
+            sOdd[j0 + c]   = 0.5f * (s0 - s1);
+        }
+    }
+
+    // Layer 3 (64 -> 80 even [32+32+16] + 24 odd, clean register-tiled SIMD passes)
+    alignas(64) float evenOut[RP_L3_EVEN_OUT];
+    alignas(64) float oddOut[RP_L3_ODD_OUT];
+    RP_DenseTile<32>(sEven, net.l3EvenW0, net.l3EvenBias, evenOut);
+    RP_DenseTile<32>(sEven, net.l3EvenW1, net.l3EvenBias + 32, evenOut + 32);
+    RP_DenseTile<16>(sEven, net.l3EvenW2, net.l3EvenBias + 64, evenOut + 64);
+    RP_DenseTile<RP_L3_ODD_OUT>(sOdd, net.l3OddW, NULL, oddOut);
+
+    for (int k = 0; k < RP_KNOTS; k++) {
+        const float *e   = evenOut + k * RP_L3_EVEN_KNOT;
+        const float *o   = oddOut + k * RP_L3_ODD_KNOT;
+        float       *dst = p->knot[k];
+
+        for (int m = 0; m < 8; m++) {
+            dst[m] = e[m];
+        }
+        dst[RPM_LEFT]      = e[9] + o[2];
+        dst[RPM_RIGHT]     = e[9] - o[2];
+        dst[RPM_COUNT]     = e[8];
+        dst[RPM_COUNT + 1] = o[0];
+        dst[RPM_COUNT + 2] = o[1];
     }
     p->factsAdded = 1;
 }
@@ -1629,25 +1940,38 @@ static void RP_Shares(rpPlayer_t *p, double t, float share[RPM_COUNT], float shi
 // runs the moves on by one step, to that step of the path
 static void RP_StepMoves(rpPlayer_t *p, int step)
 {
-    // how fast each move turns at first (degrees a ms), and how soon that has died out
-    const float        turns[RPM_RIGHT] = {p->turn[0], 0, 0, 0, p->turn[0], p->turn[0], p->turn[0], p->turn[1], RP_VEER};
-    static const float taus[RPM_RIGHT]  = {RP_YAW_TAU, 1, 1, 1, RP_YAW_TAU, RP_YAW_TAU, RP_TURN_TAU, RP_SWEEP_TAU, RP_VEER_TAU};
+    const rpStepLut_t &lut = RP_StepLut();
     const float        c = p->facing[0], s = p->facing[1];
+    const float        t0 = p->turn[0], t1 = p->turn[1];
 
-    for (int m = 0; m < RPM_RIGHT; m++) {
-        if (turns[m] == 0) {
-            continue;
-        }
-        const float gone   = taus[m] * (1 - expf(-step * RP_PATH_STEP / taus[m]));
-        const float angle  = turns[m] * gone * (float)(3.14159265358979323846 / 180);
-        const float cosine = cosf(angle), sine = sinf(angle);
+    if (t0 != 0.0f) {
+        // RPM_KEEP, RPM_FLIP and RPM_DROP share turn[0] and RP_YAW_TAU
+        const float angle0 = t0 * lut.yawGoneRad[step];
+        const float cos0 = cosf(angle0), sin0 = sinf(angle0);
+        const float ah0 = c * cos0 - s * sin0;
+        const float as0 = s * cos0 + c * sin0;
+        p->lane.ahead[RPM_KEEP] = p->lane.ahead[RPM_FLIP] = p->lane.ahead[RPM_DROP] = ah0;
+        p->lane.aside[RPM_KEEP] = p->lane.aside[RPM_FLIP] = p->lane.aside[RPM_DROP] = as0;
 
-        p->lane.ahead[m] = c * cosine - s * sine;
-        p->lane.aside[m] = s * cosine + c * sine;
-        if (m == RPM_LEFT) {
-            p->lane.ahead[RPM_RIGHT] = c * cosine + s * sine;
-            p->lane.aside[RPM_RIGHT] = s * cosine - c * sine;
-        }
+        // RPM_TURN uses turn[0] with RP_TURN_TAU
+        const float angleT = t0 * lut.turnGoneRad[step];
+        const float cosT = cosf(angleT), sinT = sinf(angleT);
+        p->lane.ahead[RPM_TURN] = c * cosT - s * sinT;
+        p->lane.aside[RPM_TURN] = s * cosT + c * sinT;
+    }
+    if (t1 != 0.0f) {
+        const float angleS = t1 * lut.sweepGoneRad[step];
+        const float cosS = cosf(angleS), sinS = sinf(angleS);
+        p->lane.ahead[RPM_SWEEP] = c * cosS - s * sinS;
+        p->lane.aside[RPM_SWEEP] = s * cosS + c * sinS;
+    }
+    // RPM_LEFT / RPM_RIGHT veer at constant RP_VEER / RP_VEER_TAU
+    {
+        const float vc = lut.veerCos[step], vs = lut.veerSin[step];
+        p->lane.ahead[RPM_LEFT]  = c * vc - s * vs;
+        p->lane.aside[RPM_LEFT]  = s * vc + c * vs;
+        p->lane.ahead[RPM_RIGHT] = c * vc + s * vs;
+        p->lane.aside[RPM_RIGHT] = s * vc - c * vs;
     }
     RP_PmoveLanes<RP_LANES>(&p->lane, RP_PATH_STEP, p->laneWater);
 }
@@ -1786,11 +2110,13 @@ static double RP_Push(const rpPlayer_t *p, double late)
 // made them jump with the next
 double RP_Hold(rpPlayer_t *p, double lead)
 {
-    const float *at = rpKnots + RP_KNOTS - 1 - RP_HOLDS; // (none at the first of these)
-    const double t  = fmin(lead, at[2]);
+    const rpRecord_t *r  = RP_AtC(p, 0);
+    const float      *at = rpKnots + RP_KNOTS - 1 - RP_HOLDS; // (none at the first of these)
+    const double      t  = fmin(lead, at[2]);
 
-    if (!p->pathValid || t <= at[0]) {
-        return 0; // (nobody stops in the air)
+    if (!p->pathValid || !r || p->silent >= RP_STALL_FRAMES
+        || (r->key == RP_KEY_NONE && r->obs.velocity[0] == 0 && r->obs.velocity[1] == 0) || t <= at[0]) {
+        return 0; // (nobody stops in the air, when stalled, or while standing still)
     }
     RP_AddFacts(p);
     return fmax(0, t < at[1] ? p->holds[0] * (t - at[0]) / (at[1] - at[0])

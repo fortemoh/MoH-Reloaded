@@ -1835,12 +1835,43 @@ static void CG_RP_RecordDrawn(rpEnt_t *e, const vec3_t pos, const rpRecord_t *r,
     d->fromTrTime = r->obs.trTime;
 }
 
+// Precomputed per-frame exponential decay factors (all depend only on s_frameMsec and smooth cvar)
+static struct {
+    qboolean valid;
+    float    frameMsec;
+    float    smoothVal;
+    float    face;
+    float    leave;
+    float    lean;
+    float    ease;
+    float    smooth;
+    float    pose;
+} s_decays;
+
+static void CG_RP_UpdateDecays(void)
+{
+    const float smoothVal = cg_remotePredictionSmooth ? cg_remotePredictionSmooth->value : 0.0f;
+
+    if (s_decays.valid && s_decays.frameMsec == s_frameMsec && s_decays.smoothVal == smoothVal) {
+        return;
+    }
+    s_decays.valid     = qtrue;
+    s_decays.frameMsec = s_frameMsec;
+    s_decays.smoothVal = smoothVal;
+    s_decays.face      = expf(-(1.0f / RP_FACE_MSEC) * s_frameMsec);
+    s_decays.leave     = expf(-(1.0f / RP_LEAVE_MSEC) * s_frameMsec);
+    s_decays.lean      = expf(-(1.0f / RP_LEAN_MSEC) * s_frameMsec);
+    s_decays.ease      = expf(-(2.0f / RP_EASE_MSEC) * s_frameMsec);
+    s_decays.smooth    = smoothVal > 0.0f ? expf(-s_frameMsec / smoothVal) : 0.0f;
+    s_decays.pose      = expf(-s_frameMsec / RP_POSE_FADE_MSEC);
+}
+
 // Added: one frame of a change that fades in two stages of msec each: what is left
 // of it (off), and how fast that goes (units a ms), exactly over the frame's time.
 // Begun with the speed something was drawn moving with, it goes on without a kink
-static void CG_RP_FadeSteadily(float *off, float *speed, float msec)
+static void CG_RP_FadeSteadily(float *off, float *speed, float msec, float left)
 {
-    const float rate = 1.0f / msec, left = expf(-rate * s_frameMsec);
+    const float rate = 1.0f / msec;
     const float push = *speed + rate * *off;
 
     *off   = (*off + push * s_frameMsec) * left;
@@ -1867,7 +1898,8 @@ static void CG_RP_Face(rpEnt_t *e, const rpRecord_t *r, float horizon, qboolean 
         e->faceOff      = AngleSubtract(e->face, yaw - turn * s_frameMsec);
         e->faceOffSpeed = e->faceSpeed - turn;
     }
-    CG_RP_FadeSteadily(&e->faceOff, &e->faceOffSpeed, RP_FACE_MSEC);
+    CG_RP_UpdateDecays();
+    CG_RP_FadeSteadily(&e->faceOff, &e->faceOffSpeed, RP_FACE_MSEC, s_decays.face);
     e->face      = yaw + e->faceOff;
     e->faceSpeed = turn + e->faceOffSpeed;
     e->faceFrom  = r->obs.serverTime;
@@ -1931,10 +1963,11 @@ static void CG_RP_Leave(rpEnt_t *e, const rpRecord_t *r, centity_t *cent)
     e->leaveMode  = mode;
     VectorCopy(to, e->leaveTo);
     if (e->leaving) {
+        CG_RP_UpdateDecays();
         for (int i = 0; i < 3; i++) {
-            CG_RP_FadeSteadily(&e->leaveOff[i], &e->leaveSpeed[i], RP_LEAVE_MSEC);
+            CG_RP_FadeSteadily(&e->leaveOff[i], &e->leaveSpeed[i], RP_LEAVE_MSEC, s_decays.leave);
         }
-        CG_RP_FadeSteadily(&e->faceOff, &e->faceOffSpeed, RP_LEAVE_MSEC);
+        CG_RP_FadeSteadily(&e->faceOff, &e->faceOffSpeed, RP_LEAVE_MSEC, s_decays.leave);
         VectorAdd(to, e->leaveOff, cent->lerpOrigin);
         if (cg_remotePredictionPose->integer && !(cent->currentState.eFlags & EF_LINKANGLES)) {
             cent->lerpAngles[YAW] = AngleMod(cent->lerpAngles[YAW] + e->faceOff);
@@ -1987,7 +2020,8 @@ static void CG_RP_Show(rpEnt_t *e, const rpRecord_t *r, vec3_t pos, qboolean ste
     }
     VectorCopy(pos, e->placed);
     e->placedFor = s_frameMoment + s_frameLead;
-    f = cg_remotePredictionSmooth->value > 0 ? expf(-s_frameMsec / cg_remotePredictionSmooth->value) : 0.0f;
+    CG_RP_UpdateDecays();
+    f = s_decays.smooth;
     VectorScale(e->offset, f, e->offset);
     VectorAdd(pos, e->offset, pos);
 
@@ -2054,7 +2088,8 @@ static void CG_RP_OnLadder(rpEnt_t *e, const rpRecord_t *r, centity_t *cent)
         e->faceOff      = AngleSubtract(e->face, cent->lerpAngles[YAW]);
         e->faceOffSpeed = CG_RP_NotPast(e->faceOff, e->faceSpeed, RP_FACE_MSEC);
     }
-    CG_RP_FadeSteadily(&e->faceOff, &e->faceOffSpeed, RP_FACE_MSEC);
+    CG_RP_UpdateDecays();
+    CG_RP_FadeSteadily(&e->faceOff, &e->faceOffSpeed, RP_FACE_MSEC, s_decays.face);
     if (cg_remotePredictionPose->integer && !(cent->currentState.eFlags & EF_LINKANGLES)) {
         cent->lerpAngles[YAW] = AngleMod(cent->lerpAngles[YAW] + e->faceOff);
     }
@@ -2091,9 +2126,13 @@ void CG_RP_UpdateEntity(centity_t *cent)
         return;
     }
     e->onLadder = 0;
-    e->rp.hold = (float)RP_Hold(&e->rp, s_frameLead);
     if (!s_frameActive || !e->usable || !r || e->lastServerTime < s_latestTime - RP_GONE_FRAMES * s_server.frameMsec
-        || s_frameLead < 0 || !RP_Predict(&e->rp, s_frameMoment + s_frameLead, CG_RP_MaxPush(), d, &horizon)) {
+        || s_frameLead < 0) {
+        CG_RP_Leave(e, r, cent);
+        return;
+    }
+    e->rp.hold = (float)RP_Hold(&e->rp, s_frameLead);
+    if (!RP_Predict(&e->rp, s_frameMoment + s_frameLead, CG_RP_MaxPush(), d, &horizon)) {
         CG_RP_Leave(e, r, cent);
         return;
     }
@@ -2119,7 +2158,8 @@ void CG_RP_UpdateEntity(centity_t *cent)
         // Changed: in two stages, so that the height sets off gently at each step.
         // One of 25 ms set off at full speed: up a staircase their height jerked 16
         // times a second. (Both stages exactly, over the frame's own time)
-        const float rate = 2.0f / RP_EASE_MSEC, left = expf(-rate * s_frameMsec);
+        CG_RP_UpdateDecays();
+        const float rate = 2.0f / RP_EASE_MSEC, left = s_decays.ease;
         const float easing = e->easingZ - floorAhead, eased = e->easedZ - floorAhead;
 
         e->easedZ  = floorAhead + (eased + easing * rate * s_frameMsec) * left;
@@ -2397,13 +2437,14 @@ qboolean CG_RP_PoseModel(centity_t *cent, const refEntity_t *model, refEntity_t 
         memset(e->ghost, 0, sizeof(e->ghost));
         e->leanOff = e->leanOffSpeed = 0;
     }
-    f = expf(-s_frameMsec / RP_POSE_FADE_MSEC);
+    CG_RP_UpdateDecays();
+    f = s_decays.pose;
     for (int i = 0; i < RPV_COUNT; i++) {
         if (i == RPV_LEAN) {
             // Changed: in two stages, from the speed the lean was drawn moving with,
             // as near to the server's as one stage of 30 ms and with half its
             // jerks: players lean 40 % of the time on recorded matches
-            CG_RP_FadeSteadily(&e->leanOff, &e->leanOffSpeed, RP_LEAN_MSEC);
+            CG_RP_FadeSteadily(&e->leanOff, &e->leanOffSpeed, RP_LEAN_MSEC, s_decays.lean);
             v[i] += e->leanOff;
             e->leanSpeed = leanSpeed + e->leanOffSpeed;
         } else {
@@ -2586,4 +2627,5 @@ void CG_RP_BeginFrame(void)
     s_frameMsec   = (float)Com_Clamp(0, 1000, (float)((double)cg.time + fraction - s_frameMoment));
     s_frameMoment = (double)cg.time + fraction;
     s_frameCount++;
+    CG_RP_UpdateDecays();
 }
