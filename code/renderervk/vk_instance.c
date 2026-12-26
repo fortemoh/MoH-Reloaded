@@ -1492,6 +1492,7 @@ void VK_CreateSwapchain( void ) {
 
 	VK_CHECK( qvkCreateSwapchainKHR( vk.device, &createInfo, NULL, &replacement ) );
 	vk.swapchain = replacement;
+	vk.swapchainCreatedSerial = vk.frameSerial;
 	vk.stats.swapchains++;
 
 	// vsync's pacing starts again with two frames queued (vk.c,

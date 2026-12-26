@@ -665,7 +665,7 @@ static VkResult VK_AcquireNextImage( uint64_t *us ) {
 	}
 
 	start = VK_Microseconds();
-	result = qvkAcquireNextImageKHR( vk.device, vk.swapchain, UINT64_MAX, vk.acquireSemaphores[s], VK_NULL_HANDLE, &vk.heldIndex );
+	result = VK_SwapchainResult( qvkAcquireNextImageKHR( vk.device, vk.swapchain, UINT64_MAX, vk.acquireSemaphores[s], VK_NULL_HANDLE, &vk.heldIndex ) );
 	*us += VK_Microseconds() - start;
 	if ( result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR ) {
 		vk.heldImage = qtrue;
@@ -1099,7 +1099,7 @@ VkResult VK_WaitForPresentShown( uint64_t id, uint64_t *us ) {
 		return VK_SUCCESS;
 	}
 	start = VK_Microseconds();
-	result = qvkWaitForPresentKHR( vk.device, vk.swapchain, target, 100000000ull );
+	result = VK_SwapchainResult( qvkWaitForPresentKHR( vk.device, vk.swapchain, target, 100000000ull ) );
 	now = VK_Microseconds();
 	*us += now - start;
 
@@ -1187,7 +1187,7 @@ static void VK_QueuePresent( uint32_t imageIndex ) {
 	start = VK_Microseconds();
 	vk.stats.frameToPresentUs += start - vk.frameStartUs;
 	vk.lastPresentUs = start;
-	result = qvkQueuePresentKHR( vk.queue, &presentInfo );
+	result = VK_SwapchainResult( qvkQueuePresentKHR( vk.queue, &presentInfo ) );
 	vk.stats.presentUs += VK_Microseconds() - start;
 	vk.heldImage = qfalse;
 	if ( result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR ) {
@@ -1331,8 +1331,13 @@ static int VK_SubmitPresentCopy( vkFrame_t *frame, const VkCommandBuffer *cmds, 
 	int width, height;
 
 	// recreate the swapchain when the window changed; there is none while
-	// the window has no area (minimized)
+	// the window has no area (minimized). Don't recreate again in a frame
+	// that already built one and still failed to acquire (e.g. display off)
 	VK_GetDrawableSize( &width, &height );
+	if ( vk.swapchainOutOfDate && vk.swapchainCreatedSerial == vk.frameSerial
+		&& width == vk.swapchainDrawableWidth && height == vk.swapchainDrawableHeight ) {
+		return -1;
+	}
 	if ( !vk.swapchain || vk.swapchainOutOfDate || width != vk.swapchainDrawableWidth || height != vk.swapchainDrawableHeight ) {
 		VK_CreateSwapchain();
 	}
@@ -1341,7 +1346,7 @@ static int VK_SubmitPresentCopy( vkFrame_t *frame, const VkCommandBuffer *cmds, 
 	}
 
 	result = VK_AcquireNextImage( &vk.stats.acquireUs );
-	if ( result == VK_ERROR_OUT_OF_DATE_KHR ) {
+	if ( result == VK_ERROR_OUT_OF_DATE_KHR && vk.swapchainCreatedSerial != vk.frameSerial ) {
 		vk.swapchainOutOfDate = qtrue;
 		VK_CreateSwapchain();
 		if ( !vk.swapchain || vk.swapchainOutOfDate ) {

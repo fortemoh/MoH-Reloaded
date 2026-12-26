@@ -167,7 +167,7 @@ the semaphore has completed.
 static VkResult VK_ThreadAcquire( vkSubmitJob_t *job, uint32_t *index, int *semaphore ) {
 	int s = vk.nextAcquireSemaphore;
 	uint64_t start = VK_Microseconds();
-	VkResult result = qvkAcquireNextImageKHR( vk.device, vk.swapchain, UINT64_MAX, vk.acquireSemaphores[s], VK_NULL_HANDLE, index );
+	VkResult result = VK_SwapchainResult( qvkAcquireNextImageKHR( vk.device, vk.swapchain, UINT64_MAX, vk.acquireSemaphores[s], VK_NULL_HANDLE, index ) );
 
 	job->acquireUs += VK_Microseconds() - start;
 	if ( result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR ) {
@@ -230,7 +230,7 @@ static VkResult VK_ThreadPresent( vkSubmitJob_t *job, uint32_t imageIndex ) {
 	start = VK_Microseconds();
 	job->presentAt = start;
 	SDL_LockMutex( vk_submit.queueLock );
-	result = qvkQueuePresentKHR( vk.queue, &presentInfo );
+	result = VK_SwapchainResult( qvkQueuePresentKHR( vk.queue, &presentInfo ) );
 	SDL_UnlockMutex( vk_submit.queueLock );
 	job->presentUs = VK_Microseconds() - start;
 	VK_ProbePresent( job->inputUs, start, id );

@@ -556,6 +556,7 @@ typedef struct {
 	VkImageView			swapchainViews[VK_MAX_SWAPCHAIN_IMAGES];
 	VkFramebuffer		swapchainFramebuffers[VK_MAX_SWAPCHAIN_IMAGES];
 	qboolean			swapchainOutOfDate;
+	uint64_t			swapchainCreatedSerial;		// frame serial when the swapchain was last created
 	qboolean			swapchainSizePending;		// surface extent differed from SDL at creation
 	VkSurfaceTransformFlagBitsKHR swapchainTransform;
 	int					swapchainDrawableWidth;		// window size the swapchain was created for
@@ -683,6 +684,15 @@ FUNCTIONS
 void		VK_CreateDevice( void );
 void		VK_DestroyDevice( void );
 void		VK_CreateSwapchain( void );
+
+// the result of an acquire, a present or a wait for one: with vsync in full
+// screen, AMD's Windows driver takes the display for the game alone, and has a
+// result of its own for when that ends, as when the display is switched off.
+// The swapchain is made anew then, as when it is out of date
+static ID_INLINE VkResult VK_SwapchainResult( VkResult result ) {
+	return result == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT ? VK_ERROR_OUT_OF_DATE_KHR : result;
+}
+
 void		VK_DestroyRetiredSwapchains( void );
 VkResult	VK_ShutdownSwapchains( VkResult result );
 void		VK_PreparePresentFence( void );
