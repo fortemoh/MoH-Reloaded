@@ -263,7 +263,7 @@ static int CG_RP_FrameMsec(void)
 
 void CG_RP_ModelChanged(int index)
 {
-    static_assert(MAX_MODELS <= (int)(sizeof(s_learn.runCount) / sizeof(s_learn.runCount[0])), "rpLearn_t model table");
+    static_assert(MAX_MODELS <= RP_WEAPONS, "rpLearn_t model table");
     if (index < 0 || index >= MAX_MODELS) {
         return;
     }
@@ -278,8 +278,8 @@ void CG_RP_ModelChanged(int index)
             }
         }
     }
-    s_isWeapon[index]       = 0;
-    s_learn.runCount[index] = 0;
+    s_isWeapon[index]     = 0;
+    s_learn.weapon[index] = {};
 }
 
 void CG_RP_Init(void)
@@ -288,6 +288,7 @@ void CG_RP_Init(void)
     memset(s_isWeapon, 0, sizeof(s_isWeapon));
     memset(s_animKey, 0, sizeof(s_animKey));
     RP_LearnReset(&s_learn);
+    s_server.learn = &s_learn;
     RP_LeadReset(&s_lead);
     RP_ClickReset(&s_clickLead);
     s_server.oldCmdScale = 0;

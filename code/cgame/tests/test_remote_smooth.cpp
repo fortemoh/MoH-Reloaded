@@ -2086,6 +2086,11 @@ static void Check()
 
         CG_RP_ModelChanged(-1);
         CG_RP_ModelChanged(MAX_MODELS + 5);
+        rpWeapon_t &weapon = s_learn.weapon[2];
+        weapon.run.sample[0] = weapon.walk.sample[0] = weapon.forward.sample[0] = 220;
+        CG_RP_ModelChanged(2);
+        Expect(!weapon.run.sample[0] && !weapon.walk.sample[0] && !weapon.forward.sample[0],
+               "model reuse", 0, 0, "clear shared weapon speeds", 1, 0);
         SetWorld("straight");
         Simulate(Scenario("straight", 1));
         s_frameActive            = qtrue;
