@@ -997,6 +997,11 @@ void G_Restart(void)
 
     G_RestartBots();
 
+    // Added in Reloaded: a changed realism mode counts from the next round on
+    if (g_gametype->integer != GT_SINGLE_PLAYER) {
+        gi.Cvar_Get("g_realismmode", "0", 0);
+    }
+
     level.Restart();
 }
 
