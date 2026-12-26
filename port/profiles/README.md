@@ -4,7 +4,7 @@ The Release build uses Apple Clang instrumentation counts for the client and cga
 
 The client profile comes from Crossroads. The cgame profile combines Crossroads (40%) with The Bridge, V2 and Stalingrad (20% each). The weights compensate for the different numbers of frames each map rendered during training. The two modules have separate inputs so they can be built and signed together.
 
-The checked-in profiles retain the earlier multiplayer training where the function name and instrumentation hash match the reference recording. After excluding the updated drawable selection function, the profiles contain 6,457 client records and 1,331 cgame records. The compiler can optimize changed functions without the old counters. Each file contains only records for its target.
+The checked-in profiles come from a fresh four-map multiplayer training recording and contain 6,818 client records and 1,461 cgame records, with zero stale profile diagnostics on a clean Release build. Each file contains only records for its target.
 
 ## Refreshing the counts
 
