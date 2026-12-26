@@ -155,8 +155,8 @@ static void R_DrawElements( int numIndexes, const glIndex_t *indexes ) {
 	const int primitives = r_primitives->integer;
 
 	if ( primitives == 0 || primitives == 2 ) {
-		if ( tess.staticIndexes && indexes == tess.indexes ) {
-			mbDrawStaticMesh( numIndexes, tess.staticIndexes, tess.staticJobs[0].staticBase );
+		if ( tess.numMeshSlices && indexes == tess.indexes ) {
+			mbDrawMeshSlices( tess.numVertexes, tess.numMeshSlices, tess.meshSlices );
 		} else {
 			mbDrawTriangles( tess.numVertexes, numIndexes, indexes, indexes == tess.indexes );
 		}
@@ -336,6 +336,7 @@ void RB_BeginSurface( shader_t *shader ) {
 	tess.numSkinJobs = 0;
 	tess.numStaticJobs = 0;
 	tess.numStaticVertexes = 0;
+	tess.numMeshSlices = 0;
 	tess.staticIndexes = NULL;
 	tess.clear2D = 0;
 }
@@ -1281,6 +1282,21 @@ void RB_StageIteratorGeneric( void )
 	if ( tess.numStaticJobs ) {
 		if ( RB_StaticGenericShader() && RB_StaticColorsAsIs( tess.xstages[0] ) && mbStaticArrays( qtrue ) ) {
 			staticVerts = qtrue;
+		} else if ( tess.numMeshSlices && !tess.dlightBits && !tess.shader->numDeforms
+			&& ( r_primitives->integer == 0 || r_primitives->integer == 2 )
+			&& !( r_developer->integer && ( r_showtris->integer || r_shownormals->integer ) ) ) {
+			// Vertices materialize to CPU vertex space while indices stay in the GPU 16-bit buffer.
+			int firstVertex = 0, slice = 0;
+			for ( int j = 0; j < tess.numStaticJobs; ++j ) {
+				const staticJob_t *job = &tess.staticJobs[j];
+				if ( job->numIndexes > 0 && slice < tess.numMeshSlices ) {
+					tess.meshSlices[slice++].baseVertex = firstVertex;
+				}
+				RB_StaticMeshVertexes( job->surface, job->staticModel, firstVertex, job->numVertexes );
+				firstVertex += job->numVertexes;
+			}
+			tess.numStaticJobs = 0;
+			tess.numStaticVertexes = 0;
 		} else {
 			RB_StaticMaterialize();
 		}
@@ -1371,6 +1387,21 @@ void RB_StageIteratorVertexLitTextureUnfogged( void )
 		if ( !( backEnd.currentSphere->TessFunction && r_drawspherelights->integer ) && backEnd.currentStaticModel
 			&& r_targetGame->integer > TG_MOH && RB_StaticColorsAsIs( input->xstages[0] ) && mbStaticArrays( qtrue ) ) {
 			staticVerts = qtrue;
+		} else if ( tess.numMeshSlices && !tess.dlightBits && !tess.shader->numDeforms
+			&& ( r_primitives->integer == 0 || r_primitives->integer == 2 )
+			&& !( r_developer->integer && ( r_showtris->integer || r_shownormals->integer ) ) ) {
+			// Vertices materialize to CPU vertex space while indices stay in the GPU 16-bit buffer.
+			int firstVertex = 0, slice = 0;
+			for ( int j = 0; j < tess.numStaticJobs; ++j ) {
+				const staticJob_t *job = &tess.staticJobs[j];
+				if ( job->numIndexes > 0 && slice < tess.numMeshSlices ) {
+					tess.meshSlices[slice++].baseVertex = firstVertex;
+				}
+				RB_StaticMeshVertexes( job->surface, job->staticModel, firstVertex, job->numVertexes );
+				firstVertex += job->numVertexes;
+			}
+			tess.numStaticJobs = 0;
+			tess.numStaticVertexes = 0;
 		} else {
 			RB_StaticMaterialize();
 		}
@@ -1552,14 +1583,6 @@ void RB_EndSurface( void ) {
 	// faces, the vertex-lit or generic one for static models) if they are the whole batch and nothing else reads the vertexes
 	// (dlights, the debug views, r_primitives 1/3)
 	if ( tess.numStaticJobs ) {
-		// A multi-surface draw needs a common index space.
-		if ( tess.staticIndexes && tess.numStaticJobs > 1 ) {
-			const staticJob_t *first = &tess.staticJobs[0];
-			for ( int i = 0; i < first->numIndexes; i++ ) {
-				tess.indexes[i] = first->staticBase + tess.staticIndexes[i];
-			}
-			tess.staticIndexes = NULL;
-		}
 		void ( *iterator )( void ) = tess.currentStageIteratorFunc;
 		qboolean iteratorOk = tess.staticJobs[0].staticModel
 			? iterator == RB_StageIteratorVertexLitTextureUnfogged || ( iterator == RB_StageIteratorGeneric && RB_StaticGenericShader() )
@@ -1571,6 +1594,12 @@ void RB_EndSurface( void ) {
 			|| ( r_developer->integer && ( r_showtris->integer || r_shownormals->integer ) ) ) {
 			RB_StaticMaterialize();
 		}
+	}
+	if ( tess.numMeshSlices && ( tess.shader == tr.shadowShader || tess.dlightBits || tess.shader->numDeforms
+		|| tess.currentStageIteratorFunc == RB_StageIteratorSky
+		|| ( r_primitives->integer != 0 && r_primitives->integer != 2 )
+		|| ( r_developer->integer && ( r_showtris->integer || r_shownormals->integer ) ) ) ) {
+		RB_MaterializeMeshIndexes();
 	}
 
 	if ( tess.shader == tr.shadowShader ) {
@@ -1622,6 +1651,7 @@ void RB_EndSurface( void ) {
 	tess.numSkinJobs = 0;
 	tess.numStaticJobs = 0;
 	tess.numStaticVertexes = 0;
+	tess.numMeshSlices = 0;
 	tess.staticIndexes = NULL;
 }
 

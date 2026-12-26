@@ -385,6 +385,22 @@ void RB_StaticMaterialize( void ) {
 	int firstVertex = 0;
 	unsigned *indexes = tess.indexes;
 
+	if (tess.numMeshSlices) {
+		int slice = 0;
+		for (int j = 0; j < tess.numStaticJobs; ++j) {
+			staticJob_t *job = &tess.staticJobs[j];
+			if (job->numIndexes > 0 && slice < tess.numMeshSlices) {
+				tess.meshSlices[slice++].baseVertex = firstVertex;
+			}
+			RB_StaticMeshVertexes(job->surface, job->staticModel, firstVertex, job->numVertexes);
+			firstVertex += job->numVertexes;
+		}
+		RB_MaterializeMeshIndexes();
+		tess.numStaticJobs = 0;
+		tess.numStaticVertexes = 0;
+		return;
+	}
+
 	for (int j = 0; j < tess.numStaticJobs; ++j) {
 		staticJob_t *job = &tess.staticJobs[j];
 		if (!job->staticModel) {

@@ -77,6 +77,10 @@ void RB_StaticMeshVertexes(staticSurface_t *surf, cStaticModelUnpacked_t *model,
 {
     assert(0 && "unexpected model in face batch");
 }
+void RB_MaterializeMeshIndexes(void)
+{
+    assert(0 && "unexpected mesh index slice in face batch");
+}
 
 static void checkStaticFaces(srfTriangles_t *tris)
 {

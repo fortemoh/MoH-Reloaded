@@ -270,8 +270,15 @@ void	mbCompressedTexImage2D( int target, int level, int internalformat, int widt
 void	mbBatchArrays( const void *xyz, int stride, const void *colors, int colorStride, const void *st, int stStride );
 void	mbStageArrays( const void *colors, int colorStride, const void *st, int stStride );
 void	mbSecondaryTexCoords( const void *st, int stride );
+typedef struct {
+	const short	*indices;		// 16-bit CPU index list (fallback if offset < 0)
+	int			count;			// number of indices
+	int			offset;			// byte offset in mb_indexBuffer, -1 if not uploaded
+	int			baseVertex;		// hardware baseVertex
+} mbIndexSlice_t;
+
 void	mbDrawTriangles( int numVertexes, int count, const unsigned int *indices, qboolean batchIndices );
-void	mbDrawStaticMesh( int count, const short *indices, int baseVertex );
+void	mbDrawMeshSlices( int numVertexes, int numSlices, const mbIndexSlice_t *slices );
 void	mbArrayElement( int i );
 
 //
@@ -284,6 +291,13 @@ void        *mbStaticAlloc( size_t bytes, int *offset );
 int			mbStaticData( const void *data, int bytes );	// -> byte offset (> 0, 16-byte aligned), -1 if it doesn't fit
 void		mbStaticReset( void );						// every offset is dropped (the world was freed)
 qboolean	mbStaticArrays( qboolean on );				// qfalse: there is no static data, nothing changed
+
+//
+// Static 16-bit model index data (pTriangles and cached LOD-collapsed slices): copied once into a GPU
+// buffer and drawn with hardware baseVertex, until the models are freed (mbIndexReset).
+//
+int			mbIndexStatic( const short *indices, int count );	// -> byte offset >= 0, -1 if it doesn't fit
+void		mbIndexReset( void );
 
 //
 // GPU skinning of skeletal (TIKI) surfaces. Static data (a surface's vertex records, a mesh's bone map) is copied

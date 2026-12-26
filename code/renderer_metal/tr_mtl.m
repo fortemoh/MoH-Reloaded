@@ -608,6 +608,14 @@ static id<MTLBuffer>		mb_staticBuffer;			// replaced by a bigger copy when full
 static NSUInteger			mb_staticUsed;
 static qboolean				mb_staticArrays;			// array pointers are offsets into mb_staticBuffer
 
+// static 16-bit model index data (mbIndex*: pTriangles and cached LOD-collapsed index lists)
+#define MB_INDEX_BUFFER_SIZE	( 1024 * 1024 )			// to start with; doubled when full
+#define MB_INDEX_BUFFER_MAX		( 64 * 1024 * 1024 )
+static id<MTLBuffer>		mb_indexBuffer;				// replaced by a bigger copy when full
+static NSUInteger			mb_indexUsed;
+static const mbIndexSlice_t	*mb_meshSlices;				// active 16-bit mesh draw (mbDrawMeshSlices)
+static int					mb_numMeshSlices;
+
 /*
 =============================================================
 
@@ -2693,6 +2701,8 @@ void mbShutdown( void )
 	mb_staticBuffer = nil;
 	mb_staticUsed = 0;
 	mb_staticArrays = qfalse;
+	mb_indexBuffer = nil;
+	mb_indexUsed = 0;
 
 	// everything has completed: release the deferred objects and the textures
 	MB_ReleaseRetired( UINT64_MAX );
@@ -4574,19 +4584,30 @@ static uint32_t MB_StreamArrays( int numVertexes, int count, const unsigned int 
 	const mbArray_t *arrays[4];
 	NSUInteger offsets[4], bytes[4];
 	qboolean reusePositions, reuseIndices;
-	const NSUInteger indexBytes = (NSUInteger)count * sizeof(*indices);
+	NSUInteger indexBytes;
 	NSUInteger total;
 	byte *base;
 	uint32_t baseOffset;
 	unsigned generation;
 	int i;
 
+	if ( indices ) {
+		indexBytes = (NSUInteger)count * sizeof(*indices);
+	} else {
+		indexBytes = 0;
+		for ( i = 0; i < mb_numMeshSlices; i++ ) {
+			if ( mb_meshSlices[i].offset < 0 || !mb_indexBuffer ) {
+				indexBytes += ( (NSUInteger)mb_meshSlices[i].count * sizeof(uint16_t) + 3 ) & ~(NSUInteger)3;
+			}
+		}
+	}
+
 	MB_IndexedArrays( arrays, mb_skinDraw );
 
 	for ( ;; ) {
 		// A ring change invalidates the saved position range in MB_SelectRing.
 		reusePositions = arrays[0] && mb_positionCount == numVertexes;
-		reuseIndices = reusePositions && batchIndices && mb_indexCount == count;
+		reuseIndices = ( !indices && indexBytes == 0 ) || ( reusePositions && batchIndices && mb_indexCount == count );
 		total = 0;
 		for ( i = reusePositions ? 1 : 0; i < 4; i++ ) {
 			const mbArray_t *a = arrays[i];
@@ -4609,11 +4630,18 @@ static uint32_t MB_StreamArrays( int numVertexes, int count, const unsigned int 
 			total += ( bytes[i] + MB_RING_ALIGN - 1 ) & ~(NSUInteger)( MB_RING_ALIGN - 1 );
 		}
 		generation = mb_ringGeneration;
-		base = MB_RingAlloc( total + ( reuseIndices ? 0 : indexBytes ), &baseOffset );
-		if ( !reusePositions || generation == mb_ringGeneration ) {
+		const NSUInteger allocBytes = total + ( reuseIndices ? 0 : indexBytes );
+		if ( allocBytes ) {
+			base = MB_RingAlloc( allocBytes, &baseOffset );
+			if ( !reusePositions || generation == mb_ringGeneration ) {
+				break;
+			}
+			// The ring grew. Allocate space for positions in the new buffer too.
+		} else {
+			base = NULL;
+			baseOffset = 0;
 			break;
 		}
-		// The ring grew. Allocate space for positions in the new buffer too.
 	}
 
 	if ( reusePositions ) {
@@ -4636,7 +4664,24 @@ static uint32_t MB_StreamArrays( int numVertexes, int count, const unsigned int 
 	}
 
 	if ( reuseIndices ) {
-		return mb_indexOffset;
+		if ( !indices && !reusePositions && arrays[0] ) {
+			mb_indexCount = 0;
+		}
+		return indices ? mb_indexOffset : 0;
+	}
+	if ( !indices ) {
+		NSUInteger pos = 0;
+		for ( i = 0; i < mb_numMeshSlices; i++ ) {
+			if ( mb_meshSlices[i].offset < 0 || !mb_indexBuffer ) {
+				const NSUInteger sliceBytes = (NSUInteger)mb_meshSlices[i].count * sizeof(uint16_t);
+				memcpy( base + total + pos, mb_meshSlices[i].indices, sliceBytes );
+				pos += ( sliceBytes + 3 ) & ~(NSUInteger)3;
+			}
+		}
+		if ( !reusePositions && arrays[0] ) {
+			mb_indexCount = 0;
+		}
+		return baseOffset + (uint32_t)total;
 	}
 	memcpy( base + total, indices, indexBytes );
 	mb_indexCount = batchIndices && arrays[0] ? count : 0;
@@ -4644,12 +4689,44 @@ static uint32_t MB_StreamArrays( int numVertexes, int count, const unsigned int 
 	return mb_indexOffset;
 }
 
+static void MB_EmitMeshSlices( int numSlices, const mbIndexSlice_t *slices, uint32_t fallbackRingOffset )
+{
+	NSUInteger pos = 0;
+	int i;
+
+	for ( i = 0; i < numSlices; i++ ) {
+		const mbIndexSlice_t *sl = &slices[i];
+		id<MTLBuffer> buf;
+		NSUInteger off;
+
+		if ( sl->offset >= 0 && mb_indexBuffer ) {
+			buf = mb_indexBuffer;
+			off = (NSUInteger)sl->offset;
+		} else {
+			const NSUInteger sliceBytes = (NSUInteger)sl->count * sizeof(uint16_t);
+			buf = mb_ring;
+			off = (NSUInteger)fallbackRingOffset + pos;
+			pos += ( sliceBytes + 3 ) & ~(NSUInteger)3;
+		}
+		if ( sl->baseVertex ) {
+			[mb_enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:sl->count indexType:MTLIndexTypeUInt16
+				indexBuffer:buf indexBufferOffset:off instanceCount:1 baseVertex:sl->baseVertex baseInstance:0];
+		} else {
+			[mb_enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:sl->count indexType:MTLIndexTypeUInt16
+				indexBuffer:buf indexBufferOffset:off];
+		}
+	}
+	if ( numSlices > 1 ) {
+		mb_statDraws += (uint64_t)( numSlices - 1 );
+	}
+}
+
 /*
 ** MB_DrawStaticElements
 **
-** mbDrawTriangles with the arrays in the static buffer: only the indices are copied.
+** mbDrawTriangles with the arrays in the static buffer (world faces): only the 32-bit indices are copied.
 */
-static void MB_DrawStaticElements( int count, const void *indices, int baseVertex )
+static void MB_DrawStaticElements( int count, const unsigned int *indices )
 {
 	const mbArray_t *arrays[4];
 	uint32_t indexOffset;
@@ -4667,41 +4744,76 @@ static void MB_DrawStaticElements( int count, const void *indices, int baseVerte
 
 	const NSUInteger bytes = (NSUInteger)count * sizeof(uint32_t);
 	uint32_t *out = (uint32_t *)MB_RingAlloc( bytes, &indexOffset );
-	if ( baseVertex >= 0 ) {
-		// Expand the original mesh straight into the ring, avoiding a
-		// temporary 32-bit index list and a second pass over it.
-		const short *mesh = indices;
-		for ( i = 0; i < count; i++ ) {
-			out[i] = baseVertex + mesh[i];
-		}
-	} else {
-		memcpy( out, indices, bytes );
-	}
+	memcpy( out, indices, bytes );
 
 	MB_BindVertices( mb_staticBuffer );
 	[mb_enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:count indexType:MTLIndexTypeUInt32
 		indexBuffer:mb_ring indexBufferOffset:indexOffset];
 }
 
-void mbDrawStaticMesh( int count, const short *indices, int baseVertex )
+void mbDrawMeshSlices( int numVertexes, int numSlices, const mbIndexSlice_t *slices )
 {
-	if ( count > 0 && mb_staticArrays && MB_PrepareDraw() ) {
-		MB_DrawStaticElements( count, indices, baseVertex );
+	if ( numSlices <= 0 || numVertexes <= 0 || !mb_vertexArray.pointer ) {
+		return;
 	}
+	if ( mb_staticArrays ) {
+		const mbArray_t *arrays[4];
+		NSUInteger fallbackBytes = 0;
+		uint32_t ringOffset = 0;
+		int i;
+
+		if ( !MB_PrepareDraw() ) {
+			return;
+		}
+		MB_IndexedArrays( arrays, NULL );
+		for ( i = 0; i < 4; i++ ) {
+			if ( arrays[i] ) {
+				mb_vsu.offset[i] = (uint32_t)(uintptr_t)arrays[i]->pointer;
+				mb_vsu.stride[i] = arrays[i]->stride;
+			} else {
+				mb_vsu.stride[i] = 0;
+			}
+		}
+		for ( i = 0; i < numSlices; i++ ) {
+			if ( slices[i].offset < 0 || !mb_indexBuffer ) {
+				fallbackBytes += ( (NSUInteger)slices[i].count * sizeof(uint16_t) + 3 ) & ~(NSUInteger)3;
+			}
+		}
+		if ( fallbackBytes ) {
+			byte *out = MB_RingAlloc( fallbackBytes, &ringOffset );
+			NSUInteger pos = 0;
+			for ( i = 0; i < numSlices; i++ ) {
+				if ( slices[i].offset < 0 || !mb_indexBuffer ) {
+					const NSUInteger sliceBytes = (NSUInteger)slices[i].count * sizeof(uint16_t);
+					memcpy( out + pos, slices[i].indices, sliceBytes );
+					pos += ( sliceBytes + 3 ) & ~(NSUInteger)3;
+				}
+			}
+		}
+		MB_BindVertices( mb_staticBuffer );
+		MB_EmitMeshSlices( numSlices, slices, ringOffset );
+		return;
+	}
+
+	mb_meshSlices = slices;
+	mb_numMeshSlices = numSlices;
+	mbDrawTriangles( numVertexes, 0, NULL, qfalse );
+	mb_meshSlices = NULL;
+	mb_numMeshSlices = 0;
 }
 
 void mbDrawTriangles( int numVertexes, int count, const unsigned int *indices, qboolean batchIndices )
 {
 	uint32_t indexOffset;
 
-	if ( count <= 0 || numVertexes <= 0 || !mb_vertexArray.pointer ) {
+	if ( ( indices ? count <= 0 : mb_numMeshSlices <= 0 ) || numVertexes <= 0 || !mb_vertexArray.pointer ) {
 		return;
 	}
 	if ( !MB_PrepareDraw() ) {
 		return;
 	}
 	if ( mb_staticArrays ) {
-		MB_DrawStaticElements( count, indices, -1 );
+		MB_DrawStaticElements( count, indices );
 		return;
 	}
 
@@ -4719,6 +4831,10 @@ void mbDrawTriangles( int numVertexes, int count, const unsigned int *indices, q
 	}
 
 	MB_BindVertices( mb_ring );
+	if ( !indices ) {
+		MB_EmitMeshSlices( mb_numMeshSlices, mb_meshSlices, indexOffset );
+		return;
+	}
 	[mb_enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:count indexType:MTLIndexTypeUInt32
 		indexBuffer:mb_ring indexBufferOffset:indexOffset];
 }
@@ -4794,6 +4910,57 @@ qboolean mbStaticArrays( qboolean on )
 	}
 	mb_staticArrays = on ? qtrue : qfalse;
 	return qtrue;
+}
+
+/*
+=============================================================
+
+STATIC 16-BIT MODEL INDEX DATA
+
+=============================================================
+*/
+
+int mbIndexStatic( const short *indices, int count )
+{
+	const NSUInteger bytes = (NSUInteger)count * sizeof(uint16_t);
+	const NSUInteger start = ( mb_indexUsed + 3 ) & ~(NSUInteger)3;
+
+	if ( !mb_device || !indices || count <= 0 || bytes > MB_INDEX_BUFFER_MAX ) {
+		return -1;
+	}
+	if ( !mb_indexBuffer || start + bytes > mb_indexBuffer.length ) {
+		NSUInteger size = mb_indexBuffer ? mb_indexBuffer.length * 2 : MB_INDEX_BUFFER_SIZE;
+		id<MTLBuffer> buffer;
+
+		while ( size < start + bytes ) {
+			size *= 2;
+		}
+		if ( size > MB_INDEX_BUFFER_MAX ) {
+			return -1;
+		}
+		buffer = [mb_device newBufferWithLength:size options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
+		if ( !buffer ) {
+			return -1;
+		}
+		buffer.label = @"static model indexes";
+		if ( mb_indexBuffer ) {
+			// draws already recorded keep the old buffer until their frames are done
+			memcpy( buffer.contents, mb_indexBuffer.contents, mb_indexUsed );
+			MB_Retire( mb_indexBuffer );
+		}
+		mb_indexBuffer = buffer;
+	}
+
+	memcpy( (byte *)mb_indexBuffer.contents + start, indices, bytes );
+	mb_indexUsed = start + bytes;
+	return (int)start;
+}
+
+void mbIndexReset( void )
+{
+	MB_Retire( mb_indexBuffer );
+	mb_indexBuffer = nil;
+	mb_indexUsed = 0;
 }
 
 /*

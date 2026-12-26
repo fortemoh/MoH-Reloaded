@@ -1911,10 +1911,12 @@ typedef struct shaderCommands_s
 
 	// Static faces or model surfaces form a contiguous prefix of the batch.
 	// They can stay on the GPU only if they cover every vertex.
-	int			numStaticJobs;
-	int			numStaticVertexes;
-	staticJob_t	staticJobs[MAX_STATIC_JOBS];
-	const short *staticIndexes; // native indices of a single full-detail static mesh
+	int				numStaticJobs;
+	int				numStaticVertexes;
+	staticJob_t		staticJobs[MAX_STATIC_JOBS];
+	int				numMeshSlices;
+	mbIndexSlice_t	meshSlices[MAX_STATIC_JOBS];
+	const short		*staticIndexes; // legacy hook used by tests/test_mesh.cpp
 } shaderCommands_t;
 
 extern	shaderCommands_t	tess;
@@ -2229,6 +2231,7 @@ void R_SkinReset(void);
 
 qboolean RB_StaticGenericShader( void );
 void RB_StaticMaterialize( void );
+void RB_MaterializeMeshIndexes( void );
 void R_StaticReset( void );
 void RB_StaticMesh(staticSurface_t* staticSurf);
 void RB_StaticMeshVertexes(staticSurface_t *staticSurf, cStaticModelUnpacked_t *staticModel, int baseVertex, int render_count);

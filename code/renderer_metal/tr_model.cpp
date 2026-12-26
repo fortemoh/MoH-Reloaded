@@ -1568,6 +1568,7 @@ all at once when the table or the pool is full.
 
 #define COLLAPSED_LISTS 4096    // power of two
 #define COLLAPSED_POOL  1048576 // indexes
+#define MESH_INDEXES    4096    // power of two
 
 typedef struct {
     const skelSurfaceGame_t *surface; // NULL: empty slot
@@ -1578,18 +1579,75 @@ typedef struct {
     int                      render_count;
     int                      numIndexes; // up to the first degenerate triangle
     int                      offset;     // in collapsedPool
+    int                      gpuOffset;  // byte offset in mb_indexBuffer, -1: not uploaded
 } collapsedList_t;
 
-static collapsedList_t collapsedLists[COLLAPSED_LISTS];
-static int             collapsedNumLists;
-static skelIndex_t     collapsedPool[COLLAPSED_POOL];
-static int             collapsedPoolUsed;
+typedef struct {
+    const skelSurfaceGame_t *surface; // NULL: empty slot
+    const skelIndex_t       *triangles;
+    int                      numTriangles;
+    int                      gpuOffset; // byte offset in mb_indexBuffer, -1: not uploaded
+} meshIndexEntry_t;
+
+static collapsedList_t  collapsedLists[COLLAPSED_LISTS];
+static int              collapsedNumLists;
+static skelIndex_t      collapsedPool[COLLAPSED_POOL];
+static int              collapsedPoolUsed;
+static meshIndexEntry_t meshIndexes[MESH_INDEXES];
+static int              meshNumIndexes;
 
 static void R_CollapsedReset(void)
 {
     memset(collapsedLists, 0, sizeof(collapsedLists));
     collapsedNumLists = 0;
     collapsedPoolUsed = 0;
+    memset(meshIndexes, 0, sizeof(meshIndexes));
+    meshNumIndexes = 0;
+    for (int s = 0; s < tess.numMeshSlices; s++) {
+        tess.meshSlices[s].offset = -1;
+    }
+    mbIndexReset();
+}
+
+static int R_StaticMeshIndexOffset(const skelSurfaceGame_t *sf)
+{
+    if (!sf->pTriangles || sf->numTriangles <= 0) {
+        return -1;
+    }
+    unsigned i = R_SkinHash(sf) & (MESH_INDEXES - 1);
+    int      n;
+
+    for (n = 0; n < MESH_INDEXES; n++, i = (i + 1) & (MESH_INDEXES - 1)) {
+        meshIndexEntry_t *e = &meshIndexes[i];
+        if (!e->surface) {
+            break;
+        }
+        if (e->surface == sf && e->triangles == sf->pTriangles && e->numTriangles == sf->numTriangles) {
+            return e->gpuOffset;
+        }
+        if (e->surface == sf) {
+            // another surface at the same address
+            e->triangles    = sf->pTriangles;
+            e->numTriangles = sf->numTriangles;
+            e->gpuOffset    = mbIndexStatic(sf->pTriangles, sf->numTriangles * 3);
+            return e->gpuOffset;
+        }
+    }
+
+    if (meshNumIndexes >= MESH_INDEXES / 2) {
+        R_CollapsedReset();
+    }
+    i = R_SkinHash(sf) & (MESH_INDEXES - 1);
+    while (meshIndexes[i].surface) {
+        i = (i + 1) & (MESH_INDEXES - 1);
+    }
+    meshIndexEntry_t *e = &meshIndexes[i];
+    e->surface          = sf;
+    e->triangles        = sf->pTriangles;
+    e->numTriangles     = sf->numTriangles;
+    e->gpuOffset        = mbIndexStatic(sf->pTriangles, sf->numTriangles * 3);
+    meshNumIndexes++;
+    return e->gpuOffset;
 }
 
 /*
@@ -1600,7 +1658,7 @@ The surface's triangles over its first render_count vertexes, as RB_SkelMesh col
 from 0), and how many indexes there are. NULL if the surface can't be cached.
 =============
 */
-static const skelIndex_t *R_CollapsedIndexes(const skelSurfaceGame_t *sf, int render_count, int *numIndexes)
+static const skelIndex_t *R_CollapsedIndexes(const skelSurfaceGame_t *sf, int render_count, int *numIndexes, int *gpuOffset = NULL)
 {
     unsigned         i = (R_SkinHash(sf) + render_count * 40503u) & (COLLAPSED_LISTS - 1);
     collapsedList_t *list;
@@ -1618,6 +1676,12 @@ static const skelIndex_t *R_CollapsedIndexes(const skelSurfaceGame_t *sf, int re
             && list->collapse == sf->pCollapse && list->numVerts == sf->numVerts
             && list->numTriangles == sf->numTriangles) {
             *numIndexes = list->numIndexes;
+            if (gpuOffset) {
+                if (list->gpuOffset < 0 && list->numIndexes > 0) {
+                    list->gpuOffset = mbIndexStatic(collapsedPool + list->offset, list->numIndexes);
+                }
+                *gpuOffset = list->gpuOffset;
+            }
             return collapsedPool + list->offset;
         }
     }
@@ -1664,11 +1728,53 @@ static const skelIndex_t *R_CollapsedIndexes(const skelSurfaceGame_t *sf, int re
     list->render_count = render_count;
     list->numIndexes   = n;
     list->offset       = collapsedPoolUsed;
+    list->gpuOffset    = (gpuOffset && n > 0) ? mbIndexStatic(out, n) : -1;
     collapsedPoolUsed += n;
     collapsedNumLists++;
 
     *numIndexes = n;
+    if (gpuOffset) {
+        *gpuOffset = list->gpuOffset;
+    }
     return out;
+}
+
+static const skelIndex_t *R_MeshIndexes(const skelSurfaceGame_t *sf, int count, int *numIndexes, int *gpuOffset)
+{
+    int n = sf->numTriangles * 3;
+    if (count == sf->numVerts || !n) {
+        *numIndexes = n;
+        *gpuOffset  = n ? R_StaticMeshIndexOffset(sf) : -1;
+        return sf->pTriangles;
+    }
+    const skelIndex_t *indexes = R_CollapsedIndexes(sf, count, &n, gpuOffset);
+    if (!indexes) {
+        ri.Error(ERR_DROP, "Invalid LOD surface (%d vertices, %d triangles)", sf->numVerts, sf->numTriangles);
+        *numIndexes = 0;
+        *gpuOffset  = -1;
+        return NULL;
+    }
+    *numIndexes = n;
+    return indexes;
+}
+
+void RB_MaterializeMeshIndexes(void)
+{
+    if (!tess.numMeshSlices) {
+        return;
+    }
+    glIndex_t *out = tess.indexes;
+    for (int s = 0; s < tess.numMeshSlices; s++) {
+        const mbIndexSlice_t *sl = &tess.meshSlices[s];
+        const int             base = sl->baseVertex;
+        const int             n    = sl->count;
+        const short          *src  = sl->indices;
+        for (int i = 0; i < n; i++) {
+            out[i] = base + src[i];
+        }
+        out += n;
+    }
+    tess.numMeshSlices = 0;
 }
 
 /*
@@ -1867,9 +1973,25 @@ void RB_SkelMesh(skelSurfaceGame_t *sf)
         RB_BeginSurface(tess.shader);
     }
 
+    const int baseIndex  = tess.numIndexes;
     const int baseVertex = tess.numVertexes;
     tess.numVertexes += render_count;
-    const int indexes = RB_AppendMeshIndexes(sf, render_count, baseVertex);
+    int indexes;
+    if ((tess.numMeshSlices > 0 || !baseIndex) && tess.numMeshSlices < MAX_STATIC_JOBS) {
+        int                gpuOffset = -1;
+        const skelIndex_t *meshIdx   = R_MeshIndexes(sf, render_count, &indexes, &gpuOffset);
+        if (indexes > 0 && meshIdx) {
+            mbIndexSlice_t *sl = &tess.meshSlices[tess.numMeshSlices++];
+            sl->indices        = meshIdx;
+            sl->count          = indexes;
+            sl->offset         = gpuOffset;
+            sl->baseVertex     = baseVertex;
+            tess.numIndexes += indexes;
+        }
+    } else {
+        RB_MaterializeMeshIndexes();
+        indexes = RB_AppendMeshIndexes(sf, render_count, baseVertex);
+    }
     if (g_bInfoworldtris) {
         entityNumIndexes[backEnd.currentEntity - backEnd.refdef.entities] += indexes;
     }
@@ -1934,14 +2056,22 @@ void RB_StaticMesh(staticSurface_t *staticSurf)
     const int baseVertex = tess.numVertexes;
     const int staticBase = RB_StaticMeshBase(staticSurf);
     tess.numVertexes += render_count;
-    // A single full-detail surface can use the mesh's original 16-bit
-    // indices. Reserve their space for rebasing if the batch grows.
+    // Defer single-surface 16-bit index lists (full-detail or cached LOD) for GPU baseVertex draws.
+    // Multi-surface static models stay in a single draw so coincident faces preserve intra-draw depth ties.
     int indexes;
-    if (staticBase >= 0 && !baseVertex && !baseIndex && render_count == surf->numVerts) {
-        tess.staticIndexes = surf->pTriangles;
-        indexes = surf->numTriangles * 3;
-        tess.numIndexes = indexes;
+    if (!baseIndex) {
+        int                gpuOffset = -1;
+        const skelIndex_t *meshIdx   = R_MeshIndexes(surf, render_count, &indexes, &gpuOffset);
+        if (indexes > 0 && meshIdx) {
+            mbIndexSlice_t *sl = &tess.meshSlices[tess.numMeshSlices++];
+            sl->indices        = meshIdx;
+            sl->count          = indexes;
+            sl->offset         = gpuOffset;
+            sl->baseVertex     = staticBase >= 0 ? staticBase : baseVertex;
+            tess.numIndexes += indexes;
+        }
     } else {
+        RB_MaterializeMeshIndexes();
         indexes = RB_AppendMeshIndexes(surf, render_count, staticBase >= 0 ? staticBase : baseVertex);
     }
     if (g_bInfoworldtris) {

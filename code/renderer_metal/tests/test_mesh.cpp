@@ -127,6 +127,8 @@ skelBoneCache_t TIKI_Skel_Bones[1];
 int skeletorMorphCache[1];
 cvar_t *r_primitives;
 static mbSkinDraw_t submitted;
+int mbIndexStatic(const short *, int) { return -1; }
+void mbIndexReset(void) {}
 qboolean mbSkinBegin(const mbSkinDraw_t *draw)
 {
     submitted = *draw;
