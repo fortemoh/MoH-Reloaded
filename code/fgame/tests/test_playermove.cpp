@@ -250,9 +250,29 @@ int main()
         CHECK(clock == 5000 && c.told == 4980);
         cmd = MakeCmd(5030, 0, 127, 0, BUTTON_RUN);
         PlayerMove_PushCmd(&c, &cmd);
-        n = PlayerMove_BuildTickSteps(&c, 5150, 50 + 20, steps, &start, &clock, &released);
+        const int guess = PlayerMove_ReplayMsec(&c, 5150, 50, c.told);
+        CHECK(guess == 20);
+        n = PlayerMove_BuildTickSteps(&c, 5150, 50 + guess, steps, &start, &clock, &released);
         CHECK(start == 4980 && clock == 5050 && TotalStepMsec(steps, n, start) == 70);
         CHECK(steps[0].forwardmove == 0 && steps[0].rightmove == 127);
+    }
+
+    // Moving the tick boundary in either direction must not pair a restored
+    // state with commands from a different time.
+    for (int delay : {130, 70}) {
+        PlayerMove_Reset(&c, 1000, qtrue);
+        c.hasDelay  = qtrue;
+        c.heldDelay = delay;
+        c.clock     = 5000;
+        c.told      = 4970;
+        usercmd_t cmd = MakeCmd(4970, 0, 127, 0, BUTTON_RUN);
+        PlayerMove_PushCmd(&c, &cmd);
+        cmd = MakeCmd(5150 - delay, 127, 0, 0, BUTTON_RUN);
+        PlayerMove_PushCmd(&c, &cmd);
+        const int guess = PlayerMove_ReplayMsec(&c, 5150, 50, c.told);
+        n = PlayerMove_BuildTickSteps(&c, 5150, 50 + guess, steps, &start, &clock, &released);
+        CHECK(!guess && start == 5100 - delay && clock == start + 50);
+        CHECK(n == 1 && !steps[0].rightmove && steps[0].forwardmove == 127);
     }
 
     // 10. However their delay changes and whatever is run again, a tick never moves them on by more than a
@@ -260,7 +280,7 @@ int main()
     PlayerMove_Reset(&c, 1000, qtrue);
     svs = 1200;
     for (unsigned i = 0, r = 1; i < 2000; i++, svs += 50) {
-        const int last = c.clock;
+        const int saved = c.told;
 
         r = r * 1103515245 + 12345;
         if (r >> 16 & 3) {
@@ -271,12 +291,29 @@ int main()
         }
         PlayerMove_UpdateDelay(&c, svs, qfalse);
         if (c.hasDelay) {
-            const int guess = c.told < last && c.told < c.lastCmdTime ? last - c.told : 0;
+            const int guess = PlayerMove_ReplayMsec(&c, svs, 50, saved);
 
             n = PlayerMove_BuildTickSteps(&c, svs, 50 + guess, steps, &start, &clock, &released);
+            CHECK(!guess || start == saved);
             CHECK(n <= PLAYERMOVE_MAX_STEPS && TotalStepMsec(steps, n, start) == 50 + guess);
         }
     }
+
+    // 11. Switch to direct input in the middle of a strafe. Run its remaining
+    // slice and every later command, even beyond the usual one-frame preview.
+    PlayerMove_Reset(&c, 1000, qtrue);
+    c.hasDelay  = qtrue;
+    c.heldDelay = 100;
+    for (int t : {1980, 2030, 2070}) {
+        usercmd_t cmd = MakeCmd(t, t == 2030 ? 0 : 127, t == 2030 ? 127 : 0, 0, BUTTON_RUN);
+        PlayerMove_PushCmd(&c, &cmd);
+    }
+    n = PlayerMove_BuildTickSteps(&c, 2100, 50, steps, &start, &clock, &released);
+    CHECK(n == 2 && steps[1].rightmove == 127 && clock == 2000);
+    n = PlayerMove_Drain(&c, &clock, steps);
+    CHECK(n == 2 && clock == 2070 && TotalStepMsec(steps, n, 2000) == 70);
+    CHECK(steps[0].serverTime == 2030 && steps[0].rightmove == 127 && steps[1].forwardmove == 127);
+    CHECK(!PlayerMove_Drain(&c, &clock, steps) && clock == 2070);
 
     if (failures) {
         fprintf(stderr, "%d failure(s)\n", failures);

@@ -367,10 +367,10 @@ public:
     playerMoveClock_t m_moveClock {};
     int               m_lastEyeOfs[3] {};
     bool              m_bHasEyeInfo = false;
-    // Added in Reloaded: how their newest command left them (commandTime 0: not known), and how the
-    //  server's clock did, which is further when that command is late
-    playerState_t m_newestMove {};
-    playerState_t m_clockMove {};
+    // Used by LeftMoveClock to detect movement outside the clock.
+    Vector m_clockOrigin;
+    Vector m_clockVelocity;
+    int    m_clockViewheight = 0;
     float m_fLastInvulnerableTime;
     int   m_iInvulnerableTimeRemaining;
     float m_fInvulnerableTimeElapsed;
@@ -615,9 +615,8 @@ public:
     void     ResetMoveClock(int spawnTime, bool forgetDelay);
     void     UpdateSmoothTrajectory(void);
     void     RefreshClockEyePos(int clock, int frameMsec, bool ranStep);
-    void     MoveOnServerClock(int frameMsec);
+    void     MoveOnServerClock(int frameMsec, bool lastTick);
     bool     LeftMoveClock(void) const;
-    void     SendNewestMove(void);
     void     SetMoveSpeed(usercmd_t *ucmd, bool onGround);
     void     ClientMove(usercmd_t *ucmd);
     void     VehicleMove(usercmd_t *ucmd);

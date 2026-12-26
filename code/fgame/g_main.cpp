@@ -1785,7 +1785,7 @@ void G_MovePlayersServerClock(int frameMsec)
         if (ent->entity->IsSubclassOfPlayer()) {
             Player *player = static_cast<Player *>(ent->entity);
 
-            player->MoveOnServerClock(frameMsec);
+            player->MoveOnServerClock(frameMsec, !evenMoves);
             if (evenMoves && !level.m_bEvenMoves) {
                 // on from where their last command took them
                 player->ResetMoveClock(ent->client->ps.commandTime, true);
@@ -1829,14 +1829,6 @@ void G_ClientEndServerFrames(void)
         }
 
         ent->entity->EndFrame();
-    }
-
-    // after every EndFrame: spectators copy the player they follow
-    for (i = 0; i < game.maxclients; i++) {
-        ent = g_entities + i;
-        if (ent->inuse && ent->client && ent->entity && ent->entity->IsSubclassOfPlayer()) {
-            static_cast<Player *>(ent->entity)->SendNewestMove();
-        }
     }
 }
 

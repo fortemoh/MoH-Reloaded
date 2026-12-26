@@ -17,12 +17,12 @@ cvar_t	*com_protocol = &protocol, *com_radar_range = &one, *g_gametype = &one, *
 cvar_t	*g_netoptimize = &zero, *sv_netoptimize = &zero, *sv_netoptimize_vistime = &zero, *sv_fatpvs = &zero;
 
 static gentity_t		ents[ENTITIES];
-static playerState_t	states[SLOTS];
+static gclient_t		states[SLOTS];
 static client_t			clients[SLOTS];
 static snapshotValue_t	values[RING + 1], *ring[RING];
 
 gentity_t *SV_GentityNum( int num ) { return &ents[num]; }
-playerState_t *SV_GameClientNum( int num ) { return &states[num]; }
+playerState_t *SV_GameClientNum( int num ) { return &states[num].ps; }
 svEntity_t *SV_SvEntityForGentity( gentity_t *ent ) { return &sv.svEntities[ent->s.number]; }
 void QDECL Com_Error( int code, const char *fmt, ... ) { fprintf( stderr, "%s\n", fmt ); exit( 1 ); }
 
@@ -39,8 +39,10 @@ int CM_WriteAreaBits( byte *buffer, int area ) { return 0; }
 uint32_t CPT_DenormalizePlayerStateFlags( uint32_t flags ) { return flags; }
 int CPT_DenormalizeViewModelAnim( int anim ) { return anim; }
 
-// sv_netoptimize's traces and the sounds of hidden entities, not used here
-void CM_BoxTrace( trace_t *r, const vec3_t a, const vec3_t b, const vec3_t c, const vec3_t d, clipHandle_t m, int k, int y ) {}
+// The corner clears when the visibility trace projects its target past x = 26.
+void CM_BoxTrace( trace_t *r, const vec3_t a, const vec3_t b, const vec3_t c, const vec3_t d, clipHandle_t m, int k, int y ) {
+	r->fraction = b[0] > 26 ? 1.0f : 0.5f;
+}
 void CM_TransformedBoxTrace( trace_t *r, const vec3_t a, const vec3_t b, const vec3_t c, const vec3_t d, clipHandle_t m, int k, const vec3_t o, const vec3_t g, int y ) {}
 int SV_AreaEntities( const vec3_t mins, const vec3_t maxs, int *list, int max ) { return 0; }
 clipHandle_t SV_ClipHandleForEntity( const gentity_t *ent ) { return 0; }
@@ -78,6 +80,7 @@ int main( void ) {
 	svs.snapshotEntities.slots = ring;
 	svs.snapshotEntities.unused = values;
 	for ( i = 0; i < SLOTS; i++ ) {
+		ents[i].client = &states[i];
 		clients[i].gentity = &ents[i];
 		clients[i].state = CS_ACTIVE;
 	}
@@ -94,15 +97,52 @@ int main( void ) {
 	spawn( 1, ET_PLAYER );
 	spawn( 2, ET_PLAYER );
 	clients[1].state = CS_ACTIVE;
-	states[1].clientNum = 1;
-	states[2].clientNum = 2;
+	states[1].ps.clientNum = 1;
+	states[2].ps.clientNum = 2;
 	for ( i = 0; i < SLOTS; i++ ) {
 		CHECK( snapshot( i ) == 10123 );
 	}
 
+	// A private preview would clear the corner at 189 units/s. The clock at
+	// 157 does not. Only changing the clock should make player 1 visible.
+	{
+		static cvar_t always = { .integer = NETO_ALWAYS };
+		playerState_t *ps = &states[1].ps, *move = &states[1].newestMove;
+		const playerState_t *sent = &clients[1].frames[0].ps;
+
+		sv_netoptimize = &always;
+		g_netoptimize = &one;
+		sv.frameTime = 0.05f;
+		svs.time = 2100;
+		ps->vEyePos[1] = 200;
+		ps->commandTime = 2000;
+		ps->velocity[0] = ps->speed = 157;
+		*move = *ps;
+		move->commandTime = 2030;
+		move->velocity[0] = 189;
+		move->speed = 262;
+		CHECK( snapshot( 0 ) == 103 );
+		ents[1].r.svFlags |= SVF_NEWESTMOVE;
+		snapshot( 1 );
+		CHECK( sent->commandTime == 2030 && sent->velocity[0] == 189 && sent->speed == 262 );
+		CHECK( ps->commandTime == 2000 && ps->velocity[0] == 157 && ps->speed == 157 );
+		CHECK( snapshot( 0 ) == 103 );
+		ps->velocity[0] = 189;
+		CHECK( snapshot( 0 ) == 1013 );
+		ps->speed = 262;
+		move->speed = 157;
+		snapshot( 1 );
+		CHECK( sent->speed == 157 );
+		move->groundEntityNum = ENTITYNUM_NONE;
+		snapshot( 1 );
+		CHECK( sent->speed == 262 && sent->groundEntityNum == ps->groundEntityNum );
+		ents[1].r.svFlags &= ~SVF_NEWESTMOVE;
+		sv_netoptimize = g_netoptimize = &zero;
+	}
+
 	// Client 2 reconnects into its slot: its playerstate is cleared while its
 	// old player is still linked.
-	states[2].clientNum = 0;
+	states[2].ps.clientNum = 0;
 	clients[2].state = CS_CONNECTED;
 	CHECK( snapshot( 2 ) == 10123 );
 

@@ -3947,8 +3947,10 @@ void Player::ResetMoveClock(int spawnTime, bool forgetDelay)
 {
     PlayerMove_Reset(&m_moveClock, spawnTime, forgetDelay ? qtrue : qfalse);
     memset(m_lastEyeOfs, 0, sizeof(m_lastEyeOfs));
-    m_bHasEyeInfo            = false;
-    m_newestMove.commandTime = 0;
+    m_bHasEyeInfo = false;
+    if (client) {
+        client->newestMove.commandTime = 0;
+    }
 }
 
 void Player::UpdateSmoothTrajectory(void)
@@ -4142,7 +4144,7 @@ void Player::ClientMove(usercmd_t *ucmd)
         ProcessPmoveEvents(pm.pmoveEvent);
         if (pm.pmoveEvent) {
             // a fall or a splash counts once: not to be run again
-            m_newestMove.commandTime = 0;
+            client->newestMove.commandTime = 0;
         }
 
         // if we're not moving, set the blocked flag in case the user is trying to move
@@ -4777,9 +4779,9 @@ void Player::RefreshClockEyePos(int clock, int frameMsec, bool ranStep)
                 Pmove(&pm);
                 onGround = client->ps.groundEntityNum != ENTITYNUM_NONE;
             }
-            eyeBody      = Vector(pm.ps->origin[0], pm.ps->origin[1], pm.ps->origin[2]);
-            m_newestMove = client->ps;
-            client->ps   = savedPs;
+            eyeBody            = Vector(pm.ps->origin[0], pm.ps->origin[1], pm.ps->origin[2]);
+            client->newestMove = client->ps;
+            client->ps         = savedPs;
         }
 
         for (int i = 0; i < 3; i++) {
@@ -4793,14 +4795,14 @@ void Player::RefreshClockEyePos(int clock, int frameMsec, bool ranStep)
     VectorCopy(m_vViewPos, client->ps.vEyePos);
 }
 
-void Player::MoveOnServerClock(int frameMsec)
+void Player::MoveOnServerClock(int frameMsec, bool lastTick)
 {
     usercmd_t steps[PLAYERMOVE_MAX_STEPS];
     int       startTime = 0;
     int       clock     = 0;
     qboolean  released  = qfalse;
     qboolean  standingStill;
-    int       guess = 0;
+    int       guess;
     int       n;
 
     if (!ActiveOnMoveClock() || EventPending(EV_Player_Respawn)) {
@@ -4817,40 +4819,44 @@ void Player::MoveOnServerClock(int frameMsec)
     }
 
     const Vector frameOldOrigin = origin;
-    if (m_newestMove.commandTime) {
-        // SendNewestMove left the client's state as the newest command did
-        const playerState_t *from = &m_clockMove;
-
-        if (LeftMoveClock()) {
-            m_newestMove.commandTime = 0;
-        } else if (m_newestMove.commandTime < m_moveClock.clock && m_newestMove.commandTime < m_moveClock.lastCmdTime
-                   && !G_TestEntityPosition(this, m_newestMove.origin)) {
-            // the commands the last tick had to guess are here: run them in its place, so that their
-            // client, which has run them too, needs no correction
-            from         = &m_newestMove;
-            guess        = m_moveClock.clock - from->commandTime;
-            origin       = from->origin; // the first of them links it
-            velocity     = from->velocity;
-            groundentity = from->groundEntityNum != ENTITYNUM_NONE ? &g_entities[from->groundEntityNum] : NULL;
-            client->ps.groundEntityNum = from->groundEntityNum;
-        }
-        client->ps.fLeanAngle  = from->fLeanAngle;
-        client->ps.feetfalling = from->feetfalling;
-        VectorCopy(from->falldir, client->ps.falldir);
+    playerState_t &newest = client->newestMove;
+    if (newest.commandTime && LeftMoveClock()) {
+        newest.commandTime = 0;
+    }
+    guess = PlayerMove_ReplayMsec(&m_moveClock, level.svsTime, frameMsec, newest.commandTime);
+    if (guess && G_TestEntityPosition(this, newest.origin)) {
+        guess = 0;
+    }
+    if (guess) {
+        // Replace only the part of the last tick we had to guess.
+        origin       = newest.origin; // the first command links it
+        velocity     = newest.velocity;
+        groundentity = newest.groundEntityNum != ENTITYNUM_NONE ? &g_entities[newest.groundEntityNum] : NULL;
+        client->ps.groundEntityNum = newest.groundEntityNum;
+        client->ps.fLeanAngle      = newest.fLeanAngle;
+        client->ps.feetfalling     = newest.feetfalling;
+        VectorCopy(newest.falldir, client->ps.falldir);
     }
 
     n = PlayerMove_BuildTickSteps(&m_moveClock, level.svsTime, frameMsec + guess, steps, &startTime, &clock, &released);
 
     moveresult             = MOVERESULT_NONE;
     client->ps.commandTime = startTime;
-    if (m_newestMove.commandTime != m_moveClock.told) {
-        m_newestMove.commandTime = 0;
+    if (newest.commandTime != m_moveClock.told) {
+        newest.commandTime = 0;
     }
     for (int k = 0; k < n; k++) {
         ClientMove(&steps[k]);
         if (steps[k].serverTime <= m_moveClock.told && (k + 1 == n || steps[k + 1].serverTime > m_moveClock.told)) {
-            m_newestMove = client->ps;
+            newest = client->ps;
         }
+    }
+    if (lastTick) {
+        const int pending = PlayerMove_Drain(&m_moveClock, &clock, steps);
+        for (int k = 0; k < pending; k++) {
+            ClientMove(&steps[k]);
+        }
+        n += pending;
     }
     if (n > 0) {
         oldorigin = frameOldOrigin;
@@ -4872,43 +4878,16 @@ void Player::MoveOnServerClock(int frameMsec)
 
     UpdateSmoothTrajectory();
     RefreshClockEyePos(clock, frameMsec, n > 0);
-    m_clockMove = client->ps;
+    m_clockOrigin     = client->ps.origin;
+    m_clockVelocity   = client->ps.velocity;
+    m_clockViewheight = client->ps.viewheight;
 }
 
 // Something other than their commands moves them or did since, or they jump or crouch from here on
 bool Player::LeftMoveClock(void) const
 {
-    return movecontrol > MOVECONTROL_USER_MOVEANIM || origin != Vector(m_clockMove.origin)
-        || velocity != Vector(m_clockMove.velocity) || viewheight != m_clockMove.viewheight;
-}
-
-/*
-====================
-Player::SendNewestMove
-
-A client takes the commandTime it is sent for its newest command the server had: it runs
-the later ones again from there, and tells from it when its shots fire. So a player moved
-on without their commands is sent where the newest one took them, or in a gap a part of the
-guess after it did (PlayerMove_ToldTime), not where the clock has them, as the others are.
-Whether they stand on something stays the clock's: a landing told sooner looks like a crouch
-to our client. So does how fast they may run, which is for the commands after the clock.
-====================
-*/
-void Player::SendNewestMove(void)
-{
-    if (!ActiveOnMoveClock() || LeftMoveClock()
-        || (client->ps.pm_flags & (PMF_NO_PREDICTION | PMF_FROZEN | PMF_NO_MOVE))) {
-        m_newestMove.commandTime = 0;
-    }
-    if (!m_newestMove.commandTime) {
-        return;
-    }
-
-    client->ps.commandTime = m_newestMove.commandTime;
-    client->ps.fLeanAngle  = m_newestMove.fLeanAngle;
-    client->ps.feetfalling = m_newestMove.feetfalling;
-    VectorCopy(m_newestMove.origin, client->ps.origin);
-    VectorCopy(m_newestMove.velocity, client->ps.velocity);
+    return movecontrol > MOVECONTROL_USER_MOVEANIM || origin != m_clockOrigin
+        || velocity != m_clockVelocity || viewheight != m_clockViewheight;
 }
 
 void Player::Think(void)
@@ -8115,7 +8094,7 @@ void Player::EndFrame(void)
 {
     // Added in Reloaded
     //  Set again by CopyStats() if this player is spectating someone in first person
-    edict->r.svFlags &= ~SVF_VIEWCLIENT;
+    edict->r.svFlags &= ~(SVF_VIEWCLIENT | SVF_NEWESTMOVE);
 
     FinishMove();
     UpdateStats();
@@ -8125,6 +8104,17 @@ void Player::EndFrame(void)
 
     if (!(edict->r.svFlags & SVF_VIEWCLIENT)) {
         SetupView();
+    }
+
+    // Spectators and visibility checks use the server clock. Only this player's
+    // snapshot can acknowledge the newest move, and only while it still applies.
+    if (client->newestMove.commandTime) {
+        if (ActiveOnMoveClock() && !LeftMoveClock()
+            && !(client->ps.pm_flags & (PMF_NO_PREDICTION | PMF_FROZEN | PMF_NO_MOVE))) {
+            edict->r.svFlags |= SVF_NEWESTMOVE;
+        } else {
+            client->newestMove.commandTime = 0;
+        }
     }
 }
 

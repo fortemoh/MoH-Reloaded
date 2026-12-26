@@ -1091,9 +1091,7 @@ one can be off then until as many of ours have come
 */
 static void CG_LearnMoveDelay(const playerState_t *ps)
 {
-    if (!cgs.evenMoves) {
-        cg.moveClock.hasDelay = qfalse;
-    } else if (PlayerMove_AcceptCmd(&cg.moveClock, ps->commandTime)) {
+    if (cgs.evenMoves && PlayerMove_AcceptCmd(&cg.moveClock, ps->commandTime)) {
         cg.moveClock.lastCmdTime = ps->commandTime;
         cg.moveClock.hasUpdate   = qtrue;
         PlayerMove_UpdateDelay(&cg.moveClock, cg.physicsTime, VectorCompare(ps->velocity, vec3_origin));
