@@ -929,10 +929,10 @@ void Projectile::Explode(Event *ev)
             vec3_t forward;
             AngleVectors(angles, forward, NULL, NULL);
             dir = forward;
-        } else if (g_protocol < protocol_e::PROTOCOL_MOHTA_MIN) {
-            // Removed in 2.0
-            setOrigin(origin - dir * 36);
         }
+        // Fixed in OPM
+        //  Not 36 units back along the path as in 1.11: a grenade that has just
+        //  bounced went off under the floor or behind a closed door
         v = origin;
 
         ExplosionAttack(v, owner, explosionmodel, dir, ignoreEnt, 1.0f, weap, m_bHurtOwnerOnly, flatDamage);
