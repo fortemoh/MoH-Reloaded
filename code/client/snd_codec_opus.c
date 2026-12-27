@@ -31,6 +31,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 // includes for the Ogg Opus codec
 #include <errno.h>
+#include <limits.h>
+#include <stdint.h>
 #include <opusfile.h>
 
 // samples are 16 bit
@@ -109,68 +111,52 @@ int S_OggOpus_Callback_seek(void *datasource, opus_int64 offset, int whence)
 	// snd_stream_t in the generic pointer
 	stream = (snd_stream_t *) datasource;
 
-	// we must map the whence to its Q3 counterpart
-	switch(whence)
+#if LONG_MAX < INT64_MAX || LONG_MIN > INT64_MIN
+	if(offset < LONG_MIN || offset > LONG_MAX)
 	{
-		case SEEK_SET :
-		{
-			// set the file position in the actual file with the Q3 function
-			retVal = FS_Seek(stream->file, (long) offset, FS_SEEK_SET);
-
-			// something has gone wrong, so we return here
-			if(retVal < 0)
-			{
-			 return retVal;
-			}
-
-			// keep track of file position
-			stream->pos = (int) offset;
-			break;
-		}
-  
-		case SEEK_CUR :
-		{
-			// set the file position in the actual file with the Q3 function
-			retVal = FS_Seek(stream->file, (long) offset, FS_SEEK_CUR);
-
-			// something has gone wrong, so we return here
-			if(retVal < 0)
-			{
-			 return retVal;
-			}
-
-			// keep track of file position
-			stream->pos += (int) offset;
-			break;
-		}
- 
-		case SEEK_END :
-		{
-			// set the file position in the actual file with the Q3 function
-			retVal = FS_Seek(stream->file, (long) offset, FS_SEEK_END);
-
-			// something has gone wrong, so we return here
-			if(retVal < 0)
-			{
-			 return retVal;
-			}
-
-			// keep track of file position
-			stream->pos = stream->length + (int) offset;
-			break;
-		}
-  
-		default :
-		{
-			// unknown whence, so we return an error
-			errno = EINVAL;
-			return -1;
-		}
+		errno = EINVAL;
+		return -1;
 	}
+#endif
 
-	// stream->pos shouldn't be smaller than zero or bigger than the filesize
-	stream->pos = (stream->pos < 0) ? 0 : stream->pos;
-	stream->pos = (stream->pos > stream->length) ? stream->length : stream->pos;
+	// we must map the whence to its Q3 counterpart
+	{
+		int64_t newPos = stream->pos;
+		switch(whence)
+		{
+			case SEEK_SET :
+				retVal = FS_Seek(stream->file, (long) offset, FS_SEEK_SET);
+				if(retVal < 0)
+					return retVal;
+				newPos = offset;
+				break;
+
+			case SEEK_CUR :
+				retVal = FS_Seek(stream->file, (long) offset, FS_SEEK_CUR);
+				if(retVal < 0)
+					return retVal;
+				newPos = (int64_t)stream->pos + offset;
+				break;
+
+			case SEEK_END :
+				retVal = FS_Seek(stream->file, (long) offset, FS_SEEK_END);
+				if(retVal < 0)
+					return retVal;
+				newPos = (int64_t)stream->length + offset;
+				break;
+
+			default :
+				errno = EINVAL;
+				return -1;
+		}
+
+		// stream->pos shouldn't be smaller than zero or bigger than the filesize
+		if(newPos < 0)
+			newPos = 0;
+		if(newPos > stream->length)
+			newPos = stream->length;
+		stream->pos = (int)newPos;
+	}
 
 	return 0;
 }
@@ -247,8 +233,8 @@ snd_stream_t *S_OggOpus_CodecOpenStream(const char *filename)
 		return NULL;
 	}
 
-	// the stream must be seekable
-	if(!op_seekable(of))
+	// the stream must be seekable and have a single link (channel count stays constant)
+	if(!op_seekable(of) || op_link_count(of) != 1)
 	{
 		op_free(of);
 
@@ -258,7 +244,7 @@ snd_stream_t *S_OggOpus_CodecOpenStream(const char *filename)
 	}
 
 	// get the info about channels and rate
-	opusInfo = op_head(of, -1);
+	opusInfo = op_head(of, 0);
 	if(!opusInfo)
 	{
 		op_free(of);
@@ -289,15 +275,24 @@ snd_stream_t *S_OggOpus_CodecOpenStream(const char *filename)
 	}
 
 	// get the number of sample-frames in the file
-	numSamples = op_pcm_total(of, -1);
+	numSamples = op_pcm_total(of, 0);
+	if(numSamples <= 0 || numSamples > INT_MAX / (opusInfo->channel_count * OPUS_SAMPLEWIDTH))
+	{
+		op_free(of);
+
+		S_CodecUtilClose(&stream);
+
+		return NULL;
+	}
 
 	// fill in the info-structure in the stream
 	stream->info.rate = 48000;
 	stream->info.width = OPUS_SAMPLEWIDTH;
 	stream->info.channels = opusInfo->channel_count;
-	stream->info.samples = numSamples;
-	stream->info.size = stream->info.samples * stream->info.channels * stream->info.width;
+	stream->info.samples = (int)numSamples;
+	stream->info.size = stream->info.samples * stream->info.channels * OPUS_SAMPLEWIDTH;
 	stream->info.dataofs = 0;
+	stream->info.dataalign = 0;
 
 	// We use stream->pos for the file pointer in the compressed ogg file
 	stream->pos = 0;
@@ -340,18 +335,18 @@ int S_OggOpus_CodecReadStream(snd_stream_t *stream, int bytes, void *buffer)
 	opus_int16 *bufPtr;
 
 	// check if input is valid
-	if(!(stream && buffer))
+	if(!(stream && stream->ptr && buffer))
 	{
 		return 0;
 	}
 
-	if(bytes <= 0)
+	if(bytes <= 0 || (stream->info.channels != 1 && stream->info.channels != 2))
 	{
 		return 0;
 	}
 
 	samplesRead = 0;
-	samplesLeft = bytes / stream->info.channels / stream->info.width;
+	samplesLeft = bytes / (stream->info.channels * OPUS_SAMPLEWIDTH);
 	bufPtr = buffer;
 
 	if(samplesLeft <= 0)
@@ -381,7 +376,7 @@ int S_OggOpus_CodecReadStream(snd_stream_t *stream, int bytes, void *buffer)
 		}
 	}
 
-	return samplesRead * stream->info.channels * stream->info.width;
+	return samplesRead * stream->info.channels * OPUS_SAMPLEWIDTH;
 }
 
 /*
@@ -395,8 +390,6 @@ where we read the whole stream at once.
 void *S_OggOpus_CodecLoad(const char *filename, snd_info_t *info)
 {
 	snd_stream_t *stream;
-	byte *buffer;
-	int bytesRead;
 	
 	// check if input is valid
 	if(!(filename && info))
@@ -411,39 +404,7 @@ void *S_OggOpus_CodecLoad(const char *filename, snd_info_t *info)
 		return NULL;
 	}
 	
-	// copy over the info
-	info->rate = stream->info.rate;
-	info->width = stream->info.width;
-	info->channels = stream->info.channels;
-	info->samples = stream->info.samples;
-	info->size = stream->info.size;
-	info->dataofs = stream->info.dataofs;
-
-	// allocate a buffer
-	// this buffer must be free-ed by the caller of this function
-    	buffer = Hunk_AllocateTempMemory(info->size);
-	if(!buffer)
-	{
-		S_OggOpus_CodecCloseStream(stream);
-	
-		return NULL;	
-	}
-
-	// fill the buffer
-	bytesRead = S_OggOpus_CodecReadStream(stream, info->size, buffer);
-	
-	// we don't even have read a single byte
-	if(bytesRead <= 0)
-	{
-		Hunk_FreeTempMemory(buffer);
-		S_OggOpus_CodecCloseStream(stream);
-
-		return NULL;	
-	}
-
-	S_OggOpus_CodecCloseStream(stream);
-	
-	return buffer;
+	return S_CodecUtilLoadStream(stream, info, OPUS_SAMPLEWIDTH);
 }
 
 #endif // USE_CODEC_OPUS

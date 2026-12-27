@@ -350,6 +350,23 @@ static float S_NATIVE_MasterVolume()
     return SNM_Master(s_volume->value, s_fFadeVolume);
 }
 
+static int S_NATIVE_ScaledRate(int baseRate, float mult)
+{
+    double rate;
+
+    if (baseRate <= 0 || !isfinite(mult) || mult <= 0.f) {
+        return 0;
+    }
+    rate = (double)baseRate * (double)mult;
+    if (rate < 1.0) {
+        return 1;
+    }
+    if (rate > 768000.0) {
+        return 768000;
+    }
+    return (int)rate;
+}
+
 /*
 ==============
 S_NATIVE_FactFrames
@@ -359,19 +376,31 @@ The frame count in a loaded WAV's fact chunk (before its data chunk), -1 without
 */
 static int S_NATIVE_FactFrames(const sfx_t *pSfx)
 {
+    if (!pSfx || !pSfx->data || pSfx->info.dataofs < 20) {
+        return -1;
+    }
+
     const byte *chunk = pSfx->data + 12;
     const byte *end   = pSfx->data + pSfx->info.dataofs - 8;
 
     while (chunk + 8 <= end) {
-        const int len = chunk[4] | (chunk[5] << 8) | (chunk[6] << 16) | (chunk[7] << 24);
+        const uint32_t ulen = (uint32_t)chunk[4] | ((uint32_t)chunk[5] << 8) | ((uint32_t)chunk[6] << 16)
+                            | ((uint32_t)chunk[7] << 24);
+        size_t padded;
 
-        if (len < 0) {
+        if (ulen > INT_MAX - 1) {
             break;
         }
-        if (!memcmp(chunk, "fact", 4) && len >= 4 && chunk + 12 <= end) {
-            return chunk[8] | (chunk[9] << 8) | (chunk[10] << 16) | (chunk[11] << 24);
+        if (!memcmp(chunk, "fact", 4) && ulen >= 4 && chunk + 12 <= end) {
+            const uint32_t f = (uint32_t)chunk[8] | ((uint32_t)chunk[9] << 8) | ((uint32_t)chunk[10] << 16)
+                             | ((uint32_t)chunk[11] << 24);
+            return f <= INT_MAX ? (int)f : -1;
         }
-        chunk += 8 + ((len + 1) & ~1);
+        padded = ((size_t)ulen + 1u) & ~1u;
+        if (8u + padded > (size_t)(end - chunk)) {
+            break;
+        }
+        chunk += 8u + padded;
     }
 
     return -1;
@@ -1347,7 +1376,7 @@ static void S_NATIVE_Start2DSound(
 
             // Fixed in the Metal port (F5)
             //  The entity, not the entity with the callback flag (past the end of s_entity)
-            if (s_entity[iRealEntNum].time < pChannel->iTime) {
+            if (iRealEntNum >= 0 && iRealEntNum < MAX_GENTITIES && s_entity[iRealEntNum].time < pChannel->iTime) {
                 // Fixed in OPM
                 //  Not sure if it's the real solution, but script_origin entities are usually
                 //  never sent to client so the sound will immediately get stopped
@@ -1386,7 +1415,7 @@ static void S_NATIVE_Start2DSound(
     // Fixed in the Metal port (D1)
     //  The pitch before the start, not a frame later; a pitch <= 0 keeps the sound's (D4)
     if (pChannel->fNewPitchMult > 0) {
-        pChannel->set_sample_playback_rate(pChannel->iBaseRate * pChannel->fNewPitchMult);
+        pChannel->set_sample_playback_rate(S_NATIVE_ScaledRate(pChannel->iBaseRate, pChannel->fNewPitchMult));
     }
     pChannel->fNewPitchMult = 0;
 
@@ -1554,7 +1583,7 @@ void S_NATIVE_StartSound(
                 pChannel->iTime = 0;
             }
 
-            if (s_entity[iEntNum].time < pChannel->iTime) {
+            if (iEntNum >= 0 && iEntNum < MAX_GENTITIES && s_entity[iEntNum].time < pChannel->iTime) {
                 // Fixed in OPM
                 //  Not sure if it's the real solution, but script_origin entities are usually
                 //  never sent to client so the sound will immediately get stopped
@@ -1587,7 +1616,7 @@ void S_NATIVE_StartSound(
         //  A pitch <= 0 keeps the sound's
         pChannel->iBaseRate = pSfx->info.rate;
         if (pChannel->fNewPitchMult > 0) {
-            pChannel->set_sample_playback_rate(pChannel->iBaseRate * pChannel->fNewPitchMult);
+            pChannel->set_sample_playback_rate(S_NATIVE_ScaledRate(pChannel->iBaseRate, pChannel->fNewPitchMult));
         }
         pChannel->fNewPitchMult = 0;
 
@@ -1946,7 +1975,7 @@ static int S_NATIVE_Start2DLoopSound(
     // Changed in the Metal port
     //  The pitch and the pan before the start (OpenAL's came a frame later)
     if (pLoopSound->fPitch > 0) {
-        pChannel->set_sample_playback_rate(pChannel->iBaseRate * pLoopSound->fPitch);
+        pChannel->set_sample_playback_rate(S_NATIVE_ScaledRate(pChannel->iBaseRate, pLoopSound->fPitch));
     }
     S_NATIVE_LoopSpatialize2D(pChannel, pLoopSound, fVolumeToPlay, vListenerOrigin, vTempAxis, vLoopOrigin);
     pChannel->start_sample();
@@ -2010,7 +2039,7 @@ static int S_NATIVE_Start3DLoopSound(
     pChan3D->set_sample_offset(S_NATIVE_LoopOffset(pLoopSound));
     pChan3D->set_sample_loop_count(0);
     if (pLoopSound->fPitch > 0) {
-        pChan3D->set_sample_playback_rate(pChan3D->iBaseRate * pLoopSound->fPitch);
+        pChan3D->set_sample_playback_rate(S_NATIVE_ScaledRate(pChan3D->iBaseRate, pLoopSound->fPitch));
     }
     pChan3D->fVolume = fVolumeToPlay;
     pChan3D->set_gain(fVolumeToPlay);
@@ -2185,7 +2214,7 @@ static void S_NATIVE_AddLoopSounds(const vec3_t vTempAxis)
 
         VectorClear(vLoopOrigin);
 
-        if (pLoopSound->bCombine) {
+        if (pLoopSound->bCombine && fTotalVolume > 0) {
             for (j = 0; j < MAX_SOUNDSYSTEM_LOOP_SOUNDS; j++) {
                 native_loop_sound_t *pLoopSound2 = &native.loop_sounds[j];
 
@@ -2434,11 +2463,13 @@ static int S_NATIVE_SpatializeStereoSound(const vec3_t listener_origin, const ve
 
     pan = s_separation->value + (1.f - s_separation->value) * -DotProduct(listener_left, source_vec);
 
-    if (pan < 0) {
-        pan = 0;
+    if (!(pan > 0.f)) {
+        pan = 0.f;
+    } else if (pan > 1.f) {
+        pan = 1.f;
     }
 
-    return ceilf(pan * 127);
+    return (int)ceilf(pan * 127);
 }
 
 /*
@@ -2623,7 +2654,7 @@ void S_NATIVE_Update()
             continue;
         }
 
-        pChannel->set_sample_playback_rate(pChannel->iBaseRate * pChannel->fNewPitchMult);
+        pChannel->set_sample_playback_rate(S_NATIVE_ScaledRate(pChannel->iBaseRate, pChannel->fNewPitchMult));
         pChannel->fNewPitchMult = 0;
     }
 
@@ -2833,7 +2864,7 @@ static void S_StartSoundFromBase(channelbasesavegame_t *pBase, native_channel *p
     pChannel->set_gain(pChannel->fVolume);
     pChannel->set_sample_offset(pBase->iOffset);
     if (pBase->fNewPitchMult > 0) {
-        pChannel->set_sample_playback_rate(pChannel->iBaseRate * pBase->fNewPitchMult);
+        pChannel->set_sample_playback_rate(S_NATIVE_ScaledRate(pChannel->iBaseRate, pBase->fNewPitchMult));
     }
 
     if (bStartUnpaused) {
@@ -5195,7 +5226,9 @@ void native_channel::update()
     }
 
     // a chunk's room in the ring (the mixer keeps 48 frames of it)
-    if (s->iWritten - MacSnd_StreamPlayed(s->iSound) + NATIVE_STREAM_CHUNK + 48 > (uint64_t)s->iRingFrames) {
+    const uint64_t played = MacSnd_StreamPlayed(s->iSound);
+    const uint64_t queued = s->iWritten > played ? s->iWritten - played : 0;
+    if (queued + NATIVE_STREAM_CHUNK + 48 > (uint64_t)s->iRingFrames) {
         return;
     }
 

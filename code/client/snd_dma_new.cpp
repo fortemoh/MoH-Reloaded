@@ -396,16 +396,16 @@ qboolean S_IsSoundRegistered(const char *name)
     char szCacheName[MAX_QPATH];
     int  i;
 
-    if (!s_bSoundStarted) {
+    if (!s_bSoundStarted || !name) {
         return qfalse;
     }
 
-    for (i = 0; name[i] && i < MAX_QPATH; i++) {
-        szCacheName[i] = tolower(name[i]);
+    for (i = 0; name[i] && i < MAX_QPATH - 1; i++) {
+        szCacheName[i] = tolower((unsigned char)name[i]);
     }
     szCacheName[i] = 0;
 
-    if (i >= MAX_QPATH) {
+    if (name[i]) {
         Com_Printf("Sound name exceeds MAX_QPATH\n");
         return qfalse;
     }
@@ -437,12 +437,12 @@ sfxHandle_t S_RegisterSound(const char *name, int streamed, qboolean force_load)
         return 0;
     }
 
-    for (i = 0; name[i] && i < MAX_QPATH; i++) {
-        szCacheName[i] = tolower(name[i]);
+    for (i = 0; name[i] && i < MAX_QPATH - 1; i++) {
+        szCacheName[i] = tolower((unsigned char)name[i]);
     }
     szCacheName[i] = 0;
 
-    if (i >= MAX_QPATH) {
+    if (name[i]) {
         Com_Printf("Sound name exceeds MAX_QPATH\n");
         return 0;
     }
@@ -531,6 +531,10 @@ S_GetSoundTime
 */
 float S_GetSoundTime(sfxHandle_t handle)
 {
+    if (handle < 0 || handle >= s_numSfx) {
+        return 0.f;
+    }
+
     return s_knownSfx[handle].time_length;
 }
 
@@ -576,7 +580,7 @@ S_UpdateEntity
 */
 void S_UpdateEntity(int entityNum, const vec3_t origin, const vec3_t vel, qboolean use_listener)
 {
-    if (entityNum > MAX_GENTITIES) {
+    if (entityNum < 0 || entityNum >= MAX_GENTITIES) {
         Com_Error(ERR_DROP, "S_UpdateEntityPosition: bad entitynum %i", entityNum);
     }
 
@@ -628,7 +632,7 @@ void S_StartSound(
     }
 
     if (server_loading) {
-        if (s_show_sounds->integer > 0) {
+        if (s_show_sounds && s_show_sounds->integer > 0) {
             Com_DPrintf("^~^~^ cannot start sounds while loading a server\n");
         }
         return;
@@ -639,7 +643,7 @@ void S_StartSound(
     }
 
     if (!sfxHandle) {
-        if (s_show_sounds->integer > 0) {
+        if (s_show_sounds && s_show_sounds->integer > 0) {
             Com_DPrintf("^~^~^ null handle\n");
         }
         return;
@@ -655,7 +659,7 @@ void S_StartSound(
     if (s_knownSfx[sfxHandle].iFlags & SFX_FLAG_CINEMATIC) {
         volume = S_CinematicVolume(volume);
         if (volume <= 0 && !(entnum & S_FLAG_DO_CALLBACK)) {
-            if (s_show_sounds->integer > 0) {
+            if (s_show_sounds && s_show_sounds->integer > 0) {
                 Com_DPrintf("^~^~^ cinematic sound off: %s\n", s_knownSfx[sfxHandle].name);
             }
             return;

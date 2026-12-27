@@ -23,6 +23,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "client.h"
 #include "snd_codec.h"
+#include <limits.h>
+#include <stdint.h>
 
 static snd_codec_t *codecs;
 
@@ -43,6 +45,9 @@ static void *S_CodecGetSound(const char *filename, snd_info_t *info)
 	const char	*ext;
 	char		altName[ MAX_QPATH ];
 	void		*rtn = NULL;
+
+	if( !filename || !*filename )
+		return NULL;
 
 	Q_strncpyz(localName, filename, MAX_QPATH);
 
@@ -173,11 +178,15 @@ snd_stream_t *S_CodecOpenStream(const char *filename)
 
 void S_CodecCloseStream(snd_stream_t *stream)
 {
+	if( !stream || !stream->codec )
+		return;
 	stream->codec->close(stream);
 }
 
 int S_CodecReadStream(snd_stream_t *stream, int bytes, void *buffer)
 {
+	if( !stream || !stream->codec )
+		return 0;
 	return stream->codec->read(stream, bytes, buffer);
 }
 
@@ -194,6 +203,9 @@ snd_stream_t *S_CodecUtilOpen(const char *filename, snd_codec_t *codec)
 	snd_stream_t *stream;
 	fileHandle_t hnd;
 	int length;
+
+	if(!filename || !codec)
+		return NULL;
 
 	// Try to open the file
 	length = FS_FOpenFileRead(filename, &hnd, qtrue, qtrue);
@@ -225,7 +237,100 @@ S_CodecUtilClose
 */
 void S_CodecUtilClose(snd_stream_t **stream)
 {
+	if(!stream || !*stream)
+		return;
 	FS_FCloseFile((*stream)->file);
 	Z_Free(*stream);
 	*stream = NULL;
+}
+
+/*
+=================
+S_CodecUtilLoadStream
+
+Read an entire opened stream into a temporary hunk buffer using bounded
+initial capacity so a forged header duration cannot force a huge upfront
+allocation. Always closes the stream.
+=================
+*/
+void *S_CodecUtilLoadStream(snd_stream_t *stream, snd_info_t *info, int sampleWidth)
+{
+	byte *buffer;
+	int targetSize;
+	int64_t capLimit;
+	int capacity;
+	int totalRead = 0;
+
+	if(!stream)
+		return NULL;
+
+	targetSize = stream->info.size;
+	if(!info || sampleWidth <= 0 || stream->info.channels <= 0 ||
+		stream->info.channels > INT_MAX / sampleWidth || targetSize <= 0)
+	{
+		S_CodecCloseStream(stream);
+		return NULL;
+	}
+
+	capLimit = (int64_t)stream->length * 64;
+	if(capLimit < 65536)
+		capLimit = 65536;
+	if(capLimit > INT_MAX)
+		capLimit = INT_MAX;
+	capacity = targetSize < (int)capLimit ? targetSize : (int)capLimit;
+
+	buffer = Hunk_AllocateTempMemory(capacity);
+	if(!buffer)
+	{
+		S_CodecCloseStream(stream);
+		return NULL;
+	}
+
+	while(totalRead < targetSize)
+	{
+		int want = capacity - totalRead;
+		int bytesRead;
+
+		if(want > targetSize - totalRead)
+			want = targetSize - totalRead;
+
+		bytesRead = S_CodecReadStream(stream, want, buffer + totalRead);
+		if(bytesRead <= 0)
+			break;
+
+		totalRead += bytesRead;
+		if(totalRead == capacity && totalRead < targetSize)
+		{
+			int newCap = capacity <= targetSize / 2 ? capacity * 2 : targetSize;
+			byte *newBuf = Hunk_AllocateTempMemory(newCap);
+			if(!newBuf)
+			{
+				Hunk_FreeTempMemory(buffer);
+				S_CodecCloseStream(stream);
+				return NULL;
+			}
+			memcpy(newBuf, buffer, totalRead);
+			Hunk_FreeTempMemory(buffer);
+			buffer = newBuf;
+			capacity = newCap;
+		}
+	}
+
+	if(totalRead <= 0)
+	{
+		Hunk_FreeTempMemory(buffer);
+		S_CodecCloseStream(stream);
+		return NULL;
+	}
+
+	info->rate = stream->info.rate;
+	info->width = stream->info.width;
+	info->channels = stream->info.channels;
+	info->samples = totalRead / (stream->info.channels * sampleWidth);
+	info->size = totalRead;
+	info->dataofs = stream->info.dataofs;
+	info->dataalign = 0;
+
+	S_CodecCloseStream(stream);
+	return buffer;
 }

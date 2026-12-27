@@ -22,6 +22,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "snd_local.h"
 #include "cl_ui.h"
+#include <limits.h>
+#include <stdint.h>
 
 byte *data_p;
 byte *iff_end;
@@ -147,7 +149,7 @@ void FindNextChunk(const char *name)
     while (1) {
         data_p = last_chunk;
 
-        if (last_chunk >= (byte *)iff_end) {
+        if (!last_chunk || !iff_end || iff_end - last_chunk < 8) {
             break;
         }
 
@@ -160,10 +162,11 @@ void FindNextChunk(const char *name)
         }
 
         data_p -= 8;
-        value++;
-        value &= ~1;
-
-        last_chunk = data_p + value + 8;
+        {
+            const size_t padded = ((size_t)value + 1u) & ~1u;
+            const size_t avail  = (size_t)(iff_end - data_p);
+            last_chunk          = (padded > avail || 8u + padded > avail) ? iff_end : data_p + 8u + padded;
+        }
         if (!strncmp((const char *)data_p, name, 4u)) {
             return;
         }
@@ -192,11 +195,13 @@ wavinfo_t GetWavinfo(const char *name, byte *wav, int wavlength)
 {
     wavinfo_t info;
     int       samples;
-    short     bytealign;
+    int       bytealign;
+    int       bits;
+    int       rate;
 
     memset(&info, 0, sizeof(wavinfo_t));
 
-    if (!wav) {
+    if (!wav || wavlength < 12) {
         return info;
     }
 
@@ -204,95 +209,113 @@ wavinfo_t GetWavinfo(const char *name, byte *wav, int wavlength)
     iff_end  = &wav[wavlength];
     FindChunk("RIFF");
 
-    if (!data_p || strncmp((const char *)data_p + 8, "WAVE", 4u)) {
+    if (!data_p || iff_end - data_p < 12 || strncmp((const char *)data_p + 8, "WAVE", 4u)) {
         Com_Printf("Missing RIFF/WAVE chunks\n");
         return info;
     }
 
     iff_data = data_p + 12;
     FindChunk("fmt ");
-    if (!data_p) {
+    if (!data_p || iff_chunk_len < 16 || iff_end - data_p < 24) {
         Com_Printf("Missing fmt chunk\n");
         return info;
     }
 
     data_p += 8;
 
-    info.format = GetLittleShort();
-    if (info.format == 17) {
-        info.channels = GetLittleShort();
-        info.rate     = (float)GetLittleLong();
-        data_p += 4;
+    info.format   = (unsigned short)GetLittleShort();
+    info.channels = (unsigned short)GetLittleShort();
+    rate          = GetLittleLong();
+    data_p += 4;
+    bytealign = (unsigned short)GetLittleShort();
+    bits      = (unsigned short)GetLittleShort();
 
-        bytealign  = GetLittleShort();
-        info.width = (float)GetLittleShort() / 8.f;
-        data_p += 2;
+    if ((info.format != 1 && info.format != 17) || (info.channels != 1 && info.channels != 2) || rate <= 0
+        || rate > 768000) {
+        Com_Printf("Microsoft PCM format only\n");
+        memset(&info, 0, sizeof(wavinfo_t));
+        return info;
+    }
+
+    info.rate  = (float)rate;
+    info.width = (float)bits / 8.f;
+
+    if (info.format == 17) {
+        if (bits != 4 || bytealign < 4 * info.channels || (bytealign % (4 * info.channels)) != 0) {
+            memset(&info, 0, sizeof(wavinfo_t));
+            return info;
+        }
 
         FindChunk("data");
-        if (!data_p) {
+        if (!data_p || iff_end - data_p < 8) {
             Com_Printf("Missing data chunk\n");
+            memset(&info, 0, sizeof(wavinfo_t));
             return info;
         }
 
         data_p += 4;
         iff_chunk_len = GetLittleLong();
+        if (iff_chunk_len < 0) {
+            memset(&info, 0, sizeof(wavinfo_t));
+            return info;
+        }
         // Added in the Metal port
         //  Not past the end of the file (a cut file's data chunk claims more)
         if (iff_chunk_len > iff_end - data_p) {
-            iff_chunk_len = iff_end - data_p;
+            iff_chunk_len = (int)(iff_end - data_p);
         }
-        if (info.width >= 1.0) {
-            samples = (int)((float)iff_chunk_len / info.width);
-        } else {
-            samples = (int)((float)iff_chunk_len * info.width);
-        }
-
-        if (!info.samples) {
-            info.samples = samples;
-        } else if (samples < info.samples) {
-            Com_Error(ERR_DROP, "Sound %s has a bad loop length", name);
+        if (iff_chunk_len <= 0) {
+            memset(&info, 0, sizeof(wavinfo_t));
+            return info;
         }
 
-        info.dataofs   = data_p - wav;
+        samples        = (int)((int64_t)iff_chunk_len * bits / 8);
+        info.samples   = samples;
+        info.dataofs   = (int)(data_p - wav);
         info.datasize  = iff_chunk_len - bytealign + info.dataofs;
         info.dataalign = (bytealign / info.channels - 4) / 4 * 8 + 1;
-    } else if (info.format == 1) {
-        info.channels = GetLittleShort();
-        info.rate     = (float)GetLittleLong();
-        data_p += 4;
-
-        bytealign  = GetLittleShort();
-        info.width = (float)GetLittleShort() / 8.f;
+        if (info.dataalign <= 1) {
+            memset(&info, 0, sizeof(wavinfo_t));
+            return info;
+        }
+    } else {
+        if (bits != 8 && bits != 16) {
+            memset(&info, 0, sizeof(wavinfo_t));
+            return info;
+        }
 
         FindChunk("data");
-        if (!data_p) {
+        if (!data_p || iff_end - data_p < 8) {
             Com_Printf("Missing data chunk\n");
+            memset(&info, 0, sizeof(wavinfo_t));
             return info;
         }
 
         data_p += 4;
         iff_chunk_len = GetLittleLong();
+        if (iff_chunk_len < 0) {
+            memset(&info, 0, sizeof(wavinfo_t));
+            return info;
+        }
         // Added in the Metal port
         //  Not past the end of the file (a cut file's data chunk claims more)
         if (iff_chunk_len > iff_end - data_p) {
-            iff_chunk_len = iff_end - data_p;
+            iff_chunk_len = (int)(iff_end - data_p);
         }
-        samples = (float)iff_chunk_len / info.width;
-
-        if (!info.samples) {
-            info.samples = samples;
-        } else if (samples < info.samples) {
-            Com_Error(ERR_DROP, "Sound %s has a bad loop length", name);
+        if (iff_chunk_len <= 0) {
+            memset(&info, 0, sizeof(wavinfo_t));
+            return info;
+        }
+        samples = iff_chunk_len / (bits / 8);
+        if (samples <= 0) {
+            memset(&info, 0, sizeof(wavinfo_t));
+            return info;
         }
 
-        info.dataofs   = data_p - wav;
+        info.samples   = samples;
+        info.dataofs   = (int)(data_p - wav);
         info.datasize  = iff_chunk_len;
-        info.dataalign = (bytealign / info.channels - 4) / 4 * 8 + 1;
-        // dataalign should always be 1
-        assert(info.dataalign == 1);
-    } else {
-        Com_Printf("Microsoft PCM format only\n");
-        return info;
+        info.dataalign = 1;
     }
 
     return info;
@@ -314,16 +337,22 @@ qboolean DownSampleWav(wavinfo_t *info, byte *wav, int wavlength, int newkhz, by
     int   oldsamples;
     int   oldrate;
 
-    newdatasize = 0;
-    datap       = &wav[info->dataofs];
+    if (!info || !wav || !newdata || newkhz <= 0) {
+        return 0;
+    }
 
-    if (info->channels > 1) {
+    if (info->channels != 1) {
         Com_DPrintf("Could not downsample WAV file. Stereo WAVs not supported!\n");
         return 0;
     }
 
-    if (info->format != 1 || !info->dataofs) {
+    if (info->format != 1 || info->dataofs <= 0 || info->dataofs > wavlength || info->samples <= 0) {
         Com_DPrintf("Could not downsample WAV file. Not PCM format!\n");
+        return 0;
+    }
+
+    width = (int)info->width;
+    if ((width != 1 && width != 2) || (int64_t)info->samples * width > (int64_t)(wavlength - info->dataofs)) {
         return 0;
     }
 
@@ -331,53 +360,67 @@ qboolean DownSampleWav(wavinfo_t *info, byte *wav, int wavlength, int newkhz, by
         return 0;
     }
 
-    error = 0;
-    width = info->width;
+    newdatasize = 0;
+    datap       = &wav[info->dataofs];
+    error       = 0;
     for (i = 0; i < info->samples; i++) {
         error += newkhz;
         while (error > info->rate) {
             error -= info->rate;
+            if (newdatasize > INT_MAX - info->dataofs - width) {
+                return 0;
+            }
             newdatasize += width;
         }
     }
+    if (newdatasize <= 0) {
+        return 0;
+    }
 
-    oldsamples    = info->samples;
-    oldrate       = info->rate;
-    info->samples = newdatasize / width;
-    info->rate    = (float)newkhz;
+    oldsamples = info->samples;
+    oldrate    = (int)info->rate;
+    const int newsamples = newdatasize / width;
     newdatasize += info->dataofs;
 
     *newdata = (byte *)Z_TagMalloc(newdatasize, TAG_SOUND);
+    if (!*newdata) {
+        return 0;
+    }
     memcpy(*newdata, wav, info->dataofs);
 
     iff_data = *newdata;
     iff_end  = *newdata + newdatasize;
     FindChunk("RIFF");
 
-    if (!data_p || strncmp((const char *)data_p + 8, "WAVE", 4u)) {
+    if (!data_p || iff_end - data_p < 12 || strncmp((const char *)data_p + 8, "WAVE", 4u)) {
         Com_DPrintf("Missing RIFF/WAVE chunks\n");
+        Z_Free(*newdata);
+        *newdata = NULL;
         return 0;
     }
 
     iff_data = data_p + 12;
     FindChunk("fmt ");
-    if (!data_p) {
+    if (!data_p || iff_end - data_p < 16) {
         Com_DPrintf("Missing fmt chunk\n");
+        Z_Free(*newdata);
+        *newdata = NULL;
         return 0;
     }
 
     data_p += 12;
-    SetLittleShort((int)info->rate);
-    data_p += 8;
+    SetLittleLong(newkhz);
 
     FindChunk("data");
-    if (!data_p) {
+    if (!data_p || iff_end - data_p < 8) {
         Com_DPrintf("Missing data chunk\n");
+        Z_Free(*newdata);
+        *newdata = NULL;
         return 0;
     }
 
     data_p += 4;
-    SetLittleLong((int)(info->samples * info->width));
+    SetLittleLong(newsamples * width);
 
     error = 0;
     for (i = 0; i < oldsamples; i++) {
@@ -395,6 +438,9 @@ qboolean DownSampleWav(wavinfo_t *info, byte *wav, int wavlength, int newkhz, by
     }
 
     assert(iff_end - data_p == 0);
+
+    info->samples = newsamples;
+    info->rate    = (float)newkhz;
 
     return newdatasize;
 }

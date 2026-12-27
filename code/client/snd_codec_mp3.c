@@ -29,6 +29,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // includes for the Q3 sound system
 #include "client.h"
 #include "snd_codec.h"
+#include <limits.h>
+#include <stdint.h>
 
 // includes for the MP3 codec
 #include "mad.h"
@@ -84,30 +86,37 @@ S_MP3_ReadData
 // feed libmad with data
 int S_MP3_ReadData(snd_stream_t* stream, struct mad_stream* madstream, byte* encbuf, unsigned long encbufsize)
 {
-    unsigned long retval;
-    unsigned long leftover;
+    size_t retval;
+    size_t leftover = 0;
 
-    if (!stream)
+    if (!stream || !madstream || !encbuf || encbufsize == 0)
         return -1;
 
-    leftover = madstream->bufend - madstream->next_frame;
-    if (leftover > 0)
-        memmove(encbuf, madstream->this_frame, leftover);
+    if (madstream->next_frame && madstream->bufend >= madstream->next_frame)
+    {
+        leftover = (size_t)(madstream->bufend - madstream->next_frame);
+        if (leftover > encbufsize)
+            leftover = encbufsize;
+        if (leftover > 0)
+            memmove(encbuf, madstream->next_frame, leftover);
+    }
 
+    if (leftover >= encbufsize)
+        return 0;
 
     // Fill the buffer right to the end
 
     retval = FS_Read(&encbuf[leftover], encbufsize - leftover, stream->file);
 
-    if (retval <= 0)
+    if (retval == 0)
     {
         // EOF reached, that's ok.
         return 0;
     }
 
-    mad_stream_buffer(madstream, encbuf, retval + leftover);
+    mad_stream_buffer(madstream, encbuf, (unsigned long)(retval + leftover));
 
-    return retval;
+    return (int)retval;
 }
 
 
@@ -128,6 +137,9 @@ int S_MP3_Scanfile(snd_stream_t* stream)
     struct mad_header madheader;
     int retval;
     int samplecount;
+    int64_t totalSamples = 0;
+    int64_t totalSize = 0;
+    int status = 0;
     byte encbuf[MP3_DATA_BUFSIZ];
 
     // error out on invalid input.
@@ -141,7 +153,10 @@ int S_MP3_Scanfile(snd_stream_t* stream)
     {
         retval = S_MP3_ReadData(stream, &madstream, encbuf, sizeof(encbuf));
         if (retval < 0)
-            return -1;
+        {
+            status = -1;
+            break;
+        }
         else if (retval == 0)
             break;
 
@@ -159,7 +174,8 @@ int S_MP3_Scanfile(snd_stream_t* stream)
                 if (!MAD_RECOVERABLE(madstream.error))
                 {
                     // unrecoverable error... we must bail out.
-                    return retval;
+                    status = retval;
+                    goto done;
                 }
 
                 mad_stream_skip(&madstream, madstream.skiplen);
@@ -171,41 +187,79 @@ int S_MP3_Scanfile(snd_stream_t* stream)
             if (madheader.layer != MAD_LAYER_III)
             {
                 // we don't support non-mp3s
-                return -1;
+                status = -1;
+                goto done;
             }
 
-            if (!stream->info.samples)
+            if (totalSamples == 0)
             {
                 // This here is the very first frame. Set initial values now,
                 // that we expect to stay constant throughout the whole mp3.
+                int channels = MAD_NCHANNELS(&madheader);
 
-                stream->info.rate = madheader.samplerate;
+                if (madheader.samplerate == 0 || madheader.samplerate > 768000 || (channels != 1 && channels != 2))
+                {
+                    status = -1;
+                    goto done;
+                }
+
+                stream->info.rate = (int)madheader.samplerate;
                 stream->info.width = MP3_SAMPLE_WIDTH;
-                stream->info.channels = MAD_NCHANNELS(&madheader);
+                stream->info.channels = channels;
                 stream->info.samples = 0;
                 stream->info.size = 0;				// same here.
                 stream->info.dataofs = 0;
+                stream->info.dataalign = 0;
             }
             else
             {
                 // Check whether something changed that shouldn't.
 
-                if (stream->info.rate != madheader.samplerate ||
+                if (stream->info.rate != (int)madheader.samplerate ||
                     stream->info.channels != MAD_NCHANNELS(&madheader))
-                    return -1;
+                {
+                    status = -1;
+                    goto done;
+                }
             }
 
             // Update the counters
             samplecount = MAD_NSBSAMPLES(&madheader) * MP3_PCMSAMPLES_PERSLICE;
-            stream->info.samples += samplecount;
-            stream->info.size += samplecount * stream->info.channels * stream->info.width;
+            if (samplecount <= 0)
+            {
+                status = -1;
+                goto done;
+            }
+            totalSamples += samplecount;
+            totalSize += (int64_t)samplecount * stream->info.channels * MP3_SAMPLE_WIDTH;
+            if (totalSamples > INT_MAX || totalSize > INT_MAX)
+            {
+                status = -1;
+                goto done;
+            }
         }
     }
 
-    // Reset the file pointer so we can do the real decoding.
-    FS_Seek(stream->file, 0, FS_SEEK_SET);
+    if (status == 0)
+    {
+        if (totalSamples <= 0 || totalSize <= 0)
+        {
+            status = -1;
+        }
+        else
+        {
+            stream->info.samples = (int)totalSamples;
+            stream->info.size = (int)totalSize;
+            // Reset the file pointer so we can do the real decoding.
+            if (FS_Seek(stream->file, 0, FS_SEEK_SET) < 0)
+                status = -1;
+        }
+    }
 
-    return 0;
+done:
+    mad_header_finish(&madheader);
+    mad_stream_finish(&madstream);
+    return status;
 }
 
 /************************ dithering functions ***************************/
@@ -292,9 +346,8 @@ long triangular_dither_noise(int nbits) {
     // see The Theory of Dithered Quantization by Robert Alexander Wannamaker
     // for complete proof of why that's optimal
 
-    long v = (genrand() / 2 - genrand() / 2); // in ]-2^31, 2^31[
-    //int signe = (v>0) ? 1 : -1;
-    long P = 1 << (32 - nbits); // the power of 2
+    long v = (long)(genrand() >> 1) - (long)(genrand() >> 1); // in ]-2^31, 2^31[
+    long P = 1L << (32 - nbits); // the power of 2
     v /= P;
     // now v in ]-2^(nbits-1), 2^(nbits-1) [
 
@@ -323,26 +376,23 @@ Converts the signal to 16 bit LE-PCM data and does dithering.
 signed int S_MP3_Scale(mad_fixed_t sample)
 {
     int n_bits_to_loose = MAD_F_FRACBITS + 1 - 16;
-#ifdef MP3_DITHERING
-    int dither;
-#endif
+    int64_t scaled = sample;
 
     // round
-    sample += (1L << (n_bits_to_loose - 1));
+    scaled += (1LL << (n_bits_to_loose - 1));
 
 #ifdef MP3_DITHERING
-    dither = triangular_dither_noise(n_bits_to_loose + 1);
-    sample += dither;
+    scaled += triangular_dither_noise(n_bits_to_loose + 1);
 #endif
 
     /* clip */
-    if (sample >= MAD_F_ONE)
-        sample = MAD_F_ONE - 1;
-    else if (sample < -MAD_F_ONE)
-        sample = -MAD_F_ONE;
+    if (scaled >= MAD_F_ONE)
+        scaled = MAD_F_ONE - 1;
+    else if (scaled < -MAD_F_ONE)
+        scaled = -MAD_F_ONE;
 
     /* quantize */
-    return sample >> n_bits_to_loose;
+    return (signed int)(scaled >> n_bits_to_loose);
 }
 
 
@@ -365,7 +415,7 @@ int S_MP3_PCMCopy(byte* buf, struct mad_pcm* pcm, int bufofs,
     int framesize = pcm->channels * MP3_SAMPLE_WIDTH;
 
     // add new pcm data.
-    while (written < bytecount && sampleofs < pcm->length)
+    while (framesize > 0 && written + framesize <= bytecount && sampleofs < pcm->length)
     {
         sample = S_MP3_Scale(pcm->samples[0][sampleofs]);
 
@@ -430,26 +480,26 @@ int S_MP3_Decode(snd_stream_t* stream)
     madstream = &mp3info->madstream;
     madframe = &mp3info->madframe;
 
-    if (mad_frame_decode(madframe, madstream))
+    for (;;)
     {
+        if (!mad_frame_decode(madframe, madstream))
+            break;
+
         if (madstream->error == MAD_ERROR_BUFLEN)
         {
             // we need more data. Read another chunk.
             retval = S_MP3_ReadData(stream, madstream, mp3info->encbuf, sizeof(mp3info->encbuf));
-
-            // call myself again now that buffer is full.
-            if (retval > 0)
-                retval = S_MP3_Decode(stream);
+            if (retval <= 0)
+                return retval;
         }
         else if (MAD_RECOVERABLE(madstream->error))
         {
             mad_stream_skip(madstream, madstream->skiplen);
-            return S_MP3_Decode(stream);
         }
         else
-            retval = -1;
-
-        return retval;
+        {
+            return -1;
+        }
     }
 
     // check whether this really is an mp3
@@ -464,13 +514,14 @@ int S_MP3_Decode(snd_stream_t* stream)
 
     // perform a few checks to see whether something changed that shouldn't.
 
-    if (stream->info.rate != pcm->samplerate ||
-        stream->info.channels != pcm->channels)
+    if (stream->info.rate != (int)pcm->samplerate ||
+        stream->info.channels != pcm->channels ||
+        (pcm->channels != 1 && pcm->channels != 2))
     {
         return -1;
     }
     // see whether we have got enough data now.
-    cursize = pcm->length * pcm->channels * stream->info.width;
+    cursize = pcm->length * pcm->channels * MP3_SAMPLE_WIDTH;
     needcount = mp3info->destsize - mp3info->destlen;
 
     // Copy exactly as many samples as required.
@@ -481,18 +532,23 @@ int S_MP3_Decode(snd_stream_t* stream)
     if (samplecount < pcm->length)
     {
         // Not all samples got copied. Copy the rest into the pcm buffer.
-        samplecount = S_MP3_PCMCopy(mp3info->pcmbuf, pcm,
-            mp3info->buflen,
-            samplecount,
-            mp3info->pcmbufsize - mp3info->buflen,
-            &wrote);
-        mp3info->buflen += wrote;
-
+        if (mp3info->pcmbuf && mp3info->pcmbufsize > mp3info->buflen)
+        {
+            samplecount = S_MP3_PCMCopy(mp3info->pcmbuf, pcm,
+                mp3info->buflen,
+                samplecount,
+                mp3info->pcmbufsize - mp3info->buflen,
+                &wrote);
+            mp3info->buflen += wrote;
+        }
 
         if (samplecount < pcm->length)
         {
             // The pcm buffer was not large enough. Make it bigger.
-            byte* newbuf = Z_Malloc(cursize);
+            int newsize = mp3info->buflen + cursize;
+            byte* newbuf = Z_Malloc(newsize);
+            if (!newbuf)
+                return -1;
 
             if (mp3info->pcmbuf)
             {
@@ -501,7 +557,7 @@ int S_MP3_Decode(snd_stream_t* stream)
             }
 
             mp3info->pcmbuf = newbuf;
-            mp3info->pcmbufsize = cursize;
+            mp3info->pcmbufsize = newsize;
 
             samplecount = S_MP3_PCMCopy(mp3info->pcmbuf, pcm,
                 mp3info->buflen,
@@ -620,15 +676,21 @@ S_MP3_CodecReadStream
 int S_MP3_CodecReadStream(snd_stream_t* stream, int bytes, void* buffer)
 {
     struct snd_codec_mp3_info* mp3info;
+    int framesize;
     int retval;
 
-    if (!stream)
-        return -1;
+    if (!stream || !stream->ptr || !buffer || bytes <= 0)
+        return 0;
 
     mp3info = stream->ptr;
 
     // Make sure we get complete frames all the way through.
-    bytes -= fmod(bytes, (stream->info.channels * stream->info.width));
+    framesize = stream->info.channels * (int)stream->info.width;
+    if (framesize <= 0)
+        return 0;
+    bytes -= bytes % framesize;
+    if (bytes <= 0)
+        return 0;
 
     if (mp3info->buflen)
     {
@@ -682,7 +744,7 @@ void* S_MP3_CodecLoad(const char* filename, snd_info_t* info)
     byte* pcmbuffer;
 
     // check if input is valid
-    if (!filename)
+    if (!filename || !info)
         return NULL;
 
     stream = S_MP3_CodecOpenStream(filename);
@@ -690,15 +752,22 @@ void* S_MP3_CodecLoad(const char* filename, snd_info_t* info)
     if (!stream)
         return NULL;
 
+    if (stream->info.size <= 0 || stream->info.channels <= 0)
+    {
+        S_MP3_CodecCloseStream(stream);
+        return NULL;
+    }
+
     // copy over the info
     info->rate = stream->info.rate;
     info->width = stream->info.width;
     info->channels = stream->info.channels;
     info->samples = stream->info.samples;
     info->dataofs = stream->info.dataofs;
+    info->dataalign = 0;
 
     // allocate enough buffer for all pcm data
-    pcmbuffer = Z_Malloc(stream->info.size);
+    pcmbuffer = Hunk_AllocateTempMemory(stream->info.size);
     if (!pcmbuffer)
     {
         S_MP3_CodecCloseStream(stream);
@@ -710,8 +779,12 @@ void* S_MP3_CodecLoad(const char* filename, snd_info_t* info)
     if (info->size <= 0)
     {
         // we didn't read anything at all. darn.
-        Z_Free(pcmbuffer);
+        Hunk_FreeTempMemory(pcmbuffer);
         pcmbuffer = NULL;
+    }
+    else
+    {
+        info->samples = info->size / (info->channels * MP3_SAMPLE_WIDTH);
     }
 
     S_MP3_CodecCloseStream(stream);

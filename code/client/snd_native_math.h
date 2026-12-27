@@ -28,7 +28,9 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #pragma once
 
+#include <limits.h>
 #include <math.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -50,6 +52,9 @@ clamped to Miles' ceiling, so no voice is flattened below it (openal-soft clampe
 */
 static inline float SNM_Volume(float volume)
 {
+    if (!isfinite(volume)) {
+        return 0;
+    }
     if (volume < 0) {
         return 1;
     }
@@ -92,10 +97,13 @@ static inline float SNM_Distance(float d, float minDist, float maxDist)
 {
     float gain, edge;
 
-    if (!(d < maxDist)) {
+    if (!isfinite(d) || !isfinite(minDist) || !isfinite(maxDist) || !(maxDist > 0) || !(d < maxDist)) {
         return 0;
     }
-    gain = d > minDist ? minDist / d : 1;
+    if (minDist < 0) {
+        minDist = 0;
+    }
+    gain = d > minDist && d > 0 ? minDist / d : 1;
     edge = maxDist * SNM_EDGE;
     if (d > maxDist - edge && edge > 0) {
         gain *= (maxDist - d) / edge;
@@ -112,7 +120,8 @@ The power pan both of Miles' pan laws use: x 0 = hard left, 0.5 = the centre (-3
 */
 static inline void SNM_PowerPan(float x, float *left, float *right)
 {
-    const float angle = (x < 0 ? 0 : x > 1 ? 1 : x) * 1.5707963f;
+    const float clamped = !isfinite(x) ? 0.5f : x < 0 ? 0 : x > 1 ? 1 : x;
+    const float angle   = clamped * 1.5707963f;
 
     *left  = cosf(angle);
     *right = sinf(angle);
@@ -163,8 +172,11 @@ the centre. OpenAL's stereo decoder put the front centre at -4.5 dB a side.
 */
 static inline void SNM_Pan3D(float front, float left, float *gainLeft, float *gainRight)
 {
+    if (!isfinite(left)) {
+        left = 0;
+    }
     SNM_PowerPan((1 - left) * 0.5f, gainLeft, gainRight);
-    if (front < 0) {
+    if (isfinite(front) && front < 0) {
         const float behind = 1 - (1 - SNM_BEHIND) * (front > -1 ? -front : 1);
 
         *gainLeft *= behind;
@@ -183,8 +195,8 @@ the source in its frame. Azimuth in degrees, 0 ahead, positive to the right; ele
 */
 static inline void SNM_Direction(float front, float left, float up, float *azimuth, float *elevation)
 {
-    *azimuth   = atan2f(-left, front) * 57.2957795f;
-    *elevation = asinf(up < -1 ? -1 : up > 1 ? 1 : up) * 57.2957795f;
+    *azimuth   = isfinite(front) && isfinite(left) ? atan2f(-left, front) * 57.2957795f : 0;
+    *elevation = isfinite(up) ? asinf(up < -1 ? -1 : up > 1 ? 1 : up) * 57.2957795f : 0;
 }
 
 /*
@@ -196,13 +208,19 @@ B4: the decompiled linear falloff of 2D voices with an origin (S_*_Respatialize)
 */
 static inline float SNM_Linear2D(float d, float minDist, float maxDist)
 {
+    float gain;
+
+    if (!isfinite(d) || !isfinite(minDist) || !isfinite(maxDist)) {
+        return 0;
+    }
     if (d <= minDist + 0.001f) {
         return 1;
     }
-    if (d >= maxDist - 0.001f) {
+    if (d >= maxDist - 0.001f || maxDist <= minDist) {
         return 0;
     }
-    return 1.f - (d - minDist) / (maxDist - minDist);
+    gain = 1.f - (d - minDist) / (maxDist - minDist);
+    return gain < 0 ? 0 : gain > 1 ? 1 : gain;
 }
 
 /*
@@ -215,13 +233,19 @@ silent beyond (on top of it a 3D loop gets SNM_Distance, a panned 2D loop min / 
 */
 static inline float SNM_LoopLevel(float d, float minDist, float maxDist)
 {
+    float r;
+
+    if (!isfinite(d) || !isfinite(minDist) || !isfinite(maxDist) || !(maxDist > 0)) {
+        return 0;
+    }
     if (d <= minDist) {
         return 1;
     }
-    if (d >= maxDist) {
+    if (d >= maxDist || minDist <= 0 || d <= 0) {
         return 0;
     }
-    return minDist * minDist / (d * d);
+    r = minDist / d;
+    return r * r;
 }
 
 /*
@@ -250,8 +274,11 @@ static inline int SNM_DecodeIMA(
     };
     int frames = 0;
 
-    if (channels < 1 || channels > 2 || blockAlign < 4 * channels || bytes <= 0 || maxFrames <= 0) {
+    if (!data || !out || channels < 1 || channels > 2 || blockAlign < 4 * channels || bytes <= 0 || maxFrames <= 0) {
         return 0;
+    }
+    if (maxFrames > INT_MAX / channels) {
+        maxFrames = INT_MAX / channels;
     }
 
     while (bytes >= 4 * channels && frames < maxFrames) {
@@ -318,17 +345,19 @@ The frames SNM_DecodeIMA writes for bytes of data (a cut last block included)
 */
 static inline int SNM_IMAFrames(int bytes, int blockAlign, int channels)
 {
-    int frames, rest;
+    int64_t frames, perBlock;
+    int     rest;
 
     if (channels < 1 || channels > 2 || blockAlign < 4 * channels || bytes <= 0) {
         return 0;
     }
-    frames = bytes / blockAlign * ((blockAlign - 4 * channels) / (4 * channels) * 8 + 1);
-    rest   = bytes % blockAlign;
+    perBlock = (int64_t)((blockAlign - 4 * channels) / (4 * channels)) * 8 + 1;
+    frames   = (int64_t)(bytes / blockAlign) * perBlock;
+    rest     = bytes % blockAlign;
     if (rest >= 4 * channels) {
-        frames += (rest - 4 * channels) / (4 * channels) * 8 + 1;
+        frames += (int64_t)((rest - 4 * channels) / (4 * channels)) * 8 + 1;
     }
-    return frames;
+    return frames > INT_MAX ? 0 : (int)frames;
 }
 
 #ifdef __cplusplus

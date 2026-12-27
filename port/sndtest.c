@@ -3,7 +3,7 @@
 // stress test renders on a second thread, as the IO thread does, while this one posts at random (built with
 // ThreadSanitizer); the device modes play silence on the real output: start -> output, CPU, overloads.
 //
-//   sndtest [test ...]                    offline: mailbox resample loop offset pause ramp limiter free misc capture stream spatial math ima
+//   sndtest [test ...]                    offline: mailbox resample loop offset pause ramp limiter free misc capture stream spatial math ima hardening
 //                                         (all by default); math and ima are the native driver's (snd_native_math.h)
 //   sndtest stress [seconds]              the threaded stress test
 //   sndtest device [frames ...]           start -> output at random phases, CPU at 0/16/40/96 voices, a restart
@@ -1728,6 +1728,197 @@ static void test_ima( void )
 		"nothing" );
 }
 
+/*
+==============================================================================
+hardening: boundary, overflow, NaN/Inf, O(1) loop wrap, stream end, spatial tail aliasing
+==============================================================================
+*/
+
+static void test_hardening( void )
+{
+	static float out[2 * 512];
+	macSndConfig_t bad = { 0 };
+	macSndStart_t s;
+	int h, st, i, ok, space;
+	short *p;
+
+	printf( "hardening\n" );
+
+	// NULL config and invalid offlineRate
+	bad.offlineRate = INFINITY;
+	ok = !MacSnd_Init( NULL ) && !MacSnd_Init( &bad );
+	bad.offlineRate = NAN;
+	ok &= !MacSnd_Init( &bad );
+	bad.offlineRate = -48000.0;
+	ok &= !MacSnd_Init( &bad );
+	bad.offlineRate = 1e30;
+	ok &= !MacSnd_Init( &bad );
+	check( ok, "NULL config and non-finite/out-of-range offlineRate rejected" );
+
+	// NULL args & negative startFrame position clamp
+	offline();
+	h = sound_dc( 256, 48000, 32767 );
+	MacSnd_Start( 0, NULL );
+	MacSnd_GetStats( NULL );
+	ok = MacSnd_StreamBuffer( h, NULL ) == NULL && MacSnd_ReadCapture( NULL, 64 ) == 0;
+	s = play( h, 1.0f );
+	s.startFrame = -500;
+	MacSnd_Start( 0, &s );
+	ok &= MacSnd_Position( 0 ) == 0;
+	render( out, 64 );
+	ok &= MacSnd_Position( 0 ) >= 0;
+	check( ok, "NULL API args safe; negative startFrame clamped to 0" );
+
+	// Extreme 1e38f gains & master: mix cannot overflow into NaN->+1.0 pop
+	s = play( h, 1e38f );
+	s.loopCount = 0;
+	MacSnd_Start( 0, &s );
+	MacSnd_Start( 1, &s );
+	MacSnd_SetMaster( 1e38f );
+	render( out, 256 );
+	for ( ok = 1, i = 0; i < 2 * 256; i++ )
+		ok &= isfinite( out[i] ) && fabsf( out[i] ) <= CEILING + 1e-5f;
+	MacSnd_SetMaster( 1.0f );
+	MacSnd_Stop( 0 );
+	MacSnd_Stop( 1 );
+	render( out, 256 );
+	for ( i = 0; i < 2 * 256; i++ )
+		ok &= isfinite( out[i] ) && fabsf( out[i] ) <= 1.0f;
+	check( ok, "extreme 1e38 gains & master clamped cleanly under limiter ceiling" );
+	MacSnd_Shutdown();
+
+	// SetLoop shrinking loopEnd from frame 5.5M wraps in O(1)
+	offline();
+	h = MacSnd_CreateSound( NULL, 6000000, 1, 48000 );
+	s = play( h, 0.5f );
+	s.startFrame = 5500000;
+	MacSnd_Start( 0, &s );
+	render( out, 64 );
+	MacSnd_SetLoop( 0, 0, 1, 0 );
+	{
+		const uint64_t t0 = mach_absolute_time();
+		render( out, 64 );
+		const double elapsed = ms( mach_absolute_time() - t0 );
+		check( elapsed < 5.0 && MacSnd_Position( 0 ) < 2, "SetLoop shrink from 5.5M to [0,1) wraps in O(1) (%.3f ms)",
+			elapsed );
+	}
+	MacSnd_Shutdown();
+
+	// StreamEnd at high playback rate (16x step): played must never exceed committed
+	offline();
+	MacSnd_SetStopFade( 0 );
+	st = MacSnd_CreateStream( 256, 1, 96000 );
+	p = MacSnd_StreamBuffer( st, &space );
+	ok = p != NULL && space >= 101;
+	if ( ok ) {
+		for ( i = 0; i < 101; i++ )
+			p[i] = 1000;
+		MacSnd_StreamCommit( st, 101 );
+		MacSnd_StreamEnd( st );
+		s = play( st, 0.5f );
+		s.rate = 768000.0f;
+		MacSnd_Start( 0, &s );
+		render( out, 256 );
+		ok = MacSnd_StreamPlayed( st ) <= 101 && MacSnd_Status( 0 ) == MACSND_STOPPED;
+	}
+	check( ok, "stream StreamEnd at 16x step keeps played (%llu) <= committed (101)", MacSnd_StreamPlayed( st ) );
+	MacSnd_Shutdown();
+
+	// Spatial tail and new voice in the same callback do not alias onto the same input
+	offline();
+	if ( MacSnd_SetSpatial( MACSND_HEADPHONES ) == MACSND_HEADPHONES ) {
+		macSndStart_t s0, s1;
+		int tailInput;
+
+		h = sound_dc( 1024, 48000, 10000 );
+		s0 = play3d( h, 0.5f, -90.0f, 0.0f );
+		s1 = play3d( h, 0.5f, 90.0f, 0.0f );
+		MacSnd_Start( 0, &s0 );
+		MacSnd_Stop( 0 );
+		MacSnd_Start( 1, &s1 );
+		SND_TakeCommands( 0, 72 );
+		tailInput = snd.numTails == 1 ? snd.tails[0].input : -1;
+		ok = tailInput >= 0 && snd.voices[1].input >= 0 && tailInput != snd.voices[1].input
+			&& snd.inputs[tailInput].tails == 1;
+		render( out, 256 );
+		ok &= snd.inputs[tailInput].tails == 0;
+		check( ok, "spatial tail and replacement voice in one callback get distinct inputs (%d vs %d)",
+			tailInput, snd.voices[1].input );
+	}
+	MacSnd_Shutdown();
+
+	// Tiny 1..25-frame loops across extreme rates, both resamplers and channel counts
+	offline();
+	{
+		static const int lens[] = { 1, 2, 23, 24, 25 };
+		static const float rates[] = { 0.0f, -10.0f, 1e-9f, 48000.0f, 1e12f, NAN, INFINITY };
+		int mode, ch, li, ri;
+
+		ok = 1;
+		for ( mode = 0; mode < 2; mode++ ) {
+			MacSnd_SetResampler( mode );
+			for ( ch = 1; ch <= 2; ch++ ) {
+				for ( li = 0; li < 5; li++ ) {
+					short pcm[64];
+					for ( i = 0; i < 64; i++ )
+						pcm[i] = (short)( ( i & 1 ) ? 12000 : -12000 );
+					h = MacSnd_CreateSound( pcm, lens[li], ch, 48000 );
+					for ( ri = 0; ri < 7; ri++ ) {
+						s = play( h, 0.5f );
+						s.rate = rates[ri];
+						s.loopCount = 0;
+						MacSnd_Start( 0, &s );
+						render( out, 128 );
+						for ( i = 0; i < 2 * 128; i++ )
+							ok &= isfinite( out[i] ) && fabsf( out[i] ) <= 1.0f;
+						MacSnd_Stop( 0 );
+					}
+					MacSnd_FreeSound( h );
+					render( out, 128 );
+					MacSnd_Update();
+				}
+			}
+		}
+		check( ok, "tiny 1..25-frame mono/stereo loops at extreme/NaN/Inf rates produce finite audio" );
+	}
+	MacSnd_Shutdown();
+
+	// snd_native_math NaN/Inf/degenerate boundaries and IMA overflow/NULL safety
+	{
+		static const float vals[] = { NAN, INFINITY, -INFINITY, -1.0f, 0.0f, 0.5f, 1e30f };
+		float l, r, az, el;
+		short dec[16];
+		const unsigned char dummy[16] = { 0 };
+
+		ok = 1;
+		for ( i = 0; i < (int)( sizeof( vals ) / sizeof( vals[0] ) ); i++ ) {
+			const float v = vals[i];
+			const float vol = SNM_Volume( v );
+			const float mst = SNM_Master( v, v );
+			const float dst = SNM_Distance( v, 100.0f, 1000.0f );
+			const float lin = SNM_Linear2D( v, 100.0f, 1000.0f );
+			const float lp = SNM_LoopLevel( v, 100.0f, 1000.0f );
+
+			SNM_PowerPan( v, &l, &r );
+			ok &= isfinite( l ) && isfinite( r );
+			SNM_Pan3D( v, v, &l, &r );
+			ok &= isfinite( l ) && isfinite( r );
+			SNM_Direction( v, v, v, &az, &el );
+			ok &= isfinite( az ) && isfinite( el );
+			ok &= isfinite( vol ) && vol >= 0.0f && vol <= SNM_CEILING;
+			ok &= isfinite( mst ) && mst >= 0.0f && mst <= 1.0f;
+			ok &= isfinite( dst ) && dst >= 0.0f && dst <= 1.0f;
+			ok &= isfinite( lin ) && lin >= 0.0f && lin <= 1.0f;
+			ok &= isfinite( lp ) && lp >= 0.0f && lp <= 1.0f;
+		}
+		ok &= isfinite( SNM_Distance( 0.0f, -10.0f, 100.0f ) ) && isfinite( SNM_Linear2D( 100.0f, 100.0f, 100.0f ) )
+			&& isfinite( SNM_LoopLevel( 0.0f, -10.0f, 100.0f ) );
+		ok &= SNM_IMAFrames( INT_MAX, 8, 1 ) == 0 && SNM_DecodeIMA( NULL, 16, 8, 1, dec, 16 ) == 0
+			&& SNM_DecodeIMA( dummy, 16, 8, 1, NULL, 16 ) == 0;
+		check( ok, "snd_native_math NaN/Inf/degenerate inputs and IMA overflow/NULL pointers handled safely" );
+	}
+}
+
 static _Atomic int stress_run;
 
 static void *stress_io( void *arg )
@@ -2159,7 +2350,8 @@ int main( int argc, char **argv )
 		static const struct { const char *name; void ( *fn )( void ); } tests[] = {
 			{ "mailbox", test_mailbox }, { "resample", test_resample }, { "loop", test_loop }, { "offset", test_offset }, { "pause", test_pause },
 			{ "ramp", test_ramp }, { "limiter", test_limiter }, { "free", test_free }, { "misc", test_misc },
-			{ "capture", test_capture }, { "stream", test_stream }, { "spatial", test_spatial }, { "math", test_math }, { "ima", test_ima } };
+			{ "capture", test_capture }, { "stream", test_stream }, { "spatial", test_spatial }, { "math", test_math }, { "ima", test_ima },
+			{ "hardening", test_hardening } };
 		int t;
 
 		for ( t = 0; t < (int)( sizeof( tests ) / sizeof( tests[0] ) ); t++ ) {

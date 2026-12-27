@@ -174,6 +174,7 @@ typedef struct {
 typedef struct {
 	float		*data;			// SND_BLOCK frames: this block's
 	int			owner;			// the voice it's given to, -1 when free (a free input is disabled: rested)
+	int			tails;			// fading tails still folding into this input
 	int			used;			// a voice or tail wrote this block
 	int			enabled;		// as set on the unit
 	int			idle;			// frames since its last data
@@ -660,11 +661,16 @@ static int SND_Resample( sndVoice_t *v, const sndKernel_t *k, int n, float *mix,
 		int			lo, hi, m;
 
 		if( wrapping && i >= v->loopEnd ) {
-			v->pos -= (uint64_t)( v->loopEnd - v->loopStart ) << 32;
+			const int	len = v->loopEnd - v->loopStart;
+			int			wraps = ( i - v->loopEnd ) / len + 1;
+
+			if( v->passes > 1 && wraps > v->passes - 1 )
+				wraps = v->passes - 1;
+			v->pos -= (uint64_t)wraps * (uint64_t)len << 32;
 			v->wrapped = 1;
-			v->wraps++;
+			v->wraps += (uint32_t)wraps;
 			if( v->passes > 1 )
-				v->passes--;
+				v->passes -= wraps;
 			continue;
 		}
 		if( !wrapping && i >= v->frames ) {
@@ -758,7 +764,7 @@ static int SND_TakeInput( int voice )
 	for( i = 0; i < snd.maxSpatial; i++ ) {
 		sndInput_t	*in = &snd.inputs[i];
 
-		if( in->owner < 0 && !in->enabled ) {
+		if( in->owner < 0 && !in->tails && !in->enabled ) {
 			in->owner = voice;
 			return i;
 		}
@@ -806,6 +812,8 @@ static void SND_Tail( const sndVoice_t *v, int fade )
 	t->fadeIn = 0;
 	t->fadeOut = fade;
 	t->active = -1;
+	if( t->input >= 0 )
+		snd.inputs[t->input].tails++;
 }
 
 static void SND_SetLoop( sndVoice_t *v, int loopStart, int loopEnd, int loopCount )
@@ -814,6 +822,8 @@ static void SND_SetLoop( sndVoice_t *v, int loopStart, int loopEnd, int loopCoun
 		loopEnd = v->frames;
 	if( loopStart < 0 || loopStart >= loopEnd )
 		loopStart = 0;
+	if( loopStart != v->loopStart || loopEnd != v->loopEnd )
+		v->wrapped = 0;
 	v->loopStart = loopStart;
 	v->loopEnd = loopEnd;
 	v->passes = loopCount > 0 ? loopCount : 0;
@@ -1074,6 +1084,7 @@ static void SND_MixStream( sndVoice_t *v, const sndKernel_t *k, int n, float *mi
 	sndSound_t	*s = &snd.sounds[v->sound];
 	int			end;
 	const int	m = SND_StreamFrames( v, n, &end );
+	uint64_t	played, committed;
 
 	if( m > 0 )
 		SND_MixVoice( v, k, m, mix );
@@ -1083,8 +1094,11 @@ static void SND_MixStream( sndVoice_t *v, const sndKernel_t *k, int n, float *mi
 		v->state = MACSND_STOPPED;
 	else if( m < n )
 		atomic_fetch_add_explicit( &snd.underruns, 1, memory_order_relaxed );
-	atomic_store_explicit( &s->played, (uint64_t)v->wraps * (uint64_t)v->frames + ( v->pos >> 32 ),
-		memory_order_release );
+	played = (uint64_t)v->wraps * (uint64_t)v->frames + ( v->pos >> 32 );
+	committed = atomic_load_explicit( &s->committed, memory_order_relaxed );
+	if( played > committed )
+		played = committed;
+	atomic_store_explicit( &s->played, played, memory_order_release );
 }
 
 // a tail: its gains fall to 0 over its fade's frames left; returns 0 when it's done
@@ -1292,8 +1306,17 @@ static void SND_Output( float *out, const float *mix, int n, float master )
 	for( i = 0; i < n; i++ )
 		peak2 = vmax_f32( peak2, vabs_f32( vld1_f32( mix + 2 * i ) ) );
 	peak = vmaxv_f32( peak2 );
+	if( !isfinite( peak ) ) {
+		memset( out, 0, sizeof( float ) * 2 * n );
+		snd.master = master;
+		return;
+	}
 	mmax = master > snd.master ? master : snd.master;
-	need = peak * mmax > SND_CEILING ? SND_CEILING / ( peak * mmax ) : 1.0f;
+	{
+		const float	prod = peak * mmax;
+
+		need = isfinite( prod ) ? ( prod > SND_CEILING ? SND_CEILING / prod : 1.0f ) : 0.0f;
+	}
 	if( need < snd.limiter )
 		l0 = l1 = need;
 	else {
@@ -1397,15 +1420,17 @@ static void SND_Render( float *out, int frames, uint64_t now )
 
 			if( dst != snd.mix )
 				SND_Fold( t, n, spatialOn );
-			if( !more )
+			if( !more ) {
+				if( t->input >= 0 )
+					snd.inputs[t->input].tails--;
 				snd.tails[i] = snd.tails[--snd.numTails];
-			else
+			} else
 				i++;
 		}
 		if( spatialMade )
 			SND_SpatialRender( n );
 		SND_Output( out, snd.mix, n, master );
-		if( atomic_load_explicit( &snd.captureOn, memory_order_relaxed ) )
+		if( atomic_load_explicit( &snd.captureOn, memory_order_acquire ) )
 			SND_Capture( out, n );
 		out += 2 * n;
 		frames -= n;
@@ -1652,10 +1677,12 @@ static void SND_FreeSpatial( void )
 {
 	int		i;
 
-	for( i = 0; snd.voices && i < snd.maxVoices; i++ )
-		snd.voices[i].input = -1;
-	for( i = 0; snd.tails && i < snd.numTails; i++ )
-		snd.tails[i].input = -1;
+	if( atomic_load_explicit( &snd.spatialMade, memory_order_relaxed ) ) {
+		for( i = 0; snd.voices && i < snd.maxVoices; i++ )
+			snd.voices[i].input = -1;
+		for( i = 0; snd.tails && i < snd.numTails; i++ )
+			snd.tails[i].input = -1;
+	}
 	if( snd.spatialUnit ) {
 		AudioUnitUninitialize( snd.spatialUnit );
 		AudioComponentInstanceDispose( snd.spatialUnit );
@@ -1915,6 +1942,11 @@ int MacSnd_Init( const macSndConfig_t *config )
 {
 	int		i;
 
+	if( !config )
+		return 0;
+	if( !isfinite( config->offlineRate ) || config->offlineRate < 0.0 || config->offlineRate > 768000.0
+		|| ( config->offlineRate > 0.0 && config->offlineRate < 1.0 ) )
+		return 0;
 	if( snd.initialized )
 		MacSnd_Shutdown();
 	memset( &snd, 0, sizeof( snd ) );
@@ -1925,7 +1957,7 @@ int MacSnd_Init( const macSndConfig_t *config )
 	if( snd.wantFrames > 512 )
 		snd.wantFrames = 512;
 	snd.maxVoices = config->maxVoices > 0 && config->maxVoices <= 65535 ? config->maxVoices : 128;
-	snd.maxTails = config->maxTails > 0 ? config->maxTails : 32;
+	snd.maxTails = config->maxTails > 0 && config->maxTails <= 4096 ? config->maxTails : 32;
 	snd.maxSounds = config->maxSounds > 0 && config->maxSounds <= 65535 ? config->maxSounds : 2048;
 	snd.maxSpatial = config->maxSpatial > 0 && config->maxSpatial <= 1024 ? config->maxSpatial : 128;
 	if( config->device )
@@ -2151,6 +2183,13 @@ static inline float SND_Sane( float f )
 	return isfinite( f ) ? f : 0.0f;
 }
 
+static inline float SND_Gain( float f )
+{
+	if( !isfinite( f ) )
+		return 0.0f;
+	return f > 1e6f ? 1e6f : f < -1e6f ? -1e6f : f;
+}
+
 /*
 ===============
 MacSnd_CreateSound
@@ -2243,6 +2282,8 @@ short *MacSnd_StreamBuffer( int sound, int *frames )
 	int64_t		space;
 	int			at;
 
+	if( !frames )
+		return NULL;
 	*frames = 0;
 	if( !s || !s->stream || atomic_load_explicit( &s->ended, memory_order_relaxed ) )
 		return NULL;
@@ -2339,11 +2380,12 @@ MacSnd_Start
 void MacSnd_Start( int voice, const macSndStart_t *start )
 {
 	sndGameVoice_t	*g = SND_GameVoice( voice );
-	sndSound_t		*s = SND_Sound( start->sound );
+	sndSound_t		*s;
 	sndCmd_t		c;
 
-	if( !g )
+	if( !g || !start )
 		return;
+	s = SND_Sound( start->sound );
 	if( !s ) {
 		MacSnd_Stop( voice );
 		return;
@@ -2354,12 +2396,12 @@ void MacSnd_Start( int voice, const macSndStart_t *start )
 	c.paused = start->paused != 0;
 	c.voice = (uint16_t)voice;
 	c.sound = ( start->sound & 0xffff ) - 1;
-	c.frame = start->startFrame;
+	c.frame = s->stream ? 0 : start->startFrame < 0 ? 0 : start->startFrame > s->frames ? s->frames : start->startFrame;
 	c.loopStart = start->loopStart;
 	c.loopEnd = start->loopEnd;
 	c.loopCount = start->loopCount;
-	c.gainL = SND_Sane( start->gainL );
-	c.gainR = start->spatial ? c.gainL : SND_Sane( start->gainR );
+	c.gainL = SND_Gain( start->gainL );
+	c.gainR = start->spatial ? c.gainL : SND_Gain( start->gainR );
 	c.rate = SND_Sane( start->rate );
 	if( start->spatial ) {
 		c.spatial = 1;
@@ -2390,13 +2432,13 @@ void MacSnd_Start( int voice, const macSndStart_t *start )
 void MacSnd_SetParams( int voice, float gainL, float gainR, float rate )
 {
 	if( SND_GameVoice( voice ) )
-		SND_PostParams( voice, SND_Sane( gainL ), SND_Sane( gainR ), SND_Sane( rate ), 0, 0.0f, 0.0f );
+		SND_PostParams( voice, SND_Gain( gainL ), SND_Gain( gainR ), SND_Sane( rate ), 0, 0.0f, 0.0f );
 }
 
 void MacSnd_SetParams3D( int voice, float gain, float azimuth, float elevation, float rate )
 {
 	if( SND_GameVoice( voice ) ) {
-		gain = SND_Sane( gain );
+		gain = SND_Gain( gain );
 		SND_PostParams( voice, gain, gain, SND_Sane( rate ), 1, SND_Azimuth( azimuth ), SND_Elevation( elevation ) );
 	}
 }
@@ -2511,7 +2553,7 @@ unsigned long long MacSnd_StartTime( int voice )
 
 void MacSnd_SetMaster( float gain )
 {
-	gain = SND_Sane( gain );
+	gain = SND_Gain( gain );
 	atomic_store_explicit( &snd.masterBits, SND_FloatBits( gain < 0.0f ? 0.0f : gain ), memory_order_relaxed );
 }
 
@@ -2553,6 +2595,8 @@ void MacSnd_GetStats( macSndStats_t *stats )
 	const double	tick = snd.initialized ? (double)snd.timebase.numer / snd.timebase.denom * 1e-9 : 0.0;
 	int				i;
 
+	if( !stats )
+		return;
 	memset( stats, 0, sizeof( *stats ) );
 	if( !snd.initialized )
 		return;
@@ -2607,7 +2651,7 @@ int MacSnd_Capture( int frames, int mute )
 	atomic_store_explicit( &snd.captureTail, atomic_load_explicit( &snd.captureHead, memory_order_acquire ),
 		memory_order_release );
 	atomic_store_explicit( &snd.captureMute, mute != 0, memory_order_relaxed );
-	atomic_store_explicit( &snd.captureOn, 1, memory_order_relaxed );
+	atomic_store_explicit( &snd.captureOn, 1, memory_order_release );
 	return 1;
 }
 
@@ -2616,7 +2660,7 @@ int MacSnd_ReadCapture( float *out, int maxFrames )
 	const uint32_t	head = snd.capture ? atomic_load_explicit( &snd.captureHead, memory_order_acquire ) : 0;
 	uint32_t		tail, i, n;
 
-	if( !snd.capture || maxFrames <= 0 )
+	if( !snd.capture || !out || maxFrames <= 0 )
 		return 0;
 	tail = atomic_load_explicit( &snd.captureTail, memory_order_relaxed );
 	n = head - tail < (uint32_t)maxFrames ? head - tail : (uint32_t)maxFrames;
