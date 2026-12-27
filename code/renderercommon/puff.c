@@ -301,8 +301,11 @@ local int32_t construct(struct huffman *h, int16_t *length, int32_t n)
     /* count number of codes of each length */
     for (len = 0; len <= MAXBITS; len++)
         h->count[len] = 0;
-    for (symbol = 0; symbol < n; symbol++)
-        (h->count[length[symbol]])++;   /* assumes lengths are within bounds */
+    for (symbol = 0; symbol < n; symbol++) {
+        if (length[symbol] < 0 || length[symbol] > MAXBITS)
+            return -1;
+        (h->count[length[symbol]])++;
+    }
     if (h->count[0] == n)               /* no codes! */
         return 0;                       /* complete, but decode() will fail */
 
@@ -635,6 +638,7 @@ local int32_t dynamic(struct state *s)
         int32_t len;                /* last length to repeat */
 
         symbol = decode(s, &lencode);
+        if (symbol < 0) return symbol;  /* invalid symbol */
         if (symbol < 16)                /* length in 0..15 */
             lengths[index++] = symbol;
         else {                          /* repeat instruction */

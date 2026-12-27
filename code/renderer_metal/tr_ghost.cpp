@@ -1622,29 +1622,40 @@ void LoadGHOST(const char *name, byte **pic, int *width, int *height)
 {
     char         *buf_p;
     char         *buffer;
-    int           numPixels;
+    size_t        numPixels;
+    int           w, h;
     int           numParticles;
     int           i;
     GhostTexture *gt;
 
-    if (ri.FS_ReadFile(name, (void **)&buffer) == -1) {
+    *pic = NULL;
+
+    if (ri.FS_ReadFile(name, (void **)&buffer) == -1 || !buffer) {
         return;
     }
 
     buf_p = buffer;
     COM_ParseExt(&buf_p, qtrue);
 
-    *width  = atoi(COM_ParseExt(&buf_p, qtrue));
-    *height = atoi(COM_ParseExt(&buf_p, qtrue));
-
+    w            = atoi(COM_ParseExt(&buf_p, qtrue));
+    h            = atoi(COM_ParseExt(&buf_p, qtrue));
     numParticles = atoi(COM_ParseExt(&buf_p, qtrue));
-    numPixels    = *height * *width;
-    *pic         = new byte[numPixels * 4];
+
+    if (w <= 0 || h <= 0 || w > 4096 || h > 4096 || numParticles < 0 || numParticles > 4096) {
+        ri.FS_FreeFile(buffer);
+        return;
+    }
+
+    *width    = w;
+    *height   = h;
+    numPixels = (size_t)w * (size_t)h;
+    *pic      = (byte *)ri.Malloc((int)(numPixels * 4));
+    Com_Memset(*pic, 0, numPixels * 4);
 
     gt            = new GhostTexture();
-    gt->m_width   = *width;
-    gt->m_height  = *height;
-    gt->m_texture = new unsigned int[numPixels];
+    gt->m_width   = w;
+    gt->m_height  = h;
+    gt->m_texture = new unsigned int[numPixels]();
 
     gt->m_isburn   = atoi(COM_ParseExt(&buf_p, qtrue));
     gt->m_burnrate = atof(COM_ParseExt(&buf_p, qtrue));
@@ -1659,4 +1670,6 @@ void LoadGHOST(const char *name, byte **pic, int *width, int *height)
         gt->m_emitterList.AddObject(pe);
         pe->Load(&buf_p);
     }
+
+    ri.FS_FreeFile(buffer);
 }

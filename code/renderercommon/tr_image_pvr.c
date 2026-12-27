@@ -36,7 +36,7 @@ typedef struct pvr {
 } pvr_t;
 
 typedef unsigned int (*pvr_pixel_func_t)(unsigned short color);
-typedef byte *(*pvr_image_func_t)(pvr_t *pvr, int offset, qboolean detwiddle, pvr_pixel_func_t pixel_func);
+typedef byte *(*pvr_image_func_t)(const pvr_t *pvr, const byte *data, size_t dataLen, int offset, qboolean detwiddle, pvr_pixel_func_t pixel_func);
 
 enum {
 	PVR_PIXEL_TYPE_ARGB1555 = 0,
@@ -57,6 +57,9 @@ static int log2approx(int x)
 {
 	switch (x)
 	{
+		case 1: return 0;
+		case 2: return 1;
+		case 4: return 2;
 		case 8: return 3;
 		case 16: return 4;
 		case 32: return 5;
@@ -111,7 +114,7 @@ static unsigned int argb1555_to_rgba8888(unsigned short color)
 	g = ((color >> 5) & 31) << 4;
 	b = ((color >> 0) & 31) << 4;
 	a = ((color >> 15) & 1) * 255;
-	return (a << 24) | (b << 16) | (g << 8) | r;
+	return ((unsigned int)a << 24) | ((unsigned int)b << 16) | ((unsigned int)g << 8) | r;
 }
 
 static unsigned int rgb565_to_rgba8888(unsigned short color)
@@ -121,7 +124,7 @@ static unsigned int rgb565_to_rgba8888(unsigned short color)
 	g = ((color >> 5) & 63) << 2;
 	b = ((color >> 0) & 31) << 3;
 	a = 255;
-	return (a << 24) | (b << 16) | (g << 8) | r;
+	return ((unsigned int)a << 24) | ((unsigned int)b << 16) | ((unsigned int)g << 8) | r;
 }
 
 static unsigned int argb4444_to_rgba8888(unsigned short color)
@@ -131,7 +134,7 @@ static unsigned int argb4444_to_rgba8888(unsigned short color)
 	g = ((color >> 4) & 15) << 4;
 	b = ((color >> 0) & 15) << 4;
 	a = ((color >> 12) & 15) | 0xF;
-	return (a << 24) | (b << 16) | (g << 8) | r;
+	return ((unsigned int)a << 24) | ((unsigned int)b << 16) | ((unsigned int)g << 8) | r;
 }
 
 static int mm_offset(int w)
@@ -172,19 +175,24 @@ static int mm_offset_vq(int w)
 	}
 }
 
-static byte *decode_mm(pvr_t *pvr, pvr_image_func_t image_func, pvr_pixel_func_t pixel_func, qboolean vq, qboolean detwiddle)
+static byte *decode_mm(const pvr_t *pvr, const byte *data, size_t dataLen, pvr_image_func_t image_func, pvr_pixel_func_t pixel_func, qboolean vq, qboolean detwiddle)
 {
 	int offset = vq ? mm_offset_vq(pvr->width) : mm_offset(pvr->width);
-	return image_func(pvr, offset, detwiddle, pixel_func);
+	if (offset < 0)
+		return NULL;
+	return image_func(pvr, data, dataLen, offset, detwiddle, pixel_func);
 }
 
-static byte *decode(pvr_t *pvr, int offset, qboolean detwiddle, pvr_pixel_func_t pixel_func)
+static byte *decode(const pvr_t *pvr, const byte *data, size_t dataLen, int offset, qboolean detwiddle, pvr_pixel_func_t pixel_func)
 {
 	int x, y;
 	unsigned int *rgba32;
 	byte *ret;
 
-	ret = (byte *)ri.Malloc(pvr->width * pvr->height * sizeof(unsigned int));
+	if (offset < 0 || !pvr->width || !pvr->height || pvr->width > 4096 || pvr->height > 4096)
+		return NULL;
+
+	ret = (byte *)ri.Malloc((int)((size_t)pvr->width * (size_t)pvr->height * sizeof(unsigned int)));
 	rgba32 = (unsigned int *)ret;
 
 	for (y = 0; y < pvr->height; y++)
@@ -192,19 +200,27 @@ static byte *decode(pvr_t *pvr, int offset, qboolean detwiddle, pvr_pixel_func_t
 		for (x = 0; x < pvr->width; x++)
 		{
 			unsigned short color;
-			int ofs;
-			if (detwiddle)
-				ofs = offset + pvr_detwiddle(x, y, pvr->width, pvr->height) * 2;
-			else
-				ofs = offset + (y * pvr->width + x) * 2;
+			int idx;
+			size_t ofs;
+			if (detwiddle) {
+				idx = pvr_detwiddle(x, y, pvr->width, pvr->height);
+				if (idx < 0) {
+					ri.Free(ret);
+					return NULL;
+				}
+				ofs = (size_t)offset + (size_t)idx * 2;
+			} else {
+				ofs = (size_t)offset + (size_t)(y * pvr->width + x) * 2;
+			}
 
-			if (ofs < 0)
+			if (ofs + 2 > dataLen)
 			{
 				ri.Free(ret);
 				return NULL;
 			}
 
-			color = *(unsigned short *)(((byte *)(pvr + 1)) + ofs);
+			memcpy(&color, data + ofs, sizeof(color));
+			color = (unsigned short)LittleShort((short)color);
 
 			rgba32[y * pvr->width + x] = pixel_func(color);
 		}
@@ -213,49 +229,58 @@ static byte *decode(pvr_t *pvr, int offset, qboolean detwiddle, pvr_pixel_func_t
 	return ret;
 }
 
-static byte *decode_vq(pvr_t *pvr, int offset, qboolean detwiddle, pvr_pixel_func_t pixel_func)
+static byte *decode_vq(const pvr_t *pvr, const byte *data, size_t dataLen, int offset, qboolean detwiddle, pvr_pixel_func_t pixel_func)
 {
 	int x, y;
 	unsigned int *rgba32;
-	unsigned short *codebook;
-	unsigned char *indices;
+	const byte *codebook;
+	const byte *indices;
+	size_t indicesLen;
 	byte *ret;
 
-	ret = (byte *)ri.Malloc(pvr->width * pvr->height * (pixel_func ? sizeof(unsigned int) : sizeof(unsigned short)));
+	if (offset < 0 || !pixel_func || pvr->width < 2 || pvr->height < 2 || (pvr->width & 1) || (pvr->height & 1)
+		|| pvr->width > 4096 || pvr->height > 4096)
+		return NULL;
+
+	if (dataLen < 2048 + (size_t)offset)
+		return NULL;
+
+	ret = (byte *)ri.Malloc((int)((size_t)pvr->width * (size_t)pvr->height * sizeof(unsigned int)));
 	rgba32 = (unsigned int *)ret;
 
-	codebook = (unsigned short *)(pvr + 1);
-	indices = ((unsigned char *)(codebook + 1024)) + offset;
+	codebook = data;
+	indices = data + 2048 + (size_t)offset;
+	indicesLen = dataLen - 2048 - (size_t)offset;
 
 	for (y = 0; y < pvr->height / 2; y++)
 	{
 		for (x = 0; x < pvr->width / 2; x++)
 		{
-			unsigned short *colors;
+			unsigned short colors[4];
 			int a, b, c, d;
 			int idx;
 			if (detwiddle)
-				idx = pvr_detwiddle(x, y, pvr->width, pvr->height);
+				idx = pvr_detwiddle(x, y, pvr->width / 2, pvr->height / 2);
 			else
 				idx = y * (pvr->width / 2) + x;
 
-			if (idx < 0)
+			if (idx < 0 || (size_t)idx >= indicesLen)
 			{
 				ri.Free(ret);
 				return NULL;
 			}
 
-			colors = &codebook[indices[idx] * 4];
+			memcpy(colors, codebook + (size_t)indices[idx] * 8, sizeof(colors));
 
 			a = ((y * 2) + 0) * pvr->width + ((x * 2) + 0);
 			b = ((y * 2) + 1) * pvr->width + ((x * 2) + 0);
 			c = ((y * 2) + 0) * pvr->width + ((x * 2) + 1);
 			d = ((y * 2) + 1) * pvr->width + ((x * 2) + 1);
 
-			rgba32[a] = pixel_func(colors[0]);
-			rgba32[b] = pixel_func(colors[1]);
-			rgba32[c] = pixel_func(colors[2]);
-			rgba32[d] = pixel_func(colors[3]);
+			rgba32[a] = pixel_func((unsigned short)LittleShort((short)colors[0]));
+			rgba32[b] = pixel_func((unsigned short)LittleShort((short)colors[1]));
+			rgba32[c] = pixel_func((unsigned short)LittleShort((short)colors[2]));
+			rgba32[d] = pixel_func((unsigned short)LittleShort((short)colors[3]));
 		}
 	}
 
@@ -264,10 +289,10 @@ static byte *decode_vq(pvr_t *pvr, int offset, qboolean detwiddle, pvr_pixel_fun
 
 void R_LoadPVR(const char *name, byte **pic, int *width, int *height)
 {
-	unsigned int length;
+	long length;
 	void *buffer;
-	byte *ptr;
-	pvr_t *pvr;
+	const byte *ptr, *end;
+	pvr_t pvr;
 	int pixel_type, image_type;
 	pvr_pixel_func_t pixel_func;
 	byte *ret = NULL;
@@ -280,32 +305,46 @@ void R_LoadPVR(const char *name, byte **pic, int *width, int *height)
 
 	// load the file
 	length = ri.FS_ReadFile((char *)name, &buffer);
-	if (!buffer || length < 0)
+	if (!buffer || length < (long)sizeof(pvr_t)) {
+		if (buffer)
+			ri.FS_FreeFile(buffer);
 		return;
-
-	ptr = (byte *)buffer;
-
-	// skip global index
-	if (memcmp(ptr, "GBIX", 4) == 0)
-	{
-		gbix_t *gbix = (gbix_t *)ptr;
-		ptr += sizeof(gbix_t) + LittleLong(gbix->len);
 	}
 
-	// check magic identifier
-	if (memcmp(ptr, "PVRT", 4) != 0)
+	ptr = (const byte *)buffer;
+	end = ptr + length;
+
+	// skip global index
+	if ((size_t)(end - ptr) >= sizeof(gbix_t) && memcmp(ptr, "GBIX", 4) == 0)
+	{
+		gbix_t gbix;
+		uint32_t gbixLen;
+		memcpy(&gbix, ptr, sizeof(gbix));
+		gbixLen = (uint32_t)LittleLong((int)gbix.len);
+		if ((size_t)gbixLen > (size_t)(end - ptr) - sizeof(gbix_t)) {
+			ri.FS_FreeFile(buffer);
+			return;
+		}
+		ptr += sizeof(gbix_t) + (size_t)gbixLen;
+	}
+
+	// check magic identifier and header bounds
+	if ((size_t)(end - ptr) < sizeof(pvr_t) || memcmp(ptr, "PVRT", 4) != 0) {
+		ri.FS_FreeFile(buffer);
 		ri.Error(ERR_DROP, "LoadPVR: magic identifier does not match expected (%s)", name);
+	}
 
 	// fix up header
-	pvr = (pvr_t *)ptr;
-	pvr->len_file = LittleLong(pvr->len_file);
-	pvr->type = LittleLong(pvr->type);
-	pvr->width = LittleShort(pvr->width);
-	pvr->height = LittleShort(pvr->height);
+	memcpy(&pvr, ptr, sizeof(pvr));
+	ptr += sizeof(pvr);
+	pvr.len_file = LittleLong((int)pvr.len_file);
+	pvr.type = LittleLong((int)pvr.type);
+	pvr.width = (unsigned short)LittleShort((short)pvr.width);
+	pvr.height = (unsigned short)LittleShort((short)pvr.height);
 
 	// break out type values
-	pixel_type = pvr->type & 0xFF;
-	image_type = (pvr->type & 0xFF00) >> 8;
+	pixel_type = pvr.type & 0xFF;
+	image_type = (pvr.type & 0xFF00) >> 8;
 
 	// get pixel function
 	switch (pixel_type)
@@ -327,6 +366,7 @@ void R_LoadPVR(const char *name, byte **pic, int *width, int *height)
 		}
 		default:
 		{
+			ri.FS_FreeFile(buffer);
 			ri.Error(ERR_DROP, "LoadPVR: unsupported pixel type 0x%02x (%s)", pixel_type, name);
 			break;
 		}
@@ -337,36 +377,37 @@ void R_LoadPVR(const char *name, byte **pic, int *width, int *height)
 	{
 		case PVR_IMAGE_TYPE_TWIDDLED:
 		{
-			ret = decode(pvr, 0, qtrue, pixel_func);
+			ret = decode(&pvr, ptr, (size_t)(end - ptr), 0, qtrue, pixel_func);
 			break;
 		}
 		case PVR_IMAGE_TYPE_TWIDDLED_MM:
 		{
-			ret = decode_mm(pvr, decode, pixel_func, qfalse, qtrue);
+			ret = decode_mm(&pvr, ptr, (size_t)(end - ptr), decode, pixel_func, qfalse, qtrue);
 			break;
 		}
 		case PVR_IMAGE_TYPE_VQ:
 		{
-			ret = decode_vq(pvr, 0, qtrue, pixel_func);
+			ret = decode_vq(&pvr, ptr, (size_t)(end - ptr), 0, qtrue, pixel_func);
 			break;
 		}
 		case PVR_IMAGE_TYPE_VQ_MM:
 		{
-			ret = decode_mm(pvr, decode_vq, pixel_func, qtrue, qtrue);
+			ret = decode_mm(&pvr, ptr, (size_t)(end - ptr), decode_vq, pixel_func, qtrue, qtrue);
 			break;
 		}
 		case PVR_IMAGE_TYPE_RECTANGULAR:
 		{
-			ret = decode(pvr, 0, qfalse, pixel_func);
+			ret = decode(&pvr, ptr, (size_t)(end - ptr), 0, qfalse, pixel_func);
 			break;
 		}
 		case PVR_IMAGE_TYPE_RECTANGULAR_MM:
 		{
-			ret = decode_mm(pvr, decode, pixel_func, qfalse, qfalse);
+			ret = decode_mm(&pvr, ptr, (size_t)(end - ptr), decode, pixel_func, qfalse, qfalse);
 			break;
 		}
 		default:
 		{
+			ri.FS_FreeFile(buffer);
 			ri.Error(ERR_DROP, "LoadPVR: unsupported image type 0x%02x (%s)", image_type, name);
 			break;
 		}
@@ -382,7 +423,7 @@ void R_LoadPVR(const char *name, byte **pic, int *width, int *height)
 	// return stuff
 	*pic = ret;
 	if (width)
-		*width = pvr->width;
+		*width = pvr.width;
 	if (height)
-		*height = pvr->height;
+		*height = pvr.height;
 }

@@ -261,6 +261,10 @@ static struct BufferedFile *ReadBufferedFile(const char *name)
 
 	if(!(BF->Buffer && (BF->Length > 0)))
 	{
+		if(BF->Buffer)
+		{
+			ri.FS_FreeFile(BF->Buffer);
+		}
 		ri.Free(BF);
 
 		return(NULL);
@@ -423,14 +427,30 @@ static qboolean BufferedFileSkip(struct BufferedFile *BF, unsigned Offset)
 	return(qtrue);
 }
 
+static qboolean ReadChunkHeader(struct BufferedFile *BF, uint32_t *Length, uint32_t *Type)
+{
+	void *Raw;
+	struct PNG_ChunkHeader CH;
+
+	Raw = BufferedFileRead(BF, PNG_ChunkHeader_Size);
+	if(!Raw)
+	{
+		return(qfalse);
+	}
+
+	memcpy(&CH, Raw, PNG_ChunkHeader_Size);
+	*Length = BigLong(CH.Length);
+	*Type   = BigLong(CH.Type);
+
+	return(qtrue);
+}
+
 /*
  *  Find a chunk
  */
 
 static qboolean FindChunk(struct BufferedFile *BF, uint32_t ChunkType)
 {
-	struct PNG_ChunkHeader *CH;
-
 	uint32_t Length;
 	uint32_t Type;
 
@@ -453,19 +473,10 @@ static qboolean FindChunk(struct BufferedFile *BF, uint32_t ChunkType)
 		 *  Read the chunk-header.
 		 */
 
-		CH = BufferedFileRead(BF, PNG_ChunkHeader_Size);
-		if(!CH)
+		if(!ReadChunkHeader(BF, &Length, &Type))
 		{
 			return(qfalse);
 		}
-
-		/*
-		 *  Do not swap the original types
-		 *  they might be needed later.
-		 */
-
-		Length = BigLong(CH->Length);
-		Type   = BigLong(CH->Type);
 
 		/*
 		 *  We found it!
@@ -484,15 +495,16 @@ static qboolean FindChunk(struct BufferedFile *BF, uint32_t ChunkType)
 		else
 		{
 			/*
-			 *  Skip the rest of the chunk.
+			 *  Skip the rest of the chunk (body + CRC).
 			 */
 
-			if(Length)
+			if(Length && !BufferedFileSkip(BF, Length))
 			{
-				if(!BufferedFileSkip(BF, Length + PNG_ChunkCRC_Size))
-				{
-					return(qfalse);
-				}  
+				return(qfalse);
+			}
+			if(!BufferedFileSkip(BF, PNG_ChunkCRC_Size))
+			{
+				return(qfalse);
 			}
 		}
 	}
@@ -501,10 +513,116 @@ static qboolean FindChunk(struct BufferedFile *BF, uint32_t ChunkType)
 }
 
 /*
+ *  Calculate exact expected decompressed IDAT byte length from IHDR.
+ *  Returns 0 if ColourType, BitDepth, or InterlaceMethod is unsupported or overflows.
+ */
+
+static uint32_t ExpectedDecompressedSize(const struct PNG_Chunk_IHDR *IHDR, uint32_t W, uint32_t H)
+{
+	uint32_t BytesPerPixel;
+	uint32_t PixelsPerByte;
+	uint64_t Total = 0;
+
+	switch(IHDR->ColourType)
+	{
+		case PNG_ColourType_Grey :
+			switch(IHDR->BitDepth)
+			{
+				case PNG_BitDepth_1 :
+				case PNG_BitDepth_2 :
+				case PNG_BitDepth_4 :
+					BytesPerPixel = 1;
+					PixelsPerByte = 8 / IHDR->BitDepth;
+					break;
+				case PNG_BitDepth_8 :
+				case PNG_BitDepth_16 :
+					BytesPerPixel = (IHDR->BitDepth / 8) * PNG_NumColourComponents_Grey;
+					PixelsPerByte = 1;
+					break;
+				default :
+					return 0;
+			}
+			break;
+
+		case PNG_ColourType_True :
+			if(IHDR->BitDepth != PNG_BitDepth_8 && IHDR->BitDepth != PNG_BitDepth_16)
+				return 0;
+			BytesPerPixel = (IHDR->BitDepth / 8) * PNG_NumColourComponents_True;
+			PixelsPerByte = 1;
+			break;
+
+		case PNG_ColourType_Indexed :
+			switch(IHDR->BitDepth)
+			{
+				case PNG_BitDepth_1 :
+				case PNG_BitDepth_2 :
+				case PNG_BitDepth_4 :
+				case PNG_BitDepth_8 :
+					BytesPerPixel = 1;
+					PixelsPerByte = 8 / IHDR->BitDepth;
+					break;
+				default :
+					return 0;
+			}
+			break;
+
+		case PNG_ColourType_GreyAlpha :
+			if(IHDR->BitDepth != PNG_BitDepth_8 && IHDR->BitDepth != PNG_BitDepth_16)
+				return 0;
+			BytesPerPixel = (IHDR->BitDepth / 8) * PNG_NumColourComponents_GreyAlpha;
+			PixelsPerByte = 1;
+			break;
+
+		case PNG_ColourType_TrueAlpha :
+			if(IHDR->BitDepth != PNG_BitDepth_8 && IHDR->BitDepth != PNG_BitDepth_16)
+				return 0;
+			BytesPerPixel = (IHDR->BitDepth / 8) * PNG_NumColourComponents_TrueAlpha;
+			PixelsPerByte = 1;
+			break;
+
+		default :
+			return 0;
+	}
+
+	if(IHDR->InterlaceMethod == PNG_InterlaceMethod_NonInterlaced)
+	{
+		uint64_t BytesPerScanline = ((uint64_t)W * BytesPerPixel + (PixelsPerByte - 1)) / PixelsPerByte;
+		Total = (BytesPerScanline + 1) * H;
+	}
+	else if(IHDR->InterlaceMethod == PNG_InterlaceMethod_Interlaced)
+	{
+		static const uint32_t wAdd[7] = {7, 3, 3, 1, 1, 0, 0};
+		static const uint32_t wDiv[7] = {8, 8, 4, 4, 2, 2, 1};
+		static const uint32_t hAdd[7] = {7, 7, 3, 3, 1, 1, 0};
+		static const uint32_t hDiv[7] = {8, 8, 8, 4, 4, 2, 2};
+		int a;
+
+		for(a = 0; a < 7; a++)
+		{
+			uint64_t pw = ((uint64_t)W + wAdd[a]) / wDiv[a];
+			uint64_t ph = ((uint64_t)H + hAdd[a]) / hDiv[a];
+			uint64_t bps = (pw * BytesPerPixel + (PixelsPerByte - 1)) / PixelsPerByte;
+			Total += (bps + (bps ? 1 : 0)) * ph;
+		}
+	}
+	else
+	{
+		return 0;
+	}
+
+	if(Total == 0 || Total > INT_MAX)
+	{
+		return 0;
+	}
+
+	return (uint32_t)Total;
+}
+
+/*
  *  Decompress all IDATs
  */
 
-static uint32_t DecompressIDATs(struct BufferedFile *BF, uint8_t **Buffer)
+static uint32_t DecompressIDATs(struct BufferedFile *BF, uint8_t **Buffer, uint32_t ExpectedLength)
 {
 	uint8_t  *DecompressedData;
 	uint32_t  DecompressedDataLength;
@@ -513,12 +631,10 @@ static uint32_t DecompressIDATs(struct BufferedFile *BF, uint8_t **Buffer)
 	uint8_t  *CompressedDataPtr;
 	uint32_t  CompressedDataLength;
 
-	struct PNG_ChunkHeader *CH;
-
 	uint32_t Length;
 	uint32_t Type;
 
-	int BytesToRewind;
+	unsigned BytesToRewind;
 
 	int32_t   puffResult;
 	uint8_t  *puffDest;
@@ -566,8 +682,7 @@ static uint32_t DecompressIDATs(struct BufferedFile *BF, uint8_t **Buffer)
 		 *  Read chunk header
 		 */
 
-		CH = BufferedFileRead(BF, PNG_ChunkHeader_Size);
-		if(!CH)
+		if(!ReadChunkHeader(BF, &Length, &Type))
 		{
 			/*
 			 *  Rewind to the start of this adventure
@@ -578,13 +693,6 @@ static uint32_t DecompressIDATs(struct BufferedFile *BF, uint8_t **Buffer)
 
 			return((uint32_t)-1);
 		}
-
-		/*
-		 *  Length and Type of chunk
-		 */
-
-		Length = BigLong(CH->Length);
-		Type   = BigLong(CH->Type);
 
 		/*
 		 *  We have reached the end of the IDAT chunks
@@ -604,21 +712,33 @@ static uint32_t DecompressIDATs(struct BufferedFile *BF, uint8_t **Buffer)
 		BytesToRewind += PNG_ChunkHeader_Size;
 
 		/*
-		 *  Skip to next chunk
+		 *  Skip to next chunk (body + CRC)
 		 */
 
 		if(Length)
 		{
-			if(!BufferedFileSkip(BF, Length + PNG_ChunkCRC_Size))
+			if(!BufferedFileSkip(BF, Length))
 			{
 				BufferedFileRewind(BF, BytesToRewind);
 
 				return((uint32_t)-1);
 			}
+			BytesToRewind += Length;
+			if(Length > (uint32_t)BF->Length - CompressedDataLength)
+			{
+				BufferedFileRewind(BF, BytesToRewind);
 
-			BytesToRewind += Length + PNG_ChunkCRC_Size;
+				return((uint32_t)-1);
+			}
 			CompressedDataLength += Length;
-		} 
+		}
+		if(!BufferedFileSkip(BF, PNG_ChunkCRC_Size))
+		{
+			BufferedFileRewind(BF, BytesToRewind);
+
+			return((uint32_t)-1);
+		}
+		BytesToRewind += PNG_ChunkCRC_Size;
 	}
 
 	BufferedFileRewind(BF, BytesToRewind);
@@ -651,20 +771,12 @@ static uint32_t DecompressIDATs(struct BufferedFile *BF, uint8_t **Buffer)
 		 *  Read chunk header
 		 */
 
-		CH = BufferedFileRead(BF, PNG_ChunkHeader_Size);
-		if(!CH)
+		if(!ReadChunkHeader(BF, &Length, &Type))
 		{
 			ri.Free(CompressedData); 
 
 			return((uint32_t)-1);
 		}
-
-		/*
-		 *  Length and Type of chunk
-		 */
-
-		Length = BigLong(CH->Length);
-		Type   = BigLong(CH->Type);
 
 		/*
 		 *  We have reached the end of the IDAT chunks
@@ -693,16 +805,15 @@ static uint32_t DecompressIDATs(struct BufferedFile *BF, uint8_t **Buffer)
 				return((uint32_t)-1);
 			}
 
-			if(!BufferedFileSkip(BF, PNG_ChunkCRC_Size))
-			{
-				ri.Free(CompressedData); 
-
-				return((uint32_t)-1);
-			}
-
 			memcpy(CompressedDataPtr, OrigCompressedData, Length);
 			CompressedDataPtr += Length;
-		} 
+		}
+		if(!BufferedFileSkip(BF, PNG_ChunkCRC_Size))
+		{
+			ri.Free(CompressedData); 
+
+			return((uint32_t)-1);
+		}
 	}
 
 	/*
@@ -724,7 +835,7 @@ static uint32_t DecompressIDATs(struct BufferedFile *BF, uint8_t **Buffer)
 	 */
 
 	puffResult = puff(puffDest, &puffDestLen, puffSrc, &puffSrcLen);
-	if(!((puffResult == 0) && (puffDestLen > 0)))
+	if(!((puffResult == 0) && (puffDestLen == ExpectedLength)))
 	{
 		ri.Free(CompressedData);
 
@@ -1915,16 +2026,18 @@ void R_LoadPNG(const char *name, byte **pic, int *width, int *height)
 	struct BufferedFile *ThePNG;
 	byte *OutBuffer;
 	uint8_t *Signature;
-	struct PNG_ChunkHeader *CH;
 	uint32_t ChunkHeaderLength;
 	uint32_t ChunkHeaderType;
-	struct PNG_Chunk_IHDR *IHDR;
+	void *IHDR_Raw;
+	struct PNG_Chunk_IHDR IHDR_Val;
+	struct PNG_Chunk_IHDR *IHDR = &IHDR_Val;
 	uint32_t IHDR_Width;
 	uint32_t IHDR_Height;
 	PNG_ChunkCRC *CRC;
 	uint8_t *InPal;
 	uint8_t *DecompressedData;
 	uint32_t DecompressedDataLength;
+	uint32_t ExpectedLength;
 	uint32_t i;
 
 	/*
@@ -2002,20 +2115,12 @@ void R_LoadPNG(const char *name, byte **pic, int *width, int *height)
 	 *  Read the first chunk-header.
 	 */
 
-	CH = BufferedFileRead(ThePNG, PNG_ChunkHeader_Size);
-	if(!CH)
+	if(!ReadChunkHeader(ThePNG, &ChunkHeaderLength, &ChunkHeaderType))
 	{
 		CloseBufferedFile(ThePNG);
 
 		return; 
 	}
-
-	/*
-	 *  PNG multi-byte types are in Big Endian
-	 */
-
-	ChunkHeaderLength = BigLong(CH->Length);
-	ChunkHeaderType   = BigLong(CH->Type);
 
 	/*
 	 *  Check if the first chunk is an IHDR.
@@ -2032,13 +2137,14 @@ void R_LoadPNG(const char *name, byte **pic, int *width, int *height)
 	 *  Read the IHDR.
 	 */ 
 
-	IHDR = BufferedFileRead(ThePNG, PNG_Chunk_IHDR_Size);
-	if(!IHDR)
+	IHDR_Raw = BufferedFileRead(ThePNG, PNG_Chunk_IHDR_Size);
+	if(!IHDR_Raw)
 	{
 		CloseBufferedFile(ThePNG);
 
 		return; 
 	}
+	memcpy(&IHDR_Val, IHDR_Raw, PNG_Chunk_IHDR_Size);
 
 	/*
 	 *  Read the CRC for IHDR
@@ -2068,6 +2174,7 @@ void R_LoadPNG(const char *name, byte **pic, int *width, int *height)
 	 */
 
 	if(!((IHDR_Width > 0) && (IHDR_Height > 0))
+	|| IHDR_Width > 8192 || IHDR_Height > 8192
 	|| IHDR_Width > INT_MAX / Q3IMAGE_BYTESPERPIXEL / IHDR_Height)
 	{
 		CloseBufferedFile(ThePNG);
@@ -2124,20 +2231,12 @@ void R_LoadPNG(const char *name, byte **pic, int *width, int *height)
 		 *  Read the chunk-header.
 		 */
 
-		CH = BufferedFileRead(ThePNG, PNG_ChunkHeader_Size);
-		if(!CH)
+		if(!ReadChunkHeader(ThePNG, &ChunkHeaderLength, &ChunkHeaderType))
 		{
 			CloseBufferedFile(ThePNG);
 
 			return; 
 		}
-
-		/*
-		 *  PNG multi-byte types are in Big Endian
-		 */
-
-		ChunkHeaderLength = BigLong(CH->Length);
-		ChunkHeaderType   = BigLong(CH->Type);
 
 		/*
 		 *  Check if the chunk is a PLTE.
@@ -2227,20 +2326,12 @@ void R_LoadPNG(const char *name, byte **pic, int *width, int *height)
 		 *  Read the chunk-header.
 		 */
 
-		CH = BufferedFileRead(ThePNG, PNG_ChunkHeader_Size);
-		if(!CH)
+		if(!ReadChunkHeader(ThePNG, &ChunkHeaderLength, &ChunkHeaderType))
 		{
 			CloseBufferedFile(ThePNG);
 
 			return; 
 		}
-
-		/*
-		 *  PNG multi-byte types are in Big Endian
-		 */
-
-		ChunkHeaderLength = BigLong(CH->Length);
-		ChunkHeaderType   = BigLong(CH->Type);
 
 		/*
 		 *  Check if the chunk is a tRNS.
@@ -2394,10 +2485,22 @@ void R_LoadPNG(const char *name, byte **pic, int *width, int *height)
 	}
 
 	/*
+	 *  Validate IHDR pixel format and expected decompressed size before decompressing.
+	 */
+
+	ExpectedLength = ExpectedDecompressedSize(IHDR, IHDR_Width, IHDR_Height);
+	if(!ExpectedLength)
+	{
+		CloseBufferedFile(ThePNG);
+
+		return;
+	}
+
+	/*
 	 *  Decompress all IDAT chunks
 	 */
 
-	DecompressedDataLength = DecompressIDATs(ThePNG, &DecompressedData);
+	DecompressedDataLength = DecompressIDATs(ThePNG, &DecompressedData, ExpectedLength);
 	if(!(DecompressedDataLength && DecompressedData))
 	{
 		CloseBufferedFile(ThePNG);

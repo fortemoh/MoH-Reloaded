@@ -901,14 +901,30 @@ typedef struct
 	unsigned char palette[256][4];
 } BMPHeader_t;
 
+static uint16_t R_ReadLE16( const byte *p )
+{
+	uint16_t v;
+	memcpy( &v, p, sizeof( v ) );
+	return (uint16_t)LittleShort( (short)v );
+}
+
+static uint32_t R_ReadLE32( const byte *p )
+{
+	uint32_t v;
+	memcpy( &v, p, sizeof( v ) );
+	return (uint32_t)LittleLong( (int)v );
+}
+
 static void LoadBMP( const char *name, byte **pic, int *width, int *height )
 {
-	int		columns, rows, numPixels;
+	int		columns, rows;
+	size_t	numPixels;
 	byte	*pixbuf;
 	int		row, column;
 	byte	*buf_p;
+	byte	*buf_end;
 	byte	*buffer;
-	int		length;
+	long	length;
 	BMPHeader_t bmpHeader;
 	byte		*bmpRGBA;
 
@@ -918,83 +934,107 @@ static void LoadBMP( const char *name, byte **pic, int *width, int *height )
 	// load the file
 	//
 	length = ri.FS_ReadFile( ( char * ) name, (void **)&buffer);
-	if (!buffer) {
+	if (!buffer || length < 54) {
+		if (buffer) {
+			ri.FS_FreeFile( buffer );
+		}
 		return;
 	}
 
 	buf_p = buffer;
+	buf_end = buffer + length;
 
 	bmpHeader.id[0] = *buf_p++;
 	bmpHeader.id[1] = *buf_p++;
-	bmpHeader.fileSize = LittleLong( * ( long * ) buf_p );
+	bmpHeader.fileSize = R_ReadLE32( buf_p );
 	buf_p += 4;
-	bmpHeader.reserved0 = LittleLong( * ( long * ) buf_p );
+	bmpHeader.reserved0 = R_ReadLE32( buf_p );
 	buf_p += 4;
-	bmpHeader.bitmapDataOffset = LittleLong( * ( long * ) buf_p );
+	bmpHeader.bitmapDataOffset = R_ReadLE32( buf_p );
 	buf_p += 4;
-	bmpHeader.bitmapHeaderSize = LittleLong( * ( long * ) buf_p );
+	bmpHeader.bitmapHeaderSize = R_ReadLE32( buf_p );
 	buf_p += 4;
-	bmpHeader.width = LittleLong( * ( long * ) buf_p );
+	bmpHeader.width = R_ReadLE32( buf_p );
 	buf_p += 4;
-	bmpHeader.height = LittleLong( * ( long * ) buf_p );
+	bmpHeader.height = R_ReadLE32( buf_p );
 	buf_p += 4;
-	bmpHeader.planes = LittleShort( * ( short * ) buf_p );
+	bmpHeader.planes = R_ReadLE16( buf_p );
 	buf_p += 2;
-	bmpHeader.bitsPerPixel = LittleShort( * ( short * ) buf_p );
+	bmpHeader.bitsPerPixel = R_ReadLE16( buf_p );
 	buf_p += 2;
-	bmpHeader.compression = LittleLong( * ( long * ) buf_p );
+	bmpHeader.compression = R_ReadLE32( buf_p );
 	buf_p += 4;
-	bmpHeader.bitmapDataSize = LittleLong( * ( long * ) buf_p );
+	bmpHeader.bitmapDataSize = R_ReadLE32( buf_p );
 	buf_p += 4;
-	bmpHeader.hRes = LittleLong( * ( long * ) buf_p );
+	bmpHeader.hRes = R_ReadLE32( buf_p );
 	buf_p += 4;
-	bmpHeader.vRes = LittleLong( * ( long * ) buf_p );
+	bmpHeader.vRes = R_ReadLE32( buf_p );
 	buf_p += 4;
-	bmpHeader.colors = LittleLong( * ( long * ) buf_p );
+	bmpHeader.colors = R_ReadLE32( buf_p );
 	buf_p += 4;
-	bmpHeader.importantColors = LittleLong( * ( long * ) buf_p );
+	bmpHeader.importantColors = R_ReadLE32( buf_p );
 	buf_p += 4;
 
-	Com_Memcpy( bmpHeader.palette, buf_p, sizeof( bmpHeader.palette ) );
-
-	if ( bmpHeader.bitsPerPixel == 8 )
-		buf_p += 1024;
-
-	if ( bmpHeader.id[0] != 'B' && bmpHeader.id[1] != 'M' ) 
+	if ( bmpHeader.id[0] != 'B' || bmpHeader.id[1] != 'M' ) 
 	{
+		ri.FS_FreeFile( buffer );
 		ri.Error( ERR_DROP, "LoadBMP: only Windows-style BMP files supported (%s)\n", name );
 	}
-	if ( bmpHeader.fileSize != length )
+	if ( bmpHeader.fileSize != (unsigned long)length )
 	{
-		ri.Error( ERR_DROP, "LoadBMP: header size does not match file size (%lu vs. %d) (%s)\n", bmpHeader.fileSize, length, name );
+		ri.FS_FreeFile( buffer );
+		ri.Error( ERR_DROP, "LoadBMP: header size does not match file size (%lu vs. %ld) (%s)\n", bmpHeader.fileSize, length, name );
 	}
 	if ( bmpHeader.compression != 0 )
 	{
+		ri.FS_FreeFile( buffer );
 		ri.Error( ERR_DROP, "LoadBMP: only uncompressed BMP files supported (%s)\n", name );
 	}
-	if ( bmpHeader.bitsPerPixel < 8 )
+	if ( bmpHeader.bitsPerPixel != 8 && bmpHeader.bitsPerPixel != 16 && bmpHeader.bitsPerPixel != 24 && bmpHeader.bitsPerPixel != 32 )
 	{
-		ri.Error( ERR_DROP, "LoadBMP: monochrome and 4-bit BMP files not supported (%s)\n", name );
+		ri.FS_FreeFile( buffer );
+		ri.Error( ERR_DROP, "LoadBMP: illegal pixel_size '%d' in file '%s'\n", bmpHeader.bitsPerPixel, name );
 	}
 
-	columns = bmpHeader.width;
-	rows = bmpHeader.height;
+	if ( bmpHeader.bitsPerPixel == 8 ) {
+		if ( (size_t)(buf_end - buf_p) < sizeof( bmpHeader.palette ) ) {
+			ri.FS_FreeFile( buffer );
+			return;
+		}
+		Com_Memcpy( bmpHeader.palette, buf_p, sizeof( bmpHeader.palette ) );
+		buf_p += sizeof( bmpHeader.palette );
+	}
+
+	columns = (int)(int32_t)bmpHeader.width;
+	rows = (int)(int32_t)bmpHeader.height;
+	if ( rows == INT_MIN ) {
+		ri.FS_FreeFile( buffer );
+		return;
+	}
 	if ( rows < 0 )
 		rows = -rows;
-	numPixels = columns * rows;
+	if ( columns <= 0 || rows <= 0 || columns > 16384 || rows > 16384 ) {
+		ri.FS_FreeFile( buffer );
+		return;
+	}
+	numPixels = (size_t)columns * (size_t)rows;
+	if ( (size_t)(buf_end - buf_p) < numPixels * (size_t)(bmpHeader.bitsPerPixel / 8) ) {
+		ri.FS_FreeFile( buffer );
+		return;
+	}
 
 	if ( width ) 
 		*width = columns;
 	if ( height )
 		*height = rows;
 
-	bmpRGBA = ri.Malloc( numPixels * 4 );
+	bmpRGBA = ri.Malloc( (int)(numPixels * 4) );
 	*pic = bmpRGBA;
 
 
 	for ( row = rows-1; row >= 0; row-- )
 	{
-		pixbuf = bmpRGBA + row*columns*4;
+		pixbuf = bmpRGBA + (size_t)row * (size_t)columns * 4;
 
 		for ( column = 0; column < columns; column++ )
 		{
@@ -1012,8 +1052,8 @@ static void LoadBMP( const char *name, byte **pic, int *width, int *height )
 				*pixbuf++ = 0xff;
 				break;
 			case 16:
-				shortPixel = * ( unsigned short * ) pixbuf;
-				pixbuf += 2;
+				shortPixel = R_ReadLE16( buf_p );
+				buf_p += 2;
 				*pixbuf++ = ( shortPixel & ( 31 << 10 ) ) >> 7;
 				*pixbuf++ = ( shortPixel & ( 31 << 5 ) ) >> 2;
 				*pixbuf++ = ( shortPixel & ( 31 ) ) << 3;
@@ -1040,7 +1080,6 @@ static void LoadBMP( const char *name, byte **pic, int *width, int *height )
 				*pixbuf++ = alpha;
 				break;
 			default:
-				ri.Error( ERR_DROP, "LoadBMP: illegal pixel_size '%d' in file '%s'\n", bmpHeader.bitsPerPixel, name );
 				break;
 			}
 		}
@@ -1068,15 +1107,17 @@ LoadPCX
 static void LoadPCX ( const char *filename, byte **pic, byte **palette, int *width, int *height)
 {
 	byte	*raw;
+	byte	*end;
 	pcx_t	*pcx;
 	int		x, y;
-	int		len;
+	long	len;
 	int		dataByte, runLength;
 	byte	*out, *pix;
 	int		xmax, ymax;
 
 	*pic = NULL;
-	*palette = NULL;
+	if (palette)
+		*palette = NULL;
 
 	//
 	// load the file
@@ -1085,24 +1126,31 @@ static void LoadPCX ( const char *filename, byte **pic, byte **palette, int *wid
 	if (!raw) {
 		return;
 	}
+	if (len < (long)sizeof(pcx_t) + 768) {
+		ri.FS_FreeFile(raw);
+		return;
+	}
 
 	//
 	// parse the PCX file
 	//
 	pcx = (pcx_t *)raw;
-	raw = (byte*)pcx->data;
+	end = raw + len;
+	raw = (byte*)&pcx->data;
 
-  	xmax = LittleShort(pcx->xmax);
-    ymax = LittleShort(pcx->ymax);
+	xmax = LittleShort(pcx->xmax);
+	ymax = LittleShort(pcx->ymax);
 
 	if (pcx->manufacturer != 0x0a
 		|| pcx->version != 5
 		|| pcx->encoding != 1
 		|| pcx->bits_per_pixel != 8
+		|| xmax < 0 || ymax < 0
 		|| xmax >= 1024
 		|| ymax >= 1024)
 	{
 		ri.Printf (PRINT_ALL, "Bad pcx file %s (%i x %i) (%i x %i)\n", filename, xmax+1, ymax+1, pcx->xmax, pcx->ymax);
+		ri.FS_FreeFile(pcx);
 		return;
 	}
 
@@ -1118,39 +1166,54 @@ static void LoadPCX ( const char *filename, byte **pic, byte **palette, int *wid
 		Com_Memcpy (*palette, (byte *)pcx + len - 768, 768);
 	}
 
-	if (width)
-		*width = xmax+1;
-	if (height)
-		*height = ymax+1;
 // FIXME: use bytes_per_line here?
 
 	for (y=0 ; y<=ymax ; y++, pix += xmax+1)
 	{
 		for (x=0 ; x<=xmax ; )
 		{
+			if (raw >= end) {
+				goto malformed;
+			}
 			dataByte = *raw++;
 
 			if((dataByte & 0xC0) == 0xC0)
 			{
 				runLength = dataByte & 0x3F;
+				if (raw >= end) {
+					goto malformed;
+				}
 				dataByte = *raw++;
 			}
 			else
 				runLength = 1;
 
-			while(runLength-- > 0)
+			while(runLength-- > 0) {
+				if (x > xmax) {
+					goto malformed;
+				}
 				pix[x++] = dataByte;
+			}
 		}
 
 	}
 
-	if ( raw - (byte *)pcx > len)
-	{
-		ri.Printf (PRINT_DEVELOPER, "PCX file %s was malformed", filename);
-		ri.Free (*pic);
-		*pic = NULL;
-	}
+	if (width)
+		*width = xmax+1;
+	if (height)
+		*height = ymax+1;
 
+	ri.FS_FreeFile (pcx);
+	return;
+
+malformed:
+	ri.Printf (PRINT_DEVELOPER, "PCX file %s was malformed", filename);
+	ri.Free (*pic);
+	*pic = NULL;
+	if (palette && *palette) {
+		ri.Free(*palette);
+		*palette = NULL;
+	}
 	ri.FS_FreeFile (pcx);
 }
 
@@ -1297,42 +1360,50 @@ LoadTGA
 */
 static void LoadTGA ( const char *name, byte **pic, int *width, int *height)
 {
-	int		columns, rows, numPixels;
+	int		columns, rows;
+	size_t	numPixels;
 	byte	*pixbuf;
 	int		row, column;
 	byte	*buf_p;
+	byte	*buf_end;
 	byte	*buffer;
+	long	length;
 	TargaHeader	targa_header;
 	byte		*targa_rgba;
+	int		bytesPerPixel;
 
 	*pic = NULL;
 
 	//
 	// load the file
 	//
-	ri.FS_ReadFile ( ( char * ) name, (void **)&buffer);
-	if (!buffer) {
+	length = ri.FS_ReadFile ( ( char * ) name, (void **)&buffer);
+	if (!buffer || length < 18) {
+		if (buffer) {
+			ri.FS_FreeFile(buffer);
+		}
 		return;
 	}
 
 	buf_p = buffer;
+	buf_end = buffer + length;
 
 	targa_header.id_length = *buf_p++;
 	targa_header.colormap_type = *buf_p++;
 	targa_header.image_type = *buf_p++;
 	
-	targa_header.colormap_index = LittleShort ( *(short *)buf_p );
+	targa_header.colormap_index = R_ReadLE16( buf_p );
 	buf_p += 2;
-	targa_header.colormap_length = LittleShort ( *(short *)buf_p );
+	targa_header.colormap_length = R_ReadLE16( buf_p );
 	buf_p += 2;
 	targa_header.colormap_size = *buf_p++;
-	targa_header.x_origin = LittleShort ( *(short *)buf_p );
+	targa_header.x_origin = R_ReadLE16( buf_p );
 	buf_p += 2;
-	targa_header.y_origin = LittleShort ( *(short *)buf_p );
+	targa_header.y_origin = R_ReadLE16( buf_p );
 	buf_p += 2;
-	targa_header.width = LittleShort ( *(short *)buf_p );
+	targa_header.width = R_ReadLE16( buf_p );
 	buf_p += 2;
-	targa_header.height = LittleShort ( *(short *)buf_p );
+	targa_header.height = R_ReadLE16( buf_p );
 	buf_p += 2;
 	targa_header.pixel_size = *buf_p++;
 	targa_header.attributes = *buf_p++;
@@ -1341,40 +1412,60 @@ static void LoadTGA ( const char *name, byte **pic, int *width, int *height)
 		&& targa_header.image_type!=10
 		&& targa_header.image_type != 3 ) 
 	{
+		ri.FS_FreeFile (buffer);
 		ri.Error (ERR_DROP, "LoadTGA: Only type 2 (RGB), 3 (gray), and 10 (RGB) TGA images supported\n");
 	}
 
 	if ( targa_header.colormap_type != 0 )
 	{
+		ri.FS_FreeFile (buffer);
 		ri.Error( ERR_DROP, "LoadTGA: colormaps not supported\n" );
 	}
 
 	if ( ( targa_header.pixel_size != 32 && targa_header.pixel_size != 24 ) && targa_header.image_type != 3 )
 	{
+		ri.FS_FreeFile (buffer);
 		ri.Error (ERR_DROP, "LoadTGA: Only 32 or 24 bit images supported (no colormaps)\n");
 	}
+	if ( targa_header.image_type == 3 && targa_header.pixel_size != 8 && targa_header.pixel_size != 24 && targa_header.pixel_size != 32 )
+	{
+		ri.FS_FreeFile (buffer);
+		ri.Error( ERR_DROP, "LoadTGA: illegal pixel_size '%d' in file '%s'\n", targa_header.pixel_size, name );
+	}
+	bytesPerPixel = targa_header.pixel_size / 8;
 
 	columns = targa_header.width;
 	rows = targa_header.height;
-	numPixels = columns * rows;
+	if (columns <= 0 || rows <= 0 || columns > 16384 || rows > 16384) {
+		ri.FS_FreeFile(buffer);
+		return;
+	}
+	numPixels = (size_t)columns * (size_t)rows;
 
-	if (width)
-		*width = columns;
-	if (height)
-		*height = rows;
-
-	targa_rgba = ri.Malloc (numPixels*4);
-	*pic = targa_rgba;
-
-	if (targa_header.id_length != 0)
+	if (targa_header.id_length != 0) {
+		if (buf_end - buf_p < targa_header.id_length) {
+			ri.FS_FreeFile(buffer);
+			return;
+		}
 		buf_p += targa_header.id_length;  // skip TARGA image comment
+	}
+
+	if ( targa_header.image_type==2 || targa_header.image_type == 3 ) {
+		if ((size_t)(buf_end - buf_p) < numPixels * (size_t)bytesPerPixel) {
+			ri.FS_FreeFile(buffer);
+			return;
+		}
+	}
+
+	targa_rgba = ri.Malloc ((int)(numPixels*4));
+	*pic = targa_rgba;
 	
 	if ( targa_header.image_type==2 || targa_header.image_type == 3 )
 	{ 
 		// Uncompressed RGB or gray scale image
 		for(row=rows-1; row>=0; row--) 
 		{
-			pixbuf = targa_rgba + row*columns*4;
+			pixbuf = targa_rgba + (size_t)row * (size_t)columns * 4;
 			for(column=0; column<columns; column++) 
 			{
 				unsigned char red,green,blue,alphabyte;
@@ -1411,7 +1502,6 @@ static void LoadTGA ( const char *name, byte **pic, int *width, int *height)
 					*pixbuf++ = alphabyte;
 					break;
 				default:
-					ri.Error( ERR_DROP, "LoadTGA: illegal pixel_size '%d' in file '%s'\n", targa_header.pixel_size, name );
 					break;
 				}
 			}
@@ -1426,11 +1516,17 @@ static void LoadTGA ( const char *name, byte **pic, int *width, int *height)
 		alphabyte = 0xff;
 
 		for(row=rows-1; row>=0; row--) {
-			pixbuf = targa_rgba + row*columns*4;
+			pixbuf = targa_rgba + (size_t)row * (size_t)columns * 4;
 			for(column=0; column<columns; ) {
+				if (buf_p >= buf_end) {
+					goto truncated;
+				}
 				packetHeader= *buf_p++;
 				packetSize = 1 + (packetHeader & 0x7f);
 				if (packetHeader & 0x80) {        // run-length packet
+					if (buf_end - buf_p < bytesPerPixel) {
+						goto truncated;
+					}
 					switch (targa_header.pixel_size) {
 						case 24:
 								blue = *buf_p++;
@@ -1445,7 +1541,6 @@ static void LoadTGA ( const char *name, byte **pic, int *width, int *height)
 								alphabyte = *buf_p++;
 								break;
 						default:
-							ri.Error( ERR_DROP, "LoadTGA: illegal pixel_size '%d' in file '%s'\n", targa_header.pixel_size, name );
 							break;
 					}
 	
@@ -1461,11 +1556,14 @@ static void LoadTGA ( const char *name, byte **pic, int *width, int *height)
 								row--;
 							else
 								goto breakOut;
-							pixbuf = targa_rgba + row*columns*4;
+							pixbuf = targa_rgba + (size_t)row * (size_t)columns * 4;
 						}
 					}
 				}
 				else {                            // non run-length packet
+					if (buf_end - buf_p < (ptrdiff_t)packetSize * bytesPerPixel) {
+						goto truncated;
+					}
 					for(j=0;j<packetSize;j++) {
 						switch (targa_header.pixel_size) {
 							case 24:
@@ -1488,7 +1586,6 @@ static void LoadTGA ( const char *name, byte **pic, int *width, int *height)
 									*pixbuf++ = alphabyte;
 									break;
 							default:
-								ri.Error( ERR_DROP, "LoadTGA: illegal pixel_size '%d' in file '%s'\n", targa_header.pixel_size, name );
 								break;
 						}
 						column++;
@@ -1498,7 +1595,7 @@ static void LoadTGA ( const char *name, byte **pic, int *width, int *height)
 								row--;
 							else
 								goto breakOut;
-							pixbuf = targa_rgba + row*columns*4;
+							pixbuf = targa_rgba + (size_t)row * (size_t)columns * 4;
 						}						
 					}
 				}
@@ -1531,7 +1628,18 @@ static void LoadTGA ( const char *name, byte **pic, int *width, int *height)
     ri.Printf( PRINT_WARNING, "WARNING: '%s' TGA file header declares top-down image, ignoring\n", name);
   }
 
+  if (width)
+    *width = columns;
+  if (height)
+    *height = rows;
+
   ri.FS_FreeFile (buffer);
+  return;
+
+truncated:
+  ri.Free(targa_rgba);
+  *pic = NULL;
+  ri.FS_FreeFile(buffer);
 }
 
 /* Catching errors, as done in libjpeg's example.c */
@@ -2079,11 +2187,11 @@ static void R_LoadImage(const char* name, byte** pic, int* width, int* height, q
 	*height = 0;
 
 	len = strlen(name);
-	if (len < 5) {
+	if (len < 5 || len >= sizeof(altname)) {
 		return;
 	}
 
-	strcpy(altname, name);
+	Q_strncpyz(altname, name, sizeof(altname));
 	len = strlen(altname);
 	// Raw image callers need RGBA pixels, even when a compressed sibling exists.
 	if (glCompressMode && (glConfig.textureCompression == TC_S3TC || glConfig.textureCompression == TC_S3TC_ARB))
