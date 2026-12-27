@@ -347,7 +347,7 @@ void UIListBox::MousePressed(Event *ev)
 
                 if (li->command.length()) {
                     uii.Cmd_Stuff(va("%s \"%s\"\n", li->command.c_str(), li->string.c_str()));
-                } else {
+                } else if (m_command.length()) {
                     uii.Cmd_Stuff(va("%s \"%s\"\n", m_command.c_str(), li->string.c_str()));
                 }
                 m_clickState.time = 0;

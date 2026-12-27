@@ -54,9 +54,8 @@ clientGameImport_t cgi;
 // statement the buffer runs ends in CL_ForwardCommandToServer, which records it
 //
 struct ranStatement {
-    std::string line; // as Cbuf_Execute cut it
-    int         argc;
-    std::string argv0, argv1;
+    std::string              line; // as Cbuf_Execute cut it
+    std::vector<std::string> argv;
 };
 
 static std::vector<ranStatement> ran;
@@ -67,7 +66,15 @@ int     cvar_modifiedFlags;
 
 void CL_ForwardCommandToServer(const char *string)
 {
-    ran.push_back({string, Cmd_Argc(), Cmd_Argv(0), Cmd_Argv(1)});
+    ranStatement st;
+    int          i, n = Cmd_Argc();
+
+    st.line = string;
+    st.argv.reserve(n);
+    for (i = 0; i < n; i++) {
+        st.argv.push_back(Cmd_Argv(i));
+    }
+    ran.push_back(std::move(st));
 }
 
 qboolean CL_GameCommand(void)
@@ -172,15 +179,34 @@ static bool EngineAllows(const char *text)
     ran.pop_back();
 
     for (i = 0; i < ran.size(); i++) {
-        const char *name = ran[i].argv0.c_str();
+        const char *name = ran[i].argv.empty() ? "" : ran[i].argv[0].c_str();
+        const int   argc = (int)ran[i].argv.size();
 
         if (!Q_stricmp(name, "set") || !Q_stricmp(name, "setu") || !Q_stricmp(name, "seta") || !Q_stricmp(name, "sets")
             || !Q_stricmp(name, "append")) {
-            if (!CG_IsSetVariableAllowed(ran[i].argc > 1 ? ran[i].argv1.c_str() : "", Q_stricmp(name, "append") ? name[3] : 0)) {
+            if (!CG_IsSetVariableAllowed(argc > 1 ? ran[i].argv[1].c_str() : "", Q_stricmp(name, "append") ? name[3] : 0)) {
                 return false;
             }
         } else if (!CG_IsCommandAllowed(name)) {
             return false;
+        } else if (!Q_stricmp(name, "globalwidgetcommand") && argc >= 3) {
+            const char *ev = ran[i].argv[2].c_str();
+
+            if (!Q_stricmp(ev, "stuffcommand") || !Q_stricmp(ev, "hovercommand")
+                || !Q_stricmp(ev, "mouseawaycommand") || !Q_stricmp(ev, "checked_command")
+                || !Q_stricmp(ev, "unchecked_command") || !Q_stricmp(ev, "hidecommand")
+                || !Q_stricmp(ev, "showcommand") || !Q_stricmp(ev, "addpopup")) {
+                return false;
+            }
+            if (!Q_stricmp(ev, "additem") || !Q_stricmp(ev, "addconfigstringitem")) {
+                if (argc >= 5 && !ran[i].argv[4].empty()) {
+                    return false;
+                }
+            } else if (!Q_stricmp(ev, "linkcvar")) {
+                if (argc < 4 || !CG_IsSetVariableAllowed(ran[i].argv[3].c_str(), 0)) {
+                    return false;
+                }
+            }
         }
     }
     return true;
@@ -241,11 +267,27 @@ static const struct {
     {"echo hi /* x */ unbindall",                         false},
     {"echo \"a\nquit\"",                                  false},
     {"echo /* left open",                                 false},
+    // globalwidgetcommand events that execute commands or bind protected cvars
+    {"globalwidgetcommand btn stuffcommand quit",         false},
+    {"globalwidgetcommand btn hovercommand quit",         false},
+    {"globalwidgetcommand btn mouseawaycommand quit",     false},
+    {"globalwidgetcommand cb checked_command quit",       false},
+    {"globalwidgetcommand cb unchecked_command quit",     false},
+    {"globalwidgetcommand w hidecommand quit",            false},
+    {"globalwidgetcommand w showcommand quit",            false},
+    {"globalwidgetcommand p addpopup m t command quit",   false},
+    {"globalwidgetcommand lb additem foo quit",           false},
+    {"globalwidgetcommand lb addconfigstringitem 1 quit", false},
+    {"globalwidgetcommand lb additem \"foo\"",            true },
+    {"globalwidgetcommand lb additem \"a\nquit\"",        false},
+    {"globalwidgetcommand w linkcvar sensitivity",        false},
+    {"globalwidgetcommand w linkcvar ui_hud",             true },
 };
 
-static const char *pieces[] = {"echo", "quit", "set",  "seta", "SETA", "ui_hud", "r_fullscreen", "brandnew", "mymodvar",
-                               "wait", " ",    " ",    "\t",   ";",    "\n",     "\r",           "\"",       "/*",
-                               "*/",   "//",   "/",    "*",    "x",    "{",      "}"};
+static const char *pieces[] = {"echo", "quit", "set", "seta", "SETA", "ui_hud", "r_fullscreen", "brandnew", "mymodvar",
+                               "globalwidgetcommand", "stuffcommand", "hovercommand", "additem", "linkcvar",
+                               "wait", " ",    " ",   "\t",   ";",    "\n",     "\r",           "\"",       "/*",
+                               "*/",   "//",   "/",   "*",    "x",    "{",      "}"};
 
 static unsigned long long rng = 0x9E3779B97F4A7C15ull;
 

@@ -280,8 +280,21 @@ static qboolean CG_IsWidgetCommandAllowed(const char *p)
         return qtrue;
     }
 
-    if (!Q_stricmp(tok, "stuffcommand")) {
+    if (!Q_stricmp(tok, "stuffcommand") || !Q_stricmp(tok, "hovercommand")
+        || !Q_stricmp(tok, "mouseawaycommand") || !Q_stricmp(tok, "checked_command")
+        || !Q_stricmp(tok, "unchecked_command") || !Q_stricmp(tok, "hidecommand")
+        || !Q_stricmp(tok, "showcommand") || !Q_stricmp(tok, "addpopup")) {
         return qfalse;
+    }
+
+    if (!Q_stricmp(tok, "additem") || !Q_stricmp(tok, "addconfigstringitem")) {
+        if (!CG_StatementToken(&p, tok)) {
+            return qtrue;
+        }
+        if (CG_StatementToken(&p, tok) && tok[0]) {
+            return qfalse;
+        }
+        return qtrue;
     }
 
     if (!Q_stricmp(tok, "linkcvar")) {
