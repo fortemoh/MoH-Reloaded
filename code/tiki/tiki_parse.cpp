@@ -69,7 +69,7 @@ const char *TIKI_FileExtension(const char *in)
         return "";
     }
 
-    strncpy(exten, &in[i], sizeof(exten));
+    Q_strncpyz(exten, &in[i], sizeof(exten));
     return exten;
 }
 
@@ -168,6 +168,9 @@ void TIKI_ParseFrameCommands(dloaddef_t *ld, dloadframecmd_t **cmdlist, int maxc
             }
 
             cmds->args = (char **)TIKI_AllocateLoadData(cmds->num_args * sizeof(char *));
+            if (!cmds->args) {
+                cmds->num_args = 0;
+            }
             for (i = 0; i < cmds->num_args; i++) {
                 cmds->args[i] = pszArgs[i];
             }
@@ -377,7 +380,14 @@ dloadanim_t *TIKI_AllocAnim(dloaddef_t *ld)
 {
     dloadanim_t *panim;
 
-    panim                         = static_cast<dloadanim_t *>(TIKI_AllocateLoadData(sizeof(dloadanim_t)));
+    if (ld->numanims >= MAX_TIKI_LOAD_ANIMS) {
+        return NULL;
+    }
+
+    panim = static_cast<dloadanim_t *>(TIKI_AllocateLoadData(sizeof(dloadanim_t)));
+    if (!panim) {
+        return NULL;
+    }
     panim->weight                 = 1.f;
     panim->location[0]            = 0;
     panim->num_client_cmds        = 0;
@@ -750,6 +760,9 @@ qboolean TIKI_LoadSetupCaseHeader(
 
     while (c != SETUP_BEGIN_CASE_BODY) {
         c = MSG_ReadByte(msg);
+        if (c == SETUP_END_MESSAGE) {
+            return false;
+        }
         switch (c) {
         case SETUP_CASE_KEY:
             value = MSG_ReadString(msg);
@@ -888,6 +901,11 @@ qboolean TIKI_LoadSetupCase(
             }
 
             if (currentSurface == *numSurfacesSetUp) {
+                if (*numSurfacesSetUp >= MAX_TIKI_LOAD_SURFACES) {
+                    TIKI_Error("TIKI_LoadSetup: Too many surfaces defined in %s.\n", filename);
+                    currentSurface = -1;
+                    break;
+                }
                 loadsurfaces[currentSurface].flags = 0;
                 (*numSurfacesSetUp)++;
             }
@@ -895,21 +913,21 @@ qboolean TIKI_LoadSetupCase(
             break;
         case SETUP_FLAGS:
             flags = MSG_ReadLong(msg);
-            if (skip) {
+            if (skip || currentSurface < 0) {
                 break;
             }
             loadsurfaces[currentSurface].flags |= flags;
             break;
         case SETUP_DAMAGE:
             damage_multiplier = MSG_ReadFloat(msg);
-            if (skip) {
+            if (skip || currentSurface < 0) {
                 break;
             }
             loadsurfaces[currentSurface].damage_multiplier = damage_multiplier;
             break;
         case SETUP_SHADER:
             name = MSG_ReadString(msg);
-            if (skip) {
+            if (skip || currentSurface < 0) {
                 break;
             }
 
@@ -922,7 +940,7 @@ qboolean TIKI_LoadSetupCase(
                 break;
             }
 
-            strncpy(
+            Q_strncpyz(
                 loadsurfaces[currentSurface].shader[loadsurfaces[currentSurface].numskins],
                 name,
                 sizeof(loadsurfaces[currentSurface].shader[loadsurfaces[currentSurface].numskins])
@@ -963,7 +981,7 @@ qboolean TIKI_LoadSetup(
     MSG_BeginReading(&msg);
 
     memset(tiki, 0, sizeof(dtiki_t));
-    memset(loadsurfaces, 0, sizeof(dloadsurface_t) * 24);
+    memset(loadsurfaces, 0, sizeof(dloadsurface_t) * MAX_TIKI_LOAD_SURFACES);
     *numSurfacesSetUp = 0;
 
     VectorCopy(vec3_origin, tiki->load_origin);
@@ -1039,10 +1057,12 @@ qboolean TIKI_ParseSetup(dloaddef_t *ld)
             token = ld->tikiFile.GetToken(false);
             Q_strncpyz(ld->tikiFile.currentScript->path, token, sizeof(ld->tikiFile.currentScript->path));
             length = strlen(ld->tikiFile.currentScript->path);
-            token  = ld->tikiFile.currentScript->path + length - 1;
+            if (length > 0) {
+                token = ld->tikiFile.currentScript->path + length - 1;
 
-            if (*token != '/' && *token != '\\') {
-                Q_strcat(ld->tikiFile.currentScript->path, sizeof(ld->tikiFile.currentScript->path), "/");
+                if (*token != '/' && *token != '\\') {
+                    Q_strcat(ld->tikiFile.currentScript->path, sizeof(ld->tikiFile.currentScript->path), "/");
+                }
             }
         } else if (!Q_stricmp(token, "origin")) {
             tmpVec[0] = ld->tikiFile.GetFloat(false);
@@ -1149,6 +1169,9 @@ void TIKI_ParseInitCommands(dloaddef_t *ld, dloadinitcmd_t **cmdlist, int maxcmd
                 }
 
                 cmd->args = (char **)TIKI_AllocateLoadData(cmd->num_args * sizeof(char *));
+                if (!cmd->args) {
+                    cmd->num_args = 0;
+                }
                 for (i = 0; i < cmd->num_args; i++) {
                     cmd->args[i] = pszArgs[i];
                 }
@@ -1238,13 +1261,13 @@ __newcase:
         WriteCaseValue(ld, token);
 
         if (isheadmodel && !TIKI_strstr(ld->headmodels, token)) {
-            strcat(ld->headmodels, token);
-            strcat(ld->headmodels, "\n");
+            Q_strcat(ld->headmodels, sizeof(ld->headmodels), token);
+            Q_strcat(ld->headmodels, sizeof(ld->headmodels), "\n");
         }
 
         if (isheadskin && !TIKI_strstr(ld->headskins, token)) {
-            strcat(ld->headskins, token);
-            strcat(ld->headskins, "\n");
+            Q_strcat(ld->headskins, sizeof(ld->headskins), token);
+            Q_strcat(ld->headskins, sizeof(ld->headskins), "\n");
         }
     }
 

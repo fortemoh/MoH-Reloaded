@@ -776,12 +776,20 @@ void GetLODFile(skelcache_t *cache)
 
     Q_strncpyz(pathLOD, cache->path, sizeof(pathLOD));
     ext = strstr(pathLOD, "skd");
-    strcpy(ext, "lod");
+    if (!ext) {
+        return;
+    }
+    memcpy(ext, "lod", 3);
 
     length = TIKI_ReadFileEx(pathLOD, (void **)&buf, true);
     if (length >= 0) {
+        if ((size_t)length < offsetof(lodControl_t, consts) || (size_t)length > sizeof(lodControl_t)) {
+            TIKI_FreeFile(buf);
+            return;
+        }
         LOD = (lodControl_t *)TIKI_Alloc(sizeof(lodControl_t));
-        memcpy(LOD, buf, length);
+        memset(LOD, 0, sizeof(lodControl_t));
+        memcpy(LOD, buf, (size_t)length);
         TIKI_FreeFile(buf);
 
         LOD->minMetric = LittleFloat(LOD->minMetric);
@@ -811,7 +819,7 @@ void GetLODFile(skelcache_t *cache)
         LOD->curve[3].val = (float)cache->skel->lodIndex[1];
         LOD->curve[4].pos = 1.0f;
 
-        for (i = TIKI_SKEL_LOD_INDEXES; cache->skel->lodIndex[i] > cache->skel->lodIndex[3]; i--) {
+        for (i = TIKI_SKEL_LOD_INDEXES - 1; cache->skel->lodIndex[i] > cache->skel->lodIndex[3]; i--) {
             if (i <= 2) {
                 break;
             }

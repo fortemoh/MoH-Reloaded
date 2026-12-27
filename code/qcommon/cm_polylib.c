@@ -276,7 +276,7 @@ winding_t	*CopyWinding (winding_t *w)
 	winding_t	*c;
 
 	c = AllocWinding (w->numpoints);
-	size = (size_t)((winding_t *)0)->p[w->numpoints];
+	size = offsetof (winding_t, p) + (size_t)w->numpoints * sizeof (w->p[0]);
 	Com_Memcpy (c, w, size);
 	return c;
 }

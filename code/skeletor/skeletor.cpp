@@ -203,7 +203,8 @@ skelAnimDataGameHeader_s *skelAnimDataGameHeader_s::AllocRLEChannelData(size_t n
     int                       animSize;
     skelAnimDataGameHeader_t *data;
 
-    animSize             = sizeof(skelAnimDataGameHeader_t) + (numChannels - 1) * sizeof(skanChannelHdr);
+    size_t extra         = numChannels > 1 ? numChannels - 1 : 0;
+    animSize             = (int)(sizeof(skelAnimDataGameHeader_t) + extra * sizeof(skanChannelHdr));
     data                 = (skelAnimDataGameHeader_t *)Skel_Alloc(animSize);
     data->flags          = 0;
     data->nTotalChannels = numChannels;

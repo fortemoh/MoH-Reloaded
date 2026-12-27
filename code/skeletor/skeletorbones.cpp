@@ -110,10 +110,10 @@ void SkeletorLoadBoneFromBuffer(skelChannelList_c *boneList, boneData_t *boneDat
         case SKELBONE_AVROT:
             {
                 skelBone_AvRot *newBone = new skelBone_AvRot;
-                skelBone_AvRot *ref1, *ref2;
+                skelBone_Base  *ref1, *ref2;
                 bone[newBoneIndex] = newBone;
-                ref1               = (skelBone_AvRot *)bone[boneList->GetLocalFromGlobal(boneData->refIndex[0])];
-                ref2               = (skelBone_AvRot *)bone[boneList->GetLocalFromGlobal(boneData->refIndex[1])];
+                ref1               = bone[boneList->GetLocalFromGlobal(boneData->refIndex[0])];
+                ref2               = bone[boneList->GetLocalFromGlobal(boneData->refIndex[1])];
                 newBone->SetBoneRefs(ref1, ref2);
                 break;
             }

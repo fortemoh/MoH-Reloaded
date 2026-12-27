@@ -130,17 +130,10 @@ void TikiScript::Reset(void)
 */
 qboolean TikiScript::SkipToEOL(void)
 {
-    if (script_p >= end_p) {
-        return true;
-    }
-
-    while (*script_p != TOKENEOL) {
-        if (script_p >= end_p) {
-            return true;
-        }
+    while (script_p < end_p && *script_p != TOKENEOL) {
         script_p++;
     }
-    return false;
+    return script_p >= end_p;
 }
 
 /*
@@ -382,22 +375,38 @@ void TikiScript::AddMacro(const char *name, const char *expansion)
 */
 qboolean TikiScript::ProcessCommand(qboolean crossline)
 {
-    char   dummy;
+    char   dummy = 0;
     int    i;
+    int    matched;
     size_t len;
-    char   command[256];
-    char   argument1[256];
-    char   argument2[256];
+    char   command[256]   = {0};
+    char   argument1[256] = {0};
+    char   argument2[256] = {0};
 
-    sscanf(script_p, "%c%s %s %s\n", &dummy, command, argument1, argument2);
+    if (script_p >= end_p) {
+        return false;
+    }
+
+    matched = sscanf(script_p, "%c%255s %255s %255s\n", &dummy, command, argument1, argument2);
+    if (matched < 2) {
+        return false;
+    }
 
     if (!stricmp(command, "define")) {
+        if (matched < 4) {
+            SkipToEOL();
+            SkipWhiteSpace(crossline);
+            return true;
+        }
         AddMacro(argument1, argument2);
         SkipToEOL();
         SkipWhiteSpace(crossline);
     } else if (!stricmp(command, "include")) {
         SkipToEOL();
         SkipWhiteSpace(crossline);
+        if (matched < 3 || !argument1[0]) {
+            return true;
+        }
         include = new TikiScript;
         if (include->LoadFile(argument1, qfalse)) {
             include->SkipNonToken(crossline);
@@ -412,10 +421,10 @@ qboolean TikiScript::ProcessCommand(qboolean crossline)
             Uninclude();
         }
     } else if (!stricmp(command, "path")) {
-        Q_strncpyz(path, argument1, sizeof(path));
+        Q_strncpyz(path, matched >= 3 ? argument1 : "", sizeof(path));
         len = strlen(path);
 
-        if (path[len - 1] != '/' && path[len - 1] != '\\') {
+        if (len > 0 && path[len - 1] != '/' && path[len - 1] != '\\') {
             Q_strcat(path, sizeof(path), "/");
         }
 
@@ -660,6 +669,10 @@ const char *TikiScript::GetToken(qboolean crossline)
         i = i->include;
     }
 
+    if (i->script_p >= i->end_p) {
+        return "";
+    }
+
     token_p = (char *)i->script_p;
 
     if (*token_p == '"') {
@@ -670,8 +683,8 @@ const char *TikiScript::GetToken(qboolean crossline)
     macro_start = NULL;
     macro_end   = NULL;
     token_p     = i->token;
-    while ((*i->script_p > TOKENSPACE) && !i->AtComment()) {
-        if ((*i->script_p == '\\') && (i->script_p < (end_p - 1))) {
+    while ((i->script_p < i->end_p) && (*i->script_p > TOKENSPACE) && !i->AtComment()) {
+        if ((*i->script_p == '\\') && (i->script_p < (i->end_p - 1))) {
             i->script_p++;
             switch (*i->script_p) {
             case 'n':
@@ -705,7 +718,7 @@ const char *TikiScript::GetToken(qboolean crossline)
             *token_p++ = *i->script_p++;
         }
 
-        if (token_p == &i->token[TIKI_MAXTOKEN]) {
+        if (token_p >= &i->token[TIKI_MAXTOKEN - 1]) {
             TIKI_DPrintf("Token too large on line %i in file %s\n", i->line, i->Filename());
             break;
         }
@@ -718,35 +731,43 @@ const char *TikiScript::GetToken(qboolean crossline)
     *token_p = 0;
 
     if (macro_start) {
+        size_t prefixLen = (size_t)(macro_start - i->token);
+        qboolean hasTrailingEnd = (macro_end != NULL);
         if (!macro_end) {
             macro_end = token_p;
         }
 
-        len = (macro_end - 1) - (macro_start + 1);
+        len = (int)((macro_end - 1) - (macro_start + 1));
         if (len == -1) {
-            if (macro_start - i->token != 0) {
-                memcpy(temptoken, i->token, macro_start - i->token);
+            if (prefixLen > sizeof(temptoken) - 2) {
+                prefixLen = sizeof(temptoken) - 2;
+            }
+            if (prefixLen != 0) {
+                memcpy(temptoken, i->token, prefixLen);
             }
 
-            temptoken[macro_start - i->token]     = '$';
-            temptoken[macro_start - i->token + 1] = 0;
-            if (*(macro_end + 1)) {
-                strcat(temptoken, macro_end + 1);
+            temptoken[prefixLen]     = '$';
+            temptoken[prefixLen + 1] = 0;
+            if (hasTrailingEnd && *(macro_end + 1)) {
+                Q_strcat(temptoken, sizeof(temptoken), macro_end + 1);
             }
             Q_strncpyz(i->token, temptoken, sizeof(i->token));
-        } else {
-            memcpy(macro, (macro_start + 1), len + 1);
+        } else if (len >= 0 && (size_t)(len + 1) < sizeof(macro)) {
+            memcpy(macro, (macro_start + 1), (size_t)(len + 1));
             macro[len + 1] = 0;
             subst          = i->FindMacro(macro);
             if (subst) {
-                if (macro_start - i->token != 0) {
-                    memcpy(temptoken, i->token, macro_start - i->token);
+                if (prefixLen >= sizeof(temptoken)) {
+                    prefixLen = sizeof(temptoken) - 1;
+                }
+                if (prefixLen != 0) {
+                    memcpy(temptoken, i->token, prefixLen);
                 }
 
-                temptoken[macro_start - i->token] = 0;
-                strcat(temptoken, subst);
-                if (*(macro_end + 1)) {
-                    strcat(temptoken, macro_end + 1);
+                temptoken[prefixLen] = 0;
+                Q_strcat(temptoken, sizeof(temptoken), subst);
+                if (hasTrailingEnd && *(macro_end + 1)) {
+                    Q_strcat(temptoken, sizeof(temptoken), macro_end + 1);
                 }
                 Q_strncpyz(i->token, temptoken, sizeof(i->token));
             }
@@ -959,7 +980,7 @@ const char *TikiScript::GetString(qboolean crossline)
         i = i->include;
     }
 
-    if (i->error) {
+    if (i->error || i->script_p >= i->end_p) {
         return "";
     }
 
@@ -972,13 +993,14 @@ const char *TikiScript::GetString(qboolean crossline)
 
     startline = i->line;
     token_p   = i->token;
-    while (*i->script_p != '"') {
+    while (i->script_p < i->end_p && *i->script_p != '"') {
         if (*i->script_p == TOKENEOL) {
             TIKI_DPrintf("Line %i is incomplete while reading string in file %s\n", i->line, i->filename);
+            *token_p = 0;
             return i->token;
         }
 
-        if ((*i->script_p == '\\') && (i->script_p < (end_p - 1))) {
+        if ((*i->script_p == '\\') && (i->script_p < (i->end_p - 1))) {
             i->script_p++;
             switch (*i->script_p) {
             case 'n':
@@ -1012,17 +1034,24 @@ const char *TikiScript::GetString(qboolean crossline)
                 startline,
                 i->filename
             );
+            break;
         }
 
-        if (token_p == &i->token[TIKI_MAXTOKEN]) {
+        if (token_p >= &i->token[TIKI_MAXTOKEN - 1]) {
             TIKI_DPrintf("String too large on line %i in file %s\n", i->line, i->filename);
+            while (i->script_p < i->end_p && *i->script_p != '"' && *i->script_p != TOKENEOL) {
+                i->script_p++;
+            }
+            break;
         }
     }
 
     *token_p = 0;
 
     // skip last quote
-    i->script_p++;
+    if (i->script_p < i->end_p && *i->script_p == '"') {
+        i->script_p++;
+    }
 
     return i->token;
 }
@@ -1154,7 +1183,7 @@ void TikiScript::Parse(char *data, int length, const char *name)
     Reset();
     this->length = length;
     end_p        = script_p + length;
-    strncpy(filename, name, TIKI_MAXTOKEN);
+    Q_strncpyz(filename, name, sizeof(filename));
 }
 
 /*

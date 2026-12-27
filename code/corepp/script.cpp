@@ -217,17 +217,10 @@ void Script::RestorePosition(const scriptmarker_t *mark)
 
 qboolean Script::SkipToEOL(void)
 {
-    if (script_p >= end_p) {
-        return true;
-    }
-
-    while (*script_p != TOKENEOL) {
-        if (script_p >= end_p) {
-            return true;
-        }
+    while (script_p < end_p && *script_p != TOKENEOL) {
         script_p++;
     }
-    return false;
+    return script_p >= end_p;
 }
 
 /*
@@ -561,6 +554,10 @@ const char *Script::GrabNextToken(qboolean crossline)
 
     token_p = token;
     while ((*script_p > TOKENSPACE) && (*script_p != TOKENCOMMA) && !AtComment()) {
+        if (token_p >= &token[SCRIPT_MAXTOKEN - 1]) {
+            FILE_Error(ERR_DROP, "Token too large on line %i in file %s\n", line, filename.c_str());
+        }
+
         if ((*script_p == '\\') && (script_p < (end_p - 1))) {
             script_p++;
             switch (*script_p) {
@@ -586,10 +583,6 @@ const char *Script::GrabNextToken(qboolean crossline)
             script_p++;
         } else {
             *token_p++ = *script_p++;
-        }
-
-        if (token_p == &token[SCRIPT_MAXTOKEN]) {
-            FILE_Error(ERR_DROP, "Token too large on line %i in file %s\n", line, filename.c_str());
         }
 
         if (script_p == end_p) {
@@ -626,7 +619,7 @@ void Script::AddMacroDefinition(qboolean crossline)
     str tmpstr;
     tmpstr = GrabNextToken(crossline);
     // Check to see if we need return any defines strings
-    if ((tmpstr != "$include") && (tmpstr[tmpstr.length() - 1] == '$')) {
+    if ((tmpstr != "$include") && tmpstr.length() > 0 && (tmpstr[tmpstr.length() - 1] == '$')) {
         theMacro->macroText = GetMacroString(tmpstr);
     } else {
         theMacro->macroText = tmpstr;
@@ -663,8 +656,10 @@ const char *Script::GetMacroString(const char *theMacroName)
 
     char tmpstr[255], *sptr = tmpstr;
     Q_strncpyz(tmpstr, theMacroName, sizeof(tmpstr));
-    tmpstr[strlen(tmpstr) - 1] = 0;
-    sptr++;
+    if (tmpstr[0]) {
+        tmpstr[strlen(tmpstr) - 1] = 0;
+        sptr++;
+    }
 
     // We didn't find what we were looking for
     FILE_Error(ERR_DROP, "No Macro Text found for %s in file %s\n", theMacroName, filename.c_str());
@@ -739,8 +734,10 @@ char *Script::EvaluateMacroString(const char *theMacroString)
             continue;
         }
 
-        *bufferptr = theMacroString[i];
-        bufferptr++;
+        if (bufferptr < buffer + sizeof(buffer) - 1) {
+            *bufferptr = theMacroString[i];
+            bufferptr++;
+        }
     }
 
     Com_sprintf(evalText, sizeof(evalText), "%f", value);
@@ -901,9 +898,13 @@ const char *Script::GetString(qboolean crossline)
 
     startline = line;
     token_p   = token;
-    while (*script_p != '"') {
+    while (script_p < end_p && *script_p != '"') {
         if (*script_p == TOKENEOL) {
             FILE_Error(ERR_DROP, "Line %i is incomplete while reading string in file %s\n", line, filename.c_str());
+        }
+
+        if (token_p >= &token[SCRIPT_MAXTOKEN - 1]) {
+            FILE_Error(ERR_DROP, "String too large on line %i in file %s\n", line, filename.c_str());
         }
 
         if ((*script_p == '\\') && (script_p < (end_p - 1))) {
@@ -943,10 +944,17 @@ const char *Script::GetString(qboolean crossline)
                 filename.c_str()
             );
         }
+    }
 
-        if (token_p == &token[SCRIPT_MAXTOKEN]) {
-            FILE_Error(ERR_DROP, "String too large on line %i in file %s\n", line, filename.c_str());
-        }
+    if (script_p >= end_p) {
+        FILE_Error(
+            ERR_DROP,
+            "End of token file reached prematurely while reading "
+            "string on\n"
+            "line %d in file %s\n",
+            startline,
+            filename.c_str()
+        );
     }
 
     *token_p = 0;

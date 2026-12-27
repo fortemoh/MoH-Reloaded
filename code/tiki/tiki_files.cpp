@@ -134,10 +134,18 @@ void TIKI_AddDefaultIdleAnim(dloaddef_t *ld)
         return;
     }
 
-    panim        = TIKI_AllocAnim(ld);
+    panim = TIKI_AllocAnim(ld);
+    if (!panim) {
+        return;
+    }
     panim->alias = TIKI_CopyString("idle");
-    Q_strncpyz(panim->name, ld->idleSkel, ext - ld->idleSkel + 1);
-    panim->name[ext - ld->idleSkel] = 0;
+    {
+        size_t baseLen = (size_t)(ext - ld->idleSkel);
+        if (baseLen >= sizeof(panim->name)) {
+            baseLen = sizeof(panim->name) - 1;
+        }
+        Q_strncpyz(panim->name, ld->idleSkel, baseLen + 1);
+    }
     Q_strcat(panim->name, sizeof(panim->name), ".skc");
 }
 
@@ -246,8 +254,13 @@ dtikianim_t *TIKI_LoadTikiAnim(const char *path)
             return NULL;
         }
 
-        Q_strncpyz(tempName, path, ext - path + 1);
-        tempName[ext - path] = 0;
+        {
+            size_t baseLen = (size_t)(ext - path);
+            if (baseLen >= sizeof(tempName)) {
+                baseLen = sizeof(tempName) - 1;
+            }
+            Q_strncpyz(tempName, path, baseLen + 1);
+        }
         Q_strcat(tempName, sizeof(tempName), ".skd");
         WriteSkelmodel(&loaddef, tempName);
 
@@ -307,7 +320,7 @@ dtiki_t *TIKI_LoadTikiModel(dtikianim_t *tikianim, const char *name, con_map<str
     dtiki_t* temp_tiki;
 
     //int skel;
-    dloadsurface_t     loadsurfaces[24];
+    dloadsurface_t     loadsurfaces[MAX_TIKI_LOAD_SURFACES];
     int                numSurfacesSetUp;
     dtikisurface_t    *tikiSurf;
     dloadsurface_t    *loadsurf;

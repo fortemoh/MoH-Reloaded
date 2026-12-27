@@ -26,6 +26,13 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 byte         cmf_dummy_trans_data;
 cfencemask_t cmf_dummy_trans;
 
+static short CM_ReadLE16(const byte *p)
+{
+    short v;
+    memcpy(&v, p, sizeof(v));
+    return LittleShort(v);
+}
+
 /*
 ====================
 CM_LoadFTX
@@ -34,7 +41,7 @@ CM_LoadFTX
 qboolean CM_LoadFTX(const char *name, byte **pic, int *width, int *height)
 {
     int          length;
-    int          numPixels;
+    size_t       numPixels;
     fileHandle_t h;
     ftx_t        header;
 
@@ -44,7 +51,10 @@ qboolean CM_LoadFTX(const char *name, byte **pic, int *width, int *height)
         return qtrue;
     }
 
-    FS_Read(&header, sizeof(ftx_t), h);
+    if (length < (int)sizeof(ftx_t) || FS_Read(&header, sizeof(ftx_t), h) != sizeof(ftx_t)) {
+        FS_FCloseFile(h);
+        return qfalse;
+    }
 
     header.has_alpha = LittleLong(header.has_alpha);
     header.height    = LittleLong(header.height);
@@ -55,13 +65,28 @@ qboolean CM_LoadFTX(const char *name, byte **pic, int *width, int *height)
         return qfalse;
     }
 
-    // Load the FTX data
-    numPixels = header.width * header.height;
-    *height   = header.height;
-    *width    = header.width;
-    *pic      = Hunk_AllocateTempMemory(numPixels * 4);
+    if (header.width <= 0 || header.height <= 0 || header.width > 16384 || header.height > 16384) {
+        FS_FCloseFile(h);
+        return qfalse;
+    }
 
-    FS_Read(*pic, numPixels * 4, h);
+    // Load the FTX data
+    numPixels = (size_t)header.width * (size_t)header.height;
+    if (numPixels > (size_t)(length - (int)sizeof(ftx_t)) / 4) {
+        FS_FCloseFile(h);
+        return qfalse;
+    }
+
+    *height = header.height;
+    *width  = header.width;
+    *pic    = Hunk_AllocateTempMemory((int)(numPixels * 4));
+
+    if (FS_Read(*pic, numPixels * 4, h) != numPixels * 4) {
+        Hunk_FreeTempMemory(*pic);
+        *pic = NULL;
+        FS_FCloseFile(h);
+        return qfalse;
+    }
     FS_FCloseFile(h);
 
     return qtrue;
@@ -74,10 +99,12 @@ CM_LoadTGA
 */
 qboolean CM_LoadTGA(const char *name, byte **pic, int *width, int *height)
 {
-    int         columns, rows, numPixels;
+    int         columns, rows;
+    size_t      numPixels;
     byte       *pixbuf;
     int         row, column;
     byte       *buf_p;
+    byte       *buf_end;
     byte       *buffer;
     int         length;
     TargaHeader targa_header;
@@ -89,51 +116,77 @@ qboolean CM_LoadTGA(const char *name, byte **pic, int *width, int *height)
     // load the file
     //
     length = FS_ReadFile(name, (void **)&buffer);
-    if (!buffer) {
+    if (!buffer || length < 18) {
+        if (buffer) {
+            FS_FreeFile(buffer);
+        }
         return qfalse;
     }
 
-    buf_p = buffer;
+    buf_p   = buffer;
+    buf_end = buffer + length;
 
     targa_header.id_length     = *buf_p++;
     targa_header.colormap_type = *buf_p++;
     targa_header.image_type    = *buf_p++;
 
-    targa_header.colormap_index = LittleShort(*((short *)buf_p));
+    targa_header.colormap_index = CM_ReadLE16(buf_p);
     buf_p += 2;
-    targa_header.colormap_length = LittleShort(*((short *)buf_p));
+    targa_header.colormap_length = CM_ReadLE16(buf_p);
     buf_p += 2;
     targa_header.colormap_size = *buf_p++;
-    targa_header.x_origin      = LittleShort(*((short *)buf_p));
+    targa_header.x_origin      = CM_ReadLE16(buf_p);
     buf_p += 2;
-    targa_header.y_origin = LittleShort(*((short *)buf_p));
+    targa_header.y_origin = CM_ReadLE16(buf_p);
     buf_p += 2;
-    targa_header.width = LittleShort(*((short *)buf_p));
+    targa_header.width = CM_ReadLE16(buf_p);
     buf_p += 2;
-    targa_header.height = LittleShort(*((short *)buf_p));
+    targa_header.height = CM_ReadLE16(buf_p);
     buf_p += 2;
     targa_header.pixel_size = *buf_p++;
     targa_header.attributes = *buf_p++;
 
     if (targa_header.image_type != 2 && targa_header.image_type != 10 && targa_header.image_type != 3) {
+        FS_FreeFile(buffer);
         Com_Error(ERR_DROP, "LoadTGA: Only type 2 (RGB), 3 (gray), and 10 (RGB) TGA images supported\n");
     }
 
     if (targa_header.colormap_type != 0) {
+        FS_FreeFile(buffer);
         Com_Error(ERR_DROP, "LoadTGA: colormaps not supported\n");
     }
 
     if (targa_header.pixel_size != 32) {
         if (targa_header.pixel_size != 24 && targa_header.image_type != 3) {
+            FS_FreeFile(buffer);
             Com_Error(ERR_DROP, "LoadTGA: Only 32 or 24 bit images supported (no colormaps)\n");
         }
 
         FS_FreeFile(buffer);
         return qfalse;
     }
-    columns   = targa_header.width;
-    rows      = targa_header.height;
-    numPixels = columns * rows;
+    columns = targa_header.width;
+    rows    = targa_header.height;
+    if (columns <= 0 || rows <= 0 || columns > 16384 || rows > 16384) {
+        FS_FreeFile(buffer);
+        return qfalse;
+    }
+    numPixels = (size_t)columns * (size_t)rows;
+
+    if (targa_header.id_length != 0) {
+        if (buf_end - buf_p < targa_header.id_length) {
+            FS_FreeFile(buffer);
+            return qfalse;
+        }
+        buf_p += targa_header.id_length; // skip TARGA image comment
+    }
+
+    if (targa_header.image_type == 2 || targa_header.image_type == 3) {
+        if ((size_t)(buf_end - buf_p) < numPixels * 4) {
+            FS_FreeFile(buffer);
+            return qfalse;
+        }
+    }
 
     if (width) {
         *width = columns;
@@ -142,64 +195,42 @@ qboolean CM_LoadTGA(const char *name, byte **pic, int *width, int *height)
         *height = rows;
     }
 
-    targa_rgba = Hunk_AllocateTempMemory(numPixels * 4);
+    targa_rgba = Hunk_AllocateTempMemory((int)(numPixels * 4));
     *pic       = targa_rgba;
-
-    if (targa_header.id_length != 0) {
-        buf_p += targa_header.id_length; // skip TARGA image comment
-    }
 
     if (targa_header.image_type == 2 || targa_header.image_type == 3) { // Uncompressed, RGB images
         for (row = rows - 1; row >= 0; row--) {
-            pixbuf = targa_rgba + row * columns * 4;
+            pixbuf = targa_rgba + (size_t)row * (size_t)columns * 4;
             for (column = 0; column < columns; column++) {
                 unsigned char red, green, blue, alphabyte;
-                switch (targa_header.pixel_size) {
-                case 24:
-
-                    blue      = *buf_p++;
-                    green     = *buf_p++;
-                    red       = *buf_p++;
-                    *pixbuf++ = red;
-                    *pixbuf++ = green;
-                    *pixbuf++ = blue;
-                    *pixbuf++ = 255;
-                    break;
-                case 32:
-                    blue      = *buf_p++;
-                    green     = *buf_p++;
-                    red       = *buf_p++;
-                    alphabyte = *buf_p++;
-                    *pixbuf++ = red;
-                    *pixbuf++ = green;
-                    *pixbuf++ = blue;
-                    *pixbuf++ = alphabyte;
-                    break;
-                }
+                blue      = *buf_p++;
+                green     = *buf_p++;
+                red       = *buf_p++;
+                alphabyte = *buf_p++;
+                *pixbuf++ = red;
+                *pixbuf++ = green;
+                *pixbuf++ = blue;
+                *pixbuf++ = alphabyte;
             }
         }
     } else if (targa_header.image_type == 10) { // Runlength encoded RGB images
         unsigned char red, green, blue, alphabyte, packetHeader, packetSize, j;
         for (row = rows - 1; row >= 0; row--) {
-            pixbuf = targa_rgba + row * columns * 4;
+            pixbuf = targa_rgba + (size_t)row * (size_t)columns * 4;
             for (column = 0; column < columns;) {
+                if (buf_p >= buf_end) {
+                    goto truncated;
+                }
                 packetHeader = *buf_p++;
                 packetSize   = 1 + (packetHeader & 0x7f);
                 if (packetHeader & 0x80) { // run-length packet
-                    switch (targa_header.pixel_size) {
-                    case 24:
-                        blue      = *buf_p++;
-                        green     = *buf_p++;
-                        red       = *buf_p++;
-                        alphabyte = 255;
-                        break;
-                    case 32:
-                        blue      = *buf_p++;
-                        green     = *buf_p++;
-                        red       = *buf_p++;
-                        alphabyte = *buf_p++;
-                        break;
+                    if (buf_end - buf_p < 4) {
+                        goto truncated;
                     }
+                    blue      = *buf_p++;
+                    green     = *buf_p++;
+                    red       = *buf_p++;
+                    alphabyte = *buf_p++;
 
                     for (j = 0; j < packetSize; j++) {
                         *pixbuf++ = red;
@@ -214,32 +245,22 @@ qboolean CM_LoadTGA(const char *name, byte **pic, int *width, int *height)
                             } else {
                                 goto breakOut;
                             }
-                            pixbuf = targa_rgba + row * columns * 4;
+                            pixbuf = targa_rgba + (size_t)row * (size_t)columns * 4;
                         }
                     }
                 } else { // non run-length packet
+                    if (buf_end - buf_p < (ptrdiff_t)packetSize * 4) {
+                        goto truncated;
+                    }
                     for (j = 0; j < packetSize; j++) {
-                        switch (targa_header.pixel_size) {
-                        case 24:
-                            blue      = *buf_p++;
-                            green     = *buf_p++;
-                            red       = *buf_p++;
-                            *pixbuf++ = red;
-                            *pixbuf++ = green;
-                            *pixbuf++ = blue;
-                            *pixbuf++ = 255;
-                            break;
-                        case 32:
-                            blue      = *buf_p++;
-                            green     = *buf_p++;
-                            red       = *buf_p++;
-                            alphabyte = *buf_p++;
-                            *pixbuf++ = red;
-                            *pixbuf++ = green;
-                            *pixbuf++ = blue;
-                            *pixbuf++ = alphabyte;
-                            break;
-                        }
+                        blue      = *buf_p++;
+                        green     = *buf_p++;
+                        red       = *buf_p++;
+                        alphabyte = *buf_p++;
+                        *pixbuf++ = red;
+                        *pixbuf++ = green;
+                        *pixbuf++ = blue;
+                        *pixbuf++ = alphabyte;
                         column++;
                         if (column == columns) { // pixel packet run spans across rows
                             column = 0;
@@ -248,7 +269,7 @@ qboolean CM_LoadTGA(const char *name, byte **pic, int *width, int *height)
                             } else {
                                 goto breakOut;
                             }
-                            pixbuf = targa_rgba + row * columns * 4;
+                            pixbuf = targa_rgba + (size_t)row * (size_t)columns * 4;
                         }
                     }
                 }
@@ -259,6 +280,12 @@ qboolean CM_LoadTGA(const char *name, byte **pic, int *width, int *height)
 
     FS_FreeFile(buffer);
     return qtrue;
+
+truncated:
+    Hunk_FreeTempMemory(targa_rgba);
+    *pic = NULL;
+    FS_FreeFile(buffer);
+    return qfalse;
 }
 
 /*
@@ -270,7 +297,7 @@ qboolean CM_LoadFCM(const char *szName, cfencemask_t **pMask)
 {
     unsigned int  version;
     int           length;
-    int           iDataSize;
+    size_t        iDataSize;
     fileHandle_t  h;
     fcm_t         header;
     cfencemask_t *m;
@@ -279,14 +306,20 @@ qboolean CM_LoadFCM(const char *szName, cfencemask_t **pMask)
     *pMask = NULL;
 
     COM_StripExtension(szName, tempName, sizeof(tempName));
-    strcat(tempName, ".fcm");
+    Q_strcat(tempName, sizeof(tempName), ".fcm");
 
     length = FS_FOpenFileRead(tempName, &h, qtrue, qtrue);
-    if (length <= 0) {
+    if (length < (int)(sizeof(fcm_t) + sizeof(unsigned int))) {
+        if (length >= 0) {
+            FS_FCloseFile(h);
+        }
         return qfalse;
     }
 
-    FS_Read(&version, sizeof(int), h);
+    if (FS_Read(&version, sizeof(version), h) != sizeof(version)) {
+        FS_FCloseFile(h);
+        return qfalse;
+    }
 
     if (LittleLong(version) != FENCEMASK_VERSION) {
         FS_FCloseFile(h);
@@ -294,19 +327,23 @@ qboolean CM_LoadFCM(const char *szName, cfencemask_t **pMask)
         return qfalse;
     }
 
-    FS_Read(&header, sizeof(fcm_t), h);
-
-    header.iWidth = LittleLong(header.iWidth);
-    header.iHeight = LittleLong(header.iHeight);
-    
-    iDataSize = header.iWidth * header.iHeight + 7;
-    if (iDataSize < 0) {
-        iDataSize = header.iWidth * header.iHeight + 14;
+    if (FS_Read(&header, sizeof(fcm_t), h) != sizeof(fcm_t)) {
+        FS_FCloseFile(h);
+        return qfalse;
     }
 
-    iDataSize >>= 3;
+    header.iWidth  = LittleLong(header.iWidth);
+    header.iHeight = LittleLong(header.iHeight);
 
-    if (iDataSize != (length - sizeof(fcm_t) - sizeof(unsigned int))) {
+    if (header.iWidth <= 0 || header.iHeight <= 0 || header.iWidth > 16384 || header.iHeight > 16384) {
+        FS_FCloseFile(h);
+        Com_Printf("CM_LoadFCM: invalid dimensions in %s, skipping\n", tempName);
+        return qfalse;
+    }
+
+    iDataSize = ((size_t)header.iWidth * (size_t)header.iHeight + 7) >> 3;
+
+    if (iDataSize != (size_t)(length - (int)sizeof(fcm_t) - (int)sizeof(unsigned int))) {
         FS_FCloseFile(h);
         Com_Printf("CM_LoadFCM: size mismatch in %s, skipping\n", tempName);
         return qfalse;
@@ -317,7 +354,7 @@ qboolean CM_LoadFCM(const char *szName, cfencemask_t **pMask)
     Q_strncpyz(m->name, szName, sizeof(m->name));
     m->iWidth  = header.iWidth;
     m->iHeight = header.iHeight;
-    m->pData   = (byte *)Hunk_Alloc(iDataSize, h_dontcare);
+    m->pData   = (byte *)Hunk_Alloc((int)iDataSize, h_dontcare);
     FS_Read(m->pData, iDataSize, h);
     FS_FCloseFile(h);
 
@@ -343,7 +380,7 @@ void CM_SaveFCM(const char *szName, cfencemask_t **pMask)
     char         tempName[256];
 
     COM_StripExtension(szName, tempName, sizeof(tempName));
-    strcat(tempName, ".fcm");
+    Q_strcat(tempName, sizeof(tempName), ".fcm");
     h = FS_FOpenFileWrite_HomeData(tempName);
 
     if (!h) {
@@ -369,7 +406,7 @@ void CM_SaveFCM(const char *szName, cfencemask_t **pMask)
         clear   = '.';
 
         COM_StripExtension(szName, tempName, sizeof(tempName));
-        strcat(tempName, ".fcm");
+        Q_strcat(tempName, sizeof(tempName), ".fcm");
         h = FS_FOpenFileWrite_HomeData(tempName);
         if (!h) {
             return;
@@ -444,7 +481,7 @@ qboolean CM_GenerateFenceMask(const char *szName, cfencemask_t **pMask)
     *pMask = NULL;
 
     COM_StripExtension(szName, tempName, sizeof(tempName));
-    strcat(tempName, ".ftx");
+    Q_strcat(tempName, sizeof(tempName), ".ftx");
 
     if (!CM_LoadFTX(tempName, &pImage, &iImageWidth, &iImageHeight)) {
         return qfalse;
@@ -516,7 +553,7 @@ qboolean CM_CheckFCMFileRefresh(const char *szFile)
     char tempName[256];
 
     COM_StripExtension(szFile, tempName, sizeof(tempName));
-    strcat(tempName, ".fcm");
+    Q_strcat(tempName, sizeof(tempName), ".fcm");
     return FS_FileNewer(szFile, tempName) > 0;
 }
 
@@ -534,11 +571,11 @@ cfencemask_t *CM_GetFenceMask(const char *szMaskName)
         return NULL;
     }
 
-    if (!memcmp(szMaskName, "nomask", 7)) {
+    if (!strcmp(szMaskName, "nomask")) {
         return NULL;
     }
 
-    if (!memcmp(szMaskName, "ignore", 7)) {
+    if (!strcmp(szMaskName, "ignore")) {
         return &cmf_dummy_trans;
     }
 
@@ -632,6 +669,18 @@ qboolean CM_TraceThroughFence(traceWork_t *tw, cbrush_t *brush, cbrushside_t *si
         );
     }
 
-    iMaskPos = (int)((float)pMask->iWidth * fS) + pMask->iWidth * (int)((float)pMask->iHeight * fT);
+    if (pMask->iWidth <= 0 || pMask->iHeight <= 0) {
+        return qtrue;
+    }
+
+    {
+        int ix = (int)((float)pMask->iWidth * fS);
+        int iy = (int)((float)pMask->iHeight * fT);
+        if (ix < 0) ix = 0;
+        if (ix >= pMask->iWidth) ix = pMask->iWidth - 1;
+        if (iy < 0) iy = 0;
+        if (iy >= pMask->iHeight) iy = pMask->iHeight - 1;
+        iMaskPos = ix + pMask->iWidth * iy;
+    }
     return (1 << (iMaskPos & 7)) & pMask->pData[iMaskPos >> 3];
 }

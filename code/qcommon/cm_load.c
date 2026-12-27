@@ -180,6 +180,9 @@ void CMod_LoadSubmodels( gamelump_t *l ) {
 		out->brushBoundsValid = qtrue;
 		// make a "leaf" just to hold the model's brushes and surfaces
 		out->leaf.numLeafBrushes = LittleLong( in->numBrushes );
+		if ( out->leaf.numLeafBrushes < 0 || out->leaf.numLeafBrushes > cm.numBrushes || out->leaf.numLeafBrushes > INT_MAX / 4 ) {
+			Com_Error( ERR_DROP, "CMod_LoadSubmodels: bad numBrushes %i", out->leaf.numLeafBrushes );
+		}
 		if( out->leaf.numLeafBrushes )
 		{
 			indexes = Hunk_Alloc( out->leaf.numLeafBrushes * 4, h_dontcare);
@@ -204,6 +207,9 @@ void CMod_LoadSubmodels( gamelump_t *l ) {
 		}
 
 		out->leaf.numLeafSurfaces = LittleLong( in->numSurfaces );
+		if ( out->leaf.numLeafSurfaces < 0 || out->leaf.numLeafSurfaces > cm.numSurfaces || out->leaf.numLeafSurfaces > INT_MAX / 4 ) {
+			Com_Error( ERR_DROP, "CMod_LoadSubmodels: bad numSurfaces %i", out->leaf.numLeafSurfaces );
+		}
 		if( out->leaf.numLeafSurfaces )
 		{
 			indexes = Hunk_Alloc( out->leaf.numLeafSurfaces * 4, h_dontcare);
@@ -249,10 +255,24 @@ void CMod_LoadNodes( gamelump_t *l ) {
 
 	for (i=0 ; i<count ; i++, out++, in++)
 	{
-		out->plane = cm.planes + LittleLong( in->planeNum );
+		int planeNum = LittleLong( in->planeNum );
+		if ( planeNum < 0 || planeNum >= cm.numPlanes ) {
+			Com_Error( ERR_DROP, "CMod_LoadNodes: bad planeNum %i", planeNum );
+		}
+		out->plane = cm.planes + planeNum;
 		for (j=0 ; j<2 ; j++)
 		{
 			child = LittleLong (in->children[j]);
+			if ( child >= 0 ) {
+				if ( child >= count ) {
+					Com_Error( ERR_DROP, "CMod_LoadNodes: bad child node %i", child );
+				}
+			} else {
+				int leaf = -1 - child;
+				if ( leaf < 0 || leaf >= cm.numLeafs ) {
+					Com_Error( ERR_DROP, "CMod_LoadNodes: bad child leaf %i", leaf );
+				}
+			}
 			out->children[j] = child;
 		}
 	}
@@ -299,8 +319,15 @@ void CMod_LoadBrushes( gamelump_t *l ) {
 	out = cm.brushes;
 
 	for ( i=0 ; i<count ; i++, out++, in++ ) {
-		out->sides = cm.brushsides + LittleLong(in->firstSide);
-		out->numsides = LittleLong(in->numSides);
+		int firstSide = LittleLong(in->firstSide);
+		int numSides = LittleLong(in->numSides);
+
+		if ( firstSide < 0 || numSides < 6 || firstSide > cm.numBrushSides || numSides > cm.numBrushSides - firstSide ) {
+			Com_Error( ERR_DROP, "CMod_LoadBrushes: bad brush sides %i+%i (max %i)", firstSide, numSides, cm.numBrushSides );
+		}
+
+		out->sides = cm.brushsides + firstSide;
+		out->numsides = numSides;
 
 		out->shaderNum = LittleLong( in->shaderNum );
 		if ( out->shaderNum < 0 || out->shaderNum >= cm.numShaders ) {
@@ -348,6 +375,11 @@ void CMod_LoadLeafs( gamelump_t *l )
 		out->firstLeafTerrain = LittleLong( in->firstTerraPatch );
 		out->numLeafTerrains = LittleLong( in->numTerraPatches );
 
+		if ( out->cluster >= 0x100000 )
+			Com_Error( ERR_DROP, "CMod_LoadLeafs: bad cluster %i", out->cluster );
+		if ( out->area >= 4096 )
+			Com_Error( ERR_DROP, "CMod_LoadLeafs: bad area %i", out->area );
+
 		if( out->cluster >= cm.numClusters )
 			cm.numClusters = out->cluster + 1;
 		if( out->area >= cm.numAreas )
@@ -390,6 +422,11 @@ void CMod_LoadLeafsOld( gamelump_t *l )
 		out->numLeafBrushes = LittleLong( in->numLeafBrushes );
 		out->firstLeafSurface = LittleLong( in->firstLeafSurface );
 		out->numLeafSurfaces = LittleLong( in->numLeafSurfaces );
+
+		if ( out->cluster >= 0x100000 )
+			Com_Error( ERR_DROP, "CMod_LoadLeafsOld: bad cluster %i", out->cluster );
+		if ( out->area >= 4096 )
+			Com_Error( ERR_DROP, "CMod_LoadLeafsOld: bad area %i", out->area );
 
 		if( out->cluster >= cm.numClusters )
 			cm.numClusters = out->cluster + 1;
@@ -560,6 +597,9 @@ void CMod_LoadBrushSides( gamelump_t *l )
 
 	for ( i=0 ; i<count ; i++, in++, out++) {
 		num = LittleLong( in->planeNum );
+		if ( num < 0 || num >= cm.numPlanes ) {
+			Com_Error( ERR_DROP, "CMod_LoadBrushSides: bad planeNum: %i", num );
+		}
 		out->plane = &cm.planes[num];
 		out->shaderNum = LittleLong( in->shaderNum );
 		if ( out->shaderNum < 0 || out->shaderNum >= cm.numShaders ) {
@@ -569,6 +609,9 @@ void CMod_LoadBrushSides( gamelump_t *l )
 
 		num = LittleLong( in->equationNum );
 		if( num ) {
+			if ( num < 0 || num >= cm.numSideEquations ) {
+				Com_Error( ERR_DROP, "CMod_LoadBrushSides: bad equationNum: %i", num );
+			}
 			out->pEq = &cm.sideequations[ num ];
 		} else {
 			out->pEq = NULL;
@@ -605,12 +648,19 @@ void CMod_LoadVisibility( gamelump_t *l ) {
 		Com_Memset( cm.visibility, 255, cm.clusterBytes );
 		return;
 	}
+	if ( len < VIS_HEADER ) {
+		Com_Error( ERR_DROP, "CMod_LoadVisibility: lump too small (%i)", len );
+	}
 	buf = ( byte * )l->buffer;
 
 	cm.vised = qtrue;
 	cm.visibility = Hunk_Alloc( len, h_dontcare);
 	cm.numClusters = LittleLong( ( ( int * )buf )[ 0 ] );
 	cm.clusterBytes = LittleLong( ( ( int * )buf )[ 1 ] );
+	if ( cm.numClusters < 0 || cm.clusterBytes < 0 ||
+		(cm.clusterBytes > 0 && (size_t)cm.numClusters > (size_t)(len - VIS_HEADER) / (size_t)cm.clusterBytes) ) {
+		Com_Error( ERR_DROP, "CMod_LoadVisibility: bad visibility header (%i x %i, len %i)", cm.numClusters, cm.clusterBytes, len );
+	}
 	Com_Memcpy( cm.visibility, buf + VIS_HEADER, len - VIS_HEADER );
 }
 
@@ -638,6 +688,7 @@ void CMod_LoadPatches( gamelump_t *surfs, gamelump_t *verts, int *shaderSubdivis
 	vec3_t		points[MAX_PATCH_VERTS];
 	int			width, height;
 	int			shaderNum;
+	int			numVerts, firstVert;
 	char		tempName[MAX_QPATH + 1];
 
 	in = ( dsurface_t * )surfs->buffer;
@@ -650,6 +701,7 @@ void CMod_LoadPatches( gamelump_t *surfs, gamelump_t *verts, int *shaderSubdivis
 	dv = ( drawVert_t * )verts->buffer;
 	if( verts->length % sizeof( *dv ) )
 		Com_Error( ERR_DROP, "CM_LoadMap: funny lump size in %s", cm.name );
+	numVerts = verts->length / sizeof( *dv );
 
 	// scan through all the surfaces, but only load patches,
 	// not planar faces
@@ -660,6 +712,9 @@ void CMod_LoadPatches( gamelump_t *surfs, gamelump_t *verts, int *shaderSubdivis
 		}
 
 		shaderNum = LittleLong( in->shaderNum );
+		if ( shaderNum < 0 || shaderNum >= cm.numShaders ) {
+			Com_Error( ERR_DROP, "CMod_LoadPatches: bad shaderNum %i", shaderNum );
+		}
 		if( !( cm.shaders[ shaderNum ].contentFlags & CONTENTS_SOLID ) &&
 			!( cm.shaders[ shaderNum ].contentFlags & MASK_CLICK ) )
 		{
@@ -674,12 +729,20 @@ void CMod_LoadPatches( gamelump_t *surfs, gamelump_t *verts, int *shaderSubdivis
 		// load the full drawverts onto the stack
 		width = LittleLong( in->patchWidth );
 		height = LittleLong( in->patchHeight );
+		if ( width <= 0 || height <= 0 || width > MAX_PATCH_VERTS || height > MAX_PATCH_VERTS ) {
+			Com_Error( ERR_DROP, "ParseMesh: bad patch dimensions %ix%i", width, height );
+		}
 		c = width * height;
 		if ( c > MAX_PATCH_VERTS ) {
 			Com_Error( ERR_DROP, "ParseMesh: MAX_PATCH_VERTS" );
 		}
 
-		dv_p = dv + LittleLong( in->firstVert );
+		firstVert = LittleLong( in->firstVert );
+		if ( firstVert < 0 || firstVert > numVerts || c > numVerts - firstVert ) {
+			Com_Error( ERR_DROP, "CMod_LoadPatches: bad vertex range %i+%i (max %i)", firstVert, c, numVerts );
+		}
+
+		dv_p = dv + firstVert;
 		for ( j = 0 ; j < c ; j++, dv_p++ ) {
 			points[j][0] = LittleFloat( dv_p->xyz[0] );
 			points[j][1] = LittleFloat( dv_p->xyz[1] );
@@ -743,6 +806,9 @@ void CMod_LoadTerrain( gamelump_t *lump ) {
 
 	for( i = 0; i < numTerraPatches; i++ ) {
 		CM_SwapTerraPatch(&terraPatches[i]);
+		if ( terraPatches[ i ].iShader < 0 || terraPatches[ i ].iShader >= cm.numShaders ) {
+			Com_Error( ERR_DROP, "CMod_LoadTerrain: bad shaderNum %i", terraPatches[ i ].iShader );
+		}
 		// Generate collision
 		CM_GenerateTerrainCollide( &terraPatches[ i ], &cm.terrain[ i ].tc );
 		cm.terrain[ i ].contents = cm.shaders[ terraPatches[ i ].iShader ].contentFlags;
@@ -777,7 +843,11 @@ void CMod_LoadTerrainIndexes( gamelump_t *lump ) {
 
 	for( i = 0; i < cm.numLeafTerrains; i++, in++ )
 	{
-		cm.leafterrains[ i ] = &cm.terrain[ LittleShort( *in ) ];
+		int idx = LittleShort( *in );
+		if ( idx < 0 || idx >= cm.numTerrain ) {
+			Com_Error( ERR_DROP, "CMod_LoadTerrainIndexes: bad terrain index %i (max %i)", idx, cm.numTerrain );
+		}
+		cm.leafterrains[ i ] = &cm.terrain[ idx ];
 	}
 }
 
@@ -810,10 +880,17 @@ CM_LoadLump
 Loads a lump from the BSP file
 ==================
 */
+static int cm_fileLength;
+
 int CM_LoadLump( fileHandle_t handle, lump_t *lump, gamelump_t *glump, int size )
 {
 	glump->buffer = NULL;
 	glump->length = lump->filelen;
+
+	if ( lump->filelen < 0 ||
+		(lump->filelen > 0 && (lump->fileofs < 0 || lump->fileofs > cm_fileLength || lump->filelen > cm_fileLength - lump->fileofs)) ) {
+		Com_Error( ERR_DROP, "CM_LoadLump: lump out of bounds (%i+%i > %i)", lump->fileofs, lump->filelen, cm_fileLength );
+	}
 
 	if( lump->filelen ) {
 		glump->buffer = Hunk_AllocateTempMemory( lump->filelen );
@@ -822,7 +899,9 @@ int CM_LoadLump( fileHandle_t handle, lump_t *lump, gamelump_t *glump, int size 
 			Com_Error( ERR_DROP, "CM_LoadLump: Error seeking to lump." );
 		}
 
-		FS_Read( glump->buffer, lump->filelen, handle );
+		if( FS_Read( glump->buffer, lump->filelen, handle ) != (size_t)lump->filelen ) {
+			Com_Error( ERR_DROP, "CM_LoadLump: short read for lump." );
+		}
 
 		if( size ) {
 			return lump->filelen / size;
@@ -911,11 +990,18 @@ void CM_LoadMap( const char *name, qboolean clientload, int *checksum ) {
 	length = LoadQuakeFile((quakefile_t *) name, (void **)&buf);
 #endif
 
-	if( length <= 0 ) {
+	if( length < (int)sizeof( dheader_t ) ) {
+		if ( length >= 0 ) {
+			FS_FCloseFile( h );
+		}
 		Com_Error( ERR_DROP, "Couldn't load %s", name );
 	}
+	cm_fileLength = length;
 
-	FS_Read( &header, sizeof( dheader_t ), h );
+	if ( FS_Read( &header, sizeof( dheader_t ), h ) != sizeof( dheader_t ) ) {
+		FS_FCloseFile( h );
+		Com_Error( ERR_DROP, "Couldn't read header of %s", name );
+	}
 
 	last_checksum = LittleLong(header.checksum);
 	*checksum = last_checksum;

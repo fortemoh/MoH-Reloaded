@@ -233,8 +233,29 @@ skeletor_c::ConvertSkelFileToGame(skelAnimDataFileHeader_t *pHeader, int iBuffLe
     static_assert(sizeof(skelAnimDataFileHeader_t) == 96, "Skeletor anim header size doesn't match!");
     static_assert(sizeof(skelAnimFileFrame_t) == 48, "Skeletor anim file frame size doesn't match!");
 
-    if (pHeader->numFrames <= 0) {
+    if (!pHeader || iBuffLength < (int)sizeof(skelAnimDataFileHeader_t)) {
         return NULL;
+    }
+
+    if (pHeader->numFrames <= 0 || pHeader->numFrames > 65536
+        || pHeader->numChannels < 0 || pHeader->numChannels > 4096) {
+        return NULL;
+    }
+
+    {
+        size_t framesBytes = sizeof(skelAnimDataFileHeader_t)
+                           + sizeof(skelAnimFileFrame_t) * (size_t)(pHeader->numFrames - 1);
+        size_t chanBytes   = sizeof(vec4_t) * (size_t)pHeader->numChannels * (size_t)pHeader->numFrames;
+        size_t namesBytes  = sizeof(skelChannelName_t) * (size_t)pHeader->numChannels;
+
+        if (framesBytes > (size_t)iBuffLength || chanBytes > (size_t)iBuffLength - framesBytes) {
+            return NULL;
+        }
+        if (pHeader->ofsChannelNames < 0
+            || (size_t)pHeader->ofsChannelNames > (size_t)iBuffLength
+            || namesBytes > (size_t)iBuffLength - (size_t)pHeader->ofsChannelNames) {
+            return NULL;
+        }
     }
 
     pGameFrame = new skelAnimGameFrame_t[pHeader->numFrames];
@@ -307,7 +328,10 @@ skeletor_c::ConvertSkelFileToGame(skelAnimDataFileHeader_t *pHeader, int iBuffLe
     pChannelNames = (skelChannelName_t *)((char *)pHeader + pHeader->ofsChannelNames);
 
     for (i = 0; i < pHeader->numChannels; i++) {
-        channelIndex = m_channelNames.RegisterChannel(*pChannelNames);
+        char chanName[sizeof(skelChannelName_t) + 1];
+        memcpy(chanName, *pChannelNames, sizeof(skelChannelName_t));
+        chanName[sizeof(skelChannelName_t)] = '\0';
+        channelIndex = m_channelNames.RegisterChannel(chanName);
         enAnim->channelList.AddChannel(channelIndex);
         pChannelNames++;
     }
@@ -445,6 +469,11 @@ void ReadEncodedFrames(msg_t *msg, skelAnimDataGameHeader_t *enAnim)
 
         channelType = GetBoneChannelType(enAnim->channelList.ChannelName(&skeletor_c::m_channelNames, i));
         frameCnt    = MSG_ReadShort(msg);
+        if (frameCnt < 0 || msg->readcount > msg->cursize) {
+            pChannel->ary_frames       = NULL;
+            pChannel->nFramesInChannel = 0;
+            continue;
+        }
 
         switch (channelType) {
         case CHANNEL_ROTATION:
@@ -533,6 +562,11 @@ void ReadEncodedFramesEx(msg_t *msg, skelAnimDataGameHeader_t *enAnim)
         name     = enAnim->channelList.ChannelName(&skeletor_c::m_channelNames, i);
         type     = GetBoneChannelType(name);
         frameCnt = MSG_ReadShort(msg);
+        if (frameCnt < 0 || msg->readcount > msg->cursize) {
+            pChannel->ary_frames       = NULL;
+            pChannel->nFramesInChannel = 0;
+            continue;
+        }
 
         switch (type) {
         //
@@ -604,11 +638,18 @@ skelAnimDataGameHeader_t *skeletor_c::LoadProcessedAnim(const char *path, void *
     int                       numChannels;
     skelAnimGameFrame_t      *newFrame;
 
+    if (!buffer || len <= 0) {
+        return NULL;
+    }
+
     MSG_Init(&msg, (byte *)buffer, len);
     msg.cursize = len;
     MSG_BeginReading(&msg);
 
-    numChannels             = MSG_ReadLong(&msg);
+    numChannels = MSG_ReadLong(&msg);
+    if (numChannels < 0 || numChannels > 4096) {
+        return NULL;
+    }
     enAnim                  = skelAnimDataGameHeader_t::AllocRLEChannelData(numChannels);
     enAnim->flags           = MSG_ReadLong(&msg);
     enAnim->frameTime       = MSG_ReadFloat(&msg);
@@ -621,6 +662,12 @@ skelAnimDataGameHeader_t *skeletor_c::LoadProcessedAnim(const char *path, void *
     enAnim->bHasDelta       = MSG_ReadByte(&msg) != 0;
     enAnim->bHasUpper       = MSG_ReadByte(&msg) != 0;
     enAnim->bHasMorph       = MSG_ReadByte(&msg) != 0;
+
+    if (enAnim->numFrames <= 0 || enAnim->numFrames > 65536
+        || enAnim->nTotalChannels < 0 || enAnim->nTotalChannels > numChannels) {
+        Skel_Free(enAnim);
+        return NULL;
+    }
 
     newFrame        = (skelAnimGameFrame_t *)Skel_Alloc(enAnim->numFrames * sizeof(skelAnimGameFrame_t));
     enAnim->m_frame = newFrame;
@@ -648,8 +695,15 @@ skelAnimDataGameHeader_t *skeletor_c::LoadProcessedAnim(const char *path, void *
     enAnim->bounds[1][1] = MSG_ReadFloat(&msg);
     enAnim->bounds[1][2] = MSG_ReadFloat(&msg);
 
-    enAnim->numFrames      = MSG_ReadLong(&msg);
-    enAnim->nTotalChannels = MSG_ReadShort(&msg);
+    {
+        int numFrames2 = MSG_ReadLong(&msg);
+        enAnim->nTotalChannels = MSG_ReadShort(&msg);
+        if (numFrames2 != enAnim->numFrames || enAnim->nTotalChannels < 0 || enAnim->nTotalChannels > numChannels) {
+            Skel_Free(enAnim->m_frame);
+            Skel_Free(enAnim);
+            return NULL;
+        }
+    }
 
     msgForAnim = msg;
 
@@ -657,6 +711,11 @@ skelAnimDataGameHeader_t *skeletor_c::LoadProcessedAnim(const char *path, void *
         int    frameCnt = MSG_ReadShort(&msgForAnim);
         vec4_t channelData;
 
+        if (frameCnt < 0 || msgForAnim.readcount > msgForAnim.cursize) {
+            Skel_Free(enAnim->m_frame);
+            Skel_Free(enAnim);
+            return NULL;
+        }
         for (j = 0; j < frameCnt; j++) {
             MSG_ReadShort(&msgForAnim);
             MSG_ReadShort(&msgForAnim);
@@ -667,6 +726,11 @@ skelAnimDataGameHeader_t *skeletor_c::LoadProcessedAnim(const char *path, void *
     enAnim->nBytesUsed = MSG_ReadLong(&msgForAnim);
 
     numChannels = MSG_ReadLong(&msgForAnim);
+    if (numChannels < enAnim->nTotalChannels || numChannels > 4096) {
+        Skel_Free(enAnim->m_frame);
+        Skel_Free(enAnim);
+        return NULL;
+    }
     enAnim->channelList.ZeroChannels();
 
     for (i = 0; i < numChannels; i++) {
@@ -689,11 +753,18 @@ skelAnimDataGameHeader_t *skeletor_c::LoadProcessedAnimEx(const char *path, void
     int                       numChannels;
     skelAnimGameFrame_t      *newFrame;
 
+    if (!buffer || len <= 0) {
+        return NULL;
+    }
+
     MSG_Init(&msg, (byte *)buffer, len);
     msg.cursize = len;
     MSG_BeginReading(&msg);
 
     numChannels = MSG_ReadShort(&msg);
+    if (numChannels < 0 || numChannels > 4096) {
+        return NULL;
+    }
     enAnim      = skelAnimDataGameHeader_t::AllocRLEChannelData(numChannels);
     enAnim->channelList.ZeroChannels();
     enAnim->flags           = MSG_ReadLong(&msg);
@@ -706,6 +777,11 @@ skelAnimDataGameHeader_t *skeletor_c::LoadProcessedAnimEx(const char *path, void
     enAnim->bHasDelta       = MSG_ReadByte(&msg) != 0;
     enAnim->bHasUpper       = MSG_ReadByte(&msg) != 0;
     enAnim->bHasMorph       = MSG_ReadByte(&msg) != 0;
+
+    if (enAnim->numFrames <= 0 || enAnim->numFrames > 65536) {
+        Skel_Free(enAnim);
+        return NULL;
+    }
 
     for (i = 0; i < enAnim->nTotalChannels; i++) {
         enAnim->channelList.AddChannel(m_channelNames.RegisterChannel(MSG_ReadString(&msg)));

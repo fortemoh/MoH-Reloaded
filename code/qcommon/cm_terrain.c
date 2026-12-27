@@ -250,8 +250,8 @@ void CM_GenerateTerrainCollide(cTerraPatch_t *patch, terrainCollide_t *tc)
     vec3_t                  v3;
     vec3_t                  v4;
 
-    x0 = (patch->x << 6);
-    y0 = (patch->y << 6);
+    x0 = (patch->x * 64);
+    y0 = (patch->y * 64);
     z0 = (patch->iBaseHeight);
 
     fMaxHeight = z0;

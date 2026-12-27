@@ -22,6 +22,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #pragma once
 
+#define MAX_TIKI_LOAD_SURFACES 24
+
 #ifdef __cplusplus
 extern "C" {
 #endif
