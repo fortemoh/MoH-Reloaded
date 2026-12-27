@@ -1360,6 +1360,7 @@ void CG_FollowEyes_Snapshot(snapshot_t *snap)
     // where they are and look
     //
     ps->clientNum = follow;
+    ps->pm_type   = dead ? PM_DEAD : PM_NORMAL;
     ps->pm_flags &= ~(PMF_CAMERA_VIEW | PMF_DUCKED);
     ps->pm_flags |= PMF_NO_PREDICTION;
     if (ps->viewheight <= CROUCH_VIEWHEIGHT) {
@@ -1379,7 +1380,7 @@ void CG_FollowEyes_Snapshot(snapshot_t *snap)
     // ground above, and each rung's rise as a run: the walking bob swayed and dipped the view with every step and
     // the eye height eased in at half its pace. The cgame's ladder view (the eye's pivot, the arms on the rungs,
     // CG_OffsetFirstPersonView and PmoveAdjustAngleSettings_Client) goes by the move type
-    if (pl->eFlags & EF_CLIMBWALL) {
+    if (!dead && (pl->eFlags & EF_CLIMBWALL)) {
         ps->pm_type         = PM_CLIMBWALL;
         ps->groundEntityNum = ENTITYNUM_NONE;
         ps->walking         = qfalse;
