@@ -7598,6 +7598,16 @@ selects the sample count (see Implementation notes).
     got 1999 or 2000 events of a burst (at most one pair merged on the
     way), SDL 2 under Xwayland 1991 to 2000 (up to 10 merged at a burst's
     start).
+  - Mouse capture after a focus switch (2026-12-27). During steady play,
+    `IN_Frame` skips `SDL_GetWindowFlags` and one `SDL_WasInit` call per
+    frame. The event pump still checks that video is initialized. Only
+    a failed grab schedules a retry.
+    In eight fullscreen and windowed tests using SDL's event queue,
+    `c8d55a38` saved 24 to 33 ns of CPU time per input frame over
+    `e93051e0` (median paired differences, 128 pairs of batches per case
+    at each of `-O2` and `-O3`). These timings cover only `IN_Frame` on an
+    Apple M4 Mac with SDL 3.4.20's dummy video driver. Native Linux and
+    Windows frame times remain unmeasured for this change.
   - Keys: SDL 3's key events carry the unshifted keycode, as SDL 2's
     (binds unchanged); letters of non-Latin layouts now give Latin keys
     (SDL 3's default). Windows' raw keyboard (`SDL_HINT_WINDOWS_RAW_KEYBOARD`)
