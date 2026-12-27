@@ -101,7 +101,8 @@ public func findConfig(homes: [URL], game: Game) -> URL? {
     for name in ["omconfig.cfg", "unnamedsoldier.cfg"] {
         for dir in dirs {
             for home in homes {
-                let url = home.appendingPathComponent(dir).appendingPathComponent("configs").appendingPathComponent(name)
+                guard let base = dataFolder(home, dir) else { continue }
+                let url = base.appendingPathComponent("configs").appendingPathComponent(name)
                 var isDir: ObjCBool = false
                 if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && !isDir.boolValue {
                     return url
@@ -126,6 +127,7 @@ public struct CvarEdits: Equatable {
         var automatic = false
         var edited: Bool { !automatic && value != loaded }
         var resolution: Bool { key == "r_mode" || key == "r_customwidth" || key == "r_customheight" }
+        var displayMode: Bool { key == "r_fullscreen" || key == "r_noborder" || key == "r_borderlesswindow" }
     }
     private var entries: [Entry]
 
@@ -155,12 +157,18 @@ public struct CvarEdits: Equatable {
 
     /// Keep pending player edits and take the rest from the config, falling back to the defaults.
     public mutating func load(_ config: Cvars) {
-        // One custom size is a single menu choice. Its mode or one dimension can
-        // still match the old config, even though the player changed the size.
+        // One custom size or display mode is a single menu choice. Some of its cvars can
+        // still match the old config, even though the player changed the choice.
         let keepSize = get("r_mode") == "-1" && entries.contains { $0.resolution && $0.edited }
+        let keepDisplay = entries.contains { $0.displayMode && $0.edited }
+        let keepBorderless = keepDisplay && (Int(get("r_fullscreen")) ?? 0) != 0 && (Int(get("r_noborder")) ?? 0) != 0
         for k in entries.indices {
-            let edited = entries[k].edited || (keepSize && entries[k].resolution)
-            entries[k].loaded = config[entries[k].key] ?? entries[k].def
+            let key = entries[k].key
+            let edited = entries[k].edited
+                || (keepSize && entries[k].resolution)
+                || (keepDisplay && (key == "r_fullscreen" || key == "r_noborder"))
+                || (keepBorderless && key == "r_borderlesswindow")
+            entries[k].loaded = config[key] ?? entries[k].def
             if !edited { entries[k].value = entries[k].loaded }
             entries[k].automatic = false
         }
@@ -444,7 +452,7 @@ public func resolutionList(desktop: Resolution) -> [Resolution] {
         if r.width >= minResolution.width && r.height >= minResolution.height && !list.contains(r) { list.append(r) }
     }
     add(desktop)
-    for r in commonResolutions where desktop.width <= 0 || (r.width <= desktop.width && r.height <= desktop.height) {
+    for r in commonResolutions where desktop.width <= 0 || desktop.height <= 0 || (r.width <= desktop.width && r.height <= desktop.height) {
         add(r)
     }
     return list.sorted { $0.width != $1.width ? $0.width > $1.width : $0.height > $1.height }
@@ -533,8 +541,12 @@ private struct SettingsRecord<Value: Decodable>: Decodable {
 }
 
 private extension KeyedDecodingContainer {
-    // Older files omit fields. Only an invalid field needs recovery.
+    // Older files omit fields. Only an invalid (or explicit null) field needs recovery.
     func setting<T: Decodable>(_ key: Key, default fallback: T, damaged: inout Bool) -> T {
+        if contains(key), (try? decodeNil(forKey: key)) == true {
+            damaged = true
+            return fallback
+        }
         do {
             return try decodeIfPresent(T.self, forKey: key) ?? fallback
         } catch {
@@ -633,14 +645,16 @@ public struct LauncherSettings: Codable {
     /// (or a built-in one) has its passwords kept; a new one only while the list has room (listRows), else false
     @discardableResult
     public mutating func remember(_ game: Game, address: String, password: String, rcon: String) -> Bool {
-        if let k = slots[game.rawValue].servers.firstIndex(where: { sameAddress($0.address, address) }) {
-            slots[game.rawValue].servers[k].address = address
+        let addr = trimmed(address)
+        guard !addr.isEmpty else { return false }
+        if let k = slots[game.rawValue].servers.firstIndex(where: { sameAddress($0.address, addr) }) {
+            slots[game.rawValue].servers[k].address = addr
             slots[game.rawValue].servers[k].password = password
             slots[game.rawValue].servers[k].rcon = rcon
             return true
         }
-        guard canBookmark(game, address: address) else { return false }
-        slots[game.rawValue].servers.append(Server(label: address, address: address, password: password, rcon: rcon))
+        guard canBookmark(game, address: addr) else { return false }
+        slots[game.rawValue].servers.append(Server(label: addr, address: addr, password: password, rcon: rcon))
         return true
     }
 
@@ -652,7 +666,9 @@ public struct LauncherSettings: Codable {
 
     /// Bookmark can keep the server: it's in the list (its passwords then), built in, or the list has room
     public func canBookmark(_ game: Game, address: String) -> Bool {
-        slots[game.rawValue].servers.contains { sameAddress($0.address, address) } || isBuiltin(game, address)
+        let addr = trimmed(address)
+        guard !addr.isEmpty else { return false }
+        return slots[game.rawValue].servers.contains { sameAddress($0.address, addr) } || isBuiltin(game, addr)
             || rows(game) < listRows
     }
 }
@@ -668,14 +684,15 @@ public func writePrivately(_ data: Data, to url: URL) throws {
         var done = 0
         while done < bytes.count {
             let n = write(fd, bytes.baseAddress! + done, bytes.count - done)
-            if n < 0 {
-                if errno == EINTR { continue }
-                failure = errno
+            if n <= 0 {
+                if n < 0, errno == EINTR { continue }
+                failure = n < 0 ? errno : EIO
                 return
             }
             done += n
         }
     }
+    if failure == 0, fcntl(fd, F_FULLFSYNC) != 0, fsync(fd) != 0 { failure = errno }
     if close(fd) != 0, failure == 0 { failure = errno }
     if failure == 0, rename(temp.path, url.path) != 0 { failure = errno }
     if failure != 0 {

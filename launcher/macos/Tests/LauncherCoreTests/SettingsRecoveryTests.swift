@@ -79,4 +79,18 @@ final class SettingsRecoveryTests: XCTestCase {
             }
         }
     }
+
+    func testNullFieldsAndTruncatedFilesStayReadOnly() throws {
+        try withFile { url in
+            for text in ["", #"{"slots":null}"#, #"{"game":null}"#, #"{"closeOnStart":null}"#,
+                         #"{"slots":[{"servers":null}]}"#, #"{"slots":[{"address":null}]}"#] {
+                let original = Data(text.utf8)
+                try writePrivately(original, to: url)
+                let s = LauncherSettings.load(from: url)
+                XCTAssertEqual(s.loadState, .recovery, text)
+                XCTAssertThrowsError(try s.save(to: url), text)
+                XCTAssertEqual(try Data(contentsOf: url), original, text)
+            }
+        }
+    }
 }

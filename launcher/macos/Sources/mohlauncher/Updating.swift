@@ -221,6 +221,7 @@ extension LauncherModel {
 
     /// Update: it downloads and installs off the window's thread, the dialog shows how far it has got
     func startUpdate() {
+        guard !updating, !recovering else { return }
         guard let stale = updateOffer, let folder = updateFolder(launcherBundle: launcherBundle) else {
             updateDialog = .none
             return

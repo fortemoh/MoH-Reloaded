@@ -187,9 +187,47 @@ final class UpdateCheckTests: XCTestCase {
         XCTAssertFalse(zipPathsAreSafe([], top: top))
         for bad in ["/etc/passwd", "../x", "\(top)/../x", "\(top)/a/../../x", "other/x", "x", "\(top)x/y", "\(top)//x",
                     "\(top)/./x", "\(top)\\..\\x", "\(top)/a\nb", "\(top)/._x", "\(top)/a/._b",
-                    "\(top)/main/Pak0.pk3", "\(top)/MAIN/x", "\(top)/mohlauncher.json", "\(top)/.mohlauncher-update/x"] {
+                    "\(top)/main/Pak0.pk3", "\(top)/MAIN/x", "\(top)/mohlauncher.json", "\(top)/.mohlauncher-update/x",
+                    "\(top)/\(UpdateNames.launcherAside)/x",
+                    // combining marks must not hide `/`, `\`, `._`, `..`, or reserved directories
+                    "\(top)/../\u{0323}escaped", "\(top)/main/\u{0323}Pak9.pk3", "\(top)/a/._\u{0323}foo",
+                    "\(top)/a\\\u{0323}b", "\(top)/a\u{007f}b"] {
             XCTAssertFalse(zipPathsAreSafe(good + [bad], top: top), bad)
         }
+        XCTAssertFalse(zipPathsAreSafe(["../x"], top: ".."))
+        XCTAssertFalse(zipPathsAreSafe(["a/b/x"], top: "a/b"))
+        XCTAssertFalse(zipPathsAreSafe([""], top: ""))
+    }
+
+    func testCheckReleaseRejectsTraversalTagSHAAndBadInputs() async {
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            var paths: [String] = []
+            func add(_ p: String) { lock.lock(); paths.append(p); lock.unlock() }
+        }
+        let seen = Counter()
+        let fetch: UpdateFetch = { url in
+            seen.add(url.path)
+            if url.path.hasSuffix("/releases/latest") { return (200, releaseJSON()) }
+            if url.path.hasSuffix("/git/ref/tags/v1.0.0") {
+                return (200, json(["object": ["sha": "../../evil", "type": "tag"]]))
+            }
+            return (200, json(["object": ["sha": commitA, "type": "commit"]]))
+        }
+        let result = await checkRelease(installed: "cdce4088", fetch: fetch)
+        XCTAssertEqual(result, .noAnswer)
+        XCTAssertFalse(seen.paths.contains { $0.contains("/git/tags/") || $0.contains("evil") }, "must not request unvalidated tag sha: \(seen.paths)")
+
+        // fullwidth hex digits and >40-char commit strings are rejected
+        let fullwidth = await checkRelease(installed: "０１２３４５６", fetch: fakeGitHub())
+        XCTAssertEqual(fullwidth, .notNewer)
+        let tooLong = await checkRelease(installed: String(repeating: "a", count: 41), fetch: fakeGitHub())
+        XCTAssertEqual(tooLong, .notNewer)
+        // asset URLs with userinfo or non-default port are rejected
+        let withUser = await checkForUpdate(installed: "cdce4088", fetch: fakeGitHub(release: releaseJSON(url: "https://user@github.com/fortemoh/MoH-Reloaded/releases/download/v1.0.0/\(assetName)")))
+        XCTAssertNil(withUser)
+        let withPort = await checkForUpdate(installed: "cdce4088", fetch: fakeGitHub(release: releaseJSON(url: "https://github.com:8443/fortemoh/MoH-Reloaded/releases/download/v1.0.0/\(assetName)")))
+        XCTAssertNil(withPort)
     }
 
     func testCheckStopsAtCancel() async {
@@ -537,6 +575,18 @@ final class UpdateSwapTests: XCTestCase {
         }
     }
 
+    func testSwapRollbackRefusesTamperedStageInode() throws {
+        try run(step: "swap:\(UpdateNames.launcher)", forceRename: false, failure: UpdateCrash()) { folder, installer, _, _ in
+            // Replace the old game waiting inside stage with a different bundle (new inode)
+            let stagedGame = installer.work.appendingPathComponent("new/top/\(UpdateNames.game)")
+            try fm.removeItem(at: stagedGame)
+            try makeApp(stagedGame, id: "evil.bundle", exe: "mohreloaded", tag: "tampered")
+            let outcome = try installer.recover()
+            XCTAssertEqual(outcome, .stuck)
+            XCTAssertEqual(tag(folder, UpdateNames.game), "new", "must not swap tampered bundle into game folder")
+        }
+    }
+
     func testRecoveryLeavesARunningGameAlone() throws {
         try run(step: "swap:\(UpdateNames.launcher)", forceRename: false, failure: UpdateCrash()) { folder, installer, _, before in
             let half = try snapshot(folder)
@@ -667,6 +717,41 @@ final class UpdateSwapTests: XCTestCase {
         XCTAssertEqual(try installer.recover(), .stuck)
         try fm.removeItem(at: installer.work)
         XCTAssertEqual(try snapshot(folder), before)
+    }
+
+    func testRecoveryRejectsMaliciousOrEmptyJournal() throws {
+        let badJournals = [
+            // empty apps array
+            #"{"apps":[],"commit":"\#(commitA)","createdFolders":[],"files":[],"phase":"started","stage":"new/top","useSwap":false}"#,
+            // traversal in stage
+            #"{"apps":[{"identifier":"\#(gameID)","name":"mohreloaded.app","newInode":1,"oldInode":2}],"commit":"\#(commitA)","createdFolders":[],"files":[],"phase":"started","stage":"../../outside","useSwap":false}"#,
+            // traversal in files
+            #"{"apps":[{"identifier":"\#(gameID)","name":"mohreloaded.app","newInode":1,"oldInode":2}],"commit":"\#(commitA)","createdFolders":[],"files":[{"hadOld":false,"path":"../outside.txt"}],"phase":"started","stage":"new/top","useSwap":false}"#,
+            // reserved path in files
+            #"{"apps":[{"identifier":"\#(gameID)","name":"mohreloaded.app","newInode":1,"oldInode":2}],"commit":"\#(commitA)","createdFolders":[],"files":[{"hadOld":true,"path":"main/Pak0.pk3"}],"phase":"started","stage":"new/top","useSwap":false}"#,
+            // unknown app name
+            #"{"apps":[{"identifier":"\#(gameID)","name":"../evil.app","newInode":1,"oldInode":2}],"commit":"\#(commitA)","createdFolders":[],"files":[],"phase":"started","stage":"new/top","useSwap":false}"#,
+        ]
+        for raw in badJournals {
+            let folder = try tempFolder("badjournal")
+            defer { try? fm.removeItem(at: folder) }
+            try makeGameFolder(folder)
+            let before = try snapshot(folder)
+            let installer = UpdateInstaller(folder: folder, verify: { _ in true })
+            try write(installer.work.appendingPathComponent("journal.json"), raw)
+            XCTAssertEqual(try installer.recover(), .stuck, raw)
+            XCTAssertEqual(try snapshot(folder), before, raw)
+        }
+
+        // journal with nil identifier must not treat a broken Info.plist (also nil) as a valid reinstall
+        let folder = try tempFolder("nilid")
+        defer { try? fm.removeItem(at: folder) }
+        try makeGameFolder(folder)
+        try fm.removeItem(at: folder.appendingPathComponent("\(UpdateNames.game)/Contents/Info.plist"))
+        let installer = UpdateInstaller(folder: folder, verify: { _ in true })
+        let nilIDJournal = #"{"apps":[{"name":"mohreloaded.app","newInode":999999,"oldInode":888888}],"commit":"\#(commitA)","createdFolders":[],"files":[],"phase":"started","stage":"new/top","useSwap":true}"#
+        try write(installer.work.appendingPathComponent("journal.json"), nilIDJournal)
+        XCTAssertEqual(try installer.recover(), .stuck)
     }
 
     func testNeverAFileWhereItNeedsAFolder() throws {
@@ -807,11 +892,20 @@ private final class StubProtocol: URLProtocol {
     nonisolated(unsafe) static var afterFirstChunk: (() -> Void)?
     nonisolated(unsafe) static var holdAfterFirstChunk = false
 
+    /// Redirect target, if non-nil: responds 302 Location instead of 200
+    nonisolated(unsafe) static var redirectTo: String?
+
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
 
     override func startLoading() {
+        if let target = Self.redirectTo, request.url?.absoluteString != target, let dest = URL(string: target) {
+            let redirect = HTTPURLResponse(url: request.url!, statusCode: 302, httpVersion: "HTTP/1.1",
+                                           headerFields: ["Location": target])!
+            client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: dest), redirectResponse: redirect)
+            return
+        }
         let response = HTTPURLResponse(url: request.url!, statusCode: Self.status, httpVersion: "HTTP/1.1",
                                        headerFields: ["Content-Length": "\(Self.body.count)"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -860,6 +954,7 @@ final class UpdateRunTests: XCTestCase {
         StubProtocol.breakAfter = nil
         StubProtocol.afterFirstChunk = nil
         StubProtocol.holdAfterFirstChunk = false
+        StubProtocol.redirectTo = nil
     }
 
     override func tearDownWithError() throws {
@@ -1026,6 +1121,137 @@ final class UpdateRunTests: XCTestCase {
         try assertFailed(await update(), .tryLater, before)
     }
 
+    func testAZipWithCombiningMarkOverThePlayersData() async throws {
+        let before = try snapshot(folder)
+        // Build with zip -D so no explicit `top/main/` directory entry exists, only `top/main/\u{0323}Pak9.pk3`
+        let source = try tempFolder("zipcomb")
+        defer { try? fm.removeItem(at: source) }
+        let inner = source.appendingPathComponent(top)
+        try makeZipTree(inner)
+        try fm.createDirectory(at: inner.appendingPathComponent("main"), withIntermediateDirectories: true)
+        try write(inner.appendingPathComponent("main/\u{0323}Pak9.pk3"), "over the player's data")
+        let out = source.appendingPathComponent("a.zip")
+        let made = runTool("/bin/sh", ["-c", "cd '\(source.path)' && /usr/bin/zip -q -r -D '\(out.path)' '\(top)'"])
+        XCTAssertEqual(made.status, 0, made.output)
+        StubProtocol.body = try Data(contentsOf: out)
+        offer.size = Int64(StubProtocol.body.count)
+        offer.sha256 = try fileSHA256(out)
+        try assertFailed(await update(), .tryLater, before)
+    }
+
+    func testDownloadRejectsHTTPSDowngradeRedirect() async throws {
+        let before = try snapshot(folder)
+        StubProtocol.redirectTo = "http://example.com/\(assetName)"
+        try assertFailed(await update(), .network, before)
+    }
+
+    func testAZipWithCorruptStructureOrPrependedDataIsRejected() async throws {
+        let before = try snapshot(folder)
+        // Corrupt non-zip bytes with matching size and SHA-256
+        let garbage = Data("not a zip archive at all".utf8)
+        let tmp = folder.appendingPathComponent("garbage.zip")
+        try garbage.write(to: tmp)
+        let sha = try fileSHA256(tmp)
+        try fm.removeItem(at: tmp)
+        StubProtocol.body = garbage
+        offer.size = Int64(garbage.count)
+        offer.sha256 = sha
+        try assertFailed(await update(), .tryLater, before)
+    }
+
+    func testAZipWithLocalHeaderMismatchIsRejected() async throws {
+        let before = try snapshot(folder)
+        try replaceZip {
+            try fm.createDirectory(at: $0.appendingPathComponent("safe"), withIntermediateDirectories: true)
+            try write($0.appendingPathComponent("safe/file.txt"), "payload")
+        }
+        // Patch ONLY the Local File Header entry name from safe/file.txt to main/x000.txt (same byte length),
+        // leaving the Central Directory untouched as safe/file.txt.
+        var patched = StubProtocol.body
+        let needle = Data("\(top)/safe/file.txt".utf8)
+        let evil = Data("\(top)/main/x000.txt".utf8)
+        XCTAssertEqual(needle.count, evil.count)
+        let range = try XCTUnwrap(patched.range(of: needle))
+        patched.replaceSubrange(range, with: evil)
+        let tmpZip = folder.appendingPathComponent("tmp-mismatch.zip")
+        try patched.write(to: tmpZip)
+        let sha = try fileSHA256(tmpZip)
+        try fm.removeItem(at: tmpZip)
+        StubProtocol.body = patched
+        offer.size = Int64(patched.count)
+        offer.sha256 = sha
+        try assertFailed(await update(), .tryLater, before)
+    }
+
+    func testAZipWithZip64ExtraOrBogusDataDescriptorSizesIsRejected() async throws {
+        let before = try snapshot(folder)
+        try replaceZip {
+            try fm.createDirectory(at: $0.appendingPathComponent("safe"), withIntermediateDirectories: true)
+            try write($0.appendingPathComponent("safe/file.txt"), String(repeating: "payload ", count: 20))
+        }
+        let original = StubProtocol.body
+        func send(_ bytes: Data) async throws {
+            let tmpZip = folder.appendingPathComponent("tmp-crafted.zip")
+            try bytes.write(to: tmpZip)
+            let sha = try fileSHA256(tmpZip)
+            try fm.removeItem(at: tmpZip)
+            StubProtocol.body = bytes
+            offer.size = Int64(bytes.count)
+            offer.sha256 = sha
+            try assertFailed(await update(), .tryLater, before)
+        }
+
+        // 1) ZIP64 extra field (0x0001) in an LFH must be rejected
+        let lfh0NameLen = Int(original[26]) | (Int(original[27]) << 8)
+        let lfh0ExtraLen = Int(original[28]) | (Int(original[29]) << 8)
+        XCTAssertTrue(lfh0ExtraLen >= 4)
+        var withZip64 = original
+        withZip64[30 + lfh0NameLen] = 0x01
+        withZip64[30 + lfh0NameLen + 1] = 0x00
+        try await send(withZip64)
+
+        // 2) flags & 0x08 with bogus non-zero LFH compressedSize must be rejected
+        let needle = Data("\(top)/safe/file.txt".utf8)
+        let nameRange = try XCTUnwrap(original.range(of: needle))
+        let lfhOff = nameRange.lowerBound - 30
+        XCTAssertEqual(original[lfhOff..<(lfhOff + 4)], Data([0x50, 0x4b, 0x03, 0x04]))
+        XCTAssertNotEqual(original[lfhOff + 6] & 0x08, 0)
+        var withBogusLFHSize = original
+        withBogusLFHSize[lfhOff + 18] = 0x01
+        try await send(withBogusLFHSize)
+
+        // 3) flags & 0x08 with mismatched Data Descriptor size must be rejected
+        let ddSig = Data([0x50, 0x4b, 0x07, 0x08])
+        let ddRange = try XCTUnwrap(original.range(of: ddSig, in: nameRange.upperBound..<original.endIndex))
+        var withBogusDD = original
+        withBogusDD[ddRange.lowerBound + 8] ^= 0x01
+        try await send(withBogusDD)
+    }
+
+    func testAZipWithTraversalOrEmptyBundleExecutableIsRejected() async throws {
+        let before = try snapshot(folder)
+        for badExe in ["", "../../../bin/sh", "sub/exe"] {
+            try replaceZip { inner in
+                let plistURL = inner.appendingPathComponent("\(UpdateNames.launcher)/Contents/Info.plist")
+                let plist: [String: Any] = ["CFBundleIdentifier": launcherID, "CFBundleExecutable": badExe]
+                try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: plistURL)
+            }
+            try assertFailed(await update(), .failed, before)
+        }
+    }
+
+    func testRunUpdateRejectsUnsafeOfferAssetAndHugeSize() async throws {
+        let before = try snapshot(folder)
+        let outside = folder.appendingPathComponent("escaped.zip")
+        offer.asset = "../escaped.zip"
+        try assertFailed(await update(), .tryLater, before)
+        XCTAssertFalse(fm.fileExists(atPath: outside.path))
+
+        offer.asset = assetName
+        offer.size = Int64.max / 2
+        try assertFailed(await update(), .diskFull, before)
+    }
+
     private func replaceZip(_ change: (URL) throws -> Void) throws {
         let source = try tempFolder("zip3")
         defer { try? fm.removeItem(at: source) }
@@ -1108,9 +1334,15 @@ final class UpdateLiveTests: XCTestCase {
         XCTAssertEqual(offer.commit.count, 40)
         XCTAssertGreaterThan(offer.size, 1_000_000)
 
-        var seen = false
-        let replaced = try await runUpdate(offer, folder: folder, flags: UpdateFlags()) { if case .install = $0 { seen = true } }
-        XCTAssertTrue(seen)
+        final class Flag: @unchecked Sendable {
+            private let lock = NSLock()
+            var value = false
+            func set() { lock.lock(); value = true; lock.unlock() }
+            func get() -> Bool { lock.lock(); defer { lock.unlock() }; return value }
+        }
+        let seen = Flag()
+        let replaced = try await runUpdate(offer, folder: folder, flags: UpdateFlags()) { if case .install = $0 { seen.set() } }
+        XCTAssertTrue(seen.get())
         XCTAssertTrue(replaced, "today's installed launcher has no stamp")
         let now = try XCTUnwrap(installedCommit(folder: folder))
         XCTAssertTrue(offer.commit.hasPrefix(now))

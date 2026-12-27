@@ -7,6 +7,16 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 out=${1:-"$here/build"}
+case "$out" in
+	/*) ;;
+	*) out="$PWD/$out" ;;
+esac
+if [ -n "${MOHL_SCRATCH:-}" ]; then
+	case "$MOHL_SCRATCH" in
+		/*) ;;
+		*) MOHL_SCRATCH="$PWD/$MOHL_SCRATCH" ;;
+	esac
+fi
 assets="$here/../assets"
 
 cd "$here"
@@ -28,7 +38,7 @@ cp "$here/Resources/Info.plist" "$app/Contents/"
 # The git tree of launcher/, when no file in it has changed: the updater leaves a launcher of the same source alone
 # (CI's builds differ byte for byte even from the same source). No stamp is never "the same".
 root=$(git -C "$here" rev-parse --show-toplevel 2>/dev/null || true)
-if [ -n "$root" ] && [ -z "$(git -C "$root" status --porcelain -- launcher)" ]; then
+if [ "${MOHL_TEST_HOOKS:-}" != 1 ] && [ -n "$root" ] && [ -z "$(git -C "$root" status --porcelain -- launcher)" ]; then
 	source=$(git -C "$root" rev-parse HEAD:launcher)
 	/usr/libexec/PlistBuddy -c "Add MOHLauncherSource string $source" "$app/Contents/Info.plist"
 fi

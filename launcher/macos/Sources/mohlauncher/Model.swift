@@ -140,6 +140,8 @@ final class LauncherModel: ObservableObject {
     /// The game folder's mohlauncher.json (none yet: the defaults), and its config
     func loadSettings() {
         unwritable = false
+        renaming = nil
+        removing = nil
         settings = folder.map { LauncherSettings.load(from: $0.appendingPathComponent(LauncherModel.settingsFile)) }
             ?? LauncherSettings()
         game = available(settings.game) ? settings.game : .alliedAssault
@@ -217,6 +219,8 @@ final class LauncherModel: ObservableObject {
 
     func select(_ newGame: Game) {
         guard newGame != game, available(newGame) else { return }
+        renaming = nil
+        removing = nil
         storeFields()
         game = newGame
         loadFields()
@@ -398,7 +402,7 @@ final class LauncherModel: ObservableObject {
             return ResolutionEntry(mode: -1, width: rModeSizes[mode].width, height: rModeSizes[mode].height)
         }
         let screen = inPixels ? desktopPixels : desktop
-        let size = screen.width > 0 ? screen : (inPixels ? listedPixelSizes : listedSizes).first ?? minResolution
+        let size = screen.width > 0 && screen.height > 0 ? screen : (inPixels ? listedPixelSizes : listedSizes).first ?? minResolution
         return ResolutionEntry(mode: -1, width: size.width, height: size.height)
     }
 
@@ -561,7 +565,7 @@ final class LauncherModel: ObservableObject {
 
     /// The link that waited for the launcher's start, once that is over (from updateBusy and the tick)
     private func openPendingLink() {
-        guard !startingUp, let text = LauncherModel.pendingLink else { return }
+        guard !starting, !updateBusy || updaterOff, let text = LauncherModel.pendingLink else { return }
         LauncherModel.pendingLink = nil
         openLink(text, waited: true)
     }

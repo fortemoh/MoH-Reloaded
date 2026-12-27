@@ -47,8 +47,8 @@ public enum UpdateNames {
               name.count > assetPrefix.count + assetSuffix.count else { return false }
         return isVersion(name.dropFirst(assetPrefix.count).dropLast(assetSuffix.count))
     }
-    /// Never overwritten by a download's files: the player's data
-    static let reserved: Set<String> = ["main", "mainta", "maintt", "mohlauncher.json", workFolder]
+    /// Never overwritten by a download's files: the player's data and updater scratch names
+    static let reserved: Set<String> = ["main", "mainta", "maintt", "mohlauncher.json", workFolder, launcherAside]
 }
 
 /// Why an update didn't happen. The folder is as it was, except after .interrupted (the next start tries again).
@@ -164,7 +164,7 @@ public func notesSHA256(_ notes: String, asset: String) -> String? {
     var found: [String] = []
     for line in notes.split(whereSeparator: \.isNewline) {
         guard let range = line.range(of: cell) else { continue }
-        let hex = line[range.upperBound...].prefix { $0.isHexDigit }
+        let hex = line[range.upperBound...].prefix { $0.isASCII && $0.isHexDigit }
         guard hex.count == 64, line[range.upperBound...].dropFirst(64).hasPrefix("`") else { return nil }
         found.append(hex.lowercased())
     }
@@ -216,7 +216,7 @@ private struct CompareJSON: Decodable {
 }
 
 private func isFullCommit(_ s: String) -> Bool {
-    s.count == 40 && s.allSatisfy { $0.isHexDigit && !$0.isUppercase }
+    s.count == 40 && s.allSatisfy { $0.isASCII && $0.isHexDigit && !$0.isUppercase }
 }
 
 /// The tag of a release's JSON
@@ -234,6 +234,7 @@ func releaseAsset(_ json: Data) -> (asset: String, url: URL, size: Int64, sha256
     guard matching.count == 1, let asset = matching.first, asset.state == nil || asset.state == "uploaded",
           asset.size > 0, let digest = asset.digest, digest.hasPrefix("sha256:"),
           let url = URL(string: asset.browser_download_url), url.scheme == "https", url.host == "github.com",
+          url.user == nil, url.password == nil, url.port == nil,
           let notes = release.body, let row = notesSHA256(notes, asset: asset.name) else { return nil }
     let hash = digest.dropFirst("sha256:".count).lowercased()
     guard hash.count == 64, hash == row else { return nil }
@@ -262,7 +263,8 @@ public enum UpdateCheck: Equatable {
 /// The same with the difference that matters once an offer has been made: at Update, "not newer" ends it, and "no
 /// answer" goes on with the offer so that the download's own checks say what's wrong.
 public func checkRelease(installed: String?, fetch: UpdateFetch) async -> UpdateCheck {
-    guard let installed, installed.count >= 7, installed.allSatisfy(\.isHexDigit) else { return .notNewer }
+    guard let installed, (7...40).contains(installed.count),
+          installed.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return .notNewer }
     let api = "https://api.github.com/repos/\(UpdateNames.repository)"
     func get(_ path: String) async -> Data? {
         guard let url = URL(string: api + path), let (status, data) = try? await fetch(url), status == 200 else { return nil }
@@ -274,7 +276,8 @@ public func checkRelease(installed: String?, fetch: UpdateFetch) async -> Update
           var ref = try? JSONDecoder().decode(RefJSON.self, from: refData) else { return .noAnswer }
     // annotated, as CI makes it: the tag object names the commit
     if ref.object.type == "tag" {
-        guard let tagData = await get("/git/tags/\(ref.object.sha)"),
+        guard isFullCommit(ref.object.sha),
+              let tagData = await get("/git/tags/\(ref.object.sha)"),
               let tag = try? JSONDecoder().decode(RefJSON.self, from: tagData) else { return .noAnswer }
         ref = tag
     }
@@ -372,17 +375,35 @@ public final class UpdateFlags: @unchecked Sendable {
 private final class DownloadDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     let file: FileHandle
     let size: Int64
+    let requireHTTPS: Bool
     let progress: @Sendable (Int64) -> Void
     var done: Int64 = 0
     var failure: UpdateError?
     var finish: ((UpdateError?) -> Void)?
 
-    init(file: FileHandle, size: Int64, progress: @escaping @Sendable (Int64) -> Void) {
-        (self.file, self.size, self.progress) = (file, size, progress)
+    init(file: FileHandle, size: Int64, requireHTTPS: Bool, progress: @escaping @Sendable (Int64) -> Void) {
+        (self.file, self.size, self.requireHTTPS, self.progress) = (file, size, requireHTTPS, progress)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        if requireHTTPS, request.url?.scheme?.lowercased() != "https" {
+            failure = .network
+            task.cancel()
+            completionHandler(nil)
+        } else {
+            completionHandler(request)
+        }
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard failure == nil else {
+            completionHandler(.cancel)
+            return
+        }
         // missing, or still uploading, while CI replaces it
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         let expected = response.expectedContentLength
@@ -436,9 +457,11 @@ public func downloadUpdate(_ offer: UpdateOffer, to: URL, flags: UpdateFlags,
                            configuration: URLSessionConfiguration? = nil,
                            check: ((URL) -> Void)? = nil,
                            progress: @escaping @Sendable (Int64) -> Void) async throws {
+    guard offer.size > 0 else { throw UpdateError.tryLater }
     guard FileManager.default.createFile(atPath: to.path, contents: nil) else { throw UpdateError.unwritable }
     let file = try FileHandle(forWritingTo: to)
-    let delegate = DownloadDelegate(file: file, size: offer.size, progress: progress)
+    let requireHTTPS = offer.url.scheme?.lowercased() == "https"
+    let delegate = DownloadDelegate(file: file, size: offer.size, requireHTTPS: requireHTTPS, progress: progress)
     let queue = OperationQueue()
     queue.maxConcurrentOperationCount = 1
     let session = URLSession(configuration: configuration ?? updateSessionConfiguration(requestTimeout: 60, total: 3600),
@@ -451,11 +474,12 @@ public func downloadUpdate(_ offer: UpdateOffer, to: URL, flags: UpdateFlags,
         task.resume()
     }
     flags.whenStopped(nil)
-    let synced = fsync(file.fileDescriptor) == 0
+    var syncErrno: Int32 = 0
+    if !flags.stopped, failure == nil, fsync(file.fileDescriptor) != 0 { syncErrno = errno }
     try? file.close()
     if flags.stopped { throw UpdateError.cancelled }
     if let failure { throw failure }
-    if !synced { throw updateError(errno: errno) }
+    if syncErrno != 0 { throw updateError(errno: syncErrno) }
     check?(to)
     guard let attributes = try? FileManager.default.attributesOfItem(atPath: to.path),
           (attributes[.size] as? NSNumber)?.int64Value == offer.size,
@@ -464,18 +488,151 @@ public func downloadUpdate(_ offer: UpdateOffer, to: URL, flags: UpdateFlags,
 
 // MARK: Unpacking and checking
 
-/// The zip's paths: all inside its top folder, no way out of it, nothing that lands on the player's data
+private func isSafeComponent(_ bytes: ArraySlice<UInt8>) -> Bool {
+    guard !bytes.isEmpty else { return false }
+    if bytes.elementsEqual(".".utf8) || bytes.elementsEqual("..".utf8) || bytes.starts(with: "._".utf8) { return false }
+    return !bytes.contains { $0 < 0x20 || $0 == 0x7f || $0 == UInt8(ascii: "/") || $0 == UInt8(ascii: "\\") }
+}
+
+/// The zip's paths: all inside its top folder, no way out of it, nothing that lands on the player's data.
+/// Checked byte by byte: a combining mark after `/` or `\` hides it from a search by characters.
 public func zipPathsAreSafe(_ paths: [String], top: String) -> Bool {
-    guard !paths.isEmpty else { return false }
+    let topBytes = Array(top.utf8)
+    guard !paths.isEmpty, isSafeComponent(topBytes[...]) else { return false }
     for path in paths {
-        if path.hasPrefix("/") || path.contains("\\") || path.unicodeScalars.contains(where: { $0.value < 32 }) { return false }
-        var parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        if parts.last == "" { parts.removeLast() } // a folder's entry
-        guard parts.first == top else { return false }
-        if parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." || $0.hasPrefix("._") }) { return false }
-        if parts.count > 1, UpdateNames.reserved.contains(parts[1].lowercased()) { return false }
+        let bytes = Array(path.utf8)
+        guard !bytes.isEmpty, bytes.first != UInt8(ascii: "/") else { return false }
+        if bytes.contains(where: { $0 < 0x20 || $0 == 0x7f || $0 == UInt8(ascii: "\\") }) { return false }
+        var parts = bytes.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false)
+        if parts.last?.isEmpty == true { parts.removeLast() } // a folder's entry
+        guard parts.first?.elementsEqual(topBytes) == true else { return false }
+        if parts.contains(where: { !isSafeComponent($0) }) { return false }
+        if parts.count > 1, UpdateNames.reserved.contains(String(decoding: parts[1], as: UTF8.self).lowercased()) { return false }
     }
     return true
+}
+
+/// Validates a zip's Central Directory and Local File Headers directly before `ditto` touches disk:
+/// rejects symlinks/specials, encrypted/multi-disk/ZIP64/Unicode-override headers, any Local-vs-Central
+/// mismatch or hidden unindexed local header, and oversized uncompressed totals.
+private func verifiedZipPaths(at zip: URL, maxUncompressed: UInt64?) throws -> [String] {
+    let data: Data
+    do {
+        data = try Data(contentsOf: zip, options: .mappedIfSafe)
+    } catch {
+        throw updateError(from: error)
+    }
+    let count = data.count
+    guard count >= 22 else { throw UpdateError.tryLater }
+    func u16(_ at: Int) -> UInt16 {
+        UInt16(data[at]) | (UInt16(data[at + 1]) << 8)
+    }
+    func u32(_ at: Int) -> UInt32 {
+        UInt32(data[at]) | (UInt32(data[at + 1]) << 8) | (UInt32(data[at + 2]) << 16) | (UInt32(data[at + 3]) << 24)
+    }
+    func hasDisallowedExtra(_ start: Int, _ length: Int) -> Bool {
+        var k = start
+        let end = start + length
+        while k + 4 <= end {
+            let id = u16(k)
+            let sz = Int(u16(k + 2))
+            // Reject ZIP64 extended info (0x0001) and Info-ZIP Unicode Path (0x7075).
+            if id == 0x0001 || id == 0x7075 || k + 4 + sz > end { return true }
+            k += 4 + sz
+        }
+        return k != end
+    }
+    // End of Central Directory (0x06054b50)
+    let searchMin = max(0, count - 22 - 65535)
+    var eocd: Int?
+    for pos in stride(from: count - 22, through: searchMin, by: -1) {
+        if u32(pos) == 0x06054b50, pos + 22 + Int(u16(pos + 20)) == count {
+            eocd = pos
+            break
+        }
+    }
+    guard let eocdPos = eocd else { throw UpdateError.tryLater }
+    let diskNum = u16(eocdPos + 4), cdDisk = u16(eocdPos + 6)
+    let diskEntries = u16(eocdPos + 8), totalEntries = u16(eocdPos + 10)
+    let cdSize = Int(u32(eocdPos + 12)), cdOffset = Int(u32(eocdPos + 16))
+    guard diskNum == 0, cdDisk == 0, diskEntries == totalEntries, totalEntries > 0, totalEntries != 0xFFFF,
+          u32(eocdPos + 12) != 0xFFFFFFFF, u32(eocdPos + 16) != 0xFFFFFFFF,
+          cdOffset >= 0, cdSize >= 0, cdOffset + cdSize == eocdPos else { throw UpdateError.tryLater }
+
+    struct Entry {
+        var localOffset: Int
+        var flags: UInt16
+        var compressedSize: Int
+        var uncompressedSize: UInt32
+        var nameBytes: [UInt8]
+        var name: String
+    }
+    var entries: [Entry] = []
+    entries.reserveCapacity(Int(totalEntries))
+    var pos = cdOffset
+    var totalUncompressed: UInt64 = 0
+    for _ in 0..<totalEntries {
+        guard pos + 46 <= eocdPos, u32(pos) == 0x02014b50 else { throw UpdateError.tryLater }
+        let hostOS = u16(pos + 4) >> 8
+        let flags = u16(pos + 8)
+        let comp = u32(pos + 20), uncomp = u32(pos + 24)
+        let nameLen = Int(u16(pos + 28)), extraLen = Int(u16(pos + 30)), commentLen = Int(u16(pos + 32))
+        let extAttr = u32(pos + 38), localOff = u32(pos + 42)
+        guard (flags & 1) == 0, comp != 0xFFFFFFFF, uncomp != 0xFFFFFFFF, localOff != 0xFFFFFFFF,
+              pos + 46 + nameLen + extraLen + commentLen <= eocdPos else { throw UpdateError.tryLater }
+        if hostOS == 3 || hostOS == 19 {
+            let mode = (extAttr >> 16) & UInt32(S_IFMT)
+            if mode != 0, mode != UInt32(S_IFREG), mode != UInt32(S_IFDIR) { throw UpdateError.tryLater }
+        }
+        if extraLen > 0, hasDisallowedExtra(pos + 46 + nameLen, extraLen) { throw UpdateError.tryLater }
+        let nameBytes = Array(data[(pos + 46)..<(pos + 46 + nameLen)])
+        let name = String(decoding: nameBytes, as: UTF8.self)
+        guard name.utf8.elementsEqual(nameBytes) else { throw UpdateError.tryLater }
+        let (sum, overflow) = totalUncompressed.addingReportingOverflow(UInt64(uncomp))
+        guard !overflow else { throw UpdateError.diskFull }
+        totalUncompressed = sum
+        if let maxUncompressed, totalUncompressed > maxUncompressed { throw UpdateError.diskFull }
+        entries.append(Entry(localOffset: Int(localOff), flags: flags, compressedSize: Int(comp),
+                             uncompressedSize: uncomp, nameBytes: nameBytes, name: name))
+        pos += 46 + nameLen + extraLen + commentLen
+    }
+    guard pos == eocdPos else { throw UpdateError.tryLater }
+
+    // Verify every Local File Header matches the Central Directory and spans [0, cdOffset) contiguously
+    let byOffset = entries.sorted { $0.localOffset < $1.localOffset }
+    guard byOffset.first?.localOffset == 0 else { throw UpdateError.tryLater }
+    for i in byOffset.indices {
+        let e = byOffset[i]
+        let next = i + 1 < byOffset.count ? byOffset[i + 1].localOffset : cdOffset
+        guard e.localOffset + 30 <= next, u32(e.localOffset) == 0x04034b50 else { throw UpdateError.tryLater }
+        let lfhFlags = u16(e.localOffset + 6)
+        let lfhComp = u32(e.localOffset + 18), lfhUncomp = u32(e.localOffset + 22)
+        let lfhNameLen = Int(u16(e.localOffset + 26)), lfhExtraLen = Int(u16(e.localOffset + 28))
+        guard lfhFlags == e.flags, lfhNameLen == e.nameBytes.count else { throw UpdateError.tryLater }
+        if (lfhFlags & 0x08) == 0 {
+            guard Int(lfhComp) == e.compressedSize, lfhUncomp == e.uncompressedSize else { throw UpdateError.tryLater }
+        } else {
+            guard (lfhComp == 0 && lfhUncomp == 0) ||
+                  (Int(lfhComp) == e.compressedSize && lfhUncomp == e.uncompressedSize) else {
+                throw UpdateError.tryLater
+            }
+        }
+        let nameStart = e.localOffset + 30
+        let extraStart = nameStart + lfhNameLen
+        let dataEnd = extraStart + lfhExtraLen + e.compressedSize
+        guard dataEnd <= next else { throw UpdateError.tryLater }
+        if lfhExtraLen > 0, hasDisallowedExtra(extraStart, lfhExtraLen) { throw UpdateError.tryLater }
+        guard data[nameStart..<extraStart].elementsEqual(e.nameBytes) else { throw UpdateError.tryLater }
+        let gap = next - dataEnd
+        if (lfhFlags & 0x08) == 0 {
+            guard gap == 0 else { throw UpdateError.tryLater }
+        } else {
+            guard gap == 12 || (gap == 16 && u32(dataEnd) == 0x08074b50) else { throw UpdateError.tryLater }
+            let dd = gap == 16 ? dataEnd + 4 : dataEnd
+            guard Int(u32(dd + 4)) == e.compressedSize, u32(dd + 8) == e.uncompressedSize else { throw UpdateError.tryLater }
+        }
+    }
+    return entries.map(\.name)
 }
 
 /// A program's exit status and output; it's killed after `timeout` seconds
@@ -582,14 +739,13 @@ public struct StagedUpdate: Equatable {
 /// The zip unpacked into the work folder and everything about it checked. The game folder is untouched up to here.
 public func unpackUpdate(zip: URL, asset: String, commit: String, folder: URL,
                          verify: (URL) -> Bool = codesignVerifies) throws -> StagedUpdate {
-    guard asset.hasSuffix(".zip") else { throw UpdateError.tryLater }
+    guard UpdateNames.isGameDownload(asset) else { throw UpdateError.tryLater }
     let top = String(asset.dropLast(4))
-    let listing = runTool("/usr/bin/zipinfo", ["-1", zip.path], timeout: 60)
-    guard listing.status == 0 else { throw UpdateError.tryLater }
-    let paths = listing.output.split(separator: "\n").map(String.init)
+    let work = zip.deletingLastPathComponent()
+    let freeBytes = (try? work.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity).map { UInt64(max($0, 0)) }
+    let paths = try verifiedZipPaths(at: zip, maxUncompressed: freeBytes)
     guard zipPathsAreSafe(paths, top: top) else { throw UpdateError.tryLater }
 
-    let work = zip.deletingLastPathComponent()
     let unpacked = work.appendingPathComponent("new")
     try? FileManager.default.removeItem(at: unpacked)
     let ditto = runTool("/usr/bin/ditto", ["-x", "-k", "--noqtn", zip.path, unpacked.path])
@@ -600,7 +756,7 @@ public func unpackUpdate(zip: URL, asset: String, commit: String, folder: URL,
     }
     // what ditto made, whatever the listing said: one folder, and only folders and files in it. On a volume without
     // extended attributes (exFAT, FAT32) macOS keeps them in ._ files beside each file, and moves them with it.
-    func sidecar(_ name: String) -> Bool { name.hasPrefix("._") }
+    func sidecar(_ name: String) -> Bool { name.utf8.starts(with: "._".utf8) }
     guard (try? FileManager.default.contentsOfDirectory(atPath: unpacked.path))?.filter({ !sidecar($0) }) == [top] else {
         throw UpdateError.tryLater
     }
@@ -609,14 +765,25 @@ public func unpackUpdate(zip: URL, asset: String, commit: String, folder: URL,
     let launcher = stage.appendingPathComponent(UpdateNames.launcher)
     guard isDirectory(game), isDirectory(launcher) else { throw UpdateError.tryLater }
     var files: [String] = []
-    let base = stage.path + "/"
+    let baseUTF8 = Array((stage.path + "/").utf8)
+    let gamePrefix = Array((UpdateNames.game + "/").utf8)
+    let launcherPrefix = Array((UpdateNames.launcher + "/").utf8)
     try walk(stage) { url, st in
+        let pathUTF8 = Array(url.path.utf8)
+        if pathUTF8.count > baseUTF8.count, pathUTF8.starts(with: baseUTF8) {
+            let rel = pathUTF8[baseUTF8.count...]
+            let first = rel.split(separator: UInt8(ascii: "/"), maxSplits: 1, omittingEmptySubsequences: false).first ?? []
+            if UpdateNames.reserved.contains(String(decoding: first, as: UTF8.self).lowercased()) {
+                throw UpdateError.tryLater
+            }
+        }
         switch st.st_mode & S_IFMT {
         case S_IFDIR: break
         case S_IFREG:
-            let inner = String(url.path.dropFirst(base.count))
-            if !inner.hasPrefix(UpdateNames.game + "/"), !inner.hasPrefix(UpdateNames.launcher + "/"), !sidecar(url.lastPathComponent) {
-                files.append(inner)
+            guard pathUTF8.count > baseUTF8.count, pathUTF8.starts(with: baseUTF8) else { throw UpdateError.tryLater }
+            let rel = pathUTF8[baseUTF8.count...]
+            if !rel.starts(with: gamePrefix), !rel.starts(with: launcherPrefix), !sidecar(url.lastPathComponent) {
+                files.append(String(decoding: rel, as: UTF8.self))
             }
         default: throw UpdateError.tryLater // a link could point anywhere
         }
@@ -630,14 +797,17 @@ public func unpackUpdate(zip: URL, asset: String, commit: String, folder: URL,
     let oldLauncher = BundleInfo(app: folder.appendingPathComponent(UpdateNames.launcher))
     let newGame = BundleInfo(app: game)
     let newLauncher = BundleInfo(app: launcher)
-    guard let id = newGame.identifier, id == oldGame.identifier,
-          let lid = newLauncher.identifier, lid == oldLauncher.identifier else { throw UpdateError.failed }
+    guard let id = newGame.identifier, !id.isEmpty, id == oldGame.identifier,
+          let lid = newLauncher.identifier, !lid.isEmpty, lid == oldLauncher.identifier else { throw UpdateError.failed }
     for (app, info) in [(game, newGame), (launcher, newLauncher)] {
-        guard let exe = info.executable, access(app.appendingPathComponent("Contents/MacOS/\(exe)").path, X_OK) == 0,
-              verify(app) else { throw UpdateError.failed }
+        guard let exe = info.executable, isSafeComponent(Array(exe.utf8)[...]) else { throw UpdateError.failed }
+        let exeURL = app.appendingPathComponent("Contents/MacOS/\(exe)")
+        var st = stat()
+        guard lstat(exeURL.path, &st) == 0, st.st_mode & S_IFMT == S_IFREG,
+              access(exeURL.path, X_OK) == 0, verify(app) else { throw UpdateError.failed }
     }
     // the zip is the tag's build, or it's CI at work
-    guard let built = installedCommit(folder: stage), commit.hasPrefix(built) else { throw UpdateError.tryLater }
+    guard let built = installedCommit(folder: stage), commit.lowercased().hasPrefix(built) else { throw UpdateError.tryLater }
     return StagedUpdate(stage: stage, files: files, replaceLauncher: !sameLauncherSource(launcher, folder.appendingPathComponent(UpdateNames.launcher)),
                         commit: commit)
 }
@@ -848,6 +1018,7 @@ public final class UpdateInstaller {
         let new = stage(j).appendingPathComponent(app.name)
         if j.useSwap {
             guard state(app, j) == .old else { return }
+            guard inode(new) == app.newInode else { throw UpdateError.failed }
             try failpoint("swap:\(app.name)")
             if renamex_np(target.path, new.path, UInt32(RENAME_SWAP)) != 0 { throw posixError() }
         } else {
@@ -870,6 +1041,7 @@ public final class UpdateInstaller {
         let new = stage(j).appendingPathComponent(app.name)
         if j.useSwap {
             guard state(app, j) == .new else { return }
+            guard inode(new) == app.oldInode else { throw UpdateError.interrupted }
             try failpoint("undo-swap:\(app.name)")
             if renamex_np(target.path, new.path, UInt32(RENAME_SWAP)) != 0 { throw posixError() }
         } else {
@@ -1034,6 +1206,29 @@ public final class UpdateInstaller {
         return 0
     }
 
+    private func isSafeRelativePath(_ path: String, checkReserved: Bool) -> Bool {
+        let bytes = Array(path.utf8)
+        guard !bytes.isEmpty, bytes.first != UInt8(ascii: "/"), bytes.last != UInt8(ascii: "/") else { return false }
+        let parts = bytes.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false)
+        guard !parts.isEmpty, parts.allSatisfy(isSafeComponent) else { return false }
+        if checkReserved, UpdateNames.reserved.contains(String(decoding: parts[0], as: UTF8.self).lowercased()) {
+            return false
+        }
+        return true
+    }
+
+    private func isValidJournal(_ journal: UpdateJournal) -> Bool {
+        guard !journal.apps.isEmpty, isSafeRelativePath(journal.stage, checkReserved: false) else { return false }
+        var seenApps: Set<String> = []
+        for app in journal.apps {
+            guard (app.name == UpdateNames.game || app.name == UpdateNames.launcher),
+                  seenApps.insert(app.name).inserted else { return false }
+        }
+        for file in journal.files where !isSafeRelativePath(file.path, checkReserved: true) { return false }
+        for dir in journal.createdFolders where !isSafeRelativePath(dir, checkReserved: true) { return false }
+        return true
+    }
+
     /// At every start: what an interrupted update left, finished or undone from the journal, then the work folder
     /// removed. Finished when all its apps had moved and they verify, since only small files were left; undone
     /// otherwise, so that the pair matches. Throws only a test's UpdateCrash.
@@ -1059,6 +1254,7 @@ public final class UpdateInstaller {
             try removeWorkQuietly()
             return .cleaned
         }
+        guard isValidJournal(journal) else { return .stuck }
         if journal.phase == .committed {
             try removeWorkQuietly()
             return .finished(commit: journal.commit)
@@ -1069,8 +1265,9 @@ public final class UpdateInstaller {
             // what the update's message tells a player to do: fresh apps in place, whole and the right ones. Then
             // that's the install, and what's here is an old story. Anything else isn't this code's to guess at.
             let reinstalled = journal.apps.allSatisfy {
+                guard let expected = $0.identifier, !expected.isEmpty else { return false }
                 let app = folder.appendingPathComponent($0.name)
-                return isDirectory(app) && BundleInfo(app: app).identifier == $0.identifier && verify(app)
+                return isDirectory(app) && BundleInfo(app: app).identifier == expected && verify(app)
             }
             guard reinstalled else { return .stuck }
             try removeWorkQuietly()
@@ -1187,6 +1384,7 @@ public func runUpdate(_ found: UpdateOffer, folder: URL, flags: UpdateFlags, hoo
     let fm = FileManager.default
     var offer = found
     if let url = hooks.downloadURL { offer.url = url }
+    guard UpdateNames.isGameDownload(offer.asset), offer.size > 0 else { throw UpdateError.tryLater }
     if gameIsRunning(folder: folder) { throw UpdateError.gameRunning }
     let installer = UpdateInstaller(folder: folder, failpoint: hooks.failpoint, verify: verify)
     let work = installer.work
@@ -1200,8 +1398,10 @@ public func runUpdate(_ found: UpdateOffer, folder: URL, flags: UpdateFlags, hoo
         if exists(work) { try fm.removeItem(at: work) }
         try fm.createDirectory(at: work, withIntermediateDirectories: false)
         // the zip, what it unpacks to and the old apps' room to spare
+        let (needed, overflow) = offer.size.multipliedReportingOverflow(by: 5)
+        if overflow { throw UpdateError.diskFull }
         if let free = try? work.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity,
-           Int64(free) < offer.size * 5 { throw UpdateError.diskFull }
+           Int64(free) < needed { throw UpdateError.diskFull }
         let zip = work.appendingPathComponent(offer.asset)
         try await downloadUpdate(offer, to: zip, flags: flags, configuration: configuration, check: hooks.afterDownload) {
             report(.download($0))
@@ -1239,11 +1439,11 @@ private let securityFramework = dlopen("/System/Library/Frameworks/Security.fram
 public func translocation(of bundle: URL) -> Translocation {
     typealias IsTranslocated = @convention(c) (CFURL, UnsafeMutablePointer<Bool>, UnsafeMutablePointer<Unmanaged<CFError>?>?) -> Bool
     typealias Original = @convention(c) (CFURL, UnsafeMutablePointer<Unmanaged<CFError>?>?) -> Unmanaged<CFURL>?
-    if let symbol = dlsym(securityFramework, "SecTranslocateIsTranslocatedURL") {
+    if let handle = securityFramework, let symbol = dlsym(handle, "SecTranslocateIsTranslocatedURL") {
         var yes = false
         if unsafeBitCast(symbol, to: IsTranslocated.self)(bundle as CFURL, &yes, nil) {
             guard yes else { return .no }
-            if let symbol2 = dlsym(securityFramework, "SecTranslocateCreateOriginalPathForURL") {
+            if let symbol2 = dlsym(handle, "SecTranslocateCreateOriginalPathForURL") {
                 let original = unsafeBitCast(symbol2, to: Original.self)(bundle as CFURL, nil)
                 return .yes(original: original?.takeRetainedValue() as URL?)
             }

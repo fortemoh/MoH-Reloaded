@@ -208,6 +208,8 @@ final class CoreTests: XCTestCase {
         XCTAssertFalse(resolutionList(desktop: Resolution(1366, 768)).contains(Resolution(1440, 1080)))
         // an unknown screen: every common size
         XCTAssertEqual(resolutionList(desktop: Resolution(0, 0)), commonResolutions)
+        XCTAssertEqual(resolutionList(desktop: Resolution(1920, 0)), commonResolutions)
+        XCTAssertEqual(resolutionList(desktop: Resolution(0, 1080)), commonResolutions)
 
         // below 640 x 480: 640 x 480, passed as a change
         func raised(_ config: Cvars) -> CvarEdits {
@@ -413,6 +415,17 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(readConfig(bt)?["name"], "c")
     }
 
+    func testFindConfigCaseInsensitiveDataFolder() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("mohl-case-cfg-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: root) }
+        let cfg = root.appendingPathComponent("MAIN/configs/omconfig.cfg")
+        try fm.createDirectory(at: cfg.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "seta name Upper\n".write(to: cfg, atomically: true, encoding: .utf8)
+        let found = try XCTUnwrap(findConfig(homes: [root], game: .alliedAssault))
+        XCTAssertEqual(readConfig(found)?["name"], "Upper")
+    }
+
     func testSettingsWrittenPrivately() throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("mohl-private-test-\(UUID().uuidString)")
@@ -433,5 +446,86 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(try fm.contentsOfDirectory(atPath: root.path), ["mohlauncher.json"], "no temporary file left")
         // a folder that isn't there: an error, and nothing written
         XCTAssertThrowsError(try writePrivately(Data("x".utf8), to: root.appendingPathComponent("none/mohlauncher.json")))
+    }
+
+    func testPendingDisplayModeReloadsAsOneChoice() {
+        var edits = CvarEdits(defaults: [
+            ("r_fullscreen", "1"), ("r_noborder", "0"), ("r_borderlessWindow", "0"),
+        ])
+        edits.load(["r_fullscreen": "1", "r_noborder": "0", "r_borderlessWindow": "0"])
+        DisplayMode.space.apply(to: &edits)
+        // config on disk changed underneath to window + borderlessWindow=1
+        edits.load(["r_fullscreen": "0", "r_noborder": "0", "r_borderlessWindow": "1"])
+        XCTAssertEqual(DisplayMode(fullscreen: edits.get("r_fullscreen"),
+                                   noborder: edits.get("r_noborder"),
+                                   borderlessWindow: edits.get("r_borderlessWindow")), .space)
+        XCTAssertEqual(edits.get("r_fullscreen"), "1")
+        XCTAssertEqual(edits.get("r_noborder"), "1")
+        XCTAssertEqual(edits.get("r_borderlessWindow"), "0")
+        edits.applied()
+        edits.load(["r_fullscreen": "0", "r_noborder": "0", "r_borderlessWindow": "1"])
+        XCTAssertEqual(DisplayMode(fullscreen: edits.get("r_fullscreen"),
+                                   noborder: edits.get("r_noborder"),
+                                   borderlessWindow: edits.get("r_borderlessWindow")), .window)
+        XCTAssertTrue(edits.changes.isEmpty)
+    }
+
+    func testRememberRejectsEmptyAndTrimsAddress() {
+        var s = LauncherSettings()
+        XCTAssertFalse(s.canBookmark(.alliedAssault, address: ""))
+        XCTAssertFalse(s.canBookmark(.alliedAssault, address: "   \t\n"))
+        XCTAssertFalse(s.remember(.alliedAssault, address: "", password: "p", rcon: "r"))
+        XCTAssertFalse(s.remember(.alliedAssault, address: "   ", password: "p", rcon: "r"))
+        XCTAssertTrue(s.slots[0].servers.isEmpty)
+
+        XCTAssertTrue(s.remember(.alliedAssault, address: "  1.2.3.4:12203  ", password: "p", rcon: ""))
+        XCTAssertEqual(s.slots[0].servers.first?.address, "1.2.3.4:12203")
+        XCTAssertEqual(s.slots[0].servers.first?.label, "1.2.3.4:12203")
+    }
+
+    func testEngineArgAndMaliciousLinksNeverInjectCommands() {
+        // Every allowed link password and server goes through engineArg safely
+        let trickyLinks = [
+            "mohreloaded://host/aa/+exec%20evil",
+            "mohreloaded://host/aa/--uri",
+            "mohreloaded://host/aa/%2F%2Fcomment",
+            "mohreloaded://host/aa/%2F*comment*%2F",
+            "mohreloaded://host/aa/a%20+quit",
+            "mohreloaded://--uri/aa",
+        ]
+        for raw in trickyLinks {
+            let link = try! XCTUnwrap(parseLink(raw), raw)
+            var launch = Launch()
+            launch.game = link.game
+            launch.address = link.server
+            launch.password = link.password
+            let args = buildArgs(launch)
+            // No bare --uri argument, no unquoted control/separator injection
+            XCTAssertFalse(args.contains("--uri"), raw)
+            for arg in args where arg != "+set" && arg != "+connect" {
+                XCTAssertFalse(arg.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f }), raw)
+            }
+        }
+        // Additional malicious join link rejections: overlong UTF-8, surrogates, NUL, DEL, bad IPv6, leading/trailing spaces
+        let rejected = [
+            "mohreloaded://host/aa/%00",
+            "mohreloaded://host/aa/%7F",
+            "mohreloaded://host/aa/%C0%AF",
+            "mohreloaded://host/aa/%ED%A0%80",
+            "mohreloaded://[]/aa",
+            "mohreloaded://[::1]:/aa",
+            "mohreloaded://[::1]:65536/aa",
+            "mohreloaded://[::1]extra/aa",
+            "mohreloaded://[::1]]:12203/aa",
+            "mohreloaded://host:65536/aa",
+            "mohreloaded://host:-1/aa",
+            " mohreloaded://host/aa",
+            "mohreloaded://host/aa ",
+            "mohreloaded://host/aa/pw\n",
+            "mohreloaded://host/aa/pw%0D",
+        ]
+        for bad in rejected {
+            XCTAssertNil(parseLink(bad), bad)
+        }
     }
 }
