@@ -257,15 +257,15 @@ void MSG_WriteBits( msg_t *msg, int value, int bits ) {
 	// check for overflows
 	if ( bits != 32 ) {
 		if ( bits > 0 ) {
-			if ( value > ( ( 1 << bits ) - 1 ) || value < 0 ) {
+			if ( value < 0 || (unsigned int)value > ( ( 1u << bits ) - 1u ) ) {
 				overflows++;
 			}
 		} else {
 			int	r;
 
-			r = 1 << (bits-1);
+			r = (int)( 1u << ( -bits - 1 ) );
 
-			if ( value >  r - 1 || value < -r ) {
+			if ( value > r - 1 || value < -r ) {
 				overflows++;
 			}
 		}
@@ -334,10 +334,10 @@ void MSG_WriteBits( msg_t *msg, int value, int bits ) {
 }
 
 int MSG_ReadBits( msg_t *msg, int bits ) {
-	int			value;
-	int			get;
-	qboolean	sgn;
-	int			i, nbits;
+	unsigned int	value;
+	int				get;
+	qboolean		sgn;
+	int				i, nbits;
 
 	if ( msg->readcount > msg->cursize ) {
 		return 0;
@@ -369,13 +369,15 @@ int MSG_ReadBits( msg_t *msg, int bits ) {
 			short temp;
 
 			CopyLittleShort(&temp, &msg->data[msg->readcount]);
-			value = temp;
+			value = (unsigned int)(int)temp;
 			msg->readcount += 2;
 			msg->bit += 16;
 		}
 		else if (bits == 32)
 		{
-			CopyLittleLong(&value, &msg->data[msg->readcount]);
+			int temp;
+			CopyLittleLong(&temp, &msg->data[msg->readcount]);
+			value = (unsigned int)temp;
 			msg->readcount += 4;
 			msg->bit += 32;
 		}
@@ -390,14 +392,14 @@ int MSG_ReadBits( msg_t *msg, int bits ) {
 				return 0;
 			}
 			for(i=0;i<nbits;i++) {
-				value |= (Huff_getBit(msg->data, &msg->bit)<<i);
+				value |= ((unsigned int)Huff_getBit(msg->data, &msg->bit) << i);
 			}
 			bits = bits - nbits;
 		}
 		if (bits) {
 			for(i=0;i<bits;i+=8) {
 				Huff_offsetReceiveCode( &msgHuffCodes, msgHuff.tree, &get, msg->data, &msg->bit, msg->cursize<<3);
-				value |= (get<<(i+nbits));
+				value |= ((unsigned int)get << (i+nbits));
 
 				if (msg->bit > msg->cursize<<3) {
 					msg->readcount = msg->cursize + 1;
@@ -409,10 +411,10 @@ int MSG_ReadBits( msg_t *msg, int bits ) {
 	}
 
 	if (sgn) {
-		value = MSG_ReadNegateValue(value, bits);
+		return MSG_ReadNegateValue((int)value, bits);
 	}
 
-	return value;
+	return (int)value;
 }
 
 
@@ -2321,7 +2323,7 @@ void MSG_WriteDeltaEntity( msg_t *msg, struct entityState_s *from, struct entity
 	netField_t* entityStateFields;
 	netField_t *field;
 	size_t numFields;
-	int *fromF, *toF;
+	byte *fromF, *toF;
 	qboolean deltasNeeded[numBiggestEntityStateFields];
 
 	// all fields should be 32 bits to avoid any compiler packing issues
@@ -2364,8 +2366,8 @@ void MSG_WriteDeltaEntity( msg_t *msg, struct entityState_s *from, struct entity
 	lc = 0;
 	// build the change vector as bytes so it is endien independent
 	for ( i = 0, field = entityStateFields ; i < numFields; i++, field++ ) {
-		fromF = (int *)( (byte *)from + field->offset );
-		toF = (int *)( (byte *)to + field->offset );
+		fromF = (byte *)from + field->offset;
+		toF = (byte *)to + field->offset;
 		deltasNeeded[i] = MSG_DeltaNeeded(fromF, toF, field->type, field->bits, field->size);
 		if (deltasNeeded[i]) {
 #if NET_MESSAGE_PROFILING
@@ -2396,8 +2398,8 @@ void MSG_WriteDeltaEntity( msg_t *msg, struct entityState_s *from, struct entity
 	oldsize += numFields;
 
 	for ( i = 0, field = entityStateFields ; i < lc ; i++, field++ ) {
-		fromF = (int *)( (byte *)from + field->offset );
-		toF = (int *)( (byte *)to + field->offset );
+		fromF = (byte *)from + field->offset;
+		toF = (byte *)to + field->offset;
 
 		if (!deltasNeeded[i]) {
 			// no change
@@ -3145,7 +3147,7 @@ void MSG_ReadDeltaEntity( msg_t *msg, entityState_t *from, entityState_t *to,
 	size_t		numFields;
 	netField_t* entityStateFields;
 	netField_t	*field;
-	int			*fromF, *toF;
+	byte		*fromF, *toF;
 	int			print;
 	int			trunc;
 	int			startBit, endBit;
@@ -3202,8 +3204,8 @@ void MSG_ReadDeltaEntity( msg_t *msg, entityState_t *from, entityState_t *to,
 	to->number = number;
 
 	for ( i = 0, field = entityStateFields ; i < lc ; i++, field++ ) {
-		fromF = (int *)( (byte *)from + field->offset );
-		toF = (int *)( (byte *)to + field->offset );
+		fromF = (byte *)from + field->offset;
+		toF = (byte *)to + field->offset;
 #if 1
 		// su44: trying to find the cause of "unrecognized entity field type" error.
 		// It seems that "field" ptr got screwed somewhere
@@ -3213,7 +3215,7 @@ void MSG_ReadDeltaEntity( msg_t *msg, entityState_t *from, entityState_t *to,
 #endif
 		if ( ! MSG_ReadBits( msg, 1 ) ) {
 			// no change
-			*toF = *fromF;
+			Com_Memcpy( toF, fromF, field->size );
 		} else {
 			switch (field->type) {
 				case netFieldType_e::regular:
@@ -3253,10 +3255,10 @@ void MSG_ReadDeltaEntity( msg_t *msg, entityState_t *from, entityState_t *to,
 		}
 	}
 	for ( i = lc, field = &entityStateFields[lc] ; i < numFields ; i++, field++ ) {
-		fromF = (int *)( (byte *)from + field->offset );
-		toF = (int *)( (byte *)to + field->offset );
+		fromF = (byte *)from + field->offset;
+		toF = (byte *)to + field->offset;
 		// no change
-		*toF = *fromF;
+		Com_Memcpy( toF, fromF, field->size );
 	}
 
 	if ( print ) {
@@ -3846,7 +3848,7 @@ void MSG_ReadDeltaPlayerstate(msg_t *msg, playerState_t *from, playerState_t *to
 	size_t		numFields;
 	int			startBit, endBit;
 	int			print;
-	int			*fromF, *toF;
+	byte		*fromF, *toF;
 	int			trunc;
 	playerState_t	dummy;
 
@@ -3878,13 +3880,15 @@ void MSG_ReadDeltaPlayerstate(msg_t *msg, playerState_t *from, playerState_t *to
     playerStateFields = MSG_GetPlayerStateFields(numFields);
 
 	lc = MSG_ReadByte(msg);
-	assert(lc <= numFields);
+	if ( lc < 0 || (size_t)lc > numFields ) {
+		Com_Error( ERR_DROP, "MSG_ReadDeltaPlayerstate: invalid field count %i (max %zu)", lc, numFields );
+	}
 	for ( i = 0, field = playerStateFields ; i < lc ; i++, field++ ) {
-		fromF = (int *)( (byte *)from + field->offset );
-		toF = (int *)( (byte *)to + field->offset );
+		fromF = (byte *)from + field->offset;
+		toF = (byte *)to + field->offset;
 		if ( ! MSG_ReadBits( msg, 1 ) ) {
 			// no change
-			*toF = *fromF;
+			Com_Memcpy( toF, fromF, field->size );
 		} else {
 			switch ( field->type ) {
 				case netFieldType_e::regular:
@@ -3905,14 +3909,13 @@ void MSG_ReadDeltaPlayerstate(msg_t *msg, playerState_t *from, playerState_t *to
 				default:
 					break;
 			}
-//Com_DPrintf( "value int %i, float %f\n", *toF, *(float *)toF );
 		}
 	}
 	for ( i=lc,field = &playerStateFields[lc];i<numFields; i++, field++) {
-		fromF = (int *)( (byte *)from + field->offset );
-		toF = (int *)( (byte *)to + field->offset );
+		fromF = (byte *)from + field->offset;
+		toF = (byte *)to + field->offset;
 		// no change
-		*toF = *fromF;
+		Com_Memcpy( toF, fromF, field->size );
 	}
 
 
@@ -3923,7 +3926,7 @@ void MSG_ReadDeltaPlayerstate(msg_t *msg, playerState_t *from, playerState_t *to
 			LOG("PS_STATS");
 			bits = MSG_ReadLong(msg);
 			for (i=0 ; i<MAX_STATS ; i++) {
-				if (bits & (1<<i) ) {
+				if ((unsigned int)bits & (1u<<i) ) {
 					to->stats[i] = MSG_ReadShort(msg);
 				}
 			}

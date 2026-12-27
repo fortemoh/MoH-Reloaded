@@ -659,8 +659,8 @@ gotnewcl:
 		}
 	}
 
-	ch = &svs.challenges[i];
-	if (ch) {
+	if (i < MAX_CHALLENGES) {
+		ch = &svs.challenges[i];
 		newcl->gamespyId = ch->gamespyId;
 	}
 
@@ -711,11 +711,11 @@ Destructor for data allocated in a client structure
 void SV_FreeClient(client_t *client)
 {
 #ifdef USE_VOIP
-	int index;
+	int i;
 	
-	for(index = client->queuedVoipIndex; index < client->queuedVoipPackets; index++)
+	for(i = 0; i < client->queuedVoipPackets; i++)
 	{
-		index %= ARRAY_LEN(client->voipPacket);
+		int index = (client->queuedVoipIndex + i) % ARRAY_LEN(client->voipPacket);
 		
 		Z_Free(client->voipPacket[index]);
 	}
@@ -1447,12 +1447,16 @@ static void SV_VerifyPaks_f( client_t *cl ) {
 			}
 			*/
 			// store checksums since tokenization is not re-entrant
-			for (i = 0; nCurArg < nClientPaks; i++) {
+			for (i = 0; nCurArg < nClientPaks && i < (int)ARRAY_LEN(nClientChkSum); i++) {
 				nClientChkSum[i] = atoi(Cmd_Argv(nCurArg++));
 			}
 
 			// store number to compare against (minus one cause the last is the number of checksums)
 			nClientPaks = i - 1;
+			if (nClientPaks < 0) {
+				bGood = qfalse;
+				break;
+			}
 
 			// make sure none of the client check sums are the same
 			// so the client can't send 5 the same checksums
@@ -2034,7 +2038,7 @@ void SV_UserVoip(client_t *cl, msg_t *msg, qboolean ignoreData)
 	flags = MSG_ReadByte(msg);
 	packetsize = MSG_ReadShort(msg);
 
-	if (msg->readcount > msg->cursize)
+	if (msg->readcount > msg->cursize || packetsize < 0)
 		return;   // short/invalid packet, bail.
 
 	if (packetsize > sizeof (encoded)) {  // overlarge packet?

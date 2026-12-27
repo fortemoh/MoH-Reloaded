@@ -129,6 +129,9 @@ void CL_ParsePacketEntities( msg_t *msg, clSnapshot_t *oldframe, clSnapshot_t *n
 		if ( msg->readcount > msg->cursize ) {
 			Com_Error (ERR_DROP,"CL_ParsePacketEntities: end of message");
 		}
+		if ( newnum < 0 || newnum >= MAX_GENTITIES ) {
+			Com_Error (ERR_DROP,"CL_ParsePacketEntities: invalid entity number %i", newnum);
+		}
 
 		while ( oldnum < newnum ) {
 			// one or more entities from the old packet are unchanged
@@ -937,7 +940,7 @@ void CL_ParseVoip ( msg_t *msg, qboolean ignoreData ) {
 		// reset the decoder just in case.
 		opus_decoder_ctl(clc.opusDecoder[sender], OPUS_RESET_STATE);
 		seqdiff = 0;
-	} else if (seqdiff * VOIP_MAX_PACKET_SAMPLES*2 >= sizeof (decoded)) { // dropped more than we can handle?
+	} else if ((size_t)seqdiff >= sizeof(decoded) / (VOIP_MAX_PACKET_SAMPLES * 2)) { // dropped more than we can handle?
 		// just start over.
 		Com_DPrintf("VoIP: Dropped way too many (%d) frames from client #%d\n",
 		            seqdiff, sender);

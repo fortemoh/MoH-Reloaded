@@ -659,18 +659,22 @@ void CL_ReadDemoMessage( void ) {
 	MSG_Init( &buf, bufData, sizeof( bufData ) );
 
 	// get the length
-	r = FS_Read (&buf.cursize, 4, clc.demofile);
-	if ( r != 4 ) {
-		CL_DemoCompleted ();
-		return;
-	}
-	buf.cursize = LittleLong( buf.cursize );
-	if ( buf.cursize == (uint32_t)-1) {
-		CL_DemoCompleted ();
-		return;
-	}
-	if ( buf.cursize > buf.maxsize ) {
-		Com_Error (ERR_DROP, "CL_ReadDemoMessage: demoMsglen > MAX_MSGLEN");
+	{
+		int len;
+		r = FS_Read (&len, 4, clc.demofile);
+		if ( r != 4 ) {
+			CL_DemoCompleted ();
+			return;
+		}
+		len = LittleLong( len );
+		if ( len == -1 ) {
+			CL_DemoCompleted ();
+			return;
+		}
+		if ( len < 0 || (size_t)len > buf.maxsize ) {
+			Com_Error (ERR_DROP, "CL_ReadDemoMessage: demoMsglen > MAX_MSGLEN");
+		}
+		buf.cursize = (size_t)len;
 	}
 	r = FS_Read( buf.data, buf.cursize, clc.demofile );
 	if ( r != buf.cursize ) {

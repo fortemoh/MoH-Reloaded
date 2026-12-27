@@ -316,8 +316,8 @@ void init_qrec(qr_t* qrec,
         cr = *qrec;
     }
 
-    strcpy(cr->gamename, gamename);
-    strcpy(cr->secret_key, secret_key);
+    Q_strncpyz(cr->gamename, gamename ? gamename : "", sizeof(cr->gamename));
+    Q_strncpyz(cr->secret_key, secret_key ? secret_key : "", sizeof(cr->secret_key));
 
     cr->qport = qport;
     cr->lastheartbeat = 0;
@@ -404,14 +404,22 @@ void qr_check_queries(qr_t qrec)
     int queries = 0;
     netadr_t from;
 
-    if (0 == qrec->qport)
+    if (0 == qrec->qport || INVALID_SOCKET == qrec->querysock)
         return;
+#ifndef _WIN32
+    if (qrec->querysock >= FD_SETSIZE)
+        return;
+#endif
 
     FD_ZERO(&set);
     FD_SET(qrec->querysock, &set);
 
     while (queries < QR_MAX_QUERIES_PER_FRAME) {
-        error = select(FD_SETSIZE, &set, NULL, NULL, &timeout);
+#ifdef _WIN32
+        error = select(0, &set, NULL, NULL, &timeout);
+#else
+        error = select((int)qrec->querysock + 1, &set, NULL, NULL, &timeout);
+#endif
         if (gsiSocketIsError(error) || error == 0)
             return;
         //else we have data
@@ -581,10 +589,15 @@ int get_sockaddrin(const char* host, int port, struct sockaddr_in* saddr, struct
         saddr->sin_addr.s_addr = inet_addr(host);
 
     if (saddr->sin_addr.s_addr == INADDR_NONE && strcmp(host, broadcast_t) != 0) {
+        char *addr_ptr = NULL;
         hent = gethostbyname(host);
-        if (!hent)
+        if (!hent || !hent->h_addr_list)
             return 0;
-        saddr->sin_addr.s_addr = *(u_long*)hent->h_addr_list[0];
+        /* macOS arm64 gethostbyname() can return an unaligned h_addr_list pointer. */
+        memcpy(&addr_ptr, hent->h_addr_list, sizeof(addr_ptr));
+        if (!addr_ptr || hent->h_length < (int)sizeof(saddr->sin_addr.s_addr))
+            return 0;
+        memcpy(&saddr->sin_addr.s_addr, addr_ptr, sizeof(saddr->sin_addr.s_addr));
     }
     if (savehent != NULL)
         *savehent = hent;
@@ -597,19 +610,23 @@ Note: the value is stored in a common buffer. If you want to keep it, make a cop
 static char* value_for_key(const char* s, const char* key)
 {
     static int valueindex;
-    char *pos, *pos2;
-    char keyspec[256] = "\\";
+    const char *pos;
+    char *pos2, *end;
+    char keyspec[256];
     static char value[2][256];
 
+    if (!s || !key || strlen(key) + 3 > sizeof(keyspec))
+        return NULL;
+
     valueindex ^= 1;
-    strcat(keyspec, key);
-    strcat(keyspec, "\\");
+    snprintf(keyspec, sizeof(keyspec), "\\%s\\", key);
     pos = strstr(s, keyspec);
     if (!pos)
         return NULL;
     pos += strlen(keyspec);
     pos2 = value[valueindex];
-    while (*pos && *pos != '\\')
+    end = pos2 + sizeof(value[valueindex]) - 1;
+    while (*pos && *pos != '\\' && pos2 < end)
         *pos2++ = *pos++;
     *pos2 = '\0';
     return value[valueindex];
@@ -673,6 +690,9 @@ static void gs_encrypt(uchar* key, int key_len, uchar* buffer_ptr, int buffer_le
     short counter;
     uchar x, y, xorIndex;
     uchar state[256];
+
+    if (key_len <= 0 || buffer_len <= 0)
+        return;
 
     for (counter = 0; counter < 256; counter++)
         state[counter] = (uchar)counter;
@@ -809,9 +829,9 @@ static void send_final(qr_t qrec, struct sockaddr* sender, char* outbuf, char* v
 
     if (validation[0]) {
         keylen = (int)strlen(validation);
-        if (keylen > 128)
+        if (keylen >= (int)sizeof(encrypted_val))
             return;
-        strcpy(encrypted_val, validation);
+        memcpy(encrypted_val, validation, (size_t)keylen);
         gs_encrypt((uchar*)qrec->secret_key, (int)strlen(qrec->secret_key), (uchar*)encrypted_val, keylen);
         gs_encode((uchar*)encrypted_val, keylen, (uchar*)encoded_val);
         snprintf(keyvalue, sizeof(keyvalue), "\\validate\\%s", encoded_val);
@@ -883,7 +903,7 @@ static void qr_parse_query(qr_t qrec, char* query, int len, struct sockaddr* sen
                 send_echo(qrec, sender, buffer, value);
                 break;
             case qtsecure:
-                strcpy(validation, value);
+                Q_strncpyz(validation, value, sizeof(validation));
                 break;
             case qtunknown:
                 break;
@@ -899,7 +919,9 @@ int get_master_count()
 
 void clear_master_list()
 {
-    memset(MasterList, 0, sizeof(MasterList));
+    if (MasterList && MasterMaxCount > 0) {
+        memset(MasterList, 0, sizeof(*MasterList) * MasterMaxCount);
+    }
     MasterCount = 0;
 }
 
@@ -930,6 +952,15 @@ static void send_heartbeat(qr_t qrec, int statechanged)
     snprintf(buf, sizeof(buf), "\\heartbeat\\%d\\gamename\\%s", qrec->qport, qrec->gamename);
     if (statechanged)
         snprintf(&buf[strlen(buf)], sizeof(buf) - strlen(buf), "\\statechanged\\");
+
+    if (MasterCount <= 0 || !MasterList) {
+        qrec->next_master_time = 0;
+        qrec->next_master_pending = 0;
+        qrec->current_master_id = 0;
+        qrec->last_statechanged = -1;
+        qrec->lastheartbeat = current_time();
+        return;
+    }
 
     if (qrec->next_master_delay > 0 && statechanged != 2) {
         //

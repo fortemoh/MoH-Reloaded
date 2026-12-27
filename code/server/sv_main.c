@@ -635,7 +635,11 @@ void SVC_Info( netadr_t from ) {
 
 	// don't count privateclients
 	count = 0;
-	for ( i = sv_privateClients->integer ; i < svs.iNumClients ; i++ ) {
+	i = sv_privateClients->integer;
+	if ( i < 0 ) {
+		i = 0;
+	}
+	for ( ; i < svs.iNumClients ; i++ ) {
 		if ( svs.clients[i].state >= CS_CONNECTED ) {
 			count++;
 		}
@@ -792,7 +796,7 @@ void SV_ConnectionlessPacket( netadr_t from, msg_t *msg ) {
 
 	MSG_ReadByte( msg );		// skip the direction byte
 
-	if (!Q_strncmp("connect", (char *) &msg->data[5], 7)) {
+	if (msg->cursize >= 12 && !Q_strncmp("connect", (char *) &msg->data[5], 7)) {
 		Huff_Decompress(msg, 13);
 	}
 

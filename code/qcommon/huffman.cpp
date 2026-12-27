@@ -467,14 +467,19 @@ void Huff_Decompress(msg_t *mbuf, int offset) {
 	int			ch, i, j;
 	size_t		cch;
 	int			size;	// signed, as ioq3's: a packet shorter than offset must return below
+	int			maxbits;
 	byte		seq[65536];
 	byte*		buffer;
 	huff_t		huff;
 
-	size = mbuf->cursize - offset;
+	if ( offset < 0 || (size_t)offset > mbuf->maxsize || (size_t)offset > mbuf->cursize ) {
+		return;
+	}
+
+	size = (int)(mbuf->cursize - offset);
 	buffer = mbuf->data + offset;
 
-	if ( size <= 0 ) {
+	if ( size < 2 ) {
 		return;
 	}
 
@@ -486,35 +491,43 @@ void Huff_Decompress(msg_t *mbuf, int offset) {
 	huff.lhead->next = huff.lhead->prev = NULL;
 	huff.tree->parent = huff.tree->left = huff.tree->right = NULL;
 
-	cch = buffer[0]*256 + buffer[1];
+	cch = (size_t)buffer[0]*256 + buffer[1];
 	// don't overflow with bad messages
 	if ( cch > mbuf->maxsize - offset ) {
 		cch = mbuf->maxsize - offset;
 	}
+	if ( cch > sizeof(seq) ) {
+		cch = sizeof(seq);
+	}
 	bloc = 16;
+	maxbits = size << 3;
 
-	for ( j = 0; j < cch; j++ ) {
+	for ( j = 0; (size_t)j < cch; j++ ) {
 		ch = 0;
 		// don't overflow reading from the messages
-		// FIXME: would it be better to have an overflow check in get_bit ?
-		if ( (bloc >> 3) > size ) {
-			seq[j] = 0;
+		if ( bloc >= maxbits ) {
 			break;
 		}
-		Huff_Receive(huff.tree, &ch, buffer);				/* Get a character */
+		Huff_offsetReceive(huff.tree, &ch, buffer, &bloc, maxbits);				/* Get a character */
+		if ( bloc > maxbits ) {
+			break;
+		}
 		if ( ch == NYT ) {								/* We got a NYT, get the symbol associated with it */
+			if ( bloc + 8 > maxbits ) {
+				break;
+			}
 			ch = 0;
 			for ( i = 0; i < 8; i++ ) {
 				ch = (ch<<1) + get_bit(buffer);
 			}
 		}
     
-		seq[j] = ch;									/* Write symbol */
+		seq[j] = (byte)ch;								/* Write symbol */
 
 		Huff_addRef(&huff, (byte)ch);								/* Increment node */
 	}
-	mbuf->cursize = cch + offset;
-	Com_Memcpy(mbuf->data + offset, seq, cch);
+	mbuf->cursize = (size_t)j + offset;
+	Com_Memcpy(mbuf->data + offset, seq, (size_t)j);
 }
 
 extern 	int oldsize;

@@ -52,7 +52,7 @@ to the new value before sending out any replies.
 #define FRAGMENT_SIZE			(((chan->remoteAddress.type == NA_LOOPBACK) ? MAX_PACKETLEN : MAX_REMOTE_PACKETLEN) - 100)
 #define	PACKET_HEADER			10			// two ints and a short
 
-#define	FRAGMENT_BIT	(1<<31)
+#define	FRAGMENT_BIT	(1u<<31)
 
 cvar_t		*showpackets;
 cvar_t		*showdrop;
@@ -459,10 +459,12 @@ qboolean Netchan_Process( netchan_t *chan, msg_t *msg ) {
 			return qfalse;
 		}
 
-		if ( chan->fragmentLength > msg->maxsize ) {
-			Com_Printf( "%s:fragmentLength %i > msg->maxsize\n"
+		if ( chan->fragmentLength < 0 || (size_t)chan->fragmentLength + 4 > msg->maxsize ) {
+			Com_Printf( "%s:fragmentLength %i + 4 > msg->maxsize %zu\n"
 				, NET_AdrToString (chan->remoteAddress ),
-				chan->fragmentLength );
+				chan->fragmentLength,
+				msg->maxsize );
+			chan->fragmentLength = 0;
 			return qfalse;
 		}
 
@@ -546,6 +548,10 @@ void NET_SendLoopPacket (netsrc_t sock, size_t length, const void *data, netadr_
 {
 	int		i;
 	loopback_t	*loop;
+
+	if ( length > sizeof( loop->msgs[0].data ) ) {
+		Com_Error( ERR_DROP, "NET_SendLoopPacket: length %zu exceeds MAX_PACKETLEN", length );
+	}
 
 	loop = &loopbacks[sock^1];
 
