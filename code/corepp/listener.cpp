@@ -396,20 +396,20 @@ int HashCode<Event *>(Event *const& key)
 template<>
 int HashCode<command_t>(const command_t& key)
 {
-    const char *p;
-    int         hash = 0;
+    const char  *p;
+    unsigned int hash = 0;
 
     if (key.type == EV_NORMAL || key.type == EV_RETURN) {
         for (p = key.command; *p; p++) {
-            hash = tolower(*p) + 31 * hash;
+            hash = (unsigned int)tolower((unsigned char)*p) + 31u * hash;
         }
     } else {
         for (p = key.command; *p; p++) {
-            hash = *p + 31 * hash;
+            hash = (unsigned int)(int)*p + 31u * hash;
         }
     }
 
-    return hash;
+    return (int)hash;
 }
 
 #if defined(ARCHIVE_SUPPORTED)

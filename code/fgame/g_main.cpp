@@ -552,8 +552,8 @@ void G_RunFrame(int levelTime, int frameTime)
             assert(edict->inuse);
             assert(edict->entity);
 
-            Actor *actor = static_cast<Actor *>(edict->entity);
-            if (actor->IsSubclassOfActor()) {
+            if (edict->entity->IsSubclassOfActor()) {
+                Actor *actor                  = static_cast<Actor *>(edict->entity);
                 actor->m_bUpdateAnimDoneFlags = false;
                 if (actor->m_bAnimating) {
                     actor->PreAnimate();

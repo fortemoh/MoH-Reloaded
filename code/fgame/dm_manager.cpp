@@ -377,7 +377,7 @@ PlayerStart *DM_Team::GetRandomSpawnpointWithMetric(
     int          numSpots = 0;
     int          iPoint   = 0;
 
-    for (int i = 1; i <= m_spawnpoints.NumObjects(); i++) {
+    for (int i = 1; i <= m_spawnpoints.NumObjects() && numSpots < (int)ARRAY_LEN(points); i++) {
         spot = m_spawnpoints.ObjectAt(i);
         if (spot->m_bForbidSpawns || player->GetLastSpawnpoint() == spot) {
             continue;
@@ -406,7 +406,7 @@ PlayerStart *DM_Team::GetRandomSpawnpointWithMetric(
 
     numSpots = 0;
 
-    for (int i = 1; i <= m_spawnpoints.NumObjects(); i++) {
+    for (int i = 1; i <= m_spawnpoints.NumObjects() && numSpots < (int)ARRAY_LEN(points); i++) {
         spot = m_spawnpoints.ObjectAt(i);
         if (spot->m_bForbidSpawns) {
             continue;
@@ -463,7 +463,7 @@ PlayerStart *DM_Team::GetRandomSpawnpointWithMetric(
 
     numSpots = 0;
 
-    for (int i = 1; i <= m_spawnpoints.NumObjects(); i++) {
+    for (int i = 1; i <= m_spawnpoints.NumObjects() && numSpots < (int)ARRAY_LEN(points); i++) {
         spot = m_spawnpoints.ObjectAt(i);
         if (!spot->m_bForbidSpawns || player->GetLastSpawnpoint() != spot) {
             continue;

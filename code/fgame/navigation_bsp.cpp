@@ -774,8 +774,8 @@ void NavigationBSP::UnpackTerraPatch(const cTerraPatch_t *pPacked, cTerraPatchUn
         throw ScriptException("invalid map: terrain has lmapScale <= 0");
     }
 
-    pUnpacked->x0     = ((int)pPacked->x << 6);
-    pUnpacked->y0     = ((int)pPacked->y << 6);
+    pUnpacked->x0     = ((int)pPacked->x * 64);
+    pUnpacked->y0     = ((int)pPacked->y * 64);
     pUnpacked->z0     = pPacked->iBaseHeight;
     pUnpacked->iNorth = pPacked->iNorth;
     pUnpacked->iEast  = pPacked->iEast;

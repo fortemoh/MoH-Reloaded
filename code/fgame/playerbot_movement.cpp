@@ -40,9 +40,13 @@ BotMovement::BotMovement()
     m_iCheckPathTime = 0;
     m_iTempAwayTime  = 0;
     m_iNumBlocks     = 0;
+    m_iLastBlockTime = 0;
 
     m_bAvoidCollision     = false;
     m_iCollisionCheckTime = 0;
+
+    m_bJump          = false;
+    m_iJumpCheckTime = 0;
 }
 
 BotMovement::~BotMovement()

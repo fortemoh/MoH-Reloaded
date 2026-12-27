@@ -1371,8 +1371,8 @@ int Sentient::CheckHitLocation(int iLocation)
 
 void Sentient::ArmorDamage(Event *ev)
 {
-    Entity   *inflictor;
-    Sentient *attacker;
+    Entity *inflictor;
+    Entity *attacker;
     float     damage;
     Vector    momentum;
     Vector    position;
@@ -1402,7 +1402,7 @@ void Sentient::ArmorDamage(Event *ev)
         return;
     }
 
-    attacker     = (Sentient *)ev->GetEntity(1);
+    attacker     = ev->GetEntity(1);
     damage       = ev->GetFloat(2);
     inflictor    = ev->GetEntity(3);
     position     = ev->GetVector(4);
@@ -1538,7 +1538,7 @@ void Sentient::ArmorDamage(Event *ev)
 
     if (!(flags & FL_GODMODE)
         && ((g_gametype->integer != GT_SINGLE_PLAYER) || !(attacker) || (attacker) == this
-            || !(attacker->IsSubclassOfSentient()) || (attacker->m_Team != m_Team))) {
+            || !(attacker->IsSubclassOfSentient()) || (static_cast<Sentient *>(attacker)->m_Team != m_Team))) {
         health -= damage;
     }
 

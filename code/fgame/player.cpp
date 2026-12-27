@@ -10152,9 +10152,10 @@ void Player::ArmorDamage(Event *ev)
             return;
         }
 
-        Player *attacker = (Player *)ev->GetEntity(1);
+        Entity *attackerEnt = ev->GetEntity(1);
 
-        if (attacker && attacker->IsSubclassOfPlayer() && attacker != this) {
+        if (attackerEnt && attackerEnt->IsSubclassOfPlayer() && attackerEnt != this) {
+            Player *attacker = static_cast<Player *>(attackerEnt);
             if (g_gametype->integer >= GT_TEAM && attacker->GetDM_Team() == GetDM_Team()) {
                 // check for team damage
                 if ((g_teamdamage->integer & 2) && mod != MOD_TELEFRAG) {
