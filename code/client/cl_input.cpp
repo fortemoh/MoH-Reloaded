@@ -112,6 +112,15 @@ void IN_MouseOff( void ) {
 	in_guimouse = qfalse;
 }
 
+// The game view and the system cursor can regain focus in either order.
+// The scoreboard can still own the pointer while gameplay has the keys.
+void CL_RestoreGameMouse( void ) {
+	if ( in_guimouse && clc.state == CA_ACTIVE && !Key_GetCatcher()
+		&& !UI_ScoreboardCursor() && !UI_MenuActive() && !UI_ConsoleIsVisible() && !UI_BindActive() ) {
+		IN_MouseOff();
+	}
+}
+
 void IN_MLookDown( void ) {
 	in_mlooking = qtrue;
 }

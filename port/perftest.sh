@@ -22,7 +22,7 @@ if [ $# -eq 0 ]; then
 	"$out/entities"
 	clang++ "${flags[@]}" -std=gnu++17 -Wl,-dead_strip port/tests/latency.cpp -o "$out/latency"
 	"$out/latency"
-	clang++ "${flags[@]}" -std=gnu++17 -Wl,-dead_strip port/tests/cmdmouse.cpp -o "$out/cmdmouse"
+	clang++ "${flags[@]}" -std=gnu++17 -DAPP_MODULE -Wl,-dead_strip port/tests/cmdmouse.cpp code/client/cl_cgame.cpp -o "$out/cmdmouse"
 	"$out/cmdmouse"
 	# This translation unit tests only CPU-side records. No generated shader library required.
 	echo 'static const unsigned char tr_mtl_metallib[] = {0}; static const unsigned tr_mtl_metallib_len = 1;' > "$out/tr_mtl_metallib.h"

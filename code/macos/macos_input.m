@@ -804,6 +804,7 @@ static long long	in_eventOldest, in_eventNewest, in_rawDrain;
 
 static void IN_SendMouseButton( int button, qboolean down );
 static void IN_DrainRawMouse( RawMouseState *leaving );
+static void IN_WindowFocused( qboolean focused );
 
 /*
 ===============
@@ -1153,7 +1154,7 @@ void MacOS_MouseMotion( NSEvent *event )
 		return;
 	}
 
-	if( in_gobbleMotion || !in_captured || !mouseActive || IN_RawMouseUsed( ) )
+	if( in_gobbleMotion || !in_captured || IN_RawMouseUsed( ) )
 		return;
 
 	// movement over the title bar
@@ -1449,6 +1450,43 @@ static qboolean IN_WarpCursor( CGPoint point )
 	return qtrue;
 }
 
+// Activation, the key window and restoration from the Dock can arrive in any order.
+static qboolean IN_HasFocus( void )
+{
+	return in_window.keyWindow && NSApp.active && !in_window.miniaturized;
+}
+
+// A failed grab must not restart mouse input or discard another movement.
+// Once the cursor is detached, only the hide needs to be retried.
+static void IN_GrabCursor( qboolean detached, qboolean retry )
+{
+	static uint64_t serial; // Only the main thread starts a grab or checks its retry.
+	const uint64_t grab = ++serial;
+
+	dispatch_async( in_cursorQueue, ^{
+		qboolean didDetach = detached || CGAssociateMouseAndMouseCursorPosition( false ) == kCGErrorSuccess;
+		in_cursorHidden = didDetach && CGDisplayHideCursor( kCGNullDirectDisplay ) == kCGErrorSuccess;
+		if( in_cursorHidden )
+			return;
+
+		dispatch_block_t recover = ^{
+			if( !in_captured || grab != serial )
+				return;
+			if( IN_HasFocus( ) )
+				IN_GrabCursor( didDetach, qtrue );
+			else
+				IN_WindowFocused( qfalse );
+		};
+
+		// Retry once on the main queue. Pace further failures to avoid a busy
+		// loop even if the last focus notification has already arrived.
+		if( retry )
+			dispatch_after( dispatch_time( DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC ), dispatch_get_main_queue(), recover );
+		else
+			dispatch_async( dispatch_get_main_queue(), recover );
+	} );
+}
+
 /*
 ===============
 IN_Capture
@@ -1459,7 +1497,7 @@ short freeze of the mouse) and hidden, and the first movement event after it is 
 Released, the cursor follows the mouse again and shows, as the UI's cursor at once. The capture leaves the cursor
 rects alone (SDL also put an invisible cursor there): the hide is enough, and rebuilding them cost 0.6-1.3 ms in a
 window, up to 2.5 ms after a load. The detach and the hide wait for the WindowServer (0.3-1 ms in a window), so
-they run on in_cursorQueue, in order, and the frame goes on; the cursor is hidden before the next frame starts.
+they run on in_cursorQueue, in order. A failed grab can be retried once the transition settles.
 The warp stays here: the first movement after it is the one dropped. The release first waits for that queue, then
 sets the UI's cursor while the cursor is still hidden (0.3 ms, ~1 ms once it shows; the rects' rebuild took
 1.2-1.5) and shows it (docs/METAL_PORT_PLAN.md, Phase 5 "Session 38 result", "Session 39 result").
@@ -1476,21 +1514,10 @@ static void IN_Capture( qboolean capture )
 	{
 		if( capture )
 		{
-			qboolean hide = in_focused && !in_cursorHidden;
-
-			if( in_focused )
-			{
-				IN_WarpCursor( IN_WindowCenter( ) );
-				in_skipMotion = qtrue;
-			}
-			if( hide )
-				in_cursorHidden = qtrue;
-
-			dispatch_async( in_cursorQueue, ^{
-				CGAssociateMouseAndMouseCursorPosition( false );
-				if( hide )
-					CGDisplayHideCursor( kCGNullDirectDisplay );
-			} );
+			CL_RestoreGameMouse( );
+			IN_WarpCursor( IN_WindowCenter( ) );
+			in_skipMotion = qtrue;
+			IN_GrabCursor( qfalse, qfalse );
 		}
 		else
 		{
@@ -1568,19 +1595,20 @@ IN_ActivateMouse
 */
 static void IN_ActivateMouse( qboolean isFullscreen )
 {
-	if( !mouseAvailable || !in_window )
-		return;
+	// A windowed mouse can be active without capture when in_nograb is set.
+	const qboolean ready = isFullscreen ? in_captured : mouseActive;
 
-	if( !mouseActive )
+	if( !ready )
 	{
-		// Fixed: active before the pump, not after it: the focus lost and got back in there releases the mouse, which
-		// then counted as captured, and in fullscreen stayed free (the cursor showed, the view didn't turn)
+		if( !mouseAvailable || !in_window )
+			return;
+
+		// A focus loss during the event pump can clear mouseActive again.
 		mouseActive = qtrue;
 		IN_Capture( isFullscreen || !in_nograb->integer );
 
 		IN_GobbleMotionEvents( );
 	}
-	// in_nograb makes no sense in fullscreen mode
 	else if( !isFullscreen && in_nograb->modified )
 	{
 		IN_Capture( !in_nograb->integer );
@@ -1617,8 +1645,8 @@ static void IN_DeactivateMouse( void )
 ===============
 MacOS_ReleaseMouse
 
-A dialog is coming (MacOS_DialogBegin): the cursor goes back to the system where it is parked, as on a focus loss,
-without a pump (a dialog can come from anywhere, even from inside one). IN_Frame captures it again afterwards.
+Release without pumping more events inside a dialog or fullscreen transition.
+IN_Frame captures again when the game window is ready.
 ===============
 */
 void MacOS_ReleaseMouse( void )
@@ -1773,16 +1801,27 @@ static void IN_ObserveWindow( void )
 {
 	NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
 	NSOperationQueue *queue = nil;	// run on the posting thread, inside the pump
+	void (^focusChanged)( NSNotification * ) = ^( NSNotification *n ) {
+		qboolean focused = IN_HasFocus( );
+
+		if( focused != in_focused )
+			IN_WindowFocused( focused );
+	};
 
 	in_windowObservers = @[
-		[center addObserverForName:NSWindowDidBecomeKeyNotification object:in_window queue:queue
-			usingBlock:^( NSNotification *n ) { IN_WindowFocused( qtrue ); }],
-		[center addObserverForName:NSWindowDidResignKeyNotification object:in_window queue:queue
-			usingBlock:^( NSNotification *n ) { IN_WindowFocused( qfalse ); }],
+		[center addObserverForName:NSApplicationDidBecomeActiveNotification object:NSApp queue:queue usingBlock:focusChanged],
+		[center addObserverForName:NSApplicationDidResignActiveNotification object:NSApp queue:queue usingBlock:focusChanged],
+		[center addObserverForName:NSWindowDidBecomeKeyNotification object:in_window queue:queue usingBlock:focusChanged],
+		[center addObserverForName:NSWindowDidResignKeyNotification object:in_window queue:queue usingBlock:focusChanged],
 		[center addObserverForName:NSWindowDidMiniaturizeNotification object:in_window queue:queue
-			usingBlock:^( NSNotification *n ) { Cvar_SetValue( "com_minimized", 1 ); }],
+			usingBlock:^( NSNotification *n ) { Cvar_SetValue( "com_minimized", 1 ); focusChanged( n ); }],
 		[center addObserverForName:NSWindowDidDeminiaturizeNotification object:in_window queue:queue
-			usingBlock:^( NSNotification *n ) { Cvar_SetValue( "com_minimized", 0 ); }],
+			usingBlock:^( NSNotification *n ) { Cvar_SetValue( "com_minimized", 0 ); focusChanged( n ); }],
+		// A Space transition can restore the system cursor while the window stays key.
+		[center addObserverForName:NSWindowDidEnterFullScreenNotification object:in_window queue:queue
+			usingBlock:^( NSNotification *n ) { MacOS_ReleaseMouse( ); focusChanged( n ); }],
+		[center addObserverForName:NSWindowDidExitFullScreenNotification object:in_window queue:queue
+			usingBlock:^( NSNotification *n ) { MacOS_ReleaseMouse( ); focusChanged( n ); }],
 		[center addObserverForName:NSWindowDidResizeNotification object:in_window queue:queue
 			usingBlock:^( NSNotification *n ) { IN_WindowResized(); }],
 		[center addObserverForName:NSWindowDidChangeBackingPropertiesNotification object:in_window queue:queue
@@ -1935,14 +1974,14 @@ void IN_Init( void *windowData )
 			dispatch_queue_attr_make_with_qos_class( DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0 ) );
 
 	// in_restart releases the mouse (before in_mouse 0 can keep SDL's capture on), IN_Frame captures it again
-	in_focused = in_window.keyWindow;
+	in_focused = IN_HasFocus( );
 	IN_DeactivateMouse( );
 	mouseAvailable = ( in_mouse->value != 0 );
 
 	if( in_mouseRaw->integer )
 		IN_InitRawMouse( );
 
-	Cvar_SetValue( "com_unfocused",	!in_window.keyWindow );
+	Cvar_SetValue( "com_unfocused", !in_focused );
 	Cvar_SetValue( "com_minimized", in_window.miniaturized );
 
 	Com_DPrintf( "------------------------------------\n" );

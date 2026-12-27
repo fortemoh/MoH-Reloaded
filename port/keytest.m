@@ -1,6 +1,7 @@
 // Local NSEvents and an in-memory keymap. No event posting, keyboard or focus changes.
 // Simulate a second device callback immediately after the detach unlock.
 #include <os/lock.h>
+#include <assert.h>
 static void (^afterUnlock)(void);
 static void unlockAndRun(os_unfair_lock *lock)
 {
@@ -11,10 +12,39 @@ static void unlockAndRun(os_unfair_lock *lock)
         run();
     }
 }
+// Keep the capture tests entirely local, including the cursor and the app's activation.
+#import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
+#import <GameController/GameController.h>
+static id testApp;
+static int grabs, hides, shows, restores, focusReads;
+static dispatch_block_t pendingRetry;
+static void deferRetry(dispatch_time_t when, dispatch_queue_t queue, dispatch_block_t retry) {
+    assert(queue == dispatch_get_main_queue() && !pendingRetry);
+    pendingRetry = retry;
+}
+static BOOL failGrab, failHide;
+static CGError associate(BOOL connected) {
+    if (connected) return kCGErrorSuccess;
+    ++grabs;
+    return failGrab ? kCGErrorFailure : kCGErrorSuccess;
+}
+static CGError hideCursor(void) {
+    if (failHide) return kCGErrorFailure;
+    ++hides;
+    return kCGErrorSuccess;
+}
+#define dispatch_after deferRetry
+#define NSApp ((NSApplication *)testApp)
+#define CGAssociateMouseAndMouseCursorPosition associate
+#define CGDisplayHideCursor(display) hideCursor()
+#define CGDisplayShowCursor(display) (++shows)
+#define CGEventCreate(source) NULL
+#define CGWarpMouseCursorPosition(point) ((void)0)
 #define os_unfair_lock_unlock unlockAndRun
 #import "../code/macos/macos_input.m"
 #undef os_unfair_lock_unlock
-#include <assert.h>
+#undef dispatch_after
 
 qkey_t keys[MAX_KEYS];
 clientStatic_t cls;
@@ -23,6 +53,7 @@ static int motionX;
 static cvar_t off;
 static int catcher, presses[MAX_KEYS], releases[MAX_KEYS];
 int Key_GetCatcher(void) { return catcher; }
+int Key_RightModifier(int key, int left) { return left; } // no right-hand bindings in this fixture
 const char *Key_KeynumToString(int key) { return ""; }
 void Com_Printf(const char *fmt, ...) {}
 void Cvar_SetValue(const char *name, float value) {}
@@ -38,10 +69,34 @@ void Com_QueueEvent(int time, sysEventType_t type, int key, int down, size_t len
     keys[key].down = down;
 }
 
+clientConnection_t clc;
+static cvar_t fullscreen = { .integer = 1 };
+cvar_t *cl_r_fullscreen = &fullscreen;
+void CL_RestoreGameMouse(void) { ++restores; }
+void MacOS_PumpEvents(void) {}
+qboolean MacOS_AppStarted(void) { return qfalse; }
+qboolean MacOS_TakeQuitRequest(void) { return qfalse; }
+qboolean UI_TakesText(void) { return qfalse; }
+void CL_LatencyPump(void) {}
+void Cbuf_ExecuteText(int when, const char *text) { assert(0); }
+void Cbuf_AddText(const char *text) { assert(0); }
+int Sys_Milliseconds(void) { return in_eventTime; }
+void Cvar_Set(const char *name, const char *value) {}
+
 @interface KeyWindow : NSObject
+@property(nonatomic, getter=isKeyWindow) BOOL keyWindow;
+@property(nonatomic, getter=isMiniaturized) BOOL miniaturized;
+@property(nonatomic, getter=isActive) BOOL active;
 @end
 @implementation KeyWindow
+- (BOOL)isKeyWindow { ++focusReads; return _keyWindow; }
+- (BOOL)isMiniaturized { ++focusReads; return _miniaturized; }
+- (BOOL)isActive { ++focusReads; return _active; }
 - (id)contentView { return nil; }
+- (NSPoint)mouseLocationOutsideOfEventStream { return NSZeroPoint; }
+- (NSRect)convertRectToScreen:(NSRect)rect { return rect; }
+- (void)invalidateCursorRectsForView:(id)view {}
+- (void)set {}
 @end
 
 static void flags(unsigned bits)
@@ -249,6 +304,202 @@ static void rawButtons(void)
 }
 
 
+static void captureFrame(void)
+{
+    IN_Frame();
+    assert(!in_captured || mouseActive);
+    dispatch_sync(in_cursorQueue, ^{});
+}
+
+// Drain a failure delivered to the main queue without waiting for another input event.
+static void pumpGrab(void)
+{
+    // An unrelated event can arrive first. Stop the loop after the queued retry.
+    dispatch_async(dispatch_get_main_queue(), ^{ CFRunLoopStop(CFRunLoopGetMain()); });
+    CFRunLoopRun();
+    dispatch_sync(in_cursorQueue, ^{});
+}
+
+// Fire the delayed block without advancing the game or waiting on wall time.
+static void retryGrab(void)
+{
+    dispatch_block_t retry = pendingRetry;
+    assert(retry);
+    pendingRetry = nil;
+    retry();
+    dispatch_sync(in_cursorQueue, ^{});
+}
+
+static void recapture(void)
+{
+    KeyWindow *window = (id)in_window;
+    testApp = window;
+    in_cursor = (id)window;
+    clc.state = CA_ACTIVE;
+    catcher = 0;
+    mouseAvailable = qtrue;
+    in_mouseRaw = in_nograb = &off;
+    in_cursorQueue = dispatch_queue_create("test.cursor", DISPATCH_QUEUE_SERIAL);
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    IN_ObserveWindow();
+
+    // The new fullscreen window can become key before the app is active.
+    window.keyWindow = YES;
+    [center postNotificationName:NSWindowDidBecomeKeyNotification object:window];
+    captureFrame();
+    assert(!in_captured && !grabs && !restores);
+    window.active = YES;
+    [center postNotificationName:NSApplicationDidBecomeActiveNotification object:window];
+    captureFrame();
+    assert(in_captured && hides == 1 && grabs == 1 && restores == 1);
+
+    // The Space finishes entering while the window stays key.
+    [center postNotificationName:NSWindowDidEnterFullScreenNotification object:window];
+    captureFrame();
+    assert(focusReads > 0);
+    focusReads = 0;
+    for (int i = 0; i < 10000; ++i) IN_Frame();
+    assert(!focusReads && !pendingRetry);
+    assert(in_captured && grabs == 2 && hides == 2 && shows == 1 && restores == 2);
+
+    window.active = NO;
+    [center postNotificationName:NSApplicationDidResignActiveNotification object:window];
+    assert(!in_captured && hides == shows);
+    window.miniaturized = YES;
+    [center postNotificationName:NSWindowDidMiniaturizeNotification object:window];
+    window.active = YES;
+    [center postNotificationName:NSApplicationDidBecomeActiveNotification object:window];
+    captureFrame();
+    assert(!in_captured && grabs == 2);
+
+    // Failed connection and hide attempts must not unbalance the system cursor.
+    window.miniaturized = NO;
+    [center postNotificationName:NSWindowDidDeminiaturizeNotification object:window];
+    failGrab = YES;
+    captureFrame();
+    assert(grabs == 3 && hides == shows && !pendingRetry);
+    TestMotion *motion = [TestMotion new];
+    MacOS_MouseMotion((id)motion); // the initial warp
+    const int x = motionX;
+    pumpGrab();
+    assert(grabs == 4 && pendingRetry);
+
+    // Further refusals must not spin, restart input or lose motion.
+    for (int i = 0; i < 240; ++i) {
+        pumpGrab();
+        MacOS_MouseMotion((id)motion);
+    }
+    assert(grabs == 4 && restores == 3 && motionX == x + 480);
+
+    failGrab = NO;
+    failHide = YES;
+    retryGrab();
+    assert(grabs == 5 && hides == shows && pendingRetry);
+    failHide = NO;
+    retryGrab();
+    assert(grabs == 5 && hides == shows + 1 && restores == 3 && !pendingRetry && !in_skipMotion);
+    [center postNotificationName:NSWindowDidExitFullScreenNotification object:window];
+    captureFrame();
+    assert(grabs == 6 && hides == shows + 1);
+    // Restoring fullscreen must also grab an already active, ungrabbed mouse.
+    MacOS_ReleaseMouse();
+    fullscreen.integer = 0;
+    cvar_t freeMouse = { .integer = 1 };
+    in_nograb = &freeMouse;
+    captureFrame();
+    assert(mouseActive && !in_captured);
+    fullscreen.integer = 1;
+    captureFrame();
+    assert(mouseActive && in_captured && grabs == 7);
+
+    // Fullscreen defers changes to in_nograb until the mouse is windowed.
+    freeMouse.modified = qtrue;
+    captureFrame();
+    assert(in_captured && freeMouse.modified && grabs == 7);
+    fullscreen.integer = 0;
+    captureFrame();
+    assert(mouseActive && !in_captured && !freeMouse.modified && hides == shows);
+    fullscreen.integer = 1;
+    in_nograb = &off;
+    window.keyWindow = NO;
+    [center postNotificationName:NSWindowDidResignKeyNotification object:window];
+    assert(!mouseActive && !in_captured && hides == shows);
+
+    // A retry from a previous capture must not grab or hide the cursor twice.
+    window.keyWindow = YES;
+    [center postNotificationName:NSWindowDidBecomeKeyNotification object:window];
+    failGrab = YES;
+    captureFrame();
+    window.miniaturized = YES;
+    [center postNotificationName:NSWindowDidMiniaturizeNotification object:window];
+    assert(!in_captured && !pendingRetry);
+    window.miniaturized = NO;
+    [center postNotificationName:NSWindowDidDeminiaturizeNotification object:window];
+    failGrab = NO;
+    captureFrame();
+    pumpGrab();
+    assert(in_captured && grabs == 9 && hides == shows + 1 && !pendingRetry);
+
+    // A retry can run before the app's loss of focus has been delivered.
+    [center postNotificationName:NSWindowDidEnterFullScreenNotification object:window];
+    failGrab = YES;
+    captureFrame();
+    window.active = NO;
+    pumpGrab();
+    assert(!in_focused && !in_captured && grabs == 10 && !pendingRetry);
+
+    // A single refusal clears on the main queue, even with no input.
+    window.active = YES;
+    [center postNotificationName:NSApplicationDidBecomeActiveNotification object:window];
+    captureFrame();
+    failGrab = NO;
+    pumpGrab();
+    assert(in_captured && grabs == 12 && hides == shows + 1 && !pendingRetry);
+
+    // Losing and regaining the key window between frames must start a fresh grab.
+    const int oldGrabs = grabs, oldRestores = restores;
+    window.keyWindow = NO;
+    [center postNotificationName:NSWindowDidResignKeyNotification object:window];
+    assert(!mouseActive && !in_captured && hides == shows);
+    window.keyWindow = YES;
+    [center postNotificationName:NSWindowDidBecomeKeyNotification object:window];
+    failGrab = YES;
+    captureFrame();
+    assert(in_captured && grabs == oldGrabs + 1 && restores == oldRestores + 1);
+    pumpGrab();
+    assert(grabs == oldGrabs + 2 && pendingRetry);
+
+    // A second rapid switch must invalidate the delayed retry from the first.
+    window.active = NO;
+    [center postNotificationName:NSApplicationDidResignActiveNotification object:window];
+    window.active = YES;
+    [center postNotificationName:NSApplicationDidBecomeActiveNotification object:window];
+    failGrab = NO;
+    captureFrame();
+    assert(in_captured && grabs == oldGrabs + 3 && hides == shows + 1);
+    const int beforeMotion = motionX;
+    MacOS_MouseMotion((id)motion); // the new warp
+    assert(motionX == beforeMotion);
+    retryGrab();
+    MacOS_MouseMotion((id)motion);
+    assert(in_captured && grabs == oldGrabs + 3 && hides == shows + 1 && !pendingRetry);
+    assert(restores == oldRestores + 2 && motionX == beforeMotion + 2);
+
+    // A retry queued just before shutdown must leave the desktop alone.
+    const int lastGrab = grabs + 1;
+    MacOS_ReleaseMouse();
+    failHide = YES;
+    captureFrame();
+    pumpGrab();
+    assert(pendingRetry && grabs == lastGrab);
+    IN_Shutdown();
+    failHide = NO;
+    retryGrab();
+    assert(!in_captured && grabs == lastGrab && hides == shows && !pendingRetry);
+    in_cursor = testApp = nil;
+    puts("Fullscreen, focus events, 10000 frames without polling, retries and cancellation passed");
+}
+
 int main(void)
 {
     @autoreleasepool {
@@ -307,5 +558,6 @@ int main(void)
         IN_SendKey(kVK_ANSI_Grave, SC_GRAVE, qfalse);
         assert(presses[K_CONSOLE] == 1 && releases[K_CONSOLE] == 1 && !presses['0']);
         puts("Console key by position passed");
+        recapture();
     }
 }

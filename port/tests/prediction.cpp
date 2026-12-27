@@ -160,8 +160,7 @@ static void cache()
     CG_RP_Anim(1, 7, &out);
     assert(lookups == 74);
     // A server can reuse this slot for a different model.
-    s_learn.runCount[1] = s_learn.runCount[2] = 1;
-    s_learn.runSpeed[1][0] = s_learn.runSpeed[2][0] = 260;
+    s_learn.weapon[1].forward.sample[0] = s_learn.weapon[2].forward.sample[0] = 260;
     s_ents[5].modelindex = 1;
     s_ents[6].modelindex = 2;
     s_ents[5].shownValid = s_ents[6].shownValid = 1;

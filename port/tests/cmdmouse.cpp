@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Offline, using the real mouse sampler, preview and command builder.
-// clang++ -std=gnu++17 -O1 -Icode -Icode/qcommon -Icode/fgame -Wl,-dead_strip port/tests/cmdmouse.cpp -o /tmp/cmdmouse
+// Offline, using the real mouse sampler, command builder and first snapshot after a video restart.
+// clang++ -DAPP_MODULE -std=gnu++17 -O1 -Icode -Icode/qcommon -Icode/fgame -Wl,-dead_strip port/tests/cmdmouse.cpp code/client/cl_cgame.cpp -o /tmp/cmdmouse
 #include "../../code/client/cl_input.cpp"
 #include <cassert>
 
@@ -9,6 +9,9 @@ qboolean com_renderFrame;
 static int viewInputs;
 clientActive_t cl;
 clientStatic_t cls;
+clientConnection_t clc;
+static int catcher;
+static qboolean menu, scoreboard, console, binding;
 clientGameExport_t *cge;
 int anykeydown, com_frameTime;
 static cvar_t zero, unit, scale;
@@ -23,12 +26,21 @@ UColor::UColor(float, float, float, float) {}
 void Com_Printf(const char *, ...) {}
 void Com_DPrintf(const char *, ...) { assert(false); }
 void SCR_DebugGraph(float) {}
-qboolean UI_MenuActive() { return qfalse; }
+qboolean UI_MenuActive() { return menu; }
+qboolean UI_ScoreboardCursor() { return scoreboard; }
+qboolean UI_ConsoleIsVisible() { return console; }
+qboolean UI_BindActive() { return binding; }
+qboolean IN_IsCursorActive() { return qtrue; }
+void IN_GetMousePosition(int *, int *) { assert(false); }
+cvar_t *com_unfocused = &zero;
 qboolean UI_ConsoleIsOpen() { return qfalse; }
-int Key_GetCatcher() { return 0; }
+int Key_GetCatcher() { return catcher; }
 void CL_LatencyMouseMove() {}
 void CL_LatencyMouseEvent() {}
-float CL_RenderTimeFraction() { return 0; }
+cvar_t *cl_activeAction = &zero;
+void UI_ServerLoaded() {}
+void Cbuf_AddText(const char *) { assert(false); }
+void Cvar_Set(const char *, const char *) { assert(false); }
 int64_t Sys_Microseconds() { return 1000; }
 signed char ClampChar(int n) { return n < -128 ? -128 : n > 127 ? 127 : n; }
 
@@ -113,5 +125,36 @@ int main()
     re.ViewInput = nullptr;
     sample(0, 1);
     assert(viewInputs == 1);
-    puts("mouse command transitions, preview, pause, gamestate and view passed");
+
+    // A video restart can recapture the window before play or the view resumes.
+    in_guimouse = qtrue;
+    clc.state = CA_PRIMED;
+    CL_RestoreGameMouse();
+    assert(in_guimouse);
+    char empty[] = "";
+    cl_activeAction->string = empty;
+    CL_FirstSnapshot();
+    assert(clc.state == CA_ACTIVE && !in_guimouse);
+
+    in_guimouse = qtrue;
+    catcher = KEYCATCH_UI;
+    CL_RestoreGameMouse();
+    assert(in_guimouse);
+    catcher = 0;
+    for (qboolean *owner : {&menu, &scoreboard, &console, &binding}) {
+        *owner = qtrue;
+        CL_RestoreGameMouse();
+        assert(in_guimouse);
+        *owner = qfalse;
+    }
+
+    // Ordinary frames never change ownership. The first delta after activation turns the view.
+    CL_UpdateMouse();
+    assert(in_guimouse);
+    CL_RestoreGameMouse();
+    assert(!in_guimouse);
+    const float yaw = cl.viewangles[YAW];
+    sample(3, 0);
+    assert(cl.viewangles[YAW] == yaw - 3);
+    puts("mouse commands, preview, pause, gamestate, view and input ownership passed");
 }
