@@ -1161,8 +1161,9 @@ void CL_FirstSnapshot( void ) {
 	}
 	clc.state = CA_ACTIVE;
 
-	// notify the UI
+	// A video restart can restore the window while the client is still primed.
 	UI_ServerLoaded();
+	CL_RestoreGameMouse();
 
 	// set the timedelta so we are exactly on this first frame
 	cl.serverStartTime = cl.snap.serverTime;

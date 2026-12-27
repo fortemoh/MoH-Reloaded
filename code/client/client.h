@@ -562,6 +562,7 @@ extern	qboolean	in_guimouse;
 
 void IN_MouseOn( void );
 void IN_MouseOff( void );
+void CL_RestoreGameMouse( void );
 void CL_UpdateMouse();
 
 void CL_InitInput (void);

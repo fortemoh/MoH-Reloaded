@@ -99,6 +99,7 @@ void View3D::OnActivate(Event *ev)
     UList<UIWidget *> widgets;
 
     Key_SetCatcher(Key_GetCatcher() & ~KEYCATCH_UI);
+    CL_RestoreGameMouse();
 
     for (wid = getParent()->getFirstChild(); wid; wid = getParent()->getNextChild(wid)) {
         if (wid->getAlwaysOnBottom() && wid != this) {

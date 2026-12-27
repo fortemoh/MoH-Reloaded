@@ -35,7 +35,9 @@ static SDL_Gamepad *gamepad = NULL;
 static SDL_Joystick *stick = NULL;
 
 static qboolean mouseAvailable = qfalse;
-static qboolean mouseActive = qfalse;
+// Active means we accept motion, including with in_nograb or a pending retry.
+static enum { MOUSE_OFF, MOUSE_ACTIVE, MOUSE_RETRY, MOUSE_REFOCUS } mouseState;
+static SDL_TimerID mouseRetry;
 
 // SDL 3 gives the relative motion in floats; whole counts go to the engine
 // and the rest is carried to the next event (SDL 2 truncated each event's
@@ -234,42 +236,51 @@ static void IN_GobbleMotionEvents( void )
 	mouseRemainder[0] = mouseRemainder[1] = 0.0f;
 }
 
-/*
-===============
-IN_ActivateMouse
-===============
-*/
-static void IN_ActivateMouse( qboolean isFullscreen )
+// Keep all window and input state on the main thread. The next input pass
+// applies its usual focus, UI and in_nograb rules before retrying.
+static void SDLCALL IN_RetryMouse( void *data )
 {
-	if (!mouseAvailable || !SDL_WasInit( SDL_INIT_VIDEO ) )
+	if( mouseRetry == (SDL_TimerID)(uintptr_t)data )
+	{
+		mouseRetry = 0;
+		if( mouseState == MOUSE_ACTIVE )
+			mouseState = MOUSE_RETRY;
+	}
+}
+
+static Uint32 SDLCALL IN_QueueMouseRetry( void *data, SDL_TimerID id, Uint32 interval )
+{
+	return SDL_RunOnMainThread( IN_RetryMouse, (void *)(uintptr_t)id, false ) ? 0 : interval;
+}
+
+static void IN_SetMouseCapture( qboolean capture )
+{
+	// A newer request invalidates even a retry already on the main queue.
+	if( mouseRetry )
+	{
+		SDL_RemoveTimer( mouseRetry );
+		mouseRetry = 0;
+	}
+
+	// After a fast focus switch SDL can still have the old request cached.
+	// Reset it after the event pump, since changing modes flushes queued motion.
+	if( !capture || mouseState == MOUSE_REFOCUS )
+	{
+		SDL_SetWindowMouseGrab( SDL_window, false );
+		SDL_SetWindowRelativeMouseMode( SDL_window, false );
+	}
+	if( !capture )
 		return;
 
-	if( !mouseActive )
+	if( SDL_SetWindowRelativeMouseMode( SDL_window, true ) && SDL_SetWindowMouseGrab( SDL_window, true ) )
+		CL_RestoreGameMouse( );
+	else
 	{
-		SDL_SetWindowRelativeMouseMode( SDL_window, true );
-		SDL_SetWindowMouseGrab( SDL_window, true );
-
-		IN_GobbleMotionEvents( );
+		// A transition can outlast its last focus notification. Only failures arm a timer.
+		mouseRetry = SDL_AddTimer( 100, IN_QueueMouseRetry, NULL );
+		if( !mouseRetry )
+			Com_DPrintf( "Mouse capture retry unavailable: %s\n", SDL_GetError( ) );
 	}
-
-	// in_nograb makes no sense in fullscreen mode
-	if( !isFullscreen )
-	{
-		if( in_nograb->modified || !mouseActive )
-		{
-			if( in_nograb->integer ) {
-				SDL_SetWindowRelativeMouseMode( SDL_window, false );
-				SDL_SetWindowMouseGrab( SDL_window, false );
-			} else {
-				SDL_SetWindowRelativeMouseMode( SDL_window, true );
-				SDL_SetWindowMouseGrab( SDL_window, true );
-			}
-
-			in_nograb->modified = qfalse;
-		}
-	}
-
-	mouseActive = qtrue;
 }
 
 /*
@@ -290,19 +301,61 @@ static void IN_DeactivateMouse( qboolean isFullscreen )
 	if( !mouseAvailable )
 		return;
 
-	if( mouseActive )
+	if( mouseState != MOUSE_OFF )
 	{
 		IN_GobbleMotionEvents( );
 
-		SDL_SetWindowMouseGrab( SDL_window, false );
-		SDL_SetWindowRelativeMouseMode( SDL_window, false );
+		IN_SetMouseCapture( qfalse );
 
 		// Don't warp the mouse unless the cursor is within the window
 		if( SDL_GetWindowFlags( SDL_window ) & SDL_WINDOW_MOUSE_FOCUS )
 			SDL_WarpMouseInWindow( SDL_window, cls.glconfig.vidWidth / 2, cls.glconfig.vidHeight / 2 );
 
-		mouseActive = qfalse;
+		mouseState = MOUSE_OFF;
 	}
+}
+
+static void IN_MouseFocus( qboolean focused )
+{
+	if( mouseState == MOUSE_OFF )
+		return;
+
+	if( focused )
+		CL_RestoreGameMouse( );
+	else
+		mouseState = MOUSE_REFOCUS;
+}
+
+static void IN_UpdateMouse( qboolean fullscreen )
+{
+	// In a window the UI, console and loading screens use the free cursor.
+	const qboolean loading = clc.state != CA_DISCONNECTED && clc.state != CA_ACTIVE;
+	if( !fullscreen && ( loading || ( Key_GetCatcher( ) & ( KEYCATCH_CONSOLE | KEYCATCH_UI ) ) ) )
+	{
+		IN_DeactivateMouse( qfalse );
+		return;
+	}
+
+	if( mouseState == MOUSE_ACTIVE && ( fullscreen || !in_nograb->modified ) )
+		return;
+
+	if( !mouseAvailable || !SDL_WasInit( SDL_INIT_VIDEO ) )
+		return;
+
+	if( !( SDL_GetWindowFlags( SDL_window ) & SDL_WINDOW_INPUT_FOCUS ) )
+	{
+		IN_DeactivateMouse( fullscreen );
+		return;
+	}
+
+	const qboolean starting = mouseState == MOUSE_OFF;
+	IN_SetMouseCapture( fullscreen || !in_nograb->integer );
+	mouseState = MOUSE_ACTIVE;
+	if( !fullscreen )
+		in_nograb->modified = qfalse;
+
+	if( starting )
+		IN_GobbleMotionEvents( );
 }
 
 // We translate axes movement into keypresses
@@ -481,7 +534,7 @@ static void IN_ShutdownJoystick( void )
 
 static qboolean KeyToAxisAndSign(int keynum, int *outAxis, int *outSign)
 {
-	char *bind;
+	const char *bind;
 
 	if (!keynum)
 		return qfalse;
@@ -1019,7 +1072,7 @@ static void IN_ProcessEvents( void )
 				break;
 
 			case SDL_EVENT_MOUSE_MOTION:
-				if( mouseActive )
+				if( mouseState != MOUSE_OFF )
 				{
 					int dx, dy;
 
@@ -1113,10 +1166,14 @@ static void IN_ProcessEvents( void )
 			case SDL_EVENT_WINDOW_RESTORED:
 			case SDL_EVENT_WINDOW_MAXIMIZED:    Cvar_SetValue( "com_minimized", 0 ); break;
 			case SDL_EVENT_WINDOW_FOCUS_LOST:
-				Cvar_SetValue( "com_unfocused", 1 );
-				Com_QueueEvent( in_eventTime, SE_CLEAR_KEYS, 0, 0, 0, NULL );
+			case SDL_EVENT_WINDOW_FOCUS_GAINED:
+				if( e.window.windowID != SDL_GetWindowID( SDL_window ) )
+					break;
+				Cvar_SetValue( "com_unfocused", e.type == SDL_EVENT_WINDOW_FOCUS_LOST );
+				IN_MouseFocus( e.type == SDL_EVENT_WINDOW_FOCUS_GAINED );
+				if( e.type == SDL_EVENT_WINDOW_FOCUS_LOST )
+					Com_QueueEvent( in_eventTime, SE_CLEAR_KEYS, 0, 0, 0, NULL );
 				break;
-			case SDL_EVENT_WINDOW_FOCUS_GAINED: Cvar_SetValue( "com_unfocused", 0 ); break;
 
 			default:
 				break;
@@ -1170,34 +1227,10 @@ IN_Frame
 */
 void IN_Frame( void )
 {
-	qboolean loading;
-
 	IN_JoyMove( );
 
-	// If not DISCONNECTED (main menu) or ACTIVE (in game), we're loading
-	loading = ( clc.state != CA_DISCONNECTED && clc.state != CA_ACTIVE );
-
-	// update isFullscreen since it might of changed since the last vid_restart
 	cls.glconfig.isFullscreen = Cvar_VariableIntegerValue( "r_fullscreen" ) != 0;
-
-	if( !cls.glconfig.isFullscreen && ( Key_GetCatcher( ) & (KEYCATCH_CONSOLE|KEYCATCH_UI) ) )
-	{
-		// Console is down in windowed mode
-		IN_DeactivateMouse( cls.glconfig.isFullscreen );
-	}
-	else if( !cls.glconfig.isFullscreen && loading )
-	{
-		// Loading in windowed mode
-		IN_DeactivateMouse( cls.glconfig.isFullscreen );
-	}
-	else if( !( SDL_GetWindowFlags( SDL_window ) & SDL_WINDOW_INPUT_FOCUS ) )
-	{
-		// Window not got focus
-		IN_DeactivateMouse( cls.glconfig.isFullscreen );
-	}
-	else
-		IN_ActivateMouse( cls.glconfig.isFullscreen );
-
+	IN_UpdateMouse( cls.glconfig.isFullscreen );
 	IN_UpdateTextInput( );
 	IN_ProcessEvents( );
 
@@ -1240,8 +1273,8 @@ void IN_Init( void *windowData )
 	in_joystick = Cvar_Get( "in_joystick", "0", CVAR_ARCHIVE|CVAR_LATCH );
 	in_joystickThreshold = Cvar_Get( "joy_threshold", "0.15", CVAR_ARCHIVE );
 
-	mouseAvailable = ( in_mouse->value != 0 );
 	IN_DeactivateMouse( Cvar_VariableIntegerValue( "r_fullscreen" ) != 0 );
+	mouseAvailable = ( in_mouse->value != 0 );
 
 	appState = SDL_GetWindowFlags( SDL_window );
 	Cvar_SetValue( "com_unfocused",	!( appState & SDL_WINDOW_INPUT_FOCUS ) );
