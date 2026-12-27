@@ -7,7 +7,7 @@ trGlobals_t tr;
 backEndState_t backEnd;
 refimport_t ri;
 vec3_t vec3_origin;
-cvar_t *r_drawspherelights, *r_entlight_scale;
+cvar_t *r_drawspherelights, *r_entlight_scale, *r_targetGame;
 static mnode_t leaf;
 static int traces;
 
@@ -75,9 +75,10 @@ int main()
 {
     static world_t world;
     byte vis = 1;
-    cvar_t curves = {}, lights = {};
+    cvar_t curves = {}, lights = {}, targetGame = {};
     s_cmNoCurves = &curves;
     r_drawspherelights = &lights;
+    r_targetGame = &targetGame;
     lights.integer = 1;
     tr.world = &world;
     world.vis = &vis;

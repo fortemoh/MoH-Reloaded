@@ -97,11 +97,17 @@ static void checkVertices()
     tr.world = nullptr;
 }
 
+static float testGlobalRadius(dtiki_t *)
+{
+    return 1.0f;
+}
+
 static void checkLights()
 {
     cvar_t enabled{};
     r_drawspherelights = &enabled;
     enabled.integer = 1;
+    ri.TIKI_GlobalRadius = testGlobalRadius;
     cStaticModelUnpacked_t models[2]{};
     dlight_t lights[MAX_DLIGHTS]{};
     backEnd.refdef.dlights = lights;

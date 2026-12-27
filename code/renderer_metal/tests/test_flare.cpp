@@ -5,7 +5,7 @@
 backEndState_t backEnd;
 shaderCommands_t tess;
 suninfo_t s_sun;
-cvar_t *r_lightcoronasize;
+cvar_t *r_lightcoronasize, *r_targetGame;
 static int vertices, traces;
 static bool blocked;
 
@@ -61,6 +61,8 @@ int main()
     tr.ori.modelMatrix[0] = 99;
     backEnd.ori.modelMatrix[0] = 88; // last model in the draw list
 
+    static cvar_t targetGame;
+    r_targetGame = &targetGame;
     ri.CM_BoxTrace = trace;
     s_sun.exists = sunFlare.initted = qtrue;
     VectorSet(s_sun.flaredirection, 0.25f, 1, 0);
