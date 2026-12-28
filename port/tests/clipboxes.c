@@ -62,6 +62,29 @@ static void move(float x, float y, float aheadX, float aheadY, qboolean known, i
     assert(!expected || (fabs(met[0] - metX) < 0.001f && fabs(met[1] - metY) < 0.001f));
 }
 
+static qboolean certified;
+static clipHandle_t inlineModel(int index) { return 1; }
+static qboolean inlineBounds(clipHandle_t model, vec3_t mins, vec3_t maxs)
+{
+    VectorSet(mins, -64, -4, 0);
+    VectorSet(maxs, 64, 4, 128);
+    return certified;
+}
+
+// a door, whose collision may reach past its bounds
+static void door(float x, int flags, qboolean known, int expected)
+{
+    vec3_t start = {0}, end = {2, 0, 0}, mins = {-16, -16, 0}, maxs = {16, 16, 94};
+    trace_t hit = {.fraction = 1};
+    remote.netLerpOrigin[0] = x;
+    remote.currentState.eFlags = flags;
+    certified = known;
+    traces = 0;
+    CG_InvalidateSolidSoA();
+    CG_ClipMoveToEntities(start, mins, maxs, end, -1, CONTENTS_SOLID, &hit, qtrue);
+    assert(traces == expected);
+}
+
 int main(void)
 {
     vec3_t lo = {-16, -16, 0}, hi = {16, 16, 94};
@@ -97,5 +120,12 @@ int main(void)
     move(20, 0, 10, 0, qtrue, 0, 0, 0);         // inside us: put beside us first
     move(20, 0, 32.125f, 0, qfalse, 1, 20, 0);
     down = qfalse;
-    puts("Entity sweeps, masks, network origins, players our own movement meets, rotated boxes and wide capsules passed");
+    remote.currentState.solid = SOLID_BMODEL;
+    cgi.CM_InlineModel        = inlineModel;
+    cgi.CM_InlineModelBounds  = inlineBounds;
+    door(81, 0, qtrue, 1);
+    door(500, 0, qtrue, 0);
+    door(500, 0, qfalse, 1);
+    door(500, EF_LINKANGLES, qtrue, 1);
+    puts("Entity sweeps, doors, masks, network origins, players our own movement meets, rotated boxes and wide capsules passed");
 }

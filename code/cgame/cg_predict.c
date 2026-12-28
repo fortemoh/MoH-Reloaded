@@ -135,6 +135,18 @@ static void CG_RebuildSolidBModels(void)
     cg_solidBModelsValid = qtrue;
 }
 
+static void CG_SetSolidBounds(int i, const vec3_t mins, const vec3_t maxs)
+{
+    const float *o = cg_solidSoA.orig[i];
+
+    cg_solidSoA.wminX[i] = o[0] + mins[0];
+    cg_solidSoA.wmaxX[i] = o[0] + maxs[0];
+    cg_solidSoA.wminY[i] = o[1] + mins[1];
+    cg_solidSoA.wmaxY[i] = o[1] + maxs[1];
+    cg_solidSoA.wminZ[i] = o[2] + mins[2];
+    cg_solidSoA.wmaxZ[i] = o[2] + maxs[2];
+}
+
 static void CG_RebuildSolidSoA(void)
 {
     int i;
@@ -145,6 +157,7 @@ static void CG_RebuildSolidSoA(void)
     for (i = 0; i < cg_numSolidEntities; i++) {
         centity_t           *cent = cg_solidEntities[i];
         const entityState_t *ent  = &cent->currentState;
+        vec3_t               bmins, bmaxs;
 
         cg_solidSoA.cent[i]          = cent;
         cg_solidSoA.number[i]        = ent->number;
@@ -157,9 +170,11 @@ static void CG_RebuildSolidSoA(void)
             cg_solidSoA.cmodel[i]   = cm;
             VectorClear(cg_solidSoA.bmin[i]);
             VectorClear(cg_solidSoA.bmax[i]);
-            if (cm) {
-                // Do not pre-cull SOLID_BMODEL from renderer bounds: CM already
-                // applies its certified brushBoundsValid broadphase safely.
+            if (cm && !cg_solidSoA.hasLinkAngles[i] && cgi.CM_InlineModelBounds(cm, bmins, bmaxs)) {
+                CG_SetSolidBounds(i, bmins, bmaxs);
+            } else if (cm) {
+                // Turned, or its collision can reach past its bounds: every
+                // trace goes to CM.
                 cg_solidSoA.wminX[i] = cg_solidSoA.wminY[i] = cg_solidSoA.wminZ[i] = -1e30f;
                 cg_solidSoA.wmaxX[i] = cg_solidSoA.wmaxY[i] = cg_solidSoA.wmaxZ[i] =  1e30f;
             } else {
@@ -167,7 +182,6 @@ static void CG_RebuildSolidSoA(void)
                 cg_solidSoA.wmaxX[i] = cg_solidSoA.wmaxY[i] = cg_solidSoA.wmaxZ[i] = -1e30f;
             }
         } else {
-            vec3_t bmins, bmaxs;
             cg_solidSoA.isBModel[i] = 0;
             cg_solidSoA.cmodel[i]   = 0;
             IntegerToBoundingBox(ent->solid, bmins, bmaxs);
@@ -178,12 +192,7 @@ static void CG_RebuildSolidSoA(void)
                 cg_solidSoA.wminX[i] = cg_solidSoA.wminY[i] = cg_solidSoA.wminZ[i] = -1e30f;
                 cg_solidSoA.wmaxX[i] = cg_solidSoA.wmaxY[i] = cg_solidSoA.wmaxZ[i] =  1e30f;
             } else {
-                cg_solidSoA.wminX[i] = cent->netLerpOrigin[0] + bmins[0];
-                cg_solidSoA.wmaxX[i] = cent->netLerpOrigin[0] + bmaxs[0];
-                cg_solidSoA.wminY[i] = cent->netLerpOrigin[1] + bmins[1];
-                cg_solidSoA.wmaxY[i] = cent->netLerpOrigin[1] + bmaxs[1];
-                cg_solidSoA.wminZ[i] = cent->netLerpOrigin[2] + bmins[2];
-                cg_solidSoA.wmaxZ[i] = cent->netLerpOrigin[2] + bmaxs[2];
+                CG_SetSolidBounds(i, bmins, bmaxs);
             }
         }
     }

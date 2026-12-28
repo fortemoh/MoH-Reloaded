@@ -317,6 +317,7 @@ static void SetupCgameHooks(int movefpsVal, float decayMs, int protocol = 8)
     cgi.R_Model_GetHandle = [](qhandle_t) -> dtiki_t * { return nullptr; };
     cgi.Tag_NumForName    = [](dtiki_t *, const char *) -> int { return -1; };
     cgi.CM_InlineModel    = [](int index) -> clipHandle_t { return index; };
+    cgi.CM_InlineModelBounds = [](clipHandle_t, vec3_t, vec3_t) -> qboolean { return qfalse; };
     cgi.CM_TransformedPointContents = [](const vec3_t, clipHandle_t, const vec3_t, const vec3_t) -> int { return 0; };
     cgi.CM_TransformedBoxTrace      = [](
         trace_t     *r,

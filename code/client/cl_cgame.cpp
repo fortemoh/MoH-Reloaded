@@ -698,6 +698,7 @@ void CL_InitCGameDLL( clientGameImport_t *cgi, clientGameExport_t **cge ) {
 	cgi->CM_TransformedBoxTrace			= CM_TransformedBoxTrace;
 	cgi->CM_TempBoxModel				= CM_TempBoxModel;
 	cgi->CM_InlineModel					= CM_InlineModel;
+	cgi->CM_InlineModelBounds			= CM_InlineModelBounds;
 	cgi->CM_PrintBSPFileSizes			= CM_PrintBSPFileSizes;
 	cgi->CM_PointLeafnum				= CM_PointLeafnum;
 	cgi->CM_LeafInPVS					= CM_LeafInPVS;

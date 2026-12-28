@@ -1768,6 +1768,18 @@ void CM_ModelBounds( clipHandle_t model, vec3_t mins, vec3_t maxs ) {
 
 /*
 ===================
+CM_InlineModelBounds
+
+Added: qfalse when what the model collides with can reach past them
+===================
+*/
+qboolean CM_InlineModelBounds( clipHandle_t model, vec3_t mins, vec3_t maxs ) {
+	CM_ModelBounds( model, mins, maxs );
+	return CM_ClipHandleToModel( model )->brushBoundsValid;
+}
+
+/*
+===================
 CM_ModelBoundsFromName
 ===================
 */

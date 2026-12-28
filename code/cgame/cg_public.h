@@ -499,6 +499,10 @@ functions exported to the main executable
         // team's icon, name and health at the screen's middle left
         void (*UI_DrawTargetInfo)(int clientNum, int health);
 
+        // Added: an inline model's bounds, qfalse when what it collides with
+        // can reach past them
+        qboolean (*CM_InlineModelBounds)(clipHandle_t model, vec3_t mins, vec3_t maxs);
+
     } clientGameImport_t;
 
     /*
