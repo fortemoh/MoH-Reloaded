@@ -22,6 +22,10 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // tr_surf.c
 #include "tr_local.h"
 
+#if defined(__aarch64__) || defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
+
 /*
 
   THIS ENTIRE FILE IS BACK END
@@ -456,7 +460,45 @@ static qboolean RB_FaceStatic(const srfSurfaceFace_t *surf) {
 		&& !(r_developer->integer && (r_showtris->integer || r_shownormals->integer));
 }
 
-static inline void RB_FaceIndexes(unsigned *out, const unsigned *restrict indices, int count, unsigned base) {
+static inline void RB_FaceIndexesCopy(unsigned *restrict out, const unsigned *restrict indices, int count) {
+#if defined(__aarch64__) || defined(__ARM_NEON)
+	if (count == 6) {
+		vst1q_u32(out, vld1q_u32(indices));
+		vst1_u32(out + 4, vld1_u32(indices + 4));
+		return;
+	}
+	if (__builtin_expect(count >= 4, 1)) {
+		int i = 0;
+		for (; i + 4 < count; i += 4) {
+			vst1q_u32(out + i, vld1q_u32(indices + i));
+		}
+		// Unconditional overlapping 16B tail store (exact [count-4..count-1], zero OOB, zero tail branches)
+		vst1q_u32(out + count - 4, vld1q_u32(indices + count - 4));
+		return;
+	}
+#endif
+	for (int i = 0; i < count; ++i) {
+		out[i] = indices[i];
+	}
+}
+
+static inline void RB_FaceIndexes(unsigned *restrict out, const unsigned *restrict indices, int count, unsigned base) {
+#if defined(__aarch64__) || defined(__ARM_NEON)
+	const uint32x4_t vbase = vdupq_n_u32(base);
+	if (count == 6) {
+		vst1q_u32(out, vaddq_u32(vld1q_u32(indices), vbase));
+		vst1_u32(out + 4, vadd_u32(vld1_u32(indices + 4), vget_low_u32(vbase)));
+		return;
+	}
+	if (__builtin_expect(count >= 4, 1)) {
+		int i = 0;
+		for (; i + 4 < count; i += 4) {
+			vst1q_u32(out + i, vaddq_u32(vld1q_u32(indices + i), vbase));
+		}
+		vst1q_u32(out + count - 4, vaddq_u32(vld1q_u32(indices + count - 4), vbase));
+		return;
+	}
+#endif
 	for (int i = 0; i < count; ++i) {
 		out[i] = indices[i] + base;
 	}
@@ -468,23 +510,23 @@ void RB_SurfaceFace(srfSurfaceFace_t *surf) {
 	RB_CHECKOVERFLOW(numPoints, numIndices);
 	RB_AddSurfaceLights(surf->dlightBits);
 
-	int base = tess.numVertexes;
+	unsigned *out = tess.indexes + tess.numIndexes;
 	if (RB_FaceStatic(surf)) {
-		base = surf->staticVertex;
 		staticJob_t *job = &tess.staticJobs[tess.numStaticJobs++];
 		job->surface = surf;
 		job->staticModel = NULL;
 		tess.numStaticVertexes += numPoints;
+		if (__builtin_expect(surf->ofsStaticIndices > 0, 1)) {
+			const unsigned *staticIndices = (const unsigned *)((const byte *)surf + surf->ofsStaticIndices);
+			RB_FaceIndexesCopy(out, staticIndices, numIndices);
+		} else {
+			const unsigned *indices = (const unsigned *)((const byte *)surf + surf->ofsIndices);
+			RB_FaceIndexes(out, indices, numIndices, (unsigned)surf->staticVertex);
+		}
 	} else {
-		RB_SurfaceFaceVertexes(surf, base);
-	}
-
-	const unsigned *indices = (const unsigned *)((const byte *)surf + surf->ofsIndices);
-	unsigned *out = tess.indexes + tess.numIndexes;
-	// Let the compiler unroll the common two-triangle case without assuming the winding.
-	if (numIndices == 6) {
-		RB_FaceIndexes(out, indices, 6, base);
-	} else {
+		const unsigned base = (unsigned)tess.numVertexes;
+		RB_SurfaceFaceVertexes(surf, (int)base);
+		const unsigned *indices = (const unsigned *)((const byte *)surf + surf->ofsIndices);
 		RB_FaceIndexes(out, indices, numIndices, base);
 	}
 	tess.numIndexes += numIndices;

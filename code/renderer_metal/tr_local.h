@@ -549,6 +549,7 @@ typedef struct shader_s {
 	qboolean	needsColor;
 
 	int			numDeforms;
+	qboolean	deformsRewriteIndexes;
 	deformStage_t	deforms[MAX_SHADER_DEFORMS];
 
 	int			numUnfoggedPasses;
@@ -610,6 +611,10 @@ typedef struct {
 
 	int			num_entities;
 	trRefEntity_t	*entities;
+
+	qboolean	hasFlareEntityList;
+	int			numFlareEntities;
+	int			flareEntities[64];
 
     int			num_sprites;
     refSprite_t	*sprites;
@@ -693,6 +698,11 @@ typedef struct depthfog_s {
 #define FARPLANE_CULL_PORTALSKY		2
 
 typedef struct {
+	float			nx[4], ny[4], nz[4], nd[4];
+	unsigned int	sx[4], sy[4], sz[4];
+} frustumSoA_t;
+
+typedef struct {
 	orientationr_t	ori;
 	orientationr_t	world;
 	vec3_t		pvsOrigin;			// may be different than or.origin for portals
@@ -710,6 +720,7 @@ typedef struct {
 	qboolean	vmProjection;
 	float		vmProjectionMatrix[16];
 	cplane_t	frustum[5];
+	frustumSoA_t frustumSoA;
 	vec3_t		visBounds[2];
 	float		zFar;
 	depthfog_t	fog;
@@ -818,6 +829,7 @@ typedef struct {
 	int			numPoints;
 	int			numIndices;
 	int			ofsIndices;
+	int			ofsStaticIndices;
 
 	// dynamic lighting information
     int			dlightBits;
@@ -972,6 +984,8 @@ typedef struct cStaticModelUnpacked_s {
     int firstVertexData;
     dtiki_t* tiki;
     float cull_radius;
+    float maxVertRadius;
+    float maxVertSt;
     float lodpercentage[2];
     qboolean staticVerts;   // its vertexes are in the world's static vertex data (R_UploadStaticModels)
 } cStaticModelUnpacked_t;
@@ -1098,6 +1112,14 @@ typedef struct {
 	int			numClusters;
 	int			clusterBytes;
 	const byte	*vis;			// may be passed in by CM_LoadMap to save space
+
+	int			*clusterLeafOffsets;
+	int			*clusterLeafIndices;
+
+	float		*smWorldX;
+	float		*smWorldY;
+	float		*smWorldZ;
+	float		*smWorldRadius;
 
 	byte		*novis;			// clusterBytes of 0xff
 	byte		*lighting;
@@ -1755,6 +1777,7 @@ void        R_ClearWorld(void);
 qboolean	R_GetEntityToken( char *buffer, int size );
 
 model_t		*R_AllocModel( void );
+void		R_ModelHashRegister( int hModel );
 
 void    	R_Init( void );
 
@@ -2111,6 +2134,8 @@ void R_ShutdownFont();
 fontheader_t* R_LoadFont(const char* name);
 void R_LoadFontShader(fontheader_sgl_t* font);
 void R_DrawString(fontheader_t* font, const char* text, float x, float y, int maxlen, const float *pvVirtualScreen);
+void R_DrawStringBatched(fontheader_t* font, const char* text, float x, float y, int maxlen, const float *pvVirtualScreen, fontheader_sgl_t **pOpenFont);
+void R_FlushStringBatch(fontheader_sgl_t **pOpenFont);
 void R_DrawFloatingString(fontheader_t* font, const char* text, const vec3_t org, const vec4_t color, float scale, int maxlen);
 float R_GetFontHeight(const fontheader_t* font);
 float R_GetFontStringWidth(const fontheader_t* font, const char* s);

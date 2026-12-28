@@ -83,15 +83,17 @@ void RB_StreamEnd(void)
         return;
     }
 
-    tess.indexes[0] = 0;
-    tess.indexes[1] = 1;
-    tess.indexes[2] = 2;
+    if (tess.numIndexes == 0) {
+        tess.indexes[0] = 0;
+        tess.indexes[1] = 1;
+        tess.indexes[2] = 2;
 
-    for (i = 0; i < tess.numVertexes - 2; i++) {
-        tess.indexes[i * 3 + 0] = (i & 1) + i;
-        tess.indexes[i * 3 + 1] = i - ((i & 1) - 1);
-        tess.indexes[i * 3 + 2] = i + 2;
-        tess.numIndexes += 3;
+        for (i = 0; i < tess.numVertexes - 2; i++) {
+            tess.indexes[i * 3 + 0] = (i & 1) + i;
+            tess.indexes[i * 3 + 1] = i - ((i & 1) - 1);
+            tess.indexes[i * 3 + 2] = i + 2;
+            tess.numIndexes += 3;
+        }
     }
 
     RB_EndSurface();

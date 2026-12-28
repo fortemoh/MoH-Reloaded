@@ -207,16 +207,30 @@ void UIConsole::AddText(const char *text, const UColor *pColor)
 	// stable even when the ring wraps, and subtract the rows that fell out.
 	const uint64_t first = ItemAt(0).firstRow;
 	item *tail = &ItemAt(m_numitems - 1);
-	for (;; text++) {
-		if (*text && *text != '\n') {
-			tail->string += *text;
-			continue;
+	for (;;) {
+		const char *nl = strchr(text, '\n');
+		if (!nl) {
+			if (*text) {
+				tail->string.append(text);
+			}
+		} else if (nl > text) {
+			size_t rem = (size_t)(nl - text);
+			char   buf[256];
+			while (rem > 0) {
+				const size_t n = rem < sizeof(buf) - 1 ? rem : sizeof(buf) - 1;
+				memcpy(buf, text, n);
+				buf[n] = '\0';
+				tail->string.append(buf);
+				text += n;
+				rem -= n;
+			}
 		}
 		tail->pColor = pColor ? pColor : &m_foreground_color;
 		CalcLineBreaks(*tail);
-		if (!*text) {
+		if (!nl) {
 			break;
 		}
+		text = nl + 1;
 
 		const uint64_t next = tail->firstRow + tail->lines;
 		if (m_numitems == m_maxitems) {
@@ -239,10 +253,13 @@ void UIConsole::AddText(const char *text, const UColor *pColor)
 void UIConsole::CalcLineBreaks(item& theItem)
 {
 	int         i;
-	str         sofar, checking;
+	int         sofarLen, checkingLen;
 	int         lensofar, lenchecking, len_of_space;
+	const int   maxwidth = m_frame.size.width - m_scroll->getSize().width;
 	const char *remaining;
 
+	sofarLen      = 0;
+	checkingLen   = 0;
 	lensofar      = 0;
 	lenchecking   = 0;
 	len_of_space  = m_font->getCharWidth(' ');
@@ -252,30 +269,30 @@ void UIConsole::CalcLineBreaks(item& theItem)
 
 	for (i = 0; remaining[i]; i++) {
 		if (remaining[i] == ' ') {
-			sofar += checking + ' ';
-			checking = "";
+			sofarLen += checkingLen + 1;
+			checkingLen = 0;
 			lensofar += lenchecking + len_of_space;
 			lenchecking = 0;
 		} else {
-			int charlen = m_font->getCharWidth(remaining[i]);
-			if (m_frame.size.width - m_scroll->getSize().width < (charlen + lenchecking + lensofar)) {
+			int charlen = m_font->getCharWidth((unsigned char)remaining[i]);
+			if (maxwidth < (charlen + lenchecking + lensofar)) {
 				if (lensofar) {
 					lensofar    = lenchecking;
-					theItem.breaks.push_back(sofar.length());
-					sofar       = checking;
+					theItem.breaks.push_back(sofarLen);
+					sofarLen    = checkingLen;
 					lenchecking = charlen;
-					checking    = remaining[i];
+					checkingLen = 1;
 				} else {
 					lensofar    = charlen;
-					theItem.breaks.push_back(checking.length());
-					sofar       = remaining[i];
+					theItem.breaks.push_back(checkingLen);
+					sofarLen    = 1;
 					lenchecking = 0;
-					checking    = "";
+					checkingLen = 0;
 				}
 
 				theItem.lines++;
 			} else {
-				checking += remaining[i];
+				checkingLen++;
 				lenchecking += charlen;
 			}
 		}
@@ -318,8 +335,11 @@ void UIConsole::FrameInitialized(void)
 void UIConsole::Draw(void)
 {
 	const UColor *pCurrColor;
+	auto         *hiResScale = getHighResScale();
+	const int     pageHeight = m_scroll->getPageHeight();
 
 	m_font->setColor(m_foreground_color);
+	m_font->setAlpha(m_alpha);
 	pCurrColor = &m_foreground_color;
 
 	m_scroll->setSolidBorderColor(m_background_color);
@@ -328,7 +348,9 @@ void UIConsole::Draw(void)
 	m_scroll->setForegroundColor(m_foreground_color);
 
 	if (m_numitems) {
-		int top = (int)(m_frame.size.height - m_font->getHeight(getHighResScale()) * (m_scroll->getPageHeight() + 2));
+		const int   lineHeight = m_font->getHeight(hiResScale);
+		const float invScaleY  = 1.0f / hiResScale[1];
+		int         top        = (int)(m_frame.size.height - lineHeight * (pageHeight + 2));
 		// The partially visible row above the page is blank at the very top.
 		const int row = m_scroll->getTopItem() - 1;
 		int index = 0;
@@ -343,19 +365,19 @@ void UIConsole::Draw(void)
 		}
 
 		int line = row - (int)(ItemAt(index).firstRow - ItemAt(0).firstRow);
-		for (int drawn = 0; drawn <= m_scroll->getPageHeight() && index < m_numitems; ) {
+		for (int drawn = 0; drawn <= pageHeight && index < m_numitems; ) {
 			const item& entry = ItemAt(index++);
-			for (; line < entry.lines && drawn <= m_scroll->getPageHeight(); line++) {
+			for (; line < entry.lines && drawn <= pageHeight; line++) {
 				if (line >= 0) {
 					if (entry.pColor != pCurrColor) {
 						m_font->setColor(*entry.pColor);
+						m_font->setAlpha(m_alpha);
 						pCurrColor = entry.pColor;
 					}
-					m_font->setAlpha(m_alpha);
-					m_font->Print(0.0, top / getHighResScale()[1], entry.string.c_str() + entry.begins[line],
-					              entry.breaks[line], getHighResScale());
+					m_font->Print(0.0, top * invScaleY, entry.string.c_str() + entry.begins[line],
+					              entry.breaks[line], hiResScale);
 				}
-				top += m_font->getHeight(getHighResScale());
+				top += lineHeight;
 				drawn++;
 			}
 			line = 0;
@@ -364,6 +386,7 @@ void UIConsole::Draw(void)
 
 	if (pCurrColor != &m_foreground_color) {
 		m_font->setColor(m_foreground_color);
+		m_font->setAlpha(m_alpha);
 	}
 
 	DrawBottomLine();
@@ -860,10 +883,9 @@ void UIDMConsole::Draw(void)
 		SendSignal(W_Deactivated);
 	}
 
-	if (GetQuickMessageMode()) {
-		m_scroll->ProcessEvent(EV_Widget_Disable);
-	} else {
-		m_scroll->ProcessEvent(EV_Widget_Enable);
+	const bool wantEnabled = !GetQuickMessageMode();
+	if (m_scroll->isEnabled() != wantEnabled) {
+		m_scroll->ProcessEvent(wantEnabled ? EV_Widget_Enable : EV_Widget_Disable);
 	}
 
 	UIConsole::Draw();

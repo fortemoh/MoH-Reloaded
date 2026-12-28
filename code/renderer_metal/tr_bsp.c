@@ -303,6 +303,41 @@ static	void R_LoadVisibility(gamelump_t* l) {
         Com_Memcpy( dest, buf + 8, len - 8 );
         s_worldData.vis = dest;
     }
+
+    // Build CSR cluster->leaf adjacency table for sparse-PVS R_MarkLeaves
+    s_worldData.clusterLeafOffsets = NULL;
+    s_worldData.clusterLeafIndices = NULL;
+    if ( s_worldData.numClusters > 0 && s_worldData.nodes && s_worldData.numnodes > s_worldData.numDecisionNodes ) {
+        int numClusters = s_worldData.numClusters;
+        int *offsets = ri.Hunk_Alloc( (numClusters + 1) * sizeof(int), h_dontcare );
+        int c, i, totalValid;
+
+        Com_Memset( offsets, 0, (numClusters + 1) * sizeof(int) );
+        for ( i = s_worldData.numDecisionNodes; i < s_worldData.numnodes; i++ ) {
+            c = s_worldData.nodes[i].cluster;
+            if ( c >= 0 && c < numClusters ) {
+                offsets[c + 1]++;
+            }
+        }
+        for ( c = 0; c < numClusters; c++ ) {
+            offsets[c + 1] += offsets[c];
+        }
+        totalValid = offsets[numClusters];
+        if ( totalValid > 0 ) {
+            int *indices = ri.Hunk_Alloc( totalValid * sizeof(int), h_dontcare );
+            int *cursor = ri.Hunk_AllocateTempMemory( numClusters * sizeof(int) );
+            Com_Memcpy( cursor, offsets, numClusters * sizeof(int) );
+            for ( i = s_worldData.numDecisionNodes; i < s_worldData.numnodes; i++ ) {
+                c = s_worldData.nodes[i].cluster;
+                if ( c >= 0 && c < numClusters ) {
+                    indices[cursor[c]++] = i;
+                }
+            }
+            ri.Hunk_FreeTempMemory( cursor );
+            s_worldData.clusterLeafOffsets = offsets;
+            s_worldData.clusterLeafIndices = indices;
+        }
+    }
 }
 
 /*
@@ -634,7 +669,7 @@ static void ParseFace( dsurface_t *ds, drawVert_t *verts, msurface_t *surf, int 
     srfSurfaceFace_t	*cv;
     int			numPoints, numIndexes;
     int			lightmapNum;
-    int			sfaceSize, ofsIndexes;
+    int			sfaceSize, ofsIndexes, ofsStaticIndexes;
     static surfaceType_t skipData = SF_SKIP;
 
     lightmapNum = LittleLong( ds->lightmapNum );
@@ -659,10 +694,15 @@ static void ParseFace( dsurface_t *ds, drawVert_t *verts, msurface_t *surf, int 
     }
 
     numIndexes = LittleLong( ds->numIndexes );
+    if ( numIndexes < 0 || numIndexes > INT_MAX / 16 ) {
+        ri.Error( ERR_DROP, "ParseFace: bad numIndexes %i", numIndexes );
+    }
 
-    // create the srfSurfaceFace_t
+    // create the srfSurfaceFace_t (with both 0-based indices and pre-biased staticVertex indices)
     sfaceSize = offsetof(srfSurfaceFace_t, points) + numPoints * sizeof(cv->points[0]);
     ofsIndexes = sfaceSize;
+    sfaceSize += sizeof( int ) * numIndexes;
+    ofsStaticIndexes = sfaceSize;
     sfaceSize += sizeof( int ) * numIndexes;
 
     cv = ri.Hunk_Alloc( sfaceSize, h_dontcare );
@@ -672,6 +712,7 @@ static void ParseFace( dsurface_t *ds, drawVert_t *verts, msurface_t *surf, int 
     cv->numPoints = numPoints;
     cv->numIndices = numIndexes;
     cv->ofsIndices = ofsIndexes;
+    cv->ofsStaticIndices = ofsStaticIndexes;
 
     verts += LittleLong( ds->firstVert );
     for ( i = 0 ; i < numPoints ; i++ ) {
@@ -686,8 +727,14 @@ static void ParseFace( dsurface_t *ds, drawVert_t *verts, msurface_t *surf, int 
     }
 
     indexes += LittleLong( ds->firstIndex );
-    for ( i = 0 ; i < numIndexes ; i++ ) {
-        ((int *)((byte *)cv + cv->ofsIndices ))[i] = LittleLong( indexes[ i ] );
+    {
+        int *idxOut = (int *)((byte *)cv + cv->ofsIndices);
+        int *staticIdxOut = (int *)((byte *)cv + cv->ofsStaticIndices);
+        for ( i = 0 ; i < numIndexes ; i++ ) {
+            int idx = LittleLong( indexes[ i ] );
+            idxOut[i] = idx;
+            staticIdxOut[i] = idx + cv->staticVertex;
+        }
     }
 
     // take the plane information from the lightmap vector
@@ -834,6 +881,9 @@ static void ParseTriSurf( dsurface_t *ds, drawVert_t *verts, msurface_t *surf, i
 
     numVerts = LittleLong( ds->numVerts );
     numIndexes = LittleLong( ds->numIndexes );
+    if ( numIndexes < 0 || numIndexes > INT_MAX / 16 ) {
+        ri.Error( ERR_DROP, "ParseTriSurf: bad numIndexes %i", numIndexes );
+    }
 
     tri = ri.Hunk_Alloc( sizeof( *tri ) + numVerts * sizeof( tri->verts[0] ) 
         + numIndexes * sizeof( tri->indexes[0] ), h_dontcare );
@@ -1706,6 +1756,7 @@ static	void R_LoadSubmodels(gamelump_t* l) {
         model->type = MOD_BRUSH;
         model->d.bmodel = out;
         Com_sprintf( model->name, sizeof( model->name ), "*%d", i );
+        R_ModelHashRegister( model->index );
 
         for (j=0 ; j<3 ; j++) {
             out->bounds[0][j] = LittleFloat (in->mins[j]);

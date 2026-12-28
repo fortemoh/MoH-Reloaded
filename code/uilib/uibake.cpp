@@ -504,7 +504,8 @@ static void Bake_FontPage(uiBakedFont_t *f, const uiFontSpec_t *spec)
     sgl->trhandle    = -1;
     Q_strncpyz(sgl->name, f->name.c_str(), sizeof(sgl->name));
     memset(&f->header, 0, sizeof(f->header));
-    f->header.sgl[0] = sgl;
+    f->header.sgl[0]         = sgl;
+    f->header.bakedPageScale = f->pageScale;
     Q_strncpyz(f->header.name, f->name.c_str(), sizeof(f->header.name));
 
     // the texels of the characters from first to last (on any thread)
@@ -574,15 +575,7 @@ void UI_BakeBatch(bool begin)
     }
 }
 
-float UI_BakedFontScale(const fontheader_t *font)
-{
-    for (uiBakedFont_t *b : bake_fonts) {
-        if (&b->header == font) {
-            return b->pageScale;
-        }
-    }
-    return 0.0f;
-}
+// UI_BakedFontScale is inlined in uibake.h via fontheader_t::bakedPageScale.
 
 fontheader_t *UI_BakeFont(const char *name)
 {

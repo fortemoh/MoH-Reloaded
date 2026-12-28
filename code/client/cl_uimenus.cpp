@@ -3372,26 +3372,19 @@ static void RL_SbLabels(UIReloadedMenu *m, const rlView_t& v, float x, float cy,
 }
 
 // a row's background, the i-th: every other one a little lighter, a team's tinted with its colour
+// Pre-composited into one draw call (mathematically identical to drawing zebra then team tint over it).
 static void RL_SbRowBox(const rlView_t& v, float x, float y, float w, float rh, int i, int side)
 {
-    RL_Box(v, x, y, w, rh, RL_Rgb(255, 255, 255, i % 2 == 0 ? 16 : 9));
-    if (side >= 0) {
-        RL_Box(v, x, y, w, rh, RL_T(rl_teams[side].mid, 34));
-    }
+    const rlColor_t zebra = RL_Rgb(255, 255, 255, i % 2 == 0 ? 16 : 9);
+    const rlColor_t bg    = side >= 0 ? RL_Over(RL_T(rl_teams[side].mid, 34), zebra) : zebra;
+    RL_Box(v, x, y, w, rh, bg);
 }
 
-// a player's row (rank > 0: FFA's place); the rows touch, nothing seen through between them
-static void RL_SbRow(const rlView_t& v, float x, float y, float w, float rh, const rlRow_t& r, int i, int rank, bool rounds, bool totals, int self)
+static void RL_SbRowBg(const rlView_t& v, float x, float y, float w, float rh, const rlRow_t& r, int i, int rank, bool totals, int self)
 {
-    const bool      me   = r.p->client == self;
-    const bool      dead = rounds && r.sc && r.sc->dead;
-    const rlColor_t col  = me ? RL_Rgb(255, 255, 255) : dead ? RL_Rgb(150, 146, 136, 150) : RL_TEXT;
-    const float     fs   = RL_SbRowText(v, rh);
-    const float     cy   = y + rh / 2;
-    int             n;
-    const rlCol_t  *cols = RL_Cols(totals, &n);
-    float           rx   = x + w;
-    char            vals[4][16] = {"\x96", "\x96", "\x96", "\x96"};
+    const bool     me   = r.p->client == self;
+    int            n;
+    const rlCol_t *cols = RL_Cols(totals, &n);
 
     // (the player's own in the accent; the last column's cell lighter, as CS2's damage)
     if (me) {
@@ -3400,13 +3393,46 @@ static void RL_SbRow(const rlView_t& v, float x, float y, float w, float rh, con
         RL_SbRowBox(v, x, y, w, rh, i, rank > 0 ? -1 : r.side);
     }
     RL_Box(v, x + w - cols[n - 1].w, y, cols[n - 1].w, rh, RL_Rgb(255, 255, 255, 14));
-    RL_Text(v, x + RL_SB_PINGX, cy, r.sc ? (!Q_stricmp(r.sc->ping, "bot") ? "BOT" : r.sc->ping) : "\x96", fs * 0.9f, me ? col : RL_MUTED, false,
-            RL_CENTER, 0, RL_MID);
-    if (rank > 0) {
-        RL_Text(v, x + RL_SB_RANKX, cy, va("%d", rank), fs, me ? col : rank == 1 ? RL_BRASS : RL_MUTED, true, RL_CENTER, 0, RL_MID);
+}
+
+// Pass over row text cells split by font face so R_Run2DList collapses all cells of each face into 1 draw call:
+// pass 0 = ping cells (fs*0.9 regular), pass 1 = regular body cells (fs regular), pass 2 = bold name/rank (fs bold)
+static void RL_SbRowCells(
+    const rlView_t& v, float x, float y, float w, float rh, const rlRow_t& r, int rank, bool rounds, bool totals, int self, int pass
+)
+{
+    const bool      me   = r.p->client == self;
+    const bool      dead = rounds && r.sc && r.sc->dead;
+    const rlColor_t col  = me ? RL_Rgb(255, 255, 255) : dead ? RL_Rgb(150, 146, 136, 150) : RL_TEXT;
+    const float     fs   = RL_SbRowText(v, rh);
+    const float     cy   = y + rh / 2;
+
+    if (pass == 0) {
+        RL_Text(v, x + RL_SB_PINGX, cy, r.sc ? (!Q_stricmp(r.sc->ping, "bot") ? "BOT" : r.sc->ping) : "\x96", fs * 0.9f, me ? col : RL_MUTED, false,
+                RL_CENTER, 0, RL_MID);
+        return;
     }
-    RL_Text(v, x + RL_SbName(rank > 0), cy, RL_Ellipsize(v, r.p->name, fs, me, w - RL_ColsW(totals) - RL_SbName(rank > 0) - 16).c_str(), fs, col,
-            me, RL_LEFT, 0, RL_MID);
+
+    if (pass == 2) {
+        if (rank > 0) {
+            RL_Text(v, x + RL_SB_RANKX, cy, va("%d", rank), fs, me ? col : rank == 1 ? RL_BRASS : RL_MUTED, true, RL_CENTER, 0, RL_MID);
+        }
+        if (me) {
+            RL_Text(v, x + RL_SbName(rank > 0), cy, RL_Ellipsize(v, r.p->name, fs, true, w - RL_ColsW(totals) - RL_SbName(rank > 0) - 16).c_str(), fs,
+                    col, true, RL_LEFT, 0, RL_MID);
+        }
+        return;
+    }
+
+    int            n;
+    const rlCol_t *cols        = RL_Cols(totals, &n);
+    float          rx          = x + w;
+    char           vals[4][16] = {"\x96", "\x96", "\x96", "\x96"};
+
+    if (!me) {
+        RL_Text(v, x + RL_SbName(rank > 0), cy, RL_Ellipsize(v, r.p->name, fs, false, w - RL_ColsW(totals) - RL_SbName(rank > 0) - 16).c_str(), fs,
+                col, false, RL_LEFT, 0, RL_MID);
+    }
     if (r.sc) {
         Q_strncpyz(vals[0], r.sc->time, sizeof(vals[0]));
         Com_sprintf(vals[1], sizeof(vals[1]), "%d", r.sc->kills);
@@ -3418,29 +3444,6 @@ static void RL_SbRow(const rlView_t& v, float x, float y, float w, float rh, con
         RL_Text(v, rx - cols[c].w / 2, cy, vals[c], fs, c == 0 && !me ? RL_Alpha(RL_MUTED, dead ? 150 : 255) : col, false, RL_CENTER, 0, RL_MID);
         rx -= cols[c].w;
     }
-}
-
-// the line of those folded away ("+ N more"), a row of its own (the i-th; side -1: FFA's table)
-static void RL_SbMore(const rlView_t& v, float x, float y, float w, float rh, int i, int side, int n)
-{
-    RL_SbRowBox(v, x, y, w, rh, i, side);
-    RL_Text(v, x + RL_SbName(side < 0), y + rh / 2, va("+ %d more", n), RL_SbRowText(v, rh), RL_FAINT, false, RL_LEFT, 0, RL_MID);
-}
-
-// a team's badge in the left column, centred on (cx, cy): its emblem faded under its score, its name, how many are alive
-static void RL_SbBadge(const rlView_t& v, float cx, float cy, int t, int score, const std::vector<rlRow_t>& rows)
-{
-    const rlTeam_t& T     = rl_teams[t];
-    int             alive = 0;
-
-    for (const rlRow_t& r : rows) {
-        alive += !(r.sc && r.sc->dead);
-    }
-    // (the emblem darkened, a silhouette under the score)
-    RL_Outline(v, T.icon, cx, cy - 22, 96, 96, RL_Rgb(84, 84, 84, 170));
-    RL_Text(v, cx, cy - 22, score >= 0 ? va("%d", score) : "\x96", 56, RL_TEXT, true, RL_CENTER, 0, RL_MID, 0, true);
-    RL_Text(v, cx, cy + 40, T.name, 18, RL_T(T.light), true, RL_CENTER, 1.5f, RL_MID);
-    RL_Text(v, cx, cy + 64, va("Alive: %d/%d", alive, (int)rows.size()), RL_SbSmall(v), RL_FAINT, false, RL_CENTER, 0, RL_MID);
 }
 
 // a row's number in column col (rl_sbSort), false when it has none (no score yet, a bot's ping)
@@ -3712,6 +3715,12 @@ void UIReloadedMenu::DrawScoreboard(const rlView_t& v, const rlInfo_t& in)
     const float top = Q_max(edge, (v.dh - over - h) / 2) + over;
     float       y   = top;
 
+    static int s_sbDrawList = 0;
+    const int  sbList       = (!rl_bakeOnly && uii.Rend_Begin2DList) ? uii.Rend_Begin2DList(s_sbDrawList) : 0;
+    if (sbList) {
+        s_sbDrawList = sbList;
+    }
+
     if (banner > 0.0f) {
         UI_Extras_DrawBanner(v, top - over);
     }
@@ -3736,38 +3745,106 @@ void UIReloadedMenu::DrawScoreboard(const rlView_t& v, const rlInfo_t& in)
     }
     RL_SbLabels(this, v, rx, y + RL_SB_LABELS / 2, rw, RL_SB_LABELS, totals, ffa);
     y += RL_SB_LABELS;
+
+    // Precompute section geometry & self indices so we can batch all row backgrounds together
+    // and all row text cells by font face across both team tables (300+ draws -> ~6-12 draws).
+    float sectY[2], rowY[2];
+    int   selfIdx[2];
+    {
+        float cy = y;
+        for (int k = 0; k < nl; k++) {
+            sectY[k]   = cy;
+            rowY[k]    = cy + objH[k];
+            selfIdx[k] = n[k];
+            for (int i = 0; i < n[k]; i++) {
+                if (lists[k][i].p->client == in.self) {
+                    selfIdx[k] = i;
+                }
+            }
+            cy += sect[k] + (k + 1 < nl ? RL_SB_GAP : 0.0f);
+        }
+        y = cy;
+    }
+
+    // Pass 1: all row background & last-column boxes consecutively -> 1 Metal draw call.
     for (int k = 0; k < nl; k++) {
         const std::vector<rlRow_t>& rows = lists[k];
-        float                       ry   = y;
-        int                         me   = n[k]; // the player's own row (n[k]: not in this table)
-
-        for (int i = 0; i < n[k]; i++) {
-            me = rows[i].p->client == in.self ? i : me;
-        }
-        if (!ffa) {
-            RL_SbBadge(v, x + RL_SB_PAD + (RL_SB_SIDE - 16) / 2, y + sect[k] / 2, k, in.teamScore[k], rows);
-        }
-        if (objH[k] > 0.0f) {
-            RL_Text(v, rx + 8, ry + objH[k] / 2, objs[k].c_str(), sm, RL_T(rl_teams[k].pale), false, RL_LEFT, 0, RL_MID, rw - 16);
-            ry += objH[k];
-        }
         for (int i = 0; i < shown[k]; i++) {
-            // (the player's own row always in view: folded away, it takes the last place shown, its rank its own)
-            const int j = i == shown[k] - 1 && me > i && me < n[k] ? me : i;
-
-            RL_SbRow(v, rx, ry + i * rh, rw, rh, rows[j], i, ffa ? rows[j].place : 0, rounds, totals, in.self);
+            const int j = i == shown[k] - 1 && selfIdx[k] > i && selfIdx[k] < n[k] ? selfIdx[k] : i;
+            RL_SbRowBg(v, rx, rowY[k] + i * rh, rw, rh, rows[j], i, ffa ? rows[j].place : 0, totals, in.self);
         }
         if (shown[k] < n[k]) {
-            RL_SbMore(v, rx, ry + shown[k] * rh, rw, rh, shown[k], ffa ? -1 : k, n[k] - shown[k]);
+            RL_SbRowBox(v, rx, rowY[k] + shown[k] * rh, rw, rh, shown[k], ffa ? -1 : k);
         }
-        y += sect[k] + (k + 1 < nl ? RL_SB_GAP : 0.0f);
+    }
+
+    // Pass 2: all regular body text cells (fs regular) across both tables -> 1 Metal draw call.
+    for (int k = 0; k < nl; k++) {
+        const std::vector<rlRow_t>& rows = lists[k];
+        for (int i = 0; i < shown[k]; i++) {
+            const int j = i == shown[k] - 1 && selfIdx[k] > i && selfIdx[k] < n[k] ? selfIdx[k] : i;
+            RL_SbRowCells(v, rx, rowY[k] + i * rh, rw, rh, rows[j], ffa ? rows[j].place : 0, rounds, totals, in.self, 1);
+        }
+        if (shown[k] < n[k]) {
+            RL_Text(v, rx + RL_SbName(ffa), rowY[k] + shown[k] * rh + rh / 2, va("+ %d more", n[k] - shown[k]), RL_SbRowText(v, rh), RL_FAINT,
+                    false, RL_LEFT, 0, RL_MID);
+        }
+    }
+
+    // Pass 3: all ping cells (fs*0.9 regular) across both tables -> 1 Metal draw call.
+    for (int k = 0; k < nl; k++) {
+        const std::vector<rlRow_t>& rows = lists[k];
+        for (int i = 0; i < shown[k]; i++) {
+            const int j = i == shown[k] - 1 && selfIdx[k] > i && selfIdx[k] < n[k] ? selfIdx[k] : i;
+            RL_SbRowCells(v, rx, rowY[k] + i * rh, rw, rh, rows[j], ffa ? rows[j].place : 0, rounds, totals, in.self, 0);
+        }
+    }
+
+    // Pass 4: bold self name / FFA rank cells (fs bold) -> 1 Metal draw call if any.
+    for (int k = 0; k < nl; k++) {
+        const std::vector<rlRow_t>& rows = lists[k];
+        for (int i = 0; i < shown[k]; i++) {
+            const int j = i == shown[k] - 1 && selfIdx[k] > i && selfIdx[k] < n[k] ? selfIdx[k] : i;
+            RL_SbRowCells(v, rx, rowY[k] + i * rh, rw, rh, rows[j], ffa ? rows[j].place : 0, rounds, totals, in.self, 2);
+        }
+    }
+
+    // Team badges (emblems first, then shared-face badge texts + objective lines + spectators).
+    if (!ffa) {
+        const float bx = x + RL_SB_PAD + (RL_SB_SIDE - 16) / 2;
+        for (int k = 0; k < nl; k++) {
+            RL_Outline(v, rl_teams[k].icon, bx, sectY[k] + sect[k] / 2 - 22, 96, 96, RL_Rgb(84, 84, 84, 170));
+        }
+        for (int k = 0; k < nl; k++) {
+            RL_Text(v, bx, sectY[k] + sect[k] / 2 - 22, in.teamScore[k] >= 0 ? va("%d", in.teamScore[k]) : "\x96", 56, RL_TEXT, true, RL_CENTER, 0,
+                    RL_MID, 0, true);
+        }
+        for (int k = 0; k < nl; k++) {
+            RL_Text(v, bx, sectY[k] + sect[k] / 2 + 40, rl_teams[k].name, 18, RL_T(rl_teams[k].light), true, RL_CENTER, 1.5f, RL_MID);
+        }
+        for (int k = 0; k < nl; k++) {
+            int alive = 0;
+            for (const rlRow_t& r : lists[k]) {
+                alive += !(r.sc && r.sc->dead);
+            }
+            RL_Text(v, bx, sectY[k] + sect[k] / 2 + 64, va("Alive: %d/%d", alive, (int)lists[k].size()), sm, RL_FAINT, false, RL_CENTER, 0, RL_MID);
+        }
+    }
+    for (int k = 0; k < nl; k++) {
+        if (objH[k] > 0.0f) {
+            RL_Text(v, rx + 8, sectY[k] + objH[k] / 2, objs[k].c_str(), sm, RL_T(rl_teams[k].pale), false, RL_LEFT, 0, RL_MID, rw - 16);
+        }
     }
     if (!spec.empty()) {
         y += 10 + 12;
-        RL_Text(v, x + RL_SB_PAD, y, "Spectating", sm, RL_FAINT, true, RL_LEFT, 0, RL_MID);
         for (size_t k = 0; k < spec.size(); k++) {
             RL_Text(v, x + RL_SB_PAD + lead, y + k * 24, spec[k].c_str(), sm, RL_MUTED, false, RL_LEFT, 0, RL_MID);
         }
+        RL_Text(v, x + RL_SB_PAD, y, "Spectating", sm, RL_FAINT, true, RL_LEFT, 0, RL_MID);
+    }
+
+    if (sbList) {
+        uii.Rend_End2DList();
     }
 }
 

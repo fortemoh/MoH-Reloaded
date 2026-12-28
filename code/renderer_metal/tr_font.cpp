@@ -511,6 +511,7 @@ fontheader_t* R_LoadFont(const char* name) {
         }
     }
 
+    header->bakedPageScale = 0.0f;
     strcpy(header->name, name);
     s_numLoadedFonts++;
     return header;
@@ -518,7 +519,6 @@ fontheader_t* R_LoadFont(const char* name) {
 
 void R_LoadFontShader(fontheader_sgl_t* font)
 {
-    int i;
     int save;
     char filename[64];
     shader_t* fontshader;
@@ -535,23 +535,23 @@ void R_LoadFontShader(fontheader_sgl_t* font)
     }
 
     fontshader = (shader_t*)font->shader;
-    if (fontshader->numUnfoggedPasses > 0)
+    if (fontshader->numUnfoggedPasses == 1)
     {
-        for (i = 0; i < fontshader->numUnfoggedPasses; i++)
+        if (fontshader->unfoggedStages[0] != NULL && fontshader->unfoggedStages[0]->active)
         {
-            if (fontshader->unfoggedStages[0] != NULL && fontshader->unfoggedStages[0]->active)
-            {
-                fontshader->unfoggedStages[0]->rgbGen = CGEN_GLOBAL_COLOR;
-                fontshader->unfoggedStages[0]->alphaGen = AGEN_GLOBAL_ALPHA;
-            }
+            fontshader->unfoggedStages[0]->rgbGen = CGEN_EXACT_VERTEX;
+            fontshader->unfoggedStages[0]->alphaGen = AGEN_VERTEX;
         }
-
-        font->trhandle = r_sequencenumber;
     }
-    else
+    else if (fontshader->numUnfoggedPasses > 1)
     {
-        font->trhandle = r_sequencenumber;
+        if (fontshader->unfoggedStages[0] != NULL && fontshader->unfoggedStages[0]->active)
+        {
+            fontshader->unfoggedStages[0]->rgbGen = CGEN_GLOBAL_COLOR;
+            fontshader->unfoggedStages[0]->alphaGen = AGEN_GLOBAL_ALPHA;
+        }
     }
+    font->trhandle = r_sequencenumber;
 }
 
 // Scales from the 640x480 virtual screen to the real one. Glyphs are scaled
@@ -563,13 +563,25 @@ static void R_VirtualScreenScale(const float *pvVirtualScreen, float *pfWidthSca
     *pfGlyphScale = Q_min(*pfWidthScale, *pfHeightScale);
 }
 
-void R_DrawString_sgl(fontheader_sgl_t* font, const char* text, float x, float y, int maxlen, const float *pvVirtualScreen) {
+static void R_EnsureFontShaderLoaded(fontheader_sgl_t *font)
+{
+    if (font->trhandle != r_sequencenumber) {
+        font->shader = NULL;
+    }
+    if (!font->shader) {
+        R_LoadFontShader(font);
+    }
+}
+
+static void R_EmitStringGlyphs_sgl(
+    fontheader_sgl_t *font, const char *text, float x, float y, int maxlen, const float *pvVirtualScreen
+)
+{
     float charHeight;
     float startx, starty;
-    int i, v;
+    int   i, v;
     float fWidthScale, fHeightScale, fGlyphScale;
 
-    i = 0;
     startx = x;
     starty = y;
     if (pvVirtualScreen) {
@@ -579,27 +591,12 @@ void R_DrawString_sgl(fontheader_sgl_t* font, const char* text, float x, float y
         starty = y = floorf(y * fHeightScale + 0.5f) / fHeightScale;
     }
 
-    if (!font) {
-        return;
-    }
-
-    R_IssuePendingRenderCommands();
-
-    if (font->trhandle != r_sequencenumber) {
-        font->shader = NULL;
-    }
-
-    if (!font->shader) {
-        R_LoadFontShader(font);
-    }
-
     charHeight = s_fontHeightScale * font->height * s_fontGeneralScale;
-    RB_BeginSurface((shader_t*)font->shader);
 
     for (i = 0; text[i]; i++) {
         unsigned char c;
-        int indirected;
-        letterloc_t* loc;
+        int           indirected;
+        letterloc_t  *loc;
 
         c = text[i];
 
@@ -607,8 +604,7 @@ void R_DrawString_sgl(fontheader_sgl_t* font, const char* text, float x, float y
             break;
         }
 
-        switch (c)
-        {
+        switch (c) {
         case '\t':
             indirected = font->indirection[32];
             if (indirected == -1) {
@@ -620,8 +616,8 @@ void R_DrawString_sgl(fontheader_sgl_t* font, const char* text, float x, float y
 
         case '\n':
             starty = charHeight + starty;
-            x = startx;
-            y = starty;
+            x      = startx;
+            y      = starty;
             break;
 
         case '\r':
@@ -630,72 +626,132 @@ void R_DrawString_sgl(fontheader_sgl_t* font, const char* text, float x, float y
 
         default:
             indirected = font->indirection[c];
-            if (indirected == -1)
-            {
+            if (indirected == -1) {
                 ri.Printf(PRINT_DEVELOPER, "R_DrawString: no 0x%02x-character in font!\n", c);
                 indirected = font->indirection['?'];
                 if (indirected == -1) {
                     ri.Printf(PRINT_DEVELOPER, "R_DrawString: no '?' character in font!\n");
                     break;
-				}
+                }
                 // set the indirection for the next time
-				font->indirection[c] = indirected;
+                font->indirection[c] = indirected;
             }
 
-            RB_CHECKOVERFLOW(4, 6);
+            if (tess.numVertexes + 4 >= SHADER_MAX_VERTEXES || tess.numIndexes + 6 >= SHADER_MAX_INDEXES) {
+                RB_EndSurface();
+                RB_BeginSurface((shader_t *)font->shader);
+            }
 
             loc = &font->locations[indirected];
+            const int baseV = tess.numVertexes;
+            const int baseI = tess.numIndexes;
 
             // texture coordinates
-            tess.texCoords[tess.numVertexes][0][0] = loc->pos[0];
-            tess.texCoords[tess.numVertexes][0][1] = loc->pos[1];
-            tess.texCoords[tess.numVertexes + 1][0][0] = loc->size[0] + loc->pos[0];
-            tess.texCoords[tess.numVertexes + 1][0][1] = loc->pos[1];
-            tess.texCoords[tess.numVertexes + 2][0][0] = loc->pos[0];
-            tess.texCoords[tess.numVertexes + 2][0][1] = loc->size[1] + loc->pos[1];
-            tess.texCoords[tess.numVertexes + 3][0][0] = loc->size[0] + loc->pos[0];
-            tess.texCoords[tess.numVertexes + 3][0][1] = loc->size[1] + loc->pos[1];
+            tess.texCoords[baseV][0][0]     = loc->pos[0];
+            tess.texCoords[baseV][0][1]     = loc->pos[1];
+            tess.texCoords[baseV + 1][0][0] = loc->size[0] + loc->pos[0];
+            tess.texCoords[baseV + 1][0][1] = loc->pos[1];
+            tess.texCoords[baseV + 2][0][0] = loc->pos[0];
+            tess.texCoords[baseV + 2][0][1] = loc->size[1] + loc->pos[1];
+            tess.texCoords[baseV + 3][0][0] = loc->size[0] + loc->pos[0];
+            tess.texCoords[baseV + 3][0][1] = loc->size[1] + loc->pos[1];
+
+            // per-vertex color for single-pass batched fonts; multipass fonts keep stock global color
+            if (((shader_t *)font->shader)->numUnfoggedPasses == 1) {
+                for (v = 0; v < 4; v++) {
+                    tess.vertexColors[baseV + v][0] = backEnd.color2D[0];
+                    tess.vertexColors[baseV + v][1] = backEnd.color2D[1];
+                    tess.vertexColors[baseV + v][2] = backEnd.color2D[2];
+                    tess.vertexColors[baseV + v][3] = backEnd.color2D[3];
+                }
+                tess.vertexColorValid = qtrue;
+            }
 
             // vertices position
-            tess.xyz[tess.numVertexes][0] = x;
-            tess.xyz[tess.numVertexes][1] = y;
-            tess.xyz[tess.numVertexes][2] = s_fontZ;
-            tess.xyz[tess.numVertexes + 1][0] = x + s_fontGeneralScale * loc->size[0] * 256.0;
-            tess.xyz[tess.numVertexes + 1][1] = y;
-            tess.xyz[tess.numVertexes + 1][2] = s_fontZ;
-            tess.xyz[tess.numVertexes + 2][0] = x;
-            tess.xyz[tess.numVertexes + 2][1] = y + charHeight;
-            tess.xyz[tess.numVertexes + 2][2] = s_fontZ;
-            tess.xyz[tess.numVertexes + 3][0] = x + s_fontGeneralScale * loc->size[0] * 256.0;
-            tess.xyz[tess.numVertexes + 3][1] = y + charHeight;
-            tess.xyz[tess.numVertexes + 3][2] = s_fontZ;
+            const float glyphW          = s_fontGeneralScale * loc->size[0] * 256.0f;
+            tess.xyz[baseV][0]          = x;
+            tess.xyz[baseV][1]          = y;
+            tess.xyz[baseV][2]          = s_fontZ;
+            tess.xyz[baseV + 1][0]      = x + glyphW;
+            tess.xyz[baseV + 1][1]      = y;
+            tess.xyz[baseV + 1][2]      = s_fontZ;
+            tess.xyz[baseV + 2][0]      = x;
+            tess.xyz[baseV + 2][1]      = y + charHeight;
+            tess.xyz[baseV + 2][2]      = s_fontZ;
+            tess.xyz[baseV + 3][0]      = x + glyphW;
+            tess.xyz[baseV + 3][1]      = y + charHeight;
+            tess.xyz[baseV + 3][2]      = s_fontZ;
 
             // indices
-            tess.indexes[tess.numIndexes] = tess.numVertexes;
-            tess.indexes[tess.numIndexes + 1] = tess.numVertexes + 1;
-            tess.indexes[tess.numIndexes + 2] = tess.numVertexes + 2;
-            tess.indexes[tess.numIndexes + 3] = tess.numVertexes + 1;
-            tess.indexes[tess.numIndexes + 4] = tess.numVertexes + 3;
-            tess.indexes[tess.numIndexes + 5] = tess.numVertexes + 2;
+            tess.indexes[baseI]     = baseV;
+            tess.indexes[baseI + 1] = baseV + 1;
+            tess.indexes[baseI + 2] = baseV + 2;
+            tess.indexes[baseI + 3] = baseV + 1;
+            tess.indexes[baseI + 4] = baseV + 3;
+            tess.indexes[baseI + 5] = baseV + 2;
 
-            if (pvVirtualScreen)
-            {
+            if (pvVirtualScreen) {
                 // scale the string properly if virtual screen: its start
                 // like the screen, its glyphs keeping their shape
                 for (v = 0; v < 4; v++) {
-                    tess.xyz[tess.numVertexes + v][0] = startx * fWidthScale + (tess.xyz[tess.numVertexes + v][0] - startx) * fGlyphScale;
-                    tess.xyz[tess.numVertexes + v][1] *= fHeightScale;
+                    tess.xyz[baseV + v][0] = startx * fWidthScale + (tess.xyz[baseV + v][0] - startx) * fGlyphScale;
+                    tess.xyz[baseV + v][1] *= fHeightScale;
                 }
             }
 
-            x += s_fontGeneralScale * loc->size[0] * 256.0;
-            tess.numVertexes += 4;
-            tess.numIndexes += 6;
+            x += glyphW;
+            tess.numVertexes = baseV + 4;
+            tess.numIndexes  = baseI + 6;
             break;
         }
     }
+}
 
+void R_DrawString_sgl(fontheader_sgl_t* font, const char* text, float x, float y, int maxlen, const float *pvVirtualScreen) {
+    if (!font) {
+        return;
+    }
+
+    R_IssuePendingRenderCommands();
+    R_EnsureFontShaderLoaded(font);
+    RB_BeginSurface((shader_t*)font->shader);
+    R_EmitStringGlyphs_sgl(font, text, x, y, maxlen, pvVirtualScreen);
     RB_EndSurface();
+}
+
+void R_FlushStringBatch(fontheader_sgl_t **pOpenFont) {
+    if (pOpenFont && *pOpenFont) {
+        RB_EndSurface();
+        *pOpenFont = NULL;
+    }
+}
+
+void R_DrawStringBatched(
+    fontheader_t *font, const char *text, float x, float y, int maxlen, const float *pvVirtualScreen, fontheader_sgl_t **pOpenFont
+)
+{
+    if (!font) {
+        return;
+    }
+    if (!font->numPages && font->sgl[0]) {
+        fontheader_sgl_t *sgl = font->sgl[0];
+        if (*pOpenFont != sgl) {
+            R_FlushStringBatch(pOpenFont);
+            R_EnsureFontShaderLoaded(sgl);
+            shader_t *fsh = (shader_t *)sgl->shader;
+            if (!fsh || fsh->numUnfoggedPasses != 1 || fsh->numDeforms != 0) {
+                R_DrawString_sgl(sgl, text, x, y, maxlen, pvVirtualScreen);
+                return;
+            }
+            R_IssuePendingRenderCommands();
+            RB_BeginSurface(fsh);
+            *pOpenFont = sgl;
+        }
+        R_EmitStringGlyphs_sgl(sgl, text, x, y, maxlen, pvVirtualScreen);
+        return;
+    }
+    R_FlushStringBatch(pOpenFont);
+    R_DrawString(font, text, x, y, maxlen, pvVirtualScreen);
 }
 
 void R_DrawString(fontheader_t* font, const char* text, float x, float y, int maxlen, const float *pvVirtualScreen) {

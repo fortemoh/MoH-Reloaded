@@ -157,64 +157,277 @@ static r2dCommand_t *R_2DRecord( int op, int extra ) {
 	return cmd;
 }
 
+static void RB_Begin2DSurface(shader_t *shader);
+
+static qboolean R_2DShaderAllowsPerVertexColor(const shader_t *shader) {
+	int i;
+
+	if (!shader) {
+		return qfalse;
+	}
+	for (i = 0; i < shader->numUnfoggedPasses; i++) {
+		const shaderStage_t *st = shader->unfoggedStages[i];
+		if (!st || !st->active) {
+			continue;
+		}
+		if (st->rgbGen == CGEN_GLOBAL_COLOR || st->alphaGen == AGEN_GLOBAL_ALPHA) {
+			return qfalse;
+		}
+	}
+	return qtrue;
+}
+
+typedef struct {
+	qboolean			boxOpen;
+	shader_t			*picShader;
+	qboolean			picPerVertexColor;
+	byte				picColor[4];
+	fontheader_sgl_t	*openFont;
+} r2dBatch_t;
+
+static void R_2DFlushBox(r2dBatch_t *b) {
+	if (b->boxOpen) {
+		mbEnd();
+		mbEnable(MB_TEXTURE_2D);
+		b->boxOpen = qfalse;
+	}
+}
+
+static void R_2DFlushPic(r2dBatch_t *b) {
+	if (b->picShader) {
+		RB_EndSurface();
+		b->picShader = NULL;
+	}
+}
+
+static void R_2DFlushAll(r2dBatch_t *b) {
+	R_2DFlushBox(b);
+	R_2DFlushPic(b);
+	R_FlushStringBatch(&b->openFont);
+}
+
+static void R_2DBatchPicQuad(
+	r2dBatch_t *b, shader_t *shader,
+	float x0, float y0, float s0, float t0,
+	float x1, float y1, float s1, float t1,
+	float x2, float y2, float s2, float t2,
+	float x3, float y3, float s3, float t3
+) {
+	int v, idx, k;
+	qboolean colorDiff, isFrameBlur, canBatch;
+
+	R_2DFlushBox(b);
+	R_FlushStringBatch(&b->openFont);
+
+	isFrameBlur = tr.frameBlurImage && shader->numUnfoggedPasses > 0
+		&& shader->unfoggedStages[0]
+		&& shader->unfoggedStages[0]->bundle[0].image[0] == tr.frameBlurImage;
+	// Only batch single-pass, non-deformed, non-frameBlur shaders so overlapping
+	// multipass 2D draws preserve exact per-quad pass order.
+	canBatch = !isFrameBlur && shader->numUnfoggedPasses == 1 && shader->numDeforms == 0;
+	colorDiff = memcmp(b->picColor, backEnd.color2D, 4) != 0;
+	if (b->picShader && (!canBatch || b->picShader != shader || (!b->picPerVertexColor && colorDiff))) {
+		RB_EndSurface();
+		b->picShader = NULL;
+	}
+	if (!b->picShader) {
+		R_IssuePendingRenderCommands();
+		RB_Begin2DSurface(shader);
+		b->picShader = shader;
+		b->picPerVertexColor = R_2DShaderAllowsPerVertexColor(shader);
+		Com_Memcpy(b->picColor, backEnd.color2D, 4);
+	}
+	if (tess.numVertexes + 4 >= SHADER_MAX_VERTEXES || tess.numIndexes + 6 >= SHADER_MAX_INDEXES) {
+		RB_EndSurface();
+		RB_Begin2DSurface(shader);
+	}
+
+	v = tess.numVertexes;
+	idx = tess.numIndexes;
+
+	VectorSet(tess.xyz[v + 0], x0, y0, 0.0f);
+	VectorSet(tess.xyz[v + 1], x1, y1, 0.0f);
+	VectorSet(tess.xyz[v + 2], x2, y2, 0.0f);
+	VectorSet(tess.xyz[v + 3], x3, y3, 0.0f);
+
+	tess.texCoords[v + 0][0][0] = s0; tess.texCoords[v + 0][0][1] = t0;
+	tess.texCoords[v + 1][0][0] = s1; tess.texCoords[v + 1][0][1] = t1;
+	tess.texCoords[v + 2][0][0] = s2; tess.texCoords[v + 2][0][1] = t2;
+	tess.texCoords[v + 3][0][0] = s3; tess.texCoords[v + 3][0][1] = t3;
+
+	for (k = 0; k < 4; k++) {
+		Com_Memcpy(tess.vertexColors[v + k], backEnd.color2D, 4);
+	}
+	tess.vertexColorValid = qtrue;
+
+	// Matches RB_StreamEnd triangle-strip winding for 4 vertices: (0,1,2) and (2,1,3).
+	tess.indexes[idx + 0] = v + 0;
+	tess.indexes[idx + 1] = v + 1;
+	tess.indexes[idx + 2] = v + 2;
+	tess.indexes[idx + 3] = v + 2;
+	tess.indexes[idx + 4] = v + 1;
+	tess.indexes[idx + 5] = v + 3;
+
+	tess.numVertexes = v + 4;
+	tess.numIndexes = idx + 6;
+
+	if (!canBatch) {
+		RB_EndSurface();
+		b->picShader = NULL;
+	}
+}
+
 static void R_Run2DList( const r2dList_t *l ) {
 	const byte *data = l->data, *end = l->data + l->used;
+	r2dBatch_t batch;
+
+	Com_Memset( &batch, 0, sizeof( batch ) );
 
 	while ( data < end ) {
 		const r2dCommand_t	*c = (const r2dCommand_t *)data;
 		const void			*after = c + 1;
 
 		switch ( c->op ) {
-		case R2D_SET_COLOR:
-			Draw_SetColor( c->i[0] ? NULL : c->f );
+		case R2D_SET_COLOR: {
+			const float *rgba = c->i[0] ? r_colorWhite : c->f;
+			byte nextColor[4];
+			nextColor[0] = (byte)(rgba[0] * tr.identityLightByte);
+			nextColor[1] = (byte)(rgba[1] * tr.identityLightByte);
+			nextColor[2] = (byte)(rgba[2] * tr.identityLightByte);
+			nextColor[3] = (byte)(rgba[3] * 255.0);
+			if (batch.picShader && !batch.picPerVertexColor && memcmp(batch.picColor, nextColor, 4) != 0) {
+				R_2DFlushPic(&batch);
+			}
+			Com_Memcpy(backEnd.color2D, nextColor, 4);
+			mbColor4ubv(backEnd.color2D);
 			break;
-		case R2D_STRETCH_PIC:
-			Draw_StretchPic( c->f[0], c->f[1], c->f[2], c->f[3], c->f[4], c->f[5], c->f[6], c->f[7], c->i[0] );
+		}
+		case R2D_STRETCH_PIC: {
+			shader_t *shader = c->i[0] ? R_GetShaderByHandle(c->i[0]) : tr.defaultShader;
+			float x = c->f[0], y = c->f[1], w = c->f[2], h = c->f[3];
+			if (w <= 0) {
+				w = shader->unfoggedStages[0]->bundle[0].image[0]->width;
+				h = shader->unfoggedStages[0]->bundle[0].image[0]->height;
+			}
+			R_2DBatchPicQuad(&batch, shader,
+				x, y, c->f[4], c->f[5],
+				x + w, y, c->f[6], c->f[5],
+				x, y + h, c->f[4], c->f[7],
+				x + w, y + h, c->f[6], c->f[7]);
 			break;
-		case R2D_STRETCH_PIC2:
-			Draw_StretchPic2( c->f[0], c->f[1], c->f[2], c->f[3], c->f[4], c->f[5], c->f[6], c->f[7], c->f[8], c->f[9], c->i[0] );
+		}
+		case R2D_STRETCH_PIC2: {
+			shader_t *shader = c->i[0] ? R_GetShaderByHandle(c->i[0]) : tr.defaultShader;
+			float x = c->f[0], y = c->f[1], w = c->f[2], h = c->f[3];
+			float s1 = c->f[4], t1 = c->f[5], s2 = c->f[6], t2 = c->f[7], sx = c->f[8], sy = c->f[9];
+			float halfWidth, halfHeight, sw1, sh1, sw2, sh2;
+			if (w <= 0) {
+				w = shader->unfoggedStages[0]->bundle[0].image[0]->width;
+				h = shader->unfoggedStages[0]->bundle[0].image[0]->height;
+			}
+			halfWidth = w * 0.5f;
+			halfHeight = h * 0.5f;
+			sw1 = halfWidth * sy;
+			sh1 = halfHeight * sx;
+			sw2 = halfWidth * sx;
+			sh2 = halfHeight * sy;
+			R_2DBatchPicQuad(&batch, shader,
+				x + halfWidth - (sw2 - sh2), y + halfWidth - sh1 - sw1, s1, t1,
+				sw2 + sh2 + x + halfWidth, sw1 - sh1 + y + halfWidth, t2, t1,
+				x + halfWidth - (sw2 + sh2), sh1 - sw1 + y + halfWidth, s1, s2,
+				sw2 - sh2 + x + halfWidth, sw1 + sh1 + y + halfWidth, t2, s2);
 			break;
+		}
 		case R2D_TILE_PIC:
+			R_2DFlushAll(&batch);
 			Draw_TilePic( c->f[0], c->f[1], c->f[2], c->f[3], c->i[0] );
 			break;
 		case R2D_TILE_PIC_OFFSET:
+			R_2DFlushAll(&batch);
 			Draw_TilePicOffset( c->f[0], c->f[1], c->f[2], c->f[3], c->i[0], c->i[1], c->i[2] );
 			break;
 		case R2D_TRIANGLE_PIC:
+			R_2DFlushAll(&batch);
 			Draw_TrianglePic( (const vec2_t *)&c->f[0], (const vec2_t *)&c->f[6], c->i[0] );
 			break;
 		case R2D_ADD_BOX:
+			R_2DFlushAll(&batch);
 			AddBox( c->f[0], c->f[1], c->f[2], c->f[3] );
 			break;
-		case R2D_DRAW_BOX:
-			DrawBox( c->f[0], c->f[1], c->f[2], c->f[3] );
+		case R2D_DRAW_BOX: {
+			const float x = c->f[0], y = c->f[1], w = c->f[2], h = c->f[3];
+			R_2DFlushPic(&batch);
+			R_FlushStringBatch(&batch.openFont);
+			if (!batch.boxOpen) {
+				R_IssuePendingRenderCommands();
+				mbDisable(MB_TEXTURE_2D);
+				R_State(GLS_DEPTHTEST_DISABLE | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA | GLS_SRCBLEND_SRC_ALPHA);
+				mbBegin(MB_QUADS);
+				batch.boxOpen = qtrue;
+			}
+			mbColor4ubv(backEnd.color2D);
+			mbVertex2f(x, y);
+			mbVertex2f(x + w, y);
+			mbVertex2f(x + w, y + h);
+			mbVertex2f(x, y + h);
 			break;
-		case R2D_DRAW_BOXES:
-			DrawBoxes( (const float (*)[4])after, c->i[0], c->f );
+		}
+		case R2D_DRAW_BOXES: {
+			const float (*boxes)[4] = (const float (*)[4])after;
+			const int count = c->i[0];
+			int bi;
+			R_2DFlushPic(&batch);
+			R_FlushStringBatch(&batch.openFont);
+			if (!batch.boxOpen) {
+				R_IssuePendingRenderCommands();
+				mbDisable(MB_TEXTURE_2D);
+				R_State(GLS_DEPTHTEST_DISABLE | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA | GLS_SRCBLEND_SRC_ALPHA);
+				mbBegin(MB_QUADS);
+				batch.boxOpen = qtrue;
+			}
+			mbColor4f(c->f[0], c->f[1], c->f[2], c->f[3]);
+			for (bi = 0; bi < count; bi++) {
+				const float *b = boxes[bi];
+				mbVertex2f(b[0], b[1]);
+				mbVertex2f(b[0] + b[2], b[1]);
+				mbVertex2f(b[0] + b[2], b[1] + b[3]);
+				mbVertex2f(b[0], b[1] + b[3]);
+			}
+			mbColor4ubv(backEnd.color2D);
 			break;
+		}
 		case R2D_LINE_LOOP:
+			R_2DFlushAll(&batch);
 			DrawLineLoop( (const vec2_t *)after, c->i[0], c->i[1], c->i[2] );
 			break;
 		case R2D_WINDOW:
+			R_2DFlushAll(&batch);
 			Set2DWindow( c->i[0], c->i[1], c->i[2], c->i[3], c->f[0], c->f[1], c->f[2], c->f[3], c->f[4], c->f[5] );
 			break;
 		case R2D_SCISSOR:
+			R_2DFlushAll(&batch);
 			RE_Scissor( c->i[0], c->i[1], c->i[2], c->i[3] );
 			break;
 		case R2D_SHADER_TIME:
+			R_2DFlushAll(&batch);
 			Set2DInitialShaderTime( c->f[0] );
 			break;
 		case R2D_POLYGON:
+			R_2DFlushAll(&batch);
 			DrawPolygon2D( (const float (*)[4])after, c->i[0], c->i[1] );
 			break;
 		case R2D_STRING:
-			R_DrawString( (fontheader_t *)c->p, (const char *)after, c->f[0], c->f[1], c->i[0], c->i[1] ? &c->f[2] : NULL );
+			R_2DFlushBox(&batch);
+			R_2DFlushPic(&batch);
+			R_DrawStringBatched( (fontheader_t *)c->p, (const char *)after, c->f[0], c->f[1], c->i[0], c->i[1] ? &c->f[2] : NULL, &batch.openFont );
 			break;
 		default:
+			R_2DFlushAll(&batch);
 			ri.Error( ERR_FATAL, "R_Run2DList: bad command %d", c->op );
 		}
 		data += c->size;
 	}
+	R_2DFlushAll(&batch);
 }
 
 qboolean R_2DListRecording( void ) {
@@ -685,7 +898,6 @@ mapping, affine as the radar's)
 */
 void DrawPolygon2D(const float (*points)[4], int count, qhandle_t hShader) {
 	shader_t* shader;
-	float off[SHADER_MAX_VERTEXES / 4][2];	// each corner's way out, half a pixel from both its edges
 	float sx, sy, tx, ty;	// s and t a unit right and down
 	float det, h, ax, ay;
 	glIndex_t *ix;
@@ -728,27 +940,54 @@ void DrawPolygon2D(const float (*points)[4], int count, qhandle_t hShader) {
 	}
 	h = det > 0.0f ? r2dHalfPixel : -r2dHalfPixel;
 
-	// each edge's outward normal (det > 0: its right) half a pixel long, from the last edge's; a corner's way
-	// out their mean, as far from each
+	// Cache outward corner offsets when screen-space polygon geometry & half-pixel width are unchanged
+	// (e.g., the Competitive HUD radar's 48-gon circle where only UVs change per frame, saving 49 sqrtf/frame).
+	const float (*offPtr)[2];
 	{
-		const float *p = points[count - 1], *n = points[0];
-		const float ex = n[0] - p[0], ey = n[1] - p[1], l = ex * ex + ey * ey;
-		const float f = l > 0.0f ? h / sqrtf(l) : 0.0f;
+		static int   s_polyCount = 0;
+		static float s_polyH     = 0.0f;
+		static float s_polyXY[SHADER_MAX_VERTEXES / 4][2];
+		static float s_polyOff[SHADER_MAX_VERTEXES / 4][2];
+		qboolean     cacheHit = (s_polyCount == count && s_polyH == h);
 
-		ax = ey * f;
-		ay = -ex * f;
-	}
-	for (i = 0; i < count; i++) {
-		const float *p = points[i], *n = points[i + 1 < count ? i + 1 : 0];
-		const float ex = n[0] - p[0], ey = n[1] - p[1], l = ex * ex + ey * ey;
-		const float f = l > 0.0f ? h / sqrtf(l) : 0.0f;
-		const float bx = ey * f, by = -ex * f, mx = (ax + bx) * 0.5f, my = (ay + by) * 0.5f;
-		const float m = h * h / Q_max(mx * mx + my * my, h * h * 0.01f);
+		if (cacheHit) {
+			for (i = 0; i < count; i++) {
+				if (s_polyXY[i][0] != points[i][0] || s_polyXY[i][1] != points[i][1]) {
+					cacheHit = qfalse;
+					break;
+				}
+			}
+		}
 
-		off[i][0] = mx * m;
-		off[i][1] = my * m;
-		ax = bx;
-		ay = by;
+		if (cacheHit) {
+			offPtr = s_polyOff;
+		} else {
+			// each edge's outward normal (det > 0: its right) half a pixel long, from the last edge's; a corner's way
+			// out their mean, as far from each
+			const float *p = points[count - 1], *n = points[0];
+			const float ex = n[0] - p[0], ey = n[1] - p[1], l = ex * ex + ey * ey;
+			const float f = l > 0.0f ? h / sqrtf(l) : 0.0f;
+
+			ax = ey * f;
+			ay = -ex * f;
+			for (i = 0; i < count; i++) {
+				const float *pi = points[i], *ni = points[i + 1 < count ? i + 1 : 0];
+				const float eix = ni[0] - pi[0], eiy = ni[1] - pi[1], li = eix * eix + eiy * eiy;
+				const float fi = li > 0.0f ? h / sqrtf(li) : 0.0f;
+				const float bx = eiy * fi, by = -eix * fi, mx = (ax + bx) * 0.5f, my = (ay + by) * 0.5f;
+				const float m = h * h / Q_max(mx * mx + my * my, h * h * 0.01f);
+
+				s_polyXY[i][0]  = pi[0];
+				s_polyXY[i][1]  = pi[1];
+				s_polyOff[i][0] = mx * m;
+				s_polyOff[i][1] = my * m;
+				ax = bx;
+				ay = by;
+			}
+			s_polyCount = count;
+			s_polyH = h;
+			offPtr = s_polyOff;
+		}
 	}
 
 	RB_Begin2DSurface(shader);
@@ -756,7 +995,7 @@ void DrawPolygon2D(const float (*points)[4], int count, qhandle_t hShader) {
 	// the corners half a pixel in (0 to count - 1), then out (count on: clear)
 	for (i = 0; i < count; i++) {
 		const float *p = points[i];
-		const float ox = off[i][0], oy = off[i][1], os = sx * ox + sy * oy, ot = tx * ox + ty * oy;
+		const float ox = offPtr[i][0], oy = offPtr[i][1], os = sx * ox + sy * oy, ot = tx * ox + ty * oy;
 		const int o = count + i;
 
 		VectorSet(tess.xyz[i], p[0] - ox, p[1] - oy, 0);

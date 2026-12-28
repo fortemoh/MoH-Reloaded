@@ -24,6 +24,10 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "tr_local.h"
 #include "../corepp/tiki.h"
 
+#if defined(__aarch64__) || defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
+
 trGlobals_t		tr;
 
 static float	s_flipMatrix[16] = {
@@ -50,58 +54,113 @@ Returns CULL_IN, CULL_CLIP, or CULL_OUT
 =================
 */
 int R_CullLocalBox(vec3_t bounds[2]) {
-	int		i, j;
-	vec3_t	transformed[8];
-	vec3_t	v;
-	cplane_t	*frust;
-	int			anyBack;
-	int			front, back;
-
 	if ( r_nocull->integer ) {
 		return CULL_CLIP;
 	}
 
-	// transform into world space
-	for (i = 0 ; i < 8 ; i++) {
-		v[0] = bounds[i&1][0];
-		v[1] = bounds[(i>>1)&1][1];
-		v[2] = bounds[(i>>2)&1][2];
+#if defined(__aarch64__) || defined(__ARM_NEON)
+	{
+		const frustumSoA_t *f = &tr.viewParms.frustumSoA;
+		const float32x4_t nx = vld1q_f32(f->nx);
+		const float32x4_t ny = vld1q_f32(f->ny);
+		const float32x4_t nz = vld1q_f32(f->nz);
+		const float32x4_t nd = vld1q_f32(f->nd);
+		const float32x4_t vZero = vdupq_n_f32(0.0f);
+		const float32x4_t vEpsF = vdupq_n_f32(1e-5f);
 
-		VectorCopy( tr.ori.origin, transformed[i] );
-		VectorMA( transformed[i], v[0], tr.ori.axis[0], transformed[i] );
-		VectorMA( transformed[i], v[1], tr.ori.axis[1], transformed[i] );
-		VectorMA( transformed[i], v[2], tr.ori.axis[2], transformed[i] );
-	}
+		const float cx = (bounds[0][0] + bounds[1][0]) * 0.5f;
+		const float cy = (bounds[0][1] + bounds[1][1]) * 0.5f;
+		const float cz = (bounds[0][2] + bounds[1][2]) * 0.5f;
+		const float ex = fabsf((bounds[1][0] - bounds[0][0]) * 0.5f);
+		const float ey = fabsf((bounds[1][1] - bounds[0][1]) * 0.5f);
+		const float ez = fabsf((bounds[1][2] - bounds[0][2]) * 0.5f);
 
-	// check against frustum planes
-	anyBack = 0;
-	for (i = 0 ; i < tr.viewParms.fog.extrafrustums + 4 ; i++) {
-		frust = &tr.viewParms.frustum[i];
+		const float wcx = tr.ori.origin[0] + cx * tr.ori.axis[0][0] + cy * tr.ori.axis[1][0] + cz * tr.ori.axis[2][0];
+		const float wcy = tr.ori.origin[1] + cx * tr.ori.axis[0][1] + cy * tr.ori.axis[1][1] + cz * tr.ori.axis[2][1];
+		const float wcz = tr.ori.origin[2] + cx * tr.ori.axis[0][2] + cy * tr.ori.axis[1][2] + cz * tr.ori.axis[2][2];
 
-		front = back = 0;
-		for (j = 0 ; j < 8 ; j++) {
-			const float dist = DotProduct(transformed[j], frust->normal);
-			if ( dist > frust->dist ) {
-				front = 1;
-				if ( back ) {
-					break;		// a point is in front
-				}
-			} else {
-				back = 1;
-			}
-		}
-		if ( !front ) {
-			// all points were behind one of the planes
+		const float32x4_t dc = vsubq_f32(vfmaq_n_f32(vfmaq_n_f32(vmulq_n_f32(nx, wcx), ny, wcy), nz, wcz), nd);
+		const float32x4_t d0 = vabsq_f32(vfmaq_n_f32(vfmaq_n_f32(vmulq_n_f32(nx, tr.ori.axis[0][0]), ny, tr.ori.axis[0][1]), nz, tr.ori.axis[0][2]));
+		const float32x4_t d1 = vabsq_f32(vfmaq_n_f32(vfmaq_n_f32(vmulq_n_f32(nx, tr.ori.axis[1][0]), ny, tr.ori.axis[1][1]), nz, tr.ori.axis[1][2]));
+		const float32x4_t d2 = vabsq_f32(vfmaq_n_f32(vfmaq_n_f32(vmulq_n_f32(nx, tr.ori.axis[2][0]), ny, tr.ori.axis[2][1]), nz, tr.ori.axis[2][2]));
+		const float32x4_t r  = vfmaq_n_f32(vfmaq_n_f32(vmulq_n_f32(d0, ex), d1, ey), d2, ez);
+		const float32x4_t rEps = vfmaq_f32(r, r, vEpsF);
+
+		if ( vmaxvq_u32(vcleq_f32(vaddq_f32(dc, rEps), vZero)) != 0 ) {
 			return CULL_OUT;
 		}
-		anyBack |= back;
-	}
+		int anyBack = (vminvq_u32(vcgtq_f32(vsubq_f32(dc, rEps), vZero)) == 0);
 
-	if ( !anyBack ) {
-		return CULL_IN;		// completely inside frustum
-	}
+		if ( tr.viewParms.fog.extrafrustums > 0 ) {
+			const cplane_t *frust = &tr.viewParms.frustum[4];
+			const float dc4 = wcx * frust->normal[0] + wcy * frust->normal[1] + wcz * frust->normal[2] - frust->dist;
+			const float r4 =
+				fabsf(DotProduct(tr.ori.axis[0], frust->normal)) * ex +
+				fabsf(DotProduct(tr.ori.axis[1], frust->normal)) * ey +
+				fabsf(DotProduct(tr.ori.axis[2], frust->normal)) * ez;
+			const float r4Eps = r4 + r4 * 1e-5f;
+			if ( dc4 + r4Eps <= 0.0f ) {
+				return CULL_OUT;
+			}
+			if ( dc4 - r4Eps <= 0.0f ) {
+				anyBack = 1;
+			}
+		}
 
-	return CULL_CLIP;		// partially clipped
+		return anyBack ? CULL_CLIP : CULL_IN;
+	}
+#else
+	{
+		int		i, j;
+		vec3_t	transformed[8];
+		vec3_t	v;
+		cplane_t	*frust;
+		int			anyBack;
+		int			front, back;
+
+		// transform into world space
+		for (i = 0 ; i < 8 ; i++) {
+			v[0] = bounds[i&1][0];
+			v[1] = bounds[(i>>1)&1][1];
+			v[2] = bounds[(i>>2)&1][2];
+
+			VectorCopy( tr.ori.origin, transformed[i] );
+			VectorMA( transformed[i], v[0], tr.ori.axis[0], transformed[i] );
+			VectorMA( transformed[i], v[1], tr.ori.axis[1], transformed[i] );
+			VectorMA( transformed[i], v[2], tr.ori.axis[2], transformed[i] );
+		}
+
+		// check against frustum planes
+		anyBack = 0;
+		for (i = 0 ; i < tr.viewParms.fog.extrafrustums + 4 ; i++) {
+			frust = &tr.viewParms.frustum[i];
+
+			front = back = 0;
+			for (j = 0 ; j < 8 ; j++) {
+				const float dist = DotProduct(transformed[j], frust->normal);
+				if ( dist > frust->dist ) {
+					front = 1;
+					if ( back ) {
+						break;		// a point is in front
+					}
+				} else {
+					back = 1;
+				}
+			}
+			if ( !front ) {
+				// all points were behind one of the planes
+				return CULL_OUT;
+			}
+			anyBack |= back;
+		}
+
+		if ( !anyBack ) {
+			return CULL_IN;		// completely inside frustum
+		}
+
+		return CULL_CLIP;		// partially clipped
+	}
+#endif
 }
 
 /*
@@ -121,37 +180,70 @@ int R_CullLocalPointAndRadius( vec3_t pt, float radius )
 */
 int R_CullPointAndRadius( vec3_t pt, float radius )
 {
-	int		i;
-	float	dist;
-	cplane_t	*frust;
-	qboolean mightBeClipped = qfalse;
-
 	if ( r_nocull->integer ) {
 		return CULL_CLIP;
 	}
 
-	// check against frustum planes
-	for (i = 0 ; i < tr.viewParms.fog.extrafrustums + 4; i++)
+#if defined(__aarch64__) || defined(__ARM_NEON)
 	{
-		frust = &tr.viewParms.frustum[i];
+		const frustumSoA_t *f = &tr.viewParms.frustumSoA;
+		const float32x4_t nx = vld1q_f32(f->nx);
+		const float32x4_t ny = vld1q_f32(f->ny);
+		const float32x4_t nz = vld1q_f32(f->nz);
+		const float32x4_t nd = vld1q_f32(f->nd);
 
-		dist = DotProduct( pt, frust->normal) - frust->dist;
-		if ( dist < -radius )
-		{
+		// Exact left-product FMA order matching DotProduct(pt, frust->normal) - frust->dist
+		const float32x4_t dist = vsubq_f32(
+			vfmaq_n_f32(vfmaq_n_f32(vmulq_n_f32(ny, pt[1]), nx, pt[0]), nz, pt[2]),
+			nd
+		);
+		float minD = vminvq_f32(dist);
+		if ( tr.viewParms.fog.extrafrustums > 0 ) {
+			const cplane_t *frust = &tr.viewParms.frustum[4];
+			float d4 = DotProduct( pt, frust->normal ) - frust->dist;
+			if ( d4 < minD ) {
+				minD = d4;
+			}
+		}
+		if ( minD < -radius ) {
 			return CULL_OUT;
 		}
-		else if ( dist <= radius ) 
-		{
-			mightBeClipped = qtrue;
+		if ( minD <= radius ) {
+			return CULL_CLIP;
 		}
+		return CULL_IN;
 	}
-
-	if ( mightBeClipped )
+#else
 	{
-		return CULL_CLIP;
-	}
+		int		i;
+		float	dist;
+		cplane_t	*frust;
+		qboolean mightBeClipped = qfalse;
 
-	return CULL_IN;		// completely inside frustum
+		// check against frustum planes
+		for (i = 0 ; i < tr.viewParms.fog.extrafrustums + 4; i++)
+		{
+			frust = &tr.viewParms.frustum[i];
+
+			dist = DotProduct( pt, frust->normal) - frust->dist;
+			if ( dist < -radius )
+			{
+				return CULL_OUT;
+			}
+			else if ( dist <= radius ) 
+			{
+				mightBeClipped = qtrue;
+			}
+		}
+
+		if ( mightBeClipped )
+		{
+			return CULL_CLIP;
+		}
+
+		return CULL_IN;		// completely inside frustum
+	}
+#endif
 }
 
 int R_DistanceCullLocalPointAndRadius(float fDist, const vec3_t pt, float radius) {
@@ -273,6 +365,27 @@ myGlMultMatrix
 ==========================
 */
 void myGlMultMatrix( const float *a, const float *b, float *out ) {
+#if defined(__aarch64__) || defined(__ARM_NEON)
+	float32x4_t b0 = vld1q_f32(b + 0);
+	float32x4_t b1 = vld1q_f32(b + 4);
+	float32x4_t b2 = vld1q_f32(b + 8);
+	float32x4_t b3 = vld1q_f32(b + 12);
+
+	float32x4_t a0 = vld1q_f32(a + 0);
+	float32x4_t a1 = vld1q_f32(a + 4);
+	float32x4_t a2 = vld1q_f32(a + 8);
+	float32x4_t a3 = vld1q_f32(a + 12);
+
+	float32x4_t r0 = vfmaq_laneq_f32(vfmaq_laneq_f32(vfmaq_laneq_f32(vmulq_laneq_f32(b0, a0, 0), b1, a0, 1), b2, a0, 2), b3, a0, 3);
+	float32x4_t r1 = vfmaq_laneq_f32(vfmaq_laneq_f32(vfmaq_laneq_f32(vmulq_laneq_f32(b0, a1, 0), b1, a1, 1), b2, a1, 2), b3, a1, 3);
+	float32x4_t r2 = vfmaq_laneq_f32(vfmaq_laneq_f32(vfmaq_laneq_f32(vmulq_laneq_f32(b0, a2, 0), b1, a2, 1), b2, a2, 2), b3, a2, 3);
+	float32x4_t r3 = vfmaq_laneq_f32(vfmaq_laneq_f32(vfmaq_laneq_f32(vmulq_laneq_f32(b0, a3, 0), b1, a3, 1), b2, a3, 2), b3, a3, 3);
+
+	vst1q_f32(out + 0, r0);
+	vst1q_f32(out + 4, r1);
+	vst1q_f32(out + 8, r2);
+	vst1q_f32(out + 12, r3);
+#else
 	int		i, j;
 
 	for ( i = 0 ; i < 4 ; i++ ) {
@@ -284,6 +397,7 @@ void myGlMultMatrix( const float *a, const float *b, float *out ) {
 				+ a [ i * 4 + 3 ] * b [ 3 * 4 + j ];
 		}
 	}
+#endif
 }
 
 void R_AdjustVisBoundsForSprite(refSprite_t* ent, viewParms_t* viewParms, orientationr_t* or )
@@ -651,6 +765,14 @@ void R_SetupFrustum (void) {
 		tr.viewParms.frustum[i].type = PLANE_NON_AXIAL;
 		tr.viewParms.frustum[i].dist = DotProduct (tr.viewParms.ori.origin, tr.viewParms.frustum[i].normal);
 		SetPlaneSignbits( &tr.viewParms.frustum[i] );
+
+		tr.viewParms.frustumSoA.nx[i] = tr.viewParms.frustum[i].normal[0];
+		tr.viewParms.frustumSoA.ny[i] = tr.viewParms.frustum[i].normal[1];
+		tr.viewParms.frustumSoA.nz[i] = tr.viewParms.frustum[i].normal[2];
+		tr.viewParms.frustumSoA.nd[i] = tr.viewParms.frustum[i].dist;
+		tr.viewParms.frustumSoA.sx[i] = (tr.viewParms.frustum[i].normal[0] < 0.0f) ? 0xFFFFFFFFu : 0u;
+		tr.viewParms.frustumSoA.sy[i] = (tr.viewParms.frustum[i].normal[1] < 0.0f) ? 0xFFFFFFFFu : 0u;
+		tr.viewParms.frustumSoA.sz[i] = (tr.viewParms.frustum[i].normal[2] < 0.0f) ? 0xFFFFFFFFu : 0u;
 	}
 
 	if (tr.viewParms.isPortalSky) {
@@ -1474,6 +1596,27 @@ void R_AddSpriteSurfaces()
 			tr.currentModel = &tr.models[sprite->hModel];
 		} else {
 			tr.currentModel = &tr.models[0];
+		}
+
+		// Pre-sort 4-plane frustum culling for non-depthhack, non-oriented sprites avoids inflating
+		// visBounds and sorting offscreen smoke/particle puffs.
+		if (!r_nocull->integer && !(sprite->renderfx & RF_DEPTHHACK) && tr.currentModel->d.sprite
+			&& tr.currentModel->d.sprite->shader && !(tr.currentModel->d.sprite->shader->sprite.type == SPRITE_ORIENTED)) {
+			const sprite_t *spr = tr.currentModel->d.sprite;
+			const float     s   = fabsf(sprite->scale * spr->scale);
+			const float     ox  = fabsf(spr->origin_x) * s;
+			const float     oy  = fabsf(spr->origin_y) * s;
+			const float     rad = sqrtf(ox * ox + oy * oy) * 1.001f + 0.5f;
+			int             p;
+
+			for (p = 0; p < 4; p++) {
+				if (DotProduct(sprite->origin, tr.viewParms.frustum[p].normal) - tr.viewParms.frustum[p].dist < -rad) {
+					break;
+				}
+			}
+			if (p < 4) {
+				continue;
+			}
 		}
 
 		R_AdjustVisBoundsForSprite(&tr.refdef.sprites[tr.currentSpriteNum], &tr.viewParms, &tr.ori );

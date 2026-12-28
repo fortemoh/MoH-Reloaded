@@ -33,6 +33,10 @@ int			r_firstSceneDlight;
 int			r_numentities;
 int			r_firstSceneEntity;
 
+static int	r_numFlareEntities;
+static int	r_flareEntities[64];
+static qboolean r_flareListOverflow;
+
 int			r_numsprites;
 int			r_firstSceneSprite;
 
@@ -76,6 +80,8 @@ RE_ClearScene
 void RE_ClearScene( void ) {
 	r_firstSceneDlight = r_numdlights;
 	r_firstSceneEntity = r_numentities;
+	r_numFlareEntities = 0;
+	r_flareListOverflow = qfalse;
 	r_firstSceneSprite = r_numsprites;
 	r_firstSceneTerMark = r_numtermarks;
 	r_firstScenePoly = r_numpolys;
@@ -238,6 +244,14 @@ void RE_AddRefEntityToScene( const refEntity_t *ent, int parentEntityNumber) {
 		if (i >= 0) {
 			queued->e.parentEntity = i - r_firstSceneEntity;
 			queued->lightingRoot = R_LightingRoot(&backEndData->entities[i]);
+		}
+	}
+
+	if (ent->renderfx & (RF_LENSFLARE | RF_VIEWLENSFLARE)) {
+		if (r_numFlareEntities < (int)ARRAY_LEN(r_flareEntities)) {
+			r_flareEntities[r_numFlareEntities++] = r_numentities - r_firstSceneEntity;
+		} else {
+			r_flareListOverflow = qtrue;
 		}
 	}
 
@@ -499,6 +513,16 @@ void RE_RenderScene( const refdef_t *fd ) {
 
 	tr.refdef.num_entities = r_numentities - r_firstSceneEntity;
 	tr.refdef.entities = &backEndData->entities[r_firstSceneEntity];
+	if (!r_flareListOverflow) {
+		tr.refdef.hasFlareEntityList = qtrue;
+		tr.refdef.numFlareEntities   = r_numFlareEntities;
+		if (r_numFlareEntities > 0) {
+			Com_Memcpy(tr.refdef.flareEntities, r_flareEntities, sizeof(int) * r_numFlareEntities);
+		}
+	} else {
+		tr.refdef.hasFlareEntityList = qfalse;
+		tr.refdef.numFlareEntities   = 0;
+	}
 
 	tr.refdef.num_sprites = r_numsprites - r_firstSceneSprite;
 	tr.refdef.sprites = &backEndData->sprites[r_firstSceneSprite];

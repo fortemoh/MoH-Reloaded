@@ -1342,8 +1342,8 @@ void RB_CalcEnvironmentTexCoords2(float* st)
 		worldReflected[0] = backEnd.ori.axis[2][0] * reflected[2] + worldReflected[0];
 		worldReflected[2] = backEnd.ori.axis[2][2] * reflected[2] + worldReflected[2];
 
-        st[0] = 0.5 + worldReflected[0] * 0.5;
-        st[1] = 0.5 - worldReflected[2] * 0.5;
+        st[0] = 0.5f + worldReflected[0] * 0.5f;
+        st[1] = 0.5f - worldReflected[2] * 0.5f;
     }
 }
 
@@ -1387,8 +1387,8 @@ void RB_CalcSunReflectionTexCoords(float* st) {
 		VectorMA(sunReflected, reflected[2], sunAxis[1], sunReflected);
 		VectorMA(sunReflected, -reflected[1], sunAxis[2], sunReflected);
 
-		st[0] = sunReflected[1] + 0.5;
-		st[1] = sunReflected[2] + 0.5;
+		st[0] = sunReflected[1] + 0.5f;
+		st[1] = sunReflected[2] + 0.5f;
 	}
 }
 

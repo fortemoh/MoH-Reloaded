@@ -25,6 +25,10 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include <limits.h>
 #include <setjmp.h>
 
+#if defined(__aarch64__) || defined(_M_ARM64)
+#include <arm_neon.h>
+#endif
+
 /*
  * Include file for users of JPEG library.
  * You will need to have included system headers that define at least
@@ -380,7 +384,31 @@ static void R_MipMap (byte *in, int width, int height) {
 	}
 
 	for (i=0 ; i<height ; i++, in+=row) {
-		for (j=0 ; j<width ; j++, out+=4, in+=8) {
+		j = 0;
+#if defined(__aarch64__) || defined(_M_ARM64)
+		for ( ; j + 4 <= width ; j += 4, out += 16, in += 32 ) {
+			uint32_t tmp0[8], tmp1[8];
+			memcpy( tmp0, in, sizeof( tmp0 ) );
+			memcpy( tmp1, in + row, sizeof( tmp1 ) );
+			uint32x4x2_t r0 = vld2q_u32( tmp0 );
+			uint32x4x2_t r1 = vld2q_u32( tmp1 );
+			uint8x16_t a = vreinterpretq_u8_u32( r0.val[0] );
+			uint8x16_t b = vreinterpretq_u8_u32( r0.val[1] );
+			uint8x16_t c = vreinterpretq_u8_u32( r1.val[0] );
+			uint8x16_t d = vreinterpretq_u8_u32( r1.val[1] );
+
+			uint16x8_t sum_lo = vaddq_u16(
+				vaddl_u8( vget_low_u8(a), vget_low_u8(b) ),
+				vaddl_u8( vget_low_u8(c), vget_low_u8(d) )
+			);
+			uint16x8_t sum_hi = vaddq_u16(
+				vaddl_high_u8( a, b ),
+				vaddl_high_u8( c, d )
+			);
+			vst1q_u8( out, vcombine_u8( vshrn_n_u16( sum_lo, 2 ), vshrn_n_u16( sum_hi, 2 ) ) );
+		}
+#endif
+		for ( ; j<width ; j++, out+=4, in+=8) {
 			out[0] = (in[0] + in[4] + in[row+0] + in[row+4])>>2;
 			out[1] = (in[1] + in[5] + in[row+1] + in[row+5])>>2;
 			out[2] = (in[2] + in[6] + in[row+2] + in[row+6])>>2;
@@ -464,7 +492,6 @@ static void Upload32(
 	int			i, c;
 	byte		*scan;
 	int		internalFormat = MB_RGB;
-	float		rMax = 0, gMax = 0, bMax = 0;
 
 	//
 	// convert to exact power of 2 sizes
@@ -519,27 +546,37 @@ static void Upload32(
 	scaledBuffer = data;
 
 	//
-	// scan the texture for each channel's max values
-	// and verify if the alpha channel is being used or not
+	// verify if the alpha channel is being used or not (NEON 64-pixel scan; dead rMax/gMax/bMax removed)
 	//
 	c = width*height;
 	scan = ((byte *)data);
 	samples = 3;
 	if (!bIsLightmap) {
-		for ( i = 0; i < c; i++ )
+		i = 0;
+#if defined(__aarch64__) || defined(_M_ARM64)
+		for ( ; i + 64 <= c; i += 64 ) {
+			uint8x16x4_t v0 = vld4q_u8( scan + (size_t)i * 4 );
+			uint8x16x4_t v1 = vld4q_u8( scan + (size_t)(i + 16) * 4 );
+			uint8x16x4_t v2 = vld4q_u8( scan + (size_t)(i + 32) * 4 );
+			uint8x16x4_t v3 = vld4q_u8( scan + (size_t)(i + 48) * 4 );
+			uint8x16_t a = vandq_u8( vandq_u8( v0.val[3], v1.val[3] ), vandq_u8( v2.val[3], v3.val[3] ) );
+			if ( vminvq_u8( a ) != 255 ) {
+				samples = 4;
+				i = c;
+				break;
+			}
+		}
+		for ( ; i + 16 <= c; i += 16 ) {
+			uint8x16x4_t v = vld4q_u8( scan + (size_t)i * 4 );
+			if ( vminvq_u8( v.val[3] ) != 255 ) {
+				samples = 4;
+				i = c;
+				break;
+			}
+		}
+#endif
+		for ( ; i < c; i++ )
 		{
-			if ( scan[i*4+0] > rMax )
-			{
-				rMax = scan[i*4+0];
-			}
-			if ( scan[i*4+1] > gMax )
-			{
-				gMax = scan[i*4+1];
-			}
-			if ( scan[i*4+2] > bMax )
-			{
-				bMax = scan[i*4+2];
-			}
 			if ( scan[i*4 + 3] != 255 ) 
 			{
 				samples = 4;
@@ -1462,49 +1499,72 @@ static void LoadTGA ( const char *name, byte **pic, int *width, int *height)
 	
 	if ( targa_header.image_type==2 || targa_header.image_type == 3 )
 	{ 
-		// Uncompressed RGB or gray scale image
-		for(row=rows-1; row>=0; row--) 
+		// Uncompressed RGB or gray scale image (hoisted pixel_size switch + NEON BGR/BGRA swizzle)
+		switch (targa_header.pixel_size)
 		{
-			pixbuf = targa_rgba + (size_t)row * (size_t)columns * 4;
-			for(column=0; column<columns; column++) 
-			{
-				unsigned char red,green,blue,alphabyte;
-				switch (targa_header.pixel_size) 
-				{
-					
-				case 8:
-					blue = *buf_p++;
-					green = blue;
-					red = blue;
-					*pixbuf++ = red;
-					*pixbuf++ = green;
-					*pixbuf++ = blue;
-					*pixbuf++ = 255;
-					break;
-
-				case 24:
-					blue = *buf_p++;
-					green = *buf_p++;
-					red = *buf_p++;
-					*pixbuf++ = red;
-					*pixbuf++ = green;
-					*pixbuf++ = blue;
-					*pixbuf++ = 255;
-					break;
-				case 32:
-					blue = *buf_p++;
-					green = *buf_p++;
-					red = *buf_p++;
-					alphabyte = *buf_p++;
-					*pixbuf++ = red;
-					*pixbuf++ = green;
-					*pixbuf++ = blue;
-					*pixbuf++ = alphabyte;
-					break;
-				default:
-					break;
+		case 32:
+			for (row = rows - 1; row >= 0; row--) {
+				pixbuf = targa_rgba + (size_t)row * (size_t)columns * 4;
+				column = 0;
+#if defined(__aarch64__) || defined(_M_ARM64)
+				for (; column + 16 <= columns; column += 16, buf_p += 64, pixbuf += 64) {
+					uint8x16x4_t v = vld4q_u8(buf_p);
+					uint8x16_t tmp = v.val[0];
+					v.val[0] = v.val[2];
+					v.val[2] = tmp;
+					vst4q_u8(pixbuf, v);
+				}
+#endif
+				for (; column < columns; column++, buf_p += 4, pixbuf += 4) {
+					pixbuf[0] = buf_p[2];
+					pixbuf[1] = buf_p[1];
+					pixbuf[2] = buf_p[0];
+					pixbuf[3] = buf_p[3];
 				}
 			}
+			break;
+		case 24:
+			{
+#if defined(__aarch64__) || defined(_M_ARM64)
+				uint8x16_t opaque = vdupq_n_u8(255);
+#endif
+				for (row = rows - 1; row >= 0; row--) {
+					pixbuf = targa_rgba + (size_t)row * (size_t)columns * 4;
+					column = 0;
+#if defined(__aarch64__) || defined(_M_ARM64)
+					for (; column + 16 <= columns; column += 16, buf_p += 48, pixbuf += 64) {
+						uint8x16x3_t v = vld3q_u8(buf_p);
+						uint8x16x4_t o;
+						o.val[0] = v.val[2];
+						o.val[1] = v.val[1];
+						o.val[2] = v.val[0];
+						o.val[3] = opaque;
+						vst4q_u8(pixbuf, o);
+					}
+#endif
+					for (; column < columns; column++, buf_p += 3, pixbuf += 4) {
+						pixbuf[0] = buf_p[2];
+						pixbuf[1] = buf_p[1];
+						pixbuf[2] = buf_p[0];
+						pixbuf[3] = 255;
+					}
+				}
+			}
+			break;
+		case 8:
+			for (row = rows - 1; row >= 0; row--) {
+				pixbuf = targa_rgba + (size_t)row * (size_t)columns * 4;
+				for (column = 0; column < columns; column++) {
+					unsigned char g = *buf_p++;
+					*pixbuf++ = g;
+					*pixbuf++ = g;
+					*pixbuf++ = g;
+					*pixbuf++ = 255;
+				}
+			}
+			break;
+		default:
+			break;
 		}
 	}
 	else if (targa_header.image_type==10) {   // Runlength encoded RGB images

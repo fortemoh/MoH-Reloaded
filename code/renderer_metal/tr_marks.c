@@ -818,7 +818,7 @@ when the world loads or the terrain's heights change. A kept answer skips R_Mark
 and surface stamps, which only keep a surface from being added twice within one call.
 =================
 */
-#define MARKCACHE_ENTRIES		64		// a power of two
+#define MARKCACHE_ENTRIES		512		// a power of two (covers 16+ characters x 8 lights x 2 feet under cg_shadows 2)
 #define MARKCACHE_VERTS			8
 #define MARKCACHE_POINTS		64
 #define MARKCACHE_FRAGMENTS		16

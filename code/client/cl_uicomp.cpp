@@ -3096,6 +3096,21 @@ static void RM_ContinueWalk(size_t budget)
     rm.walked = (int)rm.nodes.size();
 }
 
+static bool RM_HasFloorInRange(float x, float y, float zLo, float zHi)
+{
+    const int cx = (int)floorf((x - rm.x0) / RM_CELL), cy = (int)floorf((y - rm.y0) / RM_CELL);
+
+    if (cx < 0 || cy < 0 || cx >= rm.cw || cy >= rm.ch) {
+        return true; // outside grid: nothing to seed
+    }
+    for (int n = rm.head[cy * rm.cw + cx]; n >= 0; n = rm.nodes[n].next) {
+        if (rm.nodes[n].z >= zLo && rm.nodes[n].z <= zHi) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // where a player stands that the walk didn't reach: walked out from too
 static void RM_SeedPlayers(const vec3_t eye)
 {
@@ -3103,7 +3118,14 @@ static void RM_SeedPlayers(const vec3_t eye)
         return;
     }
     rm.seedTime = cls.realtime;
-    RM_Seed(eye[0], eye[1], eye[2] - 32.0f, eye[2] - 160.0f);
+    {
+        // Keep floor-presence test tight around actual player feet so multi-storey
+        // catwalks/balconies directly above an already-walked lower floor still seed.
+        const float feetZ = cl.snap.valid ? cl.snap.ps.origin[2] : (eye[2] - 64.0f);
+        if (!RM_HasFloorInRange(eye[0], eye[1], feetZ - 12.0f, feetZ + 12.0f)) {
+            RM_Seed(eye[0], eye[1], eye[2] - 32.0f, eye[2] - 160.0f);
+        }
+    }
     // the teammates the snapshot has, on the floor under their feet: the
     // radar's own positions are x and y only (radarClient_t; its origin[2]
     // read past them, into axis[0], a height near 0), the others not known
@@ -3116,7 +3138,9 @@ static void RM_SeedPlayers(const vec3_t eye)
         }
         c = &g_radarClients[e->number];
         if (c->time && cl.snap.serverTime - c->time < 5000) {
-            RM_Seed(e->origin[0], e->origin[1], e->origin[2] + 32.0f, e->origin[2] - 96.0f);
+            if (!RM_HasFloorInRange(e->origin[0], e->origin[1], e->origin[2] - 24.0f, e->origin[2] + 24.0f)) {
+                RM_Seed(e->origin[0], e->origin[1], e->origin[2] + 32.0f, e->origin[2] - 96.0f);
+            }
         }
     }
 }
@@ -3906,37 +3930,86 @@ void UIHudRadar::Draw(void)
     // wherever they are, where it isn't one of these (Comp_NeedleSeen): its
     // dot with no pointer
     if (g_radarClients && g_radarClientNum >= 0) {
-        const int         axis  = cl.snap.ps.stats[STAT_TEAM] == TEAM_AXIS;
-        const compMates_t mates = Comp_Mates();
-        const qboolean    needle = Comp_NeedleMate() && !Comp_NeedleSeen(mates);
+        const int         axis     = cl.snap.ps.stats[STAT_TEAM] == TEAM_AXIS;
+        const compMates_t mates    = Comp_Mates();
+        const qboolean    needle   = Comp_NeedleMate() && !Comp_NeedleSeen(mates);
+        const float       maxDist  = r - 7.0f * k * s;
+        const float       maxDist2 = maxDist * maxDist;
+        const vec4_t      white    = {1, 1, 1, 1};
+        struct radarDotDraw_t {
+            float x, y, cs, sn;
+        };
+        radarDotDraw_t seenDots[MAX_CLIENTS];
+        radarDotDraw_t rimDots[MAX_CLIENTS];
+        int            numSeen = 0, numRim = 0;
 
         for (int i = 0; i < MAX_CLIENTS; i++) {
             const radarClient_t *c = &g_radarClients[i];
-            float                x, y, dist;
+            float                x, y, dist2;
             qboolean             clamped;
 
             if (!Comp_MateShown(mates, i)) {
                 continue;
             }
             place(c->origin[0], c->origin[1], &x, &y);
-            dist    = sqrtf(x * x + y * y);
-            clamped = dist > r - 7.0f * k * s;
+            dist2   = x * x + y * y;
+            clamped = dist2 > maxDist2;
             if (clamped) {
-                x *= (r - 7.0f * k * s) / dist;
-                y *= (r - 7.0f * k * s) / dist;
+                const float inv = maxDist / sqrtf(dist2);
+                x *= inv;
+                y *= inv;
             }
-            {
-                int             d;
-                const qhandle_t sh  = Comp_DotShader(axis, clamped ? DOT_RIM : DOT_SEEN, k, s, &d);
-                const float     a   = DEG2RAD(AngleSubtract(angles[YAW], RAD2DEG(atan2f(c->axis[1], c->axis[0]))));
-                const vec4_t    white = {1, 1, 1, 1};
 
-                uii.Rend_SetColor(white);
-                uii.Rend_DrawPicStretched2(floorf(r + x - d * 0.5f), floorf(r + y - d * 0.5f), d, d, 0, 0, 1, 1, cosf(a), sinf(a), sh);
+            // cos(yaw - atan2(ay, ax)) = (cn*ax + sn*ay) / hypot(ax, ay)
+            // sin(yaw - atan2(ay, ax)) = (sn*ax - cn*ay) / hypot(ax, ay)
+            const float ax    = c->axis[0];
+            const float ay    = c->axis[1];
+            const float len2  = ax * ax + ay * ay;
+            float       csRot = cn;
+            float       snRot = sn;
+            if (len2 > 0.0f) {
+                const float invLen = 1.0f / sqrtf(len2);
+                const float ux     = ax * invLen;
+                const float uy     = ay * invLen;
+                csRot              = cn * ux + sn * uy;
+                snRot              = sn * ux - cn * uy;
+            }
+
+            radarDotDraw_t& dst = clamped ? rimDots[numRim++] : seenDots[numSeen++];
+            dst.x               = x;
+            dst.y               = y;
+            dst.cs              = csRot;
+            dst.sn              = snRot;
+        }
+
+        static int s_radarDotsList = 0;
+        const int  dotsList        = (numSeen + numRim > 1 && uii.Rend_Begin2DList) ? uii.Rend_Begin2DList(s_radarDotsList) : 0;
+        if (dotsList) {
+            s_radarDotsList = dotsList;
+        }
+
+        if (numSeen > 0) {
+            int             d;
+            const qhandle_t sh = Comp_DotShader(axis, DOT_SEEN, k, s, &d);
+            uii.Rend_SetColor(white);
+            for (int i = 0; i < numSeen; i++) {
+                const radarDotDraw_t& dot = seenDots[i];
+                uii.Rend_DrawPicStretched2(floorf(r + dot.x - d * 0.5f), floorf(r + dot.y - d * 0.5f), d, d, 0, 0, 1, 1, dot.cs, dot.sn, sh);
             }
         }
+        if (numRim > 0) {
+            int             d;
+            const qhandle_t sh = Comp_DotShader(axis, DOT_RIM, k, s, &d);
+            uii.Rend_SetColor(white);
+            for (int i = 0; i < numRim; i++) {
+                const radarDotDraw_t& dot = rimDots[i];
+                uii.Rend_DrawPicStretched2(floorf(r + dot.x - d * 0.5f), floorf(r + dot.y - d * 0.5f), d, d, 0, 0, 1, 1, dot.cs, dot.sn, sh);
+            }
+        }
+        if (dotsList) {
+            uii.Rend_End2DList();
+        }
         if (needle) {
-            const vec4_t white = {1, 1, 1, 1};
             float        x, y, dist;
             int          d;
             qhandle_t    sh;

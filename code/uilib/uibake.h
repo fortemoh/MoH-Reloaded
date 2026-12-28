@@ -39,7 +39,10 @@ fontheader_t *UI_BakeFont(const char *name);
 // SemiBold's (cg_hud_font); true when they changed, its faces then baked again
 bool UI_SetHudFont(const char *medium, const char *semibold);
 // a baked face's page scale: drawn across at it, a texel is a pixel (0: not baked)
-float UI_BakedFontScale(const fontheader_t *font);
+inline float UI_BakedFontScale(const fontheader_t *font)
+{
+    return font ? font->bakedPageScale : 0.0f;
+}
 
 // a shape's layers (the URC's "shape" lines) baked at w x h pixels, scale
 // pixels a design unit; key names it among the others

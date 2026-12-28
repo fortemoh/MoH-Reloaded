@@ -87,14 +87,22 @@ RE_SwipePoint
 */
 void RE_SwipePoint(vec3_t point1, vec3_t point2, float time)
 {
-    rendswipe_t *swipe = &swipes[numswipes - 1];
+    rendswipe_t   *swipe;
+    rswipepoint_t *pt;
 
-    if (swipe->numswipes >= MAX_SWIPE_POINTS) {
+    if (numswipes <= 0 || numswipes > MAX_SWIPES) {
         return;
     }
 
-    VectorCopy(point1, swipe->swipes[swipe->numswipes - 1].points[0]);
-    VectorCopy(point2, swipe->swipes[swipe->numswipes - 1].points[1]);
+    swipe = &swipes[numswipes - 1];
+    if (swipe->numswipes < 0 || swipe->numswipes >= MAX_SWIPE_POINTS) {
+        return;
+    }
+
+    pt = &swipe->swipes[swipe->numswipes++];
+    VectorCopy(point1, pt->points[0]);
+    VectorCopy(point2, pt->points[1]);
+    pt->time = time;
 }
 
 /*
@@ -154,7 +162,11 @@ void RB_DrawSwipeSurface(surfaceType_t *pswipe)
     float        oolife;
     rendswipe_t *swipe = (rendswipe_t *)pswipe;
 
-    oolife = 1.0 / swipe->life;
+    if (swipe->life <= 0.0f || swipe->numswipes <= 0) {
+        return;
+    }
+
+    oolife = 1.0f / swipe->life;
 
     RB_CHECKOVERFLOW(swipe->numswipes * 2, swipe->numswipes * 6);
 

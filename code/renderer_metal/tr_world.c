@@ -21,6 +21,10 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 */
 #include "tr_local.h"
 
+#if defined(__aarch64__) || defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
+
 
 
 /*
@@ -352,12 +356,56 @@ static void R_RecursiveWorldNode( mnode_t *node, int planeBits, int dlightBits )
 
 	do {
 		// Clear planes that contain this box for both children.
+#if defined(__aarch64__) || defined(__ARM_NEON)
+		if ( planeBits & 0xF ) {
+			const frustumSoA_t *f = &tr.viewParms.frustumSoA;
+			const float32x4_t nx = vld1q_f32(f->nx);
+			const float32x4_t ny = vld1q_f32(f->ny);
+			const float32x4_t nz = vld1q_f32(f->nz);
+			const float32x4_t nd = vld1q_f32(f->nd);
+			const uint32x4_t  sx = vld1q_u32(f->sx);
+			const uint32x4_t  sy = vld1q_u32(f->sy);
+			const uint32x4_t  sz = vld1q_u32(f->sz);
+			const uint32x4_t  bitWeights = { 1u, 2u, 4u, 8u };
+			const uint32x4_t  activeMask = vtstq_u32(vdupq_n_u32((unsigned)planeBits), bitWeights);
+
+			const float32x4_t minx = vdupq_n_f32(node->mins[0]);
+			const float32x4_t miny = vdupq_n_f32(node->mins[1]);
+			const float32x4_t minz = vdupq_n_f32(node->mins[2]);
+			const float32x4_t maxx = vdupq_n_f32(node->maxs[0]);
+			const float32x4_t maxy = vdupq_n_f32(node->maxs[1]);
+			const float32x4_t maxz = vdupq_n_f32(node->maxs[2]);
+
+			// p-vertex (max dot): exact left-product FMA order matching BoxOnPlaneSide
+			const float32x4_t px = vbslq_f32(sx, minx, maxx);
+			const float32x4_t py = vbslq_f32(sy, miny, maxy);
+			const float32x4_t pz = vbslq_f32(sz, minz, maxz);
+			const float32x4_t dmax = vfmaq_f32(vfmaq_f32(vmulq_f32(ny, py), nx, px), nz, pz);
+			if ( vmaxvq_u32(vandq_u32(vcltq_f32(dmax, nd), activeMask)) != 0 ) {
+				return;
+			}
+
+			// n-vertex (min dot): clear planes where box is strictly inside
+			const float32x4_t qx = vbslq_f32(sx, maxx, minx);
+			const float32x4_t qy = vbslq_f32(sy, maxy, miny);
+			const float32x4_t qz = vbslq_f32(sz, maxz, minz);
+			const float32x4_t dmin = vfmaq_f32(vfmaq_f32(vmulq_f32(ny, qy), nx, qx), nz, qz);
+			const uint32x4_t  clipMask = vandq_u32(vcltq_f32(dmin, nd), activeMask);
+			planeBits = (planeBits & ~0xF) | (int)vaddvq_u32(vandq_u32(clipMask, bitWeights));
+		}
+		if ( planeBits & 16 ) {
+			const int side = BoxOnPlaneSide(node->mins, node->maxs, &tr.viewParms.frustum[4]);
+			if (side == 2) return;
+			if (side == 1) planeBits &= ~16;
+		}
+#else
 		for (unsigned active = planeBits; active; active &= active - 1) {
 			const int i = __builtin_ctz(active);
 			const int side = BoxOnPlaneSide(node->mins, node->maxs, &tr.viewParms.frustum[i]);
 			if (side == 2) return;
 			if (side == 1) planeBits &= ~(1u << i);
 		}
+#endif
 
 		if ( dlightBits && !r_fastdlights->integer ) {
 			// Node bounds cover the lightmap texels of all descendant surfaces.
@@ -653,17 +701,100 @@ static void R_MarkLeaves (void) {
 
 	vis = R_ClusterPVS (tr.viewCluster);
 
-	// Added: the union of the fat PVS's clusters' PVS
+	// Added: the union of the fat PVS's clusters' PVS (NEON vorrq_u8 without over-read)
 	if ( numFat > 1 ) {
-		memcpy( fatVis, R_ClusterPVS( fat[0] ), tr.world->clusterBytes );
+		const int cbytes = tr.world->clusterBytes;
+		memcpy( fatVis, R_ClusterPVS( fat[0] ), cbytes );
 		for ( i = 1; i < numFat; i++ ) {
 			const byte *more = R_ClusterPVS( fat[i] );
-
-			for ( j = 0; j < tr.world->clusterBytes; j++ ) {
+			j = 0;
+#if defined(__aarch64__) || defined(__ARM_NEON)
+			for ( ; j + 16 <= cbytes; j += 16 ) {
+				vst1q_u8( fatVis + j, vorrq_u8( vld1q_u8( fatVis + j ), vld1q_u8( more + j ) ) );
+			}
+#endif
+			for ( ; j < cbytes; j++ ) {
 				fatVis[j] |= more[j];
 			}
 		}
 		vis = fatVis;
+	}
+
+	// Count visible clusters to gate sparse CSR traversal vs dense linear leaf scan
+	if ( tr.world->clusterLeafOffsets && tr.world->clusterLeafIndices ) {
+		const int cbytes = tr.world->clusterBytes;
+		int visPopcount = 0;
+		j = 0;
+#if defined(__aarch64__) || defined(__ARM_NEON)
+		for ( ; j + 16 <= cbytes; j += 16 ) {
+			visPopcount += (int)vaddlvq_u8( vcntq_u8( vld1q_u8( vis + j ) ) );
+		}
+#endif
+		for ( ; j < cbytes; j++ ) {
+			visPopcount += __builtin_popcount( vis[j] );
+		}
+
+		if ( visPopcount * 100 < tr.world->numClusters * 45 ) {
+			const int *offsets = tr.world->clusterLeafOffsets;
+			const int *indices = tr.world->clusterLeafIndices;
+			const int numClusters = tr.world->numClusters;
+			mnode_t *const nodes = tr.world->nodes;
+			const int visCount = tr.visCount;
+			int byteIdx = 0;
+
+			for ( ; byteIdx + 8 <= cbytes; byteIdx += 8 ) {
+				uint64_t word;
+				memcpy( &word, vis + byteIdx, sizeof( word ) );
+				while ( word ) {
+					int bit = __builtin_ctzll( word );
+					int c = (byteIdx << 3) + bit;
+					word &= word - 1;
+					if ( c >= numClusters ) {
+						break;
+					}
+					for ( int k = offsets[c], ke = offsets[c + 1]; k < ke; k++ ) {
+						leaf = &nodes[indices[k]];
+						if ( tr.refdef.areamask[leaf->area >> 3] & (1 << (leaf->area & 7)) ) {
+							continue;
+						}
+						parent = leaf;
+						do {
+							if ( parent->visframe == visCount ) {
+								break;
+							}
+							parent->visframe = visCount;
+							parent = parent->parent;
+						} while ( parent );
+					}
+				}
+			}
+			for ( ; byteIdx < cbytes; byteIdx++ ) {
+				unsigned b = vis[byteIdx];
+				while ( b ) {
+					int bit = __builtin_ctz( b );
+					int c = (byteIdx << 3) + bit;
+					b &= b - 1;
+					if ( c >= numClusters ) {
+						break;
+					}
+					for ( int k = offsets[c], ke = offsets[c + 1]; k < ke; k++ ) {
+						leaf = &nodes[indices[k]];
+						if ( tr.refdef.areamask[leaf->area >> 3] & (1 << (leaf->area & 7)) ) {
+							continue;
+						}
+						parent = leaf;
+						do {
+							if ( parent->visframe == visCount ) {
+								break;
+							}
+							parent->visframe = visCount;
+							parent = parent->parent;
+						} while ( parent );
+					}
+				}
+			}
+			return;
+		}
 	}
 	
 	// Only leaves have clusters. The parent walk marks the decision nodes.

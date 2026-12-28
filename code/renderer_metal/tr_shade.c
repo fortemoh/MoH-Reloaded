@@ -585,6 +585,92 @@ static qboolean RB_DistFadeEye( vec3_t eye )
 }
 
 /*
+** RB_DistFadeConstantAlpha
+**
+** Exact bounding-sphere triangle-inequality early-out for AGEN_DIST_FADE and
+** AGEN_ONE_MINUS_DIST_FADE on static models. Returns qtrue and writes *outAlpha
+** (0 or 255) only when EVERY vertex in the batch is mathematically guaranteed
+** to clamp to the exact same endpoint (0 bit difference vs per-vertex sqrt).
+*/
+static qboolean RB_DistFadeConstantAlpha( const shaderStage_t *pStage, byte *outAlpha )
+{
+	const cStaticModelUnpacked_t *sm = backEnd.currentStaticModel;
+	vec3_t eye;
+	float eyeDist, boundR, deformMargin;
+	int d;
+
+	if ( !sm || sm->maxVertRadius <= 0.0f || tess.shader->fDistRange <= 0.0f ) {
+		return qfalse;
+	}
+
+	deformMargin = 0.0f;
+	for ( d = 0; d < tess.shader->numDeforms; d++ ) {
+		const deformStage_t *ds = &tess.shader->deforms[d];
+		switch ( ds->deformation ) {
+		case DEFORM_NONE:
+		case DEFORM_NORMALS:
+			break;
+		case DEFORM_WAVE:
+		case DEFORM_FLAP_S:
+		case DEFORM_FLAP_T: {
+			float base = ds->deformationWave.base;
+			float amp = ds->deformationWave.amplitude;
+			float waveMax;
+			if ( base == 1234567.0f ) {
+				if ( backEnd.currentEntity ) {
+					return qfalse;
+				}
+				base = r_static_shaderdata0->value;
+			}
+			if ( amp == 1234567.0f ) {
+				if ( backEnd.currentEntity ) {
+					return qfalse;
+				}
+				amp = r_static_shaderdata1->value;
+			}
+			if ( !backEnd.currentEntity ) {
+				base *= r_static_shadermultiplier0->value;
+				amp *= r_static_shadermultiplier1->value;
+			}
+			waveMax = fmaxf( fabsf( base ) + fabsf( amp ),
+				fabsf( ds->deformationWave.base ) + fabsf( ds->deformationWave.amplitude ) );
+			if ( ds->deformation == DEFORM_WAVE ) {
+				deformMargin += waveMax * sm->maxVertSt;
+			} else {
+				float stScale = fabsf( ds->bulgeHeight - ds->bulgeWidth ) + fabsf( ds->bulgeWidth );
+				deformMargin += waveMax * stScale * sm->maxVertSt;
+			}
+			break;
+		}
+		case DEFORM_BULGE:
+			deformMargin += fabsf( ds->bulgeHeight ) * sm->maxVertSt;
+			break;
+		case DEFORM_MOVE: {
+			float waveMax = fabsf( ds->deformationWave.base ) + fabsf( ds->deformationWave.amplitude );
+			deformMargin += waveMax * VectorLength( ds->moveVector );
+			break;
+		}
+		default:
+			return qfalse;
+		}
+	}
+
+	RB_DistFadeEye( eye );
+	eyeDist = VectorLength( eye );
+	boundR = sm->maxVertRadius + deformMargin;
+
+	if ( eyeDist + boundR <= tess.shader->fDistNear ) {
+		*outAlpha = ( pStage->alphaGen == AGEN_DIST_FADE ) ? 255 : 0;
+		return qtrue;
+	}
+	if ( eyeDist - boundR >= tess.shader->fDistNear + tess.shader->fDistRange ) {
+		*outAlpha = ( pStage->alphaGen == AGEN_DIST_FADE ) ? 0 : 255;
+		return qtrue;
+	}
+	return qfalse;
+}
+
+/*
 ===============
 ComputeColors
 ===============
@@ -948,21 +1034,31 @@ static void ComputeColors( shaderStage_t *pStage )
 	case AGEN_ONE_MINUS_DIST_FADE:
 		{
 			vec3_t eye, org;
+			byte constAlpha;
 			const qboolean inModel = RB_DistFadeEye(eye);
-			for (i = 0; i < tess.numVertexes; i++) {
-				if (inModel) {
-					VectorSubtract(tess.xyz[i], eye, org);
-				} else {
-					VectorCopy(backEnd.viewParms.ori.origin, org);
-				}
-				float len = (VectorLength(org) - tess.shader->fDistNear) / tess.shader->fDistRange;
+			if (!inModel) {
+				float len = (VectorLength(backEnd.viewParms.ori.origin) - tess.shader->fDistNear) / tess.shader->fDistRange;
 				if (len < 0) {
 					len = 0;
 				} else if (len > 1) {
 					len = 1;
 				}
-				// Per-vertex fading inverts before conversion to a byte.
-				tess.svars.colors[i][3] = (pStage->alphaGen == AGEN_DIST_FADE ? 1.0 - len : len) * 255.0;
+				constAlpha = (byte)((pStage->alphaGen == AGEN_DIST_FADE ? 1.0 - len : len) * 255.0);
+				RB_CalcAlphaFromConstant((unsigned char *)tess.svars.colors, constAlpha);
+			} else if (RB_DistFadeConstantAlpha(pStage, &constAlpha)) {
+				RB_CalcAlphaFromConstant((unsigned char *)tess.svars.colors, constAlpha);
+			} else {
+				for (i = 0; i < tess.numVertexes; i++) {
+					VectorSubtract(tess.xyz[i], eye, org);
+					float len = (VectorLength(org) - tess.shader->fDistNear) / tess.shader->fDistRange;
+					if (len < 0) {
+						len = 0;
+					} else if (len > 1) {
+						len = 1;
+					}
+					// Per-vertex fading inverts before conversion to a byte.
+					tess.svars.colors[i][3] = (pStage->alphaGen == AGEN_DIST_FADE ? 1.0 - len : len) * 255.0;
+				}
 			}
 		}
 		break;
@@ -1160,9 +1256,15 @@ static void ComputeTexCoords( shaderStage_t *pStage ) {
 */
 static qboolean RB_StaticColorsAsIs( const shaderStage_t *pStage )
 {
-	if ( !tess.vertexColorValid || tr.identityLight != 1.0 || !backEnd.currentStaticModel
-		|| ( pStage->alphaGen != AGEN_IDENTITY && pStage->alphaGen != AGEN_VERTEX && pStage->alphaGen != AGEN_SKIP ) ) {
+	if ( !tess.vertexColorValid || tr.identityLight != 1.0 || !backEnd.currentStaticModel ) {
 		return qfalse;
+	}
+	if ( pStage->alphaGen != AGEN_IDENTITY && pStage->alphaGen != AGEN_VERTEX && pStage->alphaGen != AGEN_SKIP ) {
+		byte constAlpha;
+		if ( ( pStage->alphaGen != AGEN_DIST_FADE && pStage->alphaGen != AGEN_ONE_MINUS_DIST_FADE )
+			|| !RB_DistFadeConstantAlpha( pStage, &constAlpha ) || constAlpha != 255 ) {
+			return qfalse;
+		}
 	}
 	switch ( pStage->rgbGen ) {
 	case CGEN_EXACT_VERTEX:
@@ -1282,7 +1384,7 @@ void RB_StageIteratorGeneric( void )
 	if ( tess.numStaticJobs ) {
 		if ( RB_StaticGenericShader() && RB_StaticColorsAsIs( tess.xstages[0] ) && mbStaticArrays( qtrue ) ) {
 			staticVerts = qtrue;
-		} else if ( tess.numMeshSlices && !tess.dlightBits && !tess.shader->numDeforms
+		} else if ( tess.numMeshSlices && !tess.dlightBits && !tess.shader->deformsRewriteIndexes
 			&& ( r_primitives->integer == 0 || r_primitives->integer == 2 )
 			&& !( r_developer->integer && ( r_showtris->integer || r_shownormals->integer ) ) ) {
 			// Vertices materialize to CPU vertex space while indices stay in the GPU 16-bit buffer.
@@ -1387,7 +1489,7 @@ void RB_StageIteratorVertexLitTextureUnfogged( void )
 		if ( !( backEnd.currentSphere->TessFunction && r_drawspherelights->integer ) && backEnd.currentStaticModel
 			&& r_targetGame->integer > TG_MOH && RB_StaticColorsAsIs( input->xstages[0] ) && mbStaticArrays( qtrue ) ) {
 			staticVerts = qtrue;
-		} else if ( tess.numMeshSlices && !tess.dlightBits && !tess.shader->numDeforms
+		} else if ( tess.numMeshSlices && !tess.dlightBits && !tess.shader->deformsRewriteIndexes
 			&& ( r_primitives->integer == 0 || r_primitives->integer == 2 )
 			&& !( r_developer->integer && ( r_showtris->integer || r_shownormals->integer ) ) ) {
 			// Vertices materialize to CPU vertex space while indices stay in the GPU 16-bit buffer.
@@ -1595,7 +1697,7 @@ void RB_EndSurface( void ) {
 			RB_StaticMaterialize();
 		}
 	}
-	if ( tess.numMeshSlices && ( tess.shader == tr.shadowShader || tess.dlightBits || tess.shader->numDeforms
+	if ( tess.numMeshSlices && ( tess.shader == tr.shadowShader || tess.dlightBits || tess.shader->deformsRewriteIndexes
 		|| tess.currentStageIteratorFunc == RB_StageIteratorSky
 		|| ( r_primitives->integer != 0 && r_primitives->integer != 2 )
 		|| ( r_developer->integer && ( r_showtris->integer || r_shownormals->integer ) ) ) ) {

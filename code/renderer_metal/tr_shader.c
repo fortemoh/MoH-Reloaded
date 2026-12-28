@@ -3212,6 +3212,14 @@ static shader_t *FinishShader( void ) {
 
 	shader.needsLGrid = qfalse;
 	shader.needsLSpherical = qfalse;
+	shader.deformsRewriteIndexes = qfalse;
+	for ( i = 0; i < shader.numDeforms; i++ ) {
+		deform_t def = shader.deforms[i].deformation;
+		if ( def == DEFORM_AUTOSPRITE || def == DEFORM_LIGHTGLOW ) {
+			shader.deformsRewriteIndexes = qtrue;
+			break;
+		}
+	}
 
 	//
 	// set appropriate stage information
@@ -4042,6 +4050,10 @@ void R_StartupShaders()
 {
     ri.Printf(PRINT_ALL, "Initializing Shaders\n");
 
+    if (s_shaderText) {
+        R_ShutdownShaders();
+    }
+
     currentShader = NULL;
     s_shaderText = NULL;
 
@@ -4061,7 +4073,9 @@ void R_ShutdownShaders()
 
 	if (s_shaderText) {
 		ri.Free(s_shaderText);
+		s_shaderText = NULL;
 	}
+	currentShader = NULL;
 
     for (hash = 0; hash < FILE_HASH_SIZE; hash++) {
         for (shader = hashTable[hash]; shader; shader = next) {
@@ -4081,8 +4095,18 @@ void R_SetupShaders()
     currentShader = NULL;
     for (hash = 0; hash < FILE_HASH_SIZE; ++hash)
     {
-		for (shader = hashTable[hash]; shader; shader = shader->next) {
-			shader->shader = NULL;
+		shadertext_t** pp = &hashTable[hash];
+		while (*pp) {
+			shader = *pp;
+			if (!shader->text) {
+				// Ephemeral per-map shadertext_t created by FindShaderText (not from .shader text):
+				// unlink and free across map reloads to prevent TAG_RENDERER heap leaks.
+				*pp = shader->next;
+				ri.Free(shader);
+			} else {
+				shader->shader = NULL;
+				pp = &shader->next;
+			}
 		}
     }
 

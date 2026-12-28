@@ -25,6 +25,10 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "tr_local.h"
 #include "../corepp/tiki.h"
 
+#if defined(__aarch64__) || defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
+
 #define MAX_STATIC_MODELS_SURFS    8192
 #define MAX_DISTINCT_STATIC_MODELS 1000
 
@@ -207,6 +211,83 @@ void R_InitStaticModels(void)
                                                 + sizeof(skelWeight_t) * vert->numWeights);
                 }
             }
+        }
+
+        // Compute exact local-space bounding sphere radius and max normal*st factor for AGEN_DIST_FADE early-out
+        {
+            float maxRadSq = 0.0f;
+            float maxSt    = 1.0f;
+            for (j = 0; j < pSM->tiki->numMeshes; j++) {
+                skelHeaderGame_t  *skelmodel = ri.TIKI_GetSkel(pSM->tiki->mesh[j]);
+                skelSurfaceGame_t *surf;
+                if (!skelmodel) {
+                    continue;
+                }
+                for (k = 0, surf = skelmodel->pSurfaces; k < skelmodel->numSurfaces; k++, surf = surf->pNext) {
+                    if (!surf->pStaticXyz) {
+                        continue;
+                    }
+                    for (l = 0; l < surf->numVerts; l++) {
+                        const float *xyz = surf->pStaticXyz[l];
+                        float        r2  = xyz[0] * xyz[0] + xyz[1] * xyz[1] + xyz[2] * xyz[2];
+                        if (r2 > maxRadSq) {
+                            maxRadSq = r2;
+                        }
+                        const float *nrm   = surf->pStaticNormal[l];
+                        float        nLen  = sqrtf(nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]);
+                        float        stAbs = fabsf(surf->pStaticTexCoords[l][0][0]);
+                        float        tAbs  = fabsf(surf->pStaticTexCoords[l][0][1]);
+                        if (tAbs > stAbs) {
+                            stAbs = tAbs;
+                        }
+                        if (stAbs < 1.0f) {
+                            stAbs = 1.0f;
+                        }
+                        float factor = fmaxf(nLen, 1.0f) * stAbs;
+                        if (factor > maxSt) {
+                            maxSt = factor;
+                        }
+                    }
+                }
+            }
+            pSM->maxVertRadius = (maxRadSq > 0.0f) ? (sqrtf(maxRadSq) + 0.01f) : 0.0f;
+            pSM->maxVertSt     = maxSt + 0.01f;
+        }
+    }
+
+    // Build 16B-aligned SoA world-sphere arrays for 4-model NEON frustum culling
+    if (tr.world->numStaticModels > 0) {
+        const int padded = (tr.world->numStaticModels + 3) & ~3;
+        float    *soaBuf = (float *)ri.Hunk_Alloc((size_t)padded * 4 * sizeof(float), h_dontcare);
+        tr.world->smWorldX      = soaBuf + padded * 0;
+        tr.world->smWorldY      = soaBuf + padded * 1;
+        tr.world->smWorldZ      = soaBuf + padded * 2;
+        tr.world->smWorldRadius = soaBuf + padded * 3;
+        for (i = 0; i < tr.world->numStaticModels; i++) {
+            pSM = &tr.world->staticModels[i];
+            if (pSM->tiki) {
+                float  s = pSM->tiki->load_scale * pSM->scale;
+                vec3_t local;
+                VectorScale(pSM->tiki->load_origin, s, local);
+                tr.world->smWorldX[i] =
+                    pSM->origin[0] + local[0] * pSM->axis[0][0] + local[1] * pSM->axis[1][0] + local[2] * pSM->axis[2][0];
+                tr.world->smWorldY[i] =
+                    pSM->origin[1] + local[0] * pSM->axis[0][1] + local[1] * pSM->axis[1][1] + local[2] * pSM->axis[2][1];
+                tr.world->smWorldZ[i] =
+                    pSM->origin[2] + local[0] * pSM->axis[0][2] + local[1] * pSM->axis[1][2] + local[2] * pSM->axis[2][2];
+                tr.world->smWorldRadius[i] = pSM->cull_radius;
+            } else {
+                tr.world->smWorldX[i]      = 0.0f;
+                tr.world->smWorldY[i]      = 0.0f;
+                tr.world->smWorldZ[i]      = 0.0f;
+                tr.world->smWorldRadius[i] = -1e30f;
+            }
+        }
+        for (; i < padded; i++) {
+            tr.world->smWorldX[i]      = 0.0f;
+            tr.world->smWorldY[i]      = 0.0f;
+            tr.world->smWorldZ[i]      = 0.0f;
+            tr.world->smWorldRadius[i] = -1e30f;
         }
     }
 
@@ -422,41 +503,121 @@ void R_AddStaticModelSurfaces(void)
 
     tr.shiftedIsStatic = (1 << QSORT_STATICMODEL_SHIFT);
 
+#if defined(__aarch64__) || defined(__ARM_NEON)
+    const qboolean useNeonBatch =
+        (tr.world->smWorldX && !r_nocull->integer && !(r_showcull->integer & 8)) ? qtrue : qfalse;
+    const float32x4_t n0x = vdupq_n_f32(tr.viewParms.frustum[0].normal[0]);
+    const float32x4_t n0y = vdupq_n_f32(tr.viewParms.frustum[0].normal[1]);
+    const float32x4_t n0z = vdupq_n_f32(tr.viewParms.frustum[0].normal[2]);
+    const float32x4_t d0  = vdupq_n_f32(tr.viewParms.frustum[0].dist);
+    const float32x4_t n1x = vdupq_n_f32(tr.viewParms.frustum[1].normal[0]);
+    const float32x4_t n1y = vdupq_n_f32(tr.viewParms.frustum[1].normal[1]);
+    const float32x4_t n1z = vdupq_n_f32(tr.viewParms.frustum[1].normal[2]);
+    const float32x4_t d1  = vdupq_n_f32(tr.viewParms.frustum[1].dist);
+    const float32x4_t n2x = vdupq_n_f32(tr.viewParms.frustum[2].normal[0]);
+    const float32x4_t n2y = vdupq_n_f32(tr.viewParms.frustum[2].normal[1]);
+    const float32x4_t n2z = vdupq_n_f32(tr.viewParms.frustum[2].normal[2]);
+    const float32x4_t d2  = vdupq_n_f32(tr.viewParms.frustum[2].dist);
+    const float32x4_t n3x = vdupq_n_f32(tr.viewParms.frustum[3].normal[0]);
+    const float32x4_t n3y = vdupq_n_f32(tr.viewParms.frustum[3].normal[1]);
+    const float32x4_t n3z = vdupq_n_f32(tr.viewParms.frustum[3].normal[2]);
+    const float32x4_t d3  = vdupq_n_f32(tr.viewParms.frustum[3].dist);
+    const qboolean    hasExtra = (tr.viewParms.fog.extrafrustums > 0) ? qtrue : qfalse;
+    const float32x4_t n4x = hasExtra ? vdupq_n_f32(tr.viewParms.frustum[4].normal[0]) : vdupq_n_f32(0.0f);
+    const float32x4_t n4y = hasExtra ? vdupq_n_f32(tr.viewParms.frustum[4].normal[1]) : vdupq_n_f32(0.0f);
+    const float32x4_t n4z = hasExtra ? vdupq_n_f32(tr.viewParms.frustum[4].normal[2]) : vdupq_n_f32(0.0f);
+    const float32x4_t d4  = hasExtra ? vdupq_n_f32(tr.viewParms.frustum[4].dist) : vdupq_n_f32(0.0f);
+    int               batchCull[4];
+#endif
+
     for (i = 0; i < tr.world->numStaticModels; i++) {
-        SM = &tr.world->staticModels[i];
+#if defined(__aarch64__) || defined(__ARM_NEON)
+        if (useNeonBatch) {
+            if ((i & 3) == 0) {
+                float32x4_t x  = vld1q_f32(tr.world->smWorldX + i);
+                float32x4_t y  = vld1q_f32(tr.world->smWorldY + i);
+                float32x4_t z  = vld1q_f32(tr.world->smWorldZ + i);
+                float32x4_t r  = vld1q_f32(tr.world->smWorldRadius + i);
+                float32x4_t nr = vnegq_f32(r);
 
-        tiki = SM->tiki;
+                float32x4_t s0   = vsubq_f32(vfmaq_f32(vfmaq_f32(vmulq_f32(y, n0y), x, n0x), z, n0z), d0);
+                float32x4_t s1   = vsubq_f32(vfmaq_f32(vfmaq_f32(vmulq_f32(y, n1y), x, n1x), z, n1z), d1);
+                float32x4_t s2   = vsubq_f32(vfmaq_f32(vfmaq_f32(vmulq_f32(y, n2y), x, n2x), z, n2z), d2);
+                float32x4_t s3   = vsubq_f32(vfmaq_f32(vfmaq_f32(vmulq_f32(y, n3y), x, n3x), z, n3z), d3);
+                float32x4_t minD = vminq_f32(vminq_f32(s0, s1), vminq_f32(s2, s3));
+                if (hasExtra) {
+                    float32x4_t s4 = vsubq_f32(vfmaq_f32(vfmaq_f32(vmulq_f32(y, n4y), x, n4x), z, n4z), d4);
+                    minD           = vminq_f32(minD, s4);
+                }
 
-        if (!tiki) {
-            continue;
-        }
+                uint32x4_t isOut  = vcltq_f32(minD, nr);
+                uint32x4_t isClip = vcleq_f32(minD, r);
+                uint32x4_t res =
+                    vbslq_u32(isOut, vdupq_n_u32(CULL_OUT), vbslq_u32(isClip, vdupq_n_u32(CULL_CLIP), vdupq_n_u32(CULL_IN)));
+                vst1q_s32(batchCull, vreinterpretq_s32_u32(res));
+                if (vminvq_u32(isOut) != 0) {
+                    i += 3;
+                    continue;
+                }
+            }
+            iRadiusCull = batchCull[i & 3];
+            if (iRadiusCull == CULL_OUT) {
+                continue;
+            }
+            SM   = &tr.world->staticModels[i];
+            tiki = SM->tiki;
+            if (!tiki) {
+                continue;
+            }
+            tr.currentEntityNum = i;
+            tr.shiftedEntityNum = i << QSORT_ENTITYNUM_SHIFT;
+            VectorCopy(SM->origin, tr.ori.origin);
+            AxisCopy(SM->axis, tr.ori.axis);
+            lastModel        = SM;
+            ofsStaticData    = 0;
+            tiki_scale       = tiki->load_scale * SM->scale;
+            VectorScale(tiki->load_origin, tiki_scale, tiki_localorigin);
+            tiki_worldorigin[0] = tr.world->smWorldX[i];
+            tiki_worldorigin[1] = tr.world->smWorldY[i];
+            tiki_worldorigin[2] = tr.world->smWorldZ[i];
+        } else
+#endif
+        {
+            SM = &tr.world->staticModels[i];
 
-        tr.currentEntityNum = i;
-        tr.shiftedEntityNum = i << QSORT_ENTITYNUM_SHIFT;
+            tiki = SM->tiki;
 
-        // Culling needs only the origin and axes. The backend builds the
-        // model-view matrix when it draws the surface.
-        VectorCopy(SM->origin, tr.ori.origin);
-        AxisCopy(SM->axis, tr.ori.axis);
-        lastModel = SM;
+            if (!tiki) {
+                continue;
+            }
 
-        ofsStaticData = 0;
+            tr.currentEntityNum = i;
+            tr.shiftedEntityNum = i << QSORT_ENTITYNUM_SHIFT;
 
-        // get the world position
-        tiki_scale = tiki->load_scale * SM->scale;
-        VectorScale(tiki->load_origin, tiki_scale, tiki_localorigin);
-        R_LocalPointToWorld(tiki_localorigin, tiki_worldorigin);
+            // Culling needs only the origin and axes. The backend builds the
+            // model-view matrix when it draws the surface.
+            VectorCopy(SM->origin, tr.ori.origin);
+            AxisCopy(SM->axis, tr.ori.axis);
+            lastModel = SM;
 
-        iRadiusCull = R_CullPointAndRadius(tiki_worldorigin, SM->cull_radius);
+            ofsStaticData = 0;
 
-        if (r_showcull->integer & 8) {
-            switch (iRadiusCull) {
-            case CULL_IN:
-                R_DebugCircle(tiki_worldorigin, SM->cull_radius * 1.2, 0.0, 1.0, 0.0, 0.5, 0);
-                break;
-            case CULL_OUT:
-                R_DebugCircle(tiki_worldorigin, SM->cull_radius * 1.4 + 16.0, 1.0, 0.2, 0.2, 0.5, 0);
-                break;
+            // get the world position
+            tiki_scale = tiki->load_scale * SM->scale;
+            VectorScale(tiki->load_origin, tiki_scale, tiki_localorigin);
+            R_LocalPointToWorld(tiki_localorigin, tiki_worldorigin);
+
+            iRadiusCull = R_CullPointAndRadius(tiki_worldorigin, SM->cull_radius);
+
+            if (r_showcull->integer & 8) {
+                switch (iRadiusCull) {
+                case CULL_IN:
+                    R_DebugCircle(tiki_worldorigin, SM->cull_radius * 1.2, 0.0, 1.0, 0.0, 0.5, 0);
+                    break;
+                case CULL_OUT:
+                    R_DebugCircle(tiki_worldorigin, SM->cull_radius * 1.4 + 16.0, 1.0, 0.2, 0.2, 0.5, 0);
+                    break;
+                }
             }
         }
 
@@ -574,7 +735,13 @@ void R_AddStaticModelSurfaces(void)
         }
     }
 
-    // Preserve the final orientation for callers.
+    // Preserve the final orientation for callers (matching last valid static model).
+    for (i = tr.world->numStaticModels - 1; i >= 0; i--) {
+        if (tr.world->staticModels[i].tiki) {
+            lastModel = &tr.world->staticModels[i];
+            break;
+        }
+    }
     if (lastModel) {
         R_RotateForStaticModel(lastModel, &tr.viewParms, &tr.ori);
     }

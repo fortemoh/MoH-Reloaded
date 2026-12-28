@@ -32,6 +32,73 @@ qboolean   g_bInfoworldtris = qfalse;
 static int entityNumIndexes[MAX_ENTITIES];
 static int staticModelNumIndexes[1 << (QSORT_STATICMODEL_SHIFT - QSORT_ENTITYNUM_SHIFT)];
 
+#define MODEL_HASH_SIZE 2048
+#define MODEL_HASH_MASK (MODEL_HASH_SIZE - 1)
+static uint16_t s_modelHash[MODEL_HASH_SIZE];
+
+static inline uint32_t R_ModelNameHash(const char *name)
+{
+    uint32_t h = 2166136261u;
+    for (const unsigned char *p = (const unsigned char *)name; *p; p++) {
+        unsigned char c = *p;
+        if (c >= 'A' && c <= 'Z') {
+            c = (unsigned char)(c + ('a' - 'A'));
+        }
+        h ^= c;
+        h *= 16777619u;
+    }
+    return h & MODEL_HASH_MASK;
+}
+
+void R_ModelHashRegister(int hModel)
+{
+    if (hModel <= 0 || hModel >= MAX_MOD_KNOWN || !tr.models[hModel].name[0]) {
+        return;
+    }
+    uint32_t slot = R_ModelNameHash(tr.models[hModel].name);
+    for (int probe = 0; probe < MODEL_HASH_SIZE; probe++) {
+        uint16_t cur = s_modelHash[slot];
+        if (cur == 0 || cur == (uint16_t)hModel) {
+            s_modelHash[slot] = (uint16_t)hModel;
+            return;
+        }
+        slot = (slot + 1u) & MODEL_HASH_MASK;
+    }
+}
+
+static void R_ModelHashRemove(int hModel)
+{
+    if (hModel <= 0 || hModel >= MAX_MOD_KNOWN || !tr.models[hModel].name[0]) {
+        return;
+    }
+    uint32_t slot = R_ModelNameHash(tr.models[hModel].name);
+    for (int probe = 0; probe < MODEL_HASH_SIZE; probe++) {
+        uint16_t cur = s_modelHash[slot];
+        if (cur == 0) {
+            return;
+        }
+        if (cur == (uint16_t)hModel) {
+            uint32_t gap = slot;
+            for (int shift = 0; shift < MODEL_HASH_SIZE; shift++) {
+                slot          = (slot + 1u) & MODEL_HASH_MASK;
+                uint16_t next = s_modelHash[slot];
+                if (next == 0) {
+                    s_modelHash[gap] = 0;
+                    return;
+                }
+                uint32_t home = R_ModelNameHash(tr.models[next].name);
+                if (((slot - home) & MODEL_HASH_MASK) >= ((slot - gap) & MODEL_HASH_MASK)) {
+                    s_modelHash[gap] = next;
+                    gap              = slot;
+                }
+            }
+            s_modelHash[gap] = 0;
+            return;
+        }
+        slot = (slot + 1u) & MODEL_HASH_MASK;
+    }
+}
+
 /*
 ** R_GetModelByHandle
 */
@@ -70,6 +137,8 @@ dtiki_t *R_Model_GetHandle(qhandle_t handle)
 */
 void R_FreeModel(model_t *mod)
 {
+    R_ModelHashRemove(mod->index);
+
     if (mod->type == MOD_TIKI) {
         ri.CG_EndTiki(mod->d.tiki);
     }
@@ -117,6 +186,7 @@ void RE_FreeModels(void)
         R_FreeModel(&tr.models[hModel]);
     }
 
+    memset(s_modelHash, 0, sizeof(s_modelHash));
     R_SkinReset();
 }
 
@@ -188,15 +258,25 @@ static qhandle_t R_RegisterModelInternal(const char *name, qboolean bBeginTiki, 
     }
 
     //
-    // search the currently loaded models
+    // search the currently loaded models via 1024-bucket FNV-1a open-addressing hash
     //
-    for (hModel = 1; hModel < tr.numModels; hModel++) {
-        mod = &tr.models[hModel];
-        if (!Q_stricmp(mod->name, name)) {
-            if (mod->type == MOD_BAD) {
-                return 0;
+    {
+        uint32_t slot = R_ModelNameHash(name);
+        for (int probe = 0; probe < MODEL_HASH_SIZE; probe++) {
+            uint16_t idx = s_modelHash[slot];
+            if (idx == 0) {
+                break;
             }
-            return hModel;
+            if (idx < tr.numModels) {
+                mod = &tr.models[idx];
+                if (!Q_stricmp(mod->name, name)) {
+                    if (mod->type == MOD_BAD) {
+                        return 0;
+                    }
+                    return (qhandle_t)idx;
+                }
+            }
+            slot = (slot + 1u) & MODEL_HASH_MASK;
         }
     }
 
@@ -209,6 +289,7 @@ static qhandle_t R_RegisterModelInternal(const char *name, qboolean bBeginTiki, 
 
     // only set the name after the model has been successfully loaded
     Q_strncpyz(mod->name, name, sizeof(mod->name));
+    R_ModelHashRegister(mod->index);
 
     // make sure the render thread is stopped
     R_IssuePendingRenderCommands();
@@ -315,6 +396,8 @@ void R_ModelInit(void)
 {
     model_t *mod;
     int      i;
+
+    memset(s_modelHash, 0, sizeof(s_modelHash));
 
     // leave a space for NULL model
     tr.numModels = 0;
@@ -1854,10 +1937,13 @@ static int R_LodVertexCount(const skelSurfaceGame_t *sf, int cutoff)
     if (sf->numVerts <= 3) {
         return sf->numVerts;
     }
+    if (sf->pCollapseIndex[sf->numVerts - 1] >= cutoff) {
+        return sf->numVerts;
+    }
     if (sf->pCollapseIndex[2] < cutoff) {
         return 0;
     }
-    int lo = 3, hi = sf->numVerts;
+    int lo = 3, hi = sf->numVerts - 1;
     while (lo < hi) {
         int mid = lo + (hi - lo) / 2;
         if (sf->pCollapseIndex[mid] < cutoff) {

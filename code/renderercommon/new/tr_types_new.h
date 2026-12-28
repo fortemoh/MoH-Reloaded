@@ -61,6 +61,7 @@ typedef struct fontheader_s {
     short codePage;
     fontheader_sgl_t* sgl[32];
     char name[64];
+    float bakedPageScale;
 } fontheader_t;
 
 typedef enum {

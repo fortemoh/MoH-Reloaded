@@ -49,6 +49,7 @@ View3D::View3D()
 
     m_print_mat     = NULL;
     m_locationprint = qfalse;
+    Cvar_Get("subAlpha", "0.5", 0);
 }
 
 void View3D::UpdateCenterPrint(const char *s, float opacity)
@@ -333,16 +334,12 @@ static int UI_SubtitleWord(const char *text)
 
 void View3D::DrawSubtitleOverlay(void)
 {
-    float   fadeTime[MAX_SUBTITLES];
-    cvar_t *subAlpha;
-    int     i;
-    float   minX, maxX;
-    int     line;
-
-    subAlpha = Cvar_Get("subAlpha", "0.5", 0);
-
-    setFont("facfont-20");
-    m_font->setColor(URed);
+    static cvar_t *subAlpha;
+    float          fadeTime[MAX_SUBTITLES];
+    int            i;
+    float          minX, maxX;
+    int            line;
+    bool           anyActive = false;
 
     for (i = 0; i < MAX_SUBTITLES; i++) {
         if (strcmp(oldStrings[i], subs[i]->string)) {
@@ -361,6 +358,7 @@ void View3D::DrawSubtitleOverlay(void)
             continue;
         }
 
+        anyActive = true;
         if (fadeTime[i] > subtitleTimers[i].Life() - 750.f) {
             alpha[i] = 1.f - (fadeTime[i] - (subtitleTimers[i].Life() - 750.f)) / 750.f;
         } else if (fadeTime[i] < 750) {
@@ -369,6 +367,17 @@ void View3D::DrawSubtitleOverlay(void)
             alpha[i] = 1.f;
         }
     }
+
+    if (!anyActive) {
+        return;
+    }
+
+    if (!subAlpha) {
+        subAlpha = Cvar_Get("subAlpha", "0.5", 0);
+    }
+
+    setFont("facfont-20");
+    m_font->setColor(URed);
 
     minX = m_screenframe.size.height - m_font->getHeight(getHighResScale()) * 10;
     maxX = ((m_frame.pos.x + m_frame.size.width) - (m_frame.pos.x + m_frame.size.width) * 0.2f) / getHighResScale()[0];

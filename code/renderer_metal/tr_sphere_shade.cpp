@@ -380,6 +380,11 @@ static void RB_Light_CubeMap(unsigned char *colors)
     }
 }
 
+static inline unsigned char RB_ClampByte(int v)
+{
+    return (unsigned char)(v < 0 ? 0 : (v > 255 ? 255 : v));
+}
+
 void RB_Light_Real(unsigned char *colors)
 {
     int              i, j;
@@ -387,7 +392,6 @@ void RB_Light_Real(unsigned char *colors)
     float           *xyz;
     unsigned char   *color;
     vec3_t           v;
-    vec3_t           colorout;
     float            fDot;
     reallightinfo_t *pLight;
 
@@ -492,111 +496,143 @@ void RB_Light_Real(unsigned char *colors)
         ambient[2] = backEnd.currentSphere->ambient.level[2];
 
         for (i = 0; i < numVertexes; i++, color += 4) {
-            color[0] = Q_clamp_int((int)lightColors[i][0] + ambient[0], 0, 255);
-            color[1] = Q_clamp_int((int)lightColors[i][1] + ambient[1], 0, 255);
-            color[2] = Q_clamp_int((int)lightColors[i][2] + ambient[2], 0, 255);
+            color[0] = RB_ClampByte((int)lightColors[i][0] + ambient[0]);
+            color[1] = RB_ClampByte((int)lightColors[i][1] + ambient[1]);
+            color[2] = RB_ClampByte((int)lightColors[i][2] + ambient[2]);
             color[3] = 0xff;
         }
     } else {
-        normal = (float *)tess.normal;
-        xyz    = (float *)tess.xyz;
+        const int numVertexes = tess.numVertexes;
+        const float *__restrict__ norm = (const float *)tess.normal;
+        const float *__restrict__ pos  = (const float *)tess.xyz;
+        unsigned char *__restrict__ col = color;
 
         pLight = &backEnd.currentSphere->light[0];
 
-        switch (backEnd.currentSphere->light[0].eType) {
-        case LIGHT_DIRECTIONAL:
-            for (i = 0; i < tess.numVertexes; i++, xyz += 4, normal += 4, color += 4) {
-                fDot = DotProduct(pLight->vDirection, normal);
-                if (fDot > 0) {
-                    VectorScale(pLight->color, fDot, colorout);
+        const int           amb0 = backEnd.currentSphere->ambient.level[0];
+        const int           amb1 = backEnd.currentSphere->ambient.level[1];
+        const int           amb2 = backEnd.currentSphere->ambient.level[2];
+        const unsigned char amb3 = backEnd.currentSphere->ambient.level[3];
+        const float         lc0  = pLight->color[0];
+        const float         lc1  = pLight->color[1];
+        const float         lc2  = pLight->color[2];
+        const float         ld0  = pLight->vDirection[0];
+        const float         ld1  = pLight->vDirection[1];
+        const float         ld2  = pLight->vDirection[2];
+        const float         lo0  = pLight->vOrigin[0];
+        const float         lo1  = pLight->vOrigin[1];
+        const float         lo2  = pLight->vOrigin[2];
 
-                    color[0] = Q_clamp_int((int)colorout[0] + backEnd.currentSphere->ambient.level[0], 0, 255);
-                    color[1] = Q_clamp_int((int)colorout[1] + backEnd.currentSphere->ambient.level[1], 0, 255);
-                    color[2] = Q_clamp_int((int)colorout[2] + backEnd.currentSphere->ambient.level[2], 0, 255);
-                    color[3] = 0xff;
-                } else {
-                    color[0] = backEnd.currentSphere->ambient.level[0];
-                    color[1] = backEnd.currentSphere->ambient.level[1];
-                    color[2] = backEnd.currentSphere->ambient.level[2];
-                    color[3] = backEnd.currentSphere->ambient.level[3];
+        switch (pLight->eType) {
+        case LIGHT_DIRECTIONAL:
+            if (amb3 == 0xff) {
+                for (i = 0; i < numVertexes; i++) {
+                    const float n0 = norm[i * 4 + 0];
+                    const float n1 = norm[i * 4 + 1];
+                    const float n2 = norm[i * 4 + 2];
+                    const float d  = fmaxf(ld0 * n0 + ld1 * n1 + ld2 * n2, 0.0f);
+
+                    col[i * 4 + 0] = RB_ClampByte((int)(lc0 * d) + amb0);
+                    col[i * 4 + 1] = RB_ClampByte((int)(lc1 * d) + amb1);
+                    col[i * 4 + 2] = RB_ClampByte((int)(lc2 * d) + amb2);
+                    col[i * 4 + 3] = 0xff;
+                }
+            } else {
+                for (i = 0; i < numVertexes; i++) {
+                    const float n0 = norm[i * 4 + 0];
+                    const float n1 = norm[i * 4 + 1];
+                    const float n2 = norm[i * 4 + 2];
+                    const float d  = ld0 * n0 + ld1 * n1 + ld2 * n2;
+                    if (d > 0.0f) {
+                        col[i * 4 + 0] = RB_ClampByte((int)(lc0 * d) + amb0);
+                        col[i * 4 + 1] = RB_ClampByte((int)(lc1 * d) + amb1);
+                        col[i * 4 + 2] = RB_ClampByte((int)(lc2 * d) + amb2);
+                        col[i * 4 + 3] = 0xff;
+                    } else {
+                        col[i * 4 + 0] = (unsigned char)amb0;
+                        col[i * 4 + 1] = (unsigned char)amb1;
+                        col[i * 4 + 2] = (unsigned char)amb2;
+                        col[i * 4 + 3] = amb3;
+                    }
                 }
             }
             break;
         case LIGHT_SPOT:
-            for (i = 0; i < tess.numVertexes; i++, xyz += 4, normal += 4, color += 4) {
-                float fDistSquared;
-                float fProjSquared;
-                float fMaxIntensity;
+            {
+                const float spotConst = pLight->fSpotConst;
+                const float spotScale = pLight->fSpotScale;
 
-                color[0] = backEnd.currentSphere->ambient.level[0];
-                color[1] = backEnd.currentSphere->ambient.level[1];
-                color[2] = backEnd.currentSphere->ambient.level[2];
-                color[3] = backEnd.currentSphere->ambient.level[3];
+                for (i = 0; i < numVertexes; i++, pos += 4, norm += 4, col += 4) {
+                    col[0] = (unsigned char)amb0;
+                    col[1] = (unsigned char)amb1;
+                    col[2] = (unsigned char)amb2;
+                    col[3] = amb3;
 
-                fDot = DotProduct(pLight->vDirection, normal);
-                if (fDot > 0) {
-                    VectorSubtract(pLight->vOrigin, xyz, v);
+                    fDot = ld0 * norm[0] + ld1 * norm[1] + ld2 * norm[2];
+                    if (fDot > 0.0f) {
+                        const float vx            = lo0 - pos[0];
+                        const float vy            = lo1 - pos[1];
+                        const float vz            = lo2 - pos[2];
+                        const float fProj         = vx * ld0 + vy * ld1 + vz * ld2;
+                        const float fProjSquared  = fProj * fProj;
+                        const float fDistSquared  = vx * vx + vy * vy + vz * vz;
+                        const float fMaxIntensity = (spotConst - fDistSquared / fProjSquared) * spotScale;
+                        if (fMaxIntensity > 0.0f) {
+                            fDot /= fDistSquared;
+                            if (fMaxIntensity < 1.0f) {
+                                fDot *= fMaxIntensity;
+                            }
 
-                    fProjSquared  = Square(DotProduct(v, pLight->vDirection));
-                    fDistSquared  = VectorLengthSquared(v);
-                    fMaxIntensity = (pLight->fSpotConst - fDistSquared / fProjSquared) * pLight->fSpotScale;
-                    if (fMaxIntensity > 0) {
-                        fDot /= fDistSquared;
-                        if (fMaxIntensity < 1) {
-                            fDot *= fMaxIntensity;
+                            col[0] = RB_ClampByte((int)(lc0 * fDot) + amb0);
+                            col[1] = RB_ClampByte((int)(lc1 * fDot) + amb1);
+                            col[2] = RB_ClampByte((int)(lc2 * fDot) + amb2);
+                            col[3] = 0xff;
                         }
-
-                        VectorScale(pLight->color, fDot, colorout);
-
-                        color[0] = Q_clamp_int((int)colorout[0] + backEnd.currentSphere->ambient.level[0], 0, 255);
-                        color[1] = Q_clamp_int((int)colorout[1] + backEnd.currentSphere->ambient.level[1], 0, 255);
-                        color[2] = Q_clamp_int((int)colorout[2] + backEnd.currentSphere->ambient.level[2], 0, 255);
-                        color[3] = 0xff;
                     }
                 }
             }
             break;
         case LIGHT_SPOT_FAST:
-            for (i = 0; i < tess.numVertexes; i++, xyz += 4, normal += 4, color += 4) {
-                color[0] = backEnd.currentSphere->ambient.level[0];
-                color[1] = backEnd.currentSphere->ambient.level[1];
-                color[2] = backEnd.currentSphere->ambient.level[2];
-                color[3] = backEnd.currentSphere->ambient.level[3];
+            for (i = 0; i < numVertexes; i++, pos += 4, norm += 4, col += 4) {
+                col[0] = (unsigned char)amb0;
+                col[1] = (unsigned char)amb1;
+                col[2] = (unsigned char)amb2;
+                col[3] = amb3;
 
-                fDot = DotProduct(pLight->vDirection, normal);
-                if (fDot > 0) {
-                    float fDistSquared;
+                fDot = ld0 * norm[0] + ld1 * norm[1] + ld2 * norm[2];
+                if (fDot > 0.0f) {
+                    const float vx           = lo0 - pos[0];
+                    const float vy           = lo1 - pos[1];
+                    const float vz           = lo2 - pos[2];
+                    const float fDistSquared = vx * vx + vy * vy + vz * vz;
+                    const float scale        = fDot / fDistSquared;
 
-                    VectorSubtract(pLight->vOrigin, xyz, v);
-                    fDistSquared = VectorLengthSquared(v);
-                    VectorScale(pLight->color, fDot / fDistSquared, colorout);
-
-                    color[0] = Q_clamp_int((int)colorout[0] + backEnd.currentSphere->ambient.level[0], 0, 255);
-                    color[1] = Q_clamp_int((int)colorout[1] + backEnd.currentSphere->ambient.level[1], 0, 255);
-                    color[2] = Q_clamp_int((int)colorout[2] + backEnd.currentSphere->ambient.level[2], 0, 255);
-                    color[3] = 0xff;
+                    col[0] = RB_ClampByte((int)(lc0 * scale) + amb0);
+                    col[1] = RB_ClampByte((int)(lc1 * scale) + amb1);
+                    col[2] = RB_ClampByte((int)(lc2 * scale) + amb2);
+                    col[3] = 0xff;
                 }
             }
             break;
         case LIGHT_POINT:
-            for (i = 0; i < tess.numVertexes; i++, xyz += 4, normal += 4, color += 4) {
-                VectorSubtract(pLight->vOrigin, xyz, v);
-                fDot = DotProduct(v, normal);
-                if (fDot > 0) {
-                    float fDistSquared;
+            for (i = 0; i < numVertexes; i++, pos += 4, norm += 4, col += 4) {
+                const float vx = lo0 - pos[0];
+                const float vy = lo1 - pos[1];
+                const float vz = lo2 - pos[2];
+                fDot           = vx * norm[0] + vy * norm[1] + vz * norm[2];
+                if (fDot > 0.0f) {
+                    const float fDistSquared = vx * vx + vy * vy + vz * vz;
+                    const float scale        = fDot / fDistSquared;
 
-                    fDistSquared = VectorLengthSquared(v);
-                    VectorScale(pLight->color, fDot / fDistSquared, colorout);
-
-                    color[0] = Q_clamp_int((int)colorout[0] + backEnd.currentSphere->ambient.level[0], 0, 255);
-                    color[1] = Q_clamp_int((int)colorout[1] + backEnd.currentSphere->ambient.level[1], 0, 255);
-                    color[2] = Q_clamp_int((int)colorout[2] + backEnd.currentSphere->ambient.level[2], 0, 255);
-                    color[3] = 0xff;
+                    col[0] = RB_ClampByte((int)(lc0 * scale) + amb0);
+                    col[1] = RB_ClampByte((int)(lc1 * scale) + amb1);
+                    col[2] = RB_ClampByte((int)(lc2 * scale) + amb2);
+                    col[3] = 0xff;
                 } else {
-                    color[0] = backEnd.currentSphere->ambient.level[0];
-                    color[1] = backEnd.currentSphere->ambient.level[1];
-                    color[2] = backEnd.currentSphere->ambient.level[2];
-                    color[3] = backEnd.currentSphere->ambient.level[3];
+                    col[0] = (unsigned char)amb0;
+                    col[1] = (unsigned char)amb1;
+                    col[2] = (unsigned char)amb2;
+                    col[3] = amb3;
                 }
             }
             break;
@@ -995,19 +1031,52 @@ Whether a light that needs a trace is hidden from the entity by the world. Asked
 would add something (its falloff and, for a spot light, its side): the trace is the costly test and
 the cheap ones go first. The trace has no other effect, so the lights each entity gets are the same
 */
+#define LIGHT_TRACES 512 // power of two
+
+typedef struct {
+    vec3_t           start;
+    const spherel_t *light;
+    qboolean         valid;
+    qboolean         blocked;
+    qboolean         noCurves;
+} lightTrace_t;
+
+static lightTrace_t lightTraces[LIGHT_TRACES];
+
 static qboolean RB_Sphere_LightBlocked(const spherel_t *thislight)
 {
-    trace_t trace;
+    unsigned      bits[3];
+    uintptr_t     lptr;
+    unsigned      h;
+    lightTrace_t *lt;
+    trace_t       trace;
 
     if (!thislight->needs_trace) {
         return qfalse;
     }
 
-    ri.CM_BoxTrace(
-        &trace, backEnd.currentSphere->traceOrigin, thislight->origin, vec3_origin, vec3_origin, 0, MASK_LIGHT, 0
-    );
+    const qboolean noCurves = (s_cmNoCurves && s_cmNoCurves->integer != 0) ? qtrue : qfalse;
+    const float   *start    = backEnd.currentSphere->traceOrigin;
 
-    return trace.fraction < 1 ? qtrue : qfalse;
+    memcpy(bits, start, sizeof(bits));
+    lptr = (uintptr_t)thislight;
+    h    = (bits[0] * 73856093u) ^ (bits[1] * 19349663u) ^ (bits[2] * 83492791u)
+         ^ (unsigned)(lptr >> 4) ^ (unsigned)(lptr * 2654435761u);
+    lt = &lightTraces[(h ^ (h >> 16)) & (LIGHT_TRACES - 1)];
+
+    if (lt->valid && lt->noCurves == noCurves && lt->light == thislight && !memcmp(lt->start, start, sizeof(vec3_t))) {
+        return lt->blocked;
+    }
+
+    ri.CM_BoxTrace(&trace, start, thislight->origin, vec3_origin, vec3_origin, 0, MASK_LIGHT, 0);
+
+    VectorCopy(start, lt->start);
+    lt->light    = thislight;
+    lt->noCurves = noCurves;
+    lt->blocked  = trace.fraction < 1 ? qtrue : qfalse;
+    lt->valid    = qtrue;
+
+    return lt->blocked;
 }
 
 static void RB_Sphere_AddSpotLight(const spherel_t *thislight)
@@ -1019,9 +1088,7 @@ static void RB_Sphere_AddSpotLight(const spherel_t *thislight)
     float  falloff;
     float  dot;
     float  radiusByDistance;
-    float  radiusAtDist;
     float  sampleRadius;
-    vec3_t pointAtDist;
 
     radiusByDistance = thislight->spot_radiusbydistance;
     if (radiusByDistance < 0) {
@@ -1053,22 +1120,22 @@ static void RB_Sphere_AddSpotLight(const spherel_t *thislight)
     falloff = thislight->intensity * 7500.0 / VectorLengthSquared(newlight);
     if (falloff >= 5.0) {
         reallightinfo_t *pLight;
-        float            fMinDist;
+        float            fMinDistSq;
         float            fRadByDistSquared;
 
         MatrixTransformVectorRight(backEnd.currentEntity->e.axis, thislight->spot_dir, newdir);
         dot = -DotProduct(newlight, newdir);
         if (dot > 0) {
-            if (RB_Sphere_LightBlocked(thislight)) {
-                return;
-            }
+            // Test spotlight cone inclusion & light capacity BEFORE expensive CM_BoxTrace!
+            const float coneRadius = radiusByDistance * dot;
+            fMinDistSq = Square(newlight[0] + newdir[0] * dot) + Square(newlight[1] + newdir[1] * dot)
+                       + Square(newlight[2] + newdir[2] * dot);
 
-            fMinDist = sqrt(
-                Square(newlight[0] + newdir[0] * dot) + Square(newlight[1] + newdir[1] * dot)
-                + Square(newlight[2] + newdir[2] * dot)
-            );
+            if (fMinDistSq < coneRadius * coneRadius && backEnd.currentSphere->numRealLights < MAX_REAL_LIGHTS) {
+                if (RB_Sphere_LightBlocked(thislight)) {
+                    return;
+                }
 
-            if (fMinDist < radiusByDistance * dot && backEnd.currentSphere->numRealLights < MAX_REAL_LIGHTS) {
                 pLight = &backEnd.currentSphere->light[backEnd.currentSphere->numRealLights];
 
                 pLight->eType = LIGHT_SPOT;
@@ -1091,9 +1158,10 @@ static void RB_Sphere_AddSpotLight(const spherel_t *thislight)
                 pLight->fSpotSlope = radiusByDistance;
 
                 backEnd.currentSphere->numRealLights++;
+                RB_Sphere_DrawDebugLine(thislight, falloff, lightline);
+            } else if (r_light_lines && r_light_lines->integer && !RB_Sphere_LightBlocked(thislight)) {
+                RB_Sphere_DrawDebugLine(thislight, falloff, lightline);
             }
-
-            RB_Sphere_DrawDebugLine(thislight, falloff, lightline);
         }
     }
 }
@@ -1126,6 +1194,9 @@ static void RB_Sphere_AddLight(const spherel_t *thislight)
         intensity = fabs(thislight->intensity) * 7500.0;
         falloff   = 1.f / VectorLengthSquared(newlight) * intensity;
         if (falloff >= 5.0) {
+            if (backEnd.currentSphere->numRealLights >= MAX_REAL_LIGHTS && (!r_light_lines || !r_light_lines->integer)) {
+                return;
+            }
             if (RB_Sphere_LightBlocked(thislight)) {
                 return;
             }
@@ -1210,12 +1281,12 @@ void RB_Sphere_BuildDLights()
 
     for (i = 0; i < backEnd.refdef.num_dlights && pSphere->numRealLights < MAX_REAL_LIGHTS; i++) {
         VectorSubtract(backEnd.refdef.dlights[i].origin, pSphere->worldOrigin, delta);
-        length = VectorLength(delta);
-
         fRadius = backEnd.refdef.dlights[i].radius + pSphere->radius;
-        if (fRadius < length) {
+        const float lengthSq = VectorLengthSquared(delta);
+        if (fRadius < 0.0f || lengthSq > fRadius * fRadius) {
             continue;
         }
+        length = sqrtf(lengthSq);
 
         VectorSubtract(backEnd.refdef.dlights[i].origin, backEnd.currentEntity->e.origin, lightorigin);
         scale  = r_entlight_scale->value * tr.overbrightMult * 7500.0 * backEnd.refdef.dlights[i].radius / Q_max(length, 1.0f);
@@ -1280,6 +1351,7 @@ void R_Sphere_InitLights()
     s_sun.exists         = qfalse;
     s_cmNoCurves = ri.Cvar_Get("cm_noCurves", "0", CVAR_CHEAT);
     memset(sunTraces, 0, sizeof(sunTraces));
+    memset(lightTraces, 0, sizeof(lightTraces));
 
     for (int i = 0; i < MAX_SPHERE_LIGHTS; i++) {
         backEnd.spheres[i].TessFunction = &RB_Light_Real;
@@ -1433,7 +1505,6 @@ int R_GatherLightSources(const vec3_t vPos, vec3_t *pvLightPos, vec3_t *pvLightI
     gatheredLight_t  lights[MAX_GATHERED_LIGHTS];
     int              count = 0;
     float            fFalloff;
-    trace_t          trace;
     mnode_t         *leaf;
 
     fFalloff = 0;
@@ -1484,10 +1555,10 @@ int R_GatherLightSources(const vec3_t vPos, vec3_t *pvLightPos, vec3_t *pvLightI
 
     if (s_sun.exists) {
         if (leaf && leaf->numlights && leaf->lights[0] == &tr.sSunLight) {
-            VectorMA(vPos, 16384.0, s_sun.direction, vEnd);
-            ri.CM_BoxTrace(&trace, vPos, vEnd, vec3_origin, vec3_origin, 0, MASK_LIGHT, 0);
+            qboolean hitSun = qfalse;
+            RB_Sphere_SunTrace(vPos, vEnd, &hitSun);
 
-            if (trace.surfaceFlags & SURF_SKY) {
+            if (hitSun) {
                 VectorMA(vPos, 16384.0, s_sun.direction, pvLightPos[0]);
                 pvLightIntensity[0][0] = s_sun.color[0] * (1.0 / 510.0);
                 pvLightIntensity[0][1] = s_sun.color[1] * (1.0 / 510.0);

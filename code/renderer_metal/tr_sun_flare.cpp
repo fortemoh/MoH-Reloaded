@@ -196,8 +196,140 @@ void lens_flare::Draw(float brightness, bool fading)
     }
 }
 
+struct flareQuad_t {
+    shader_t *shader;
+    vec2_t    center;
+    float     size;
+    float     color[4];
+};
+
+static constexpr int MAX_QUEUED_FLARE_QUADS = 256;
+static flareQuad_t   s_flareQuads[MAX_QUEUED_FLARE_QUADS];
+static int           s_numFlareQuads = 0;
+static bool          s_batchingFlares = false;
+
+static bool R_IsAdditiveFlareShader(const shader_t *shader)
+{
+    if (!shader || shader->numUnfoggedPasses != 1 || shader->numDeforms != 0 || !shader->unfoggedStages[0]) {
+        return false;
+    }
+    const unsigned int bits = shader->unfoggedStages[0]->stateBits;
+    return (bits & (GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS | GLS_DEPTHMASK_TRUE))
+        == (GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE);
+}
+
+static void R_EmitFlareQuad(const flareQuad_t& q, shader_t *shader)
+{
+    if (tess.numVertexes + 4 >= SHADER_MAX_VERTEXES || tess.numIndexes + 6 >= SHADER_MAX_INDEXES) {
+        RB_StreamEnd();
+        RB_StreamBegin(shader);
+    }
+
+    const int v = tess.numVertexes;
+
+    RB_Color4f(q.color[0], q.color[1], q.color[2], q.color[3]);
+    RB_Texcoord2f(0.0, 0.0);
+    RB_Vertex2f(q.center[0] - q.size, q.center[1] + q.size);
+    RB_Texcoord2f(1.0, 0.0);
+    RB_Vertex2f(q.center[0] + q.size, q.center[1] + q.size);
+    RB_Texcoord2f(0.0, 1.0);
+    RB_Vertex2f(q.center[0] - q.size, q.center[1] - q.size);
+    RB_Texcoord2f(1.0, 1.0);
+    RB_Vertex2f(q.center[0] + q.size, q.center[1] - q.size);
+
+    if (tess.numVertexes == v + 4) {
+        const int idx         = tess.numIndexes;
+        tess.indexes[idx + 0] = v + 0;
+        tess.indexes[idx + 1] = v + 1;
+        tess.indexes[idx + 2] = v + 2;
+        tess.indexes[idx + 3] = v + 2;
+        tess.indexes[idx + 4] = v + 1;
+        tess.indexes[idx + 5] = v + 3;
+        tess.numIndexes       = idx + 6;
+    }
+}
+
+static void R_FlushFlareQuads()
+{
+    int i, j;
+
+    if (s_numFlareQuads <= 0) {
+        return;
+    }
+
+    // Cross-flare shader grouping is strictly commutative only when all queued flares use
+    // pure additive blending (SRC=ONE, DST=ONE without depth writes). If any custom/mod flare
+    // uses alpha or modulative blending, preserve exact submission Z-order while still
+    // batching consecutive identical-shader quads.
+    bool allAdditive = true;
+    for (i = 0; i < s_numFlareQuads; i++) {
+        if (!R_IsAdditiveFlareShader(s_flareQuads[i].shader)) {
+            allAdditive = false;
+            break;
+        }
+    }
+
+    if (allAdditive) {
+        bool emitted[MAX_QUEUED_FLARE_QUADS];
+        memset(emitted, 0, sizeof(bool) * s_numFlareQuads);
+
+        for (i = 0; i < s_numFlareQuads; i++) {
+            if (emitted[i]) {
+                continue;
+            }
+
+            shader_t *const shader = s_flareQuads[i].shader;
+            RB_StreamBegin(shader);
+
+            for (j = i; j < s_numFlareQuads; j++) {
+                if (emitted[j] || s_flareQuads[j].shader != shader) {
+                    continue;
+                }
+                emitted[j] = true;
+                R_EmitFlareQuad(s_flareQuads[j], shader);
+            }
+
+            RB_StreamEnd();
+        }
+    } else {
+        i = 0;
+        while (i < s_numFlareQuads) {
+            shader_t *const shader   = s_flareQuads[i].shader;
+            const bool      canBatch = shader && shader->numUnfoggedPasses == 1 && shader->numDeforms == 0;
+            RB_StreamBegin(shader);
+            R_EmitFlareQuad(s_flareQuads[i], shader);
+            i++;
+            if (canBatch) {
+                while (i < s_numFlareQuads && s_flareQuads[i].shader == shader) {
+                    R_EmitFlareQuad(s_flareQuads[i], shader);
+                    i++;
+                }
+            }
+            RB_StreamEnd();
+        }
+    }
+
+    s_numFlareQuads = 0;
+}
+
 void lens_flare::DrawQuad(shader_t *shader, const vec2_t center, float size, float opacity)
 {
+    if (s_batchingFlares) {
+        if (s_numFlareQuads >= MAX_QUEUED_FLARE_QUADS) {
+            R_FlushFlareQuads();
+        }
+        flareQuad_t& q = s_flareQuads[s_numFlareQuads++];
+        q.shader       = shader;
+        q.center[0]    = center[0];
+        q.center[1]    = center[1];
+        q.size         = size;
+        q.color[0]     = color[0];
+        q.color[1]     = color[1];
+        q.color[2]     = color[2];
+        q.color[3]     = opacity;
+        return;
+    }
+
     RB_Color4f(color[0], color[1], color[2], opacity);
     RB_StreamBegin(shader);
     RB_Texcoord2f(0.0, 0.0);
@@ -447,11 +579,16 @@ void R_DrawLensFlares()
     mbOrtho(-1.0, 1.0, -1.0, 1.0, -99999.0, 99999.0);
 
     tess.no_global_fog = true;
+    s_numFlareQuads    = 0;
+    s_batchingFlares   = true;
+
     R_DrawSunFlare();
 
-    for (i = 0; i < backEnd.refdef.num_entities; i++) {
-        const refEntity_t &ent = backEnd.refdef.entities[i].e;
-        const bool sky = (ent.renderfx & RF_SKYENTITY) != 0;
+    const int entCount = backEnd.refdef.hasFlareEntityList ? backEnd.refdef.numFlareEntities : backEnd.refdef.num_entities;
+    for (i = 0; i < entCount; i++) {
+        const int          entIdx = backEnd.refdef.hasFlareEntityList ? backEnd.refdef.flareEntities[i] : i;
+        const refEntity_t &ent    = backEnd.refdef.entities[entIdx].e;
+        const bool         sky    = (ent.renderfx & RF_SKYENTITY) != 0;
         if (!(ent.renderfx & (RF_LENSFLARE | RF_VIEWLENSFLARE)) || sky != bool(backEnd.viewParms.isPortalSky)) {
             continue;
         }
@@ -484,6 +621,9 @@ void R_DrawLensFlares()
         }
     }
 
+    R_FlushFlareQuads();
+    s_batchingFlares = false;
+
     R_DrawSunFlareBlend();
     tess.no_global_fog = qfalse;
 
@@ -494,6 +634,8 @@ void R_DrawLensFlares()
 
 void R_InitLensFlare()
 {
+    s_batchingFlares = false;
+    s_numFlareQuads  = 0;
     torches.Init("entity");
     dlights.Init("dlight");
     coronaShader = R_FindShader("textures/sprites/corona", -1, qfalse, qfalse, qfalse, qfalse);
