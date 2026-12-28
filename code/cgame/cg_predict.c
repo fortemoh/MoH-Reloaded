@@ -249,7 +249,6 @@ typedef struct {
     int           pmove_fixed;
     int           pmove_msec;
     int           serverFrameMsec;
-    int           entryWaterlevel;
 
     // Learned prediction state at loop entry
     int           snapSpeed;
@@ -282,7 +281,6 @@ typedef struct {
 
     // Saved post-closed-command state (before liveCmd)
     playerState_t uptoPs;
-    int           uptoWaterlevel;
     int           uptoTracemask;
     qboolean      uptoCrouched;
     int           uptoUpHeld;
@@ -1637,6 +1635,7 @@ static void CG_PredictMove(
         }
         CG_PredictJump(jump, eye);
     }
+    cg_pmove.stepped = qfalse; // the server's pmove_t starts from zero (Player::SetMoveInfo)
     Pmove(&cg_pmove);
     cg_moveTime = 0;
 }
@@ -1814,6 +1813,7 @@ void CG_PredictPlayerState(void)
     upHeld        = 0;
     sprinting     = cg.topSpeed.sprinting;
     cg_replayTime = cg.predicted_player_state.commandTime;
+    cg.predicted_player_state.feetfalling = 0; // the way they fall isn't in a snapshot: PM_CheckFeet finds it again
     if (cg.predicted_player_state.pm_flags & PMF_VIEW_JUMP_START) {
         cg.jumping = qtrue;
         if (cg.predicted_player_state.groundEntityNum != ENTITYNUM_NONE) {
@@ -1854,7 +1854,6 @@ void CG_PredictPlayerState(void)
         && (!cg_predictCache.anyJumpPress || cg.fallTime == cg_predictCache.entryFallTime)
         && cg.topSpeed.lastTime == cg_predictCache.topSpeedLastTime && cg.topSpeed.air == cg_predictCache.topSpeedAir
         && weapon == cg_predictCache.topSpeedWeapon
-        && (!cg_predictCache.basePs.feetfalling || (cg_pmove.waterlevel < 2) == (cg_predictCache.entryWaterlevel < 2))
         && current >= cg_predictCache.uptoCmdNum
         && current - CMD_BACKUP + 1 <= cg_predictCache.firstUsedCmdNum
         && latestCmd.serverTime >= cg_predictCache.uptoCmdTime
@@ -1887,7 +1886,6 @@ void CG_PredictPlayerState(void)
 
     if (cacheHit) {
         cg.predicted_player_state = cg_predictCache.uptoPs;
-        cg_pmove.waterlevel       = cg_predictCache.uptoWaterlevel;
         cg_pmove.tracemask        = cg_predictCache.uptoTracemask;
         cg_pmove.cmd              = cg_predictCache.uptoLastPmoveCmd;
         crouched                  = cg_predictCache.uptoCrouched;
@@ -1914,7 +1912,6 @@ void CG_PredictPlayerState(void)
             cg_predictCache.pmove_fixed         = cg_pmove.pmove_fixed;
             cg_predictCache.pmove_msec          = cg_pmove.pmove_msec;
             cg_predictCache.serverFrameMsec     = cgs.serverFrameMsec;
-            cg_predictCache.entryWaterlevel     = cg_pmove.waterlevel;
             cg_predictCache.snapSpeed           = snapSpeed;
             cg_predictCache.before              = before;
             cg_predictCache.entryCrouched       = crouched;
@@ -2015,12 +2012,6 @@ void CG_PredictPlayerState(void)
                 }
             }
 
-            // if our feet are falling, don't try to move
-            if (cg_pmove.ps->feetfalling && (cg_pmove.waterlevel < 2)) {
-                cg_pmove.cmd.forwardmove = 0;
-                cg_pmove.cmd.rightmove   = 0;
-            }
-
             if (cg_pmove.pmove_fixed) {
                 cg_pmove.cmd.serverTime =
                     pmove_msec->integer * ((cg_pmove.cmd.serverTime + pmove_msec->integer - 1) / pmove_msec->integer);
@@ -2059,7 +2050,6 @@ void CG_PredictPlayerState(void)
             cg_predictCache.uptoCmd           = latestCmd;
             cg_predictCache.uptoLastPmoveCmd  = cg_pmove.cmd;
             cg_predictCache.uptoPs            = cg.predicted_player_state;
-            cg_predictCache.uptoWaterlevel    = cg_pmove.waterlevel;
             cg_predictCache.uptoTracemask     = cg_pmove.tracemask;
             cg_predictCache.uptoCrouched      = crouched;
             cg_predictCache.uptoUpHeld        = upHeld;
@@ -2123,10 +2113,6 @@ void CG_PredictPlayerState(void)
 
             cg_pmove.ps  = &end;
             cg_pmove.cmd = liveCmd;
-            if (end.feetfalling && (cg_pmove.waterlevel < 2)) {
-                cg_pmove.cmd.forwardmove = 0;
-                cg_pmove.cmd.rightmove   = 0;
-            }
             CG_PredictMove(snapSpeed, &crouched, &upHeld, &crouchPending, &sprinting);
             cg_pmove.ps = &cg.predicted_player_state;
 
