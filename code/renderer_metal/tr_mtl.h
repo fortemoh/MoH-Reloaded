@@ -264,6 +264,8 @@ void	mbTexParameterf( int target, int pname, float param );
 void	mbTexParameteri( int target, int pname, int param );
 void	mbTexImage2D( int level, int internalformat, int width, int height, int format, const void *pixels, qboolean mipmapped );
 void	mbTexSubImage2D( int target, int level, int xoffset, int yoffset, int width, int height, int format, int type, const void *pixels );
+void	mbTexSubImage2DDiscard( int target, int level, int xoffset, int yoffset, int width, int height, int format, int type, const void *pixels );
+void	mbSetTextureImmutable( unsigned int texture );
 void	mbCompressedTexImage2D( int target, int level, int internalformat, int width, int height, int border, int imageSize, const void *data );
 
 //

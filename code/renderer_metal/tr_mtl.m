@@ -150,12 +150,15 @@ static uint64_t						mb_readySince;		// guarded by mb_readyLock, zero once defer
 static qboolean						mb_viewMoved;		// new mouse view this render frame
 static uint64_t						mb_viewEnd;			// last changed view since a direct drawable, render thread only
 
-// what the final pass reads (tr_mtl_final.metal's MbFinal, the same layout): the gamma ramp, .rgb per input value, and
-// the picture's grade, r_contrast and r_vibrance (1 none), set as each frame ends
+// what the final pass reads (tr_mtl_final.metal's MbFinal, the same layout): CPU-baked FP32 LUTs per channel
+// (gamma + contrast, and pow(2.2) linear light when hasVibrance != 0; 3,088 bytes < 4 KB inline constant limit)
 typedef struct {
-	uint8_t	ramp[256][4];
-	float	contrast;
-	float	vibrance;
+	float		lutR[256];
+	float		lutG[256];
+	float		lutB[256];
+	float		vibrance;
+	uint32_t	hasVibrance;
+	float		pad[2];
 } mbFinal_t;
 
 // late presents (vsync off): a frame that found no drawable ready leaves its final pass to the drawable thread, which
@@ -257,7 +260,12 @@ static int		mb_framesInFlight;
 static int		mb_width, mb_height;
 static char		mb_rendererString[MAX_STRING_CHARS];
 
-static mbFinal_t	mb_final;						// the final pass's gamma ramp and grade
+static mbFinal_t	mb_final;						// the final pass's FP32 LUT and grade
+static uint8_t		mb_gammaRamp[256][3];			// raw hardware gamma table from mbSetGamma
+static unsigned		mb_gammaGen = 1;				// bumped when mb_gammaRamp changes
+static unsigned		mb_finalBuiltGen;				// mb_gammaGen last baked into mb_final
+static float		mb_finalBuiltContrast = -1.0f;
+static float		mb_finalBuiltVibrance = -1.0f;
 
 /*
 =============================================================
@@ -341,11 +349,17 @@ static id<MTLTexture>				mb_blurTargets[MB_BLUR_TARGETS];
 static int							mb_blurWidth, mb_blurHeight;	// the scene target's size they were made for
 static uint64_t						mb_blurSerial;					// the frame last blurred
 
-// tr_mtl_blur.metal's MbGaussParams
+// tr_mtl_blur.metal's MbGaussParams (precomputed hardware-bilinear paired taps)
+#define MB_GAUSS_MAX_PAIRS	64
+
 typedef struct {
-	int32_t		step[2];		// ( 1, 0 ) across, ( 0, 1 ) down
-	float		sigma;			// texels of the quarter
-	int32_t		radius;
+	float		invSize[2];
+	float		axis[2];
+	int32_t		numPairs;
+	float		w0;
+	float		pad[2];
+	float		offsets[MB_GAUSS_MAX_PAIRS];
+	float		weights[MB_GAUSS_MAX_PAIRS];
 } mbGaussParams_t;
 
 // the Competitive HUD's radar picture (mbRadarImage): its texels made for a height on the GPU (tr_mtl_radar.metal)
@@ -744,10 +758,15 @@ TEXTURES
 */
 
 typedef struct {
-	void			*texture;		// id<MTLTexture>, retained; NULL until the first image
+	void			*texture;		// id<MTLTexture>, retained (or alias of ring[ringSlot] when ringCount > 0); NULL until the first image
 	void			*sampler;		// id<MTLSamplerState>, owned by the sampler cache
 	uint64_t		usedSerial;		// newest frame that sampled it
 	uint64_t		blitSerial;		// newest frame whose upload command buffer writes it
+	void			*ring[MB_MAX_FRAMES];		// lazily allocated per-texture ring for discard-semantics sub-uploads (dlights)
+	uint64_t		ringSerial[MB_MAX_FRAMES];
+	uint64_t		ringBlitSerial[MB_MAX_FRAMES];
+	int				ringCount;		// 0 = single texture; >0 = ring slots (ring[0..ringCount-1] own the references)
+	int				ringSlot;
 	int				width, height;	// level 0
 	int				levels;			// allocated mip levels
 	int				definedLevels;	// levels with an image
@@ -757,6 +776,8 @@ typedef struct {
 	qboolean		samplerDirty;
 	qboolean		gpuOnly;		// private, written by the GPU only (the radar's): a CPU image replaces it
 	qboolean		optimized;		// laid out for the GPU since its last new texture (MB_OptimizeTextures)
+	qboolean		immutable;		// static levels==1 texture safe for MB_OptimizeTextures (BSP lightmaps)
+	qboolean		dynamic;		// sub-uploaded in play (excluded from MB_OptimizeTextures)
 	qboolean		allocated;		// the name is in use
 	int				nextFree;		// name queue
 } mbTexture_t;
@@ -1856,8 +1877,12 @@ static void MB_OpenPipelineCache( void )
 		} else {
 			userHome = getenv( "HOME" );
 			bundleId = [NSBundle mainBundle].bundleIdentifier;
-			if ( !userHome || !userHome[0] || !bundleId ) {
+			if ( !userHome || !userHome[0] ) {
 				return;
+			}
+			if ( !bundleId || !bundleId.length ) {
+				// Launched as a standalone CLI binary outside a .app bundle: keep MTLBinaryArchive active.
+				bundleId = @"com.openmohaa.reloaded";
 			}
 			dir = [[NSString stringWithUTF8String:userHome] stringByAppendingFormat:@"/Library/Caches/%@", bundleId];
 		}
@@ -1870,10 +1895,18 @@ static void MB_OpenPipelineCache( void )
 		mb_archivePath = [dir stringByAppendingPathComponent:[prefix stringByAppendingString:@"bin"]];
 		mb_keysPath = [dir stringByAppendingPathComponent:[prefix stringByAppendingString:@"keys"]];
 
-		// the caches of other builds, GPUs or OS versions
+		// the caches of other builds, GPUs or OS versions (skip in-flight temp files and recently active siblings)
+		NSDate *nowDate = [NSDate date];
 		for ( name in [fm contentsOfDirectoryAtPath:dir error:nil] ) {
-			if ( [name hasPrefix:@"pipelines-"] && ![name hasPrefix:prefix] ) {
-				[fm removeItemAtPath:[dir stringByAppendingPathComponent:name] error:nil];
+			if ( [name hasPrefix:@"pipelines-"] && ![name hasPrefix:prefix]
+				&& [name rangeOfString:@".tmp"].location == NSNotFound ) {
+				NSString *fullPath = [dir stringByAppendingPathComponent:name];
+				NSDictionary *attrs = [fm attributesOfItemAtPath:fullPath error:nil];
+				NSDate *mtime = attrs[NSFileModificationDate];
+
+				if ( !mtime || [nowDate timeIntervalSinceDate:mtime] > 3600.0 ) {
+					[fm removeItemAtPath:fullPath error:nil];
+				}
 			}
 		}
 
@@ -2007,7 +2040,7 @@ static void MB_SavePipelineCache( void )
 				}
 			}
 
-			tmp = [mb_archivePath stringByAppendingString:@".tmp"];
+			tmp = [NSString stringWithFormat:@"%@.tmp.%d", mb_archivePath, (int)getpid()];
 			error = nil;
 			if ( archive && [archive serializeToURL:[NSURL fileURLWithPath:tmp] error:&error]
 				&& !rename( tmp.fileSystemRepresentation, mb_archivePath.fileSystemRepresentation ) ) {
@@ -2035,7 +2068,7 @@ static void MB_SavePipelineCache( void )
 				}
 			}
 
-			tmp = [mb_keysPath stringByAppendingString:@".tmp"];
+			tmp = [NSString stringWithFormat:@"%@.tmp.%d", mb_keysPath, (int)getpid()];
 			f = fopen( tmp.fileSystemRepresentation, "wb" );
 			if ( !f ) {
 				ri.Printf( PRINT_WARNING, "Metal: pipeline keys not written: %s\n", strerror( errno ) );
@@ -2460,7 +2493,8 @@ static void MB_OptimizeTextures( void )
 		for ( i = 0; i < mb_maxTextures; i++ ) {
 			mbTexture_t *t = &mb_textures[i];
 
-			if ( t->allocated && t->texture && t->levels > 1 && t->definedLevels == t->levels && !t->optimized && !t->gpuOnly ) {
+			if ( t->allocated && t->texture && ( t->levels > 1 || t->immutable ) && t->definedLevels == t->levels
+				&& !t->optimized && !t->gpuOnly && !t->dynamic && t->ringCount == 0 ) {
 				id<MTLBlitCommandEncoder> blit = MB_UploadBlit();
 
 				if ( !blit ) {
@@ -2481,7 +2515,8 @@ static void MB_OptimizeTextures( void )
 				for ( i = 0; i < optimizedTo; i++ ) {
 					mbTexture_t *t = &mb_textures[i];
 
-					if ( t->allocated && t->texture && t->levels > 1 && t->definedLevels == t->levels && !t->optimized && !t->gpuOnly ) {
+					if ( t->allocated && t->texture && ( t->levels > 1 || t->immutable ) && t->definedLevels == t->levels
+						&& !t->optimized && !t->gpuOnly && !t->dynamic && t->ringCount == 0 ) {
 						t->optimized = qtrue;
 					}
 				}
@@ -2600,8 +2635,9 @@ static uint32_t MB_SpecialKey( uint32_t key )
 			continue;
 		}
 		modes |= (uint32_t)mb_units[u].env << ( 3 * u );
-		if ( mb_units[u].env == MB_ENV_REPLACE && ( mb_texFlags & ( MB_FS_RGB0 << u ) ) ) {
-			modes |= 1u << ( 10 + u );		// only replace looks at it
+		if ( ( mb_units[u].env == MB_ENV_REPLACE || ( u == 1 && ( key & ( 1u << 2 ) ) ) )
+			&& ( mb_texFlags & ( MB_FS_RGB0 << u ) ) ) {
+			modes |= 1u << ( 10 + u );		// replace and unit 1's alpha-test early discard look at it
 		}
 	}
 	if ( key & ( 1u << 2 ) ) {
@@ -3173,6 +3209,50 @@ static void MB_ResetState( void )
 static void MB_LatencyTime( uint64_t seq, int which, CFTimeInterval t, uint64_t drawableID );
 static void MB_LatencyNotPresented( uint64_t seq );
 static void MB_LatencyLateCommit( uint64_t seq );
+
+/*
+** MB_UpdateFinal
+**
+** Rebakes the CPU FP32 per-channel final-grade LUT only when gamma, contrast or vibrance changes.
+** When vibrance != 1.0, bakes pow(2.2) into the LUT so the fragment shader runs 3x pow() instead of 6x
+** while keeping full FP32 precision near black (avoiding FP16 subnormal banding).
+*/
+static void MB_UpdateFinal( float contrast, float vibrance )
+{
+	qboolean hasContrast = contrast != 1.0f;
+	qboolean hasVibrance = vibrance != 1.0f;
+	int i;
+
+	if ( mb_finalBuiltGen == mb_gammaGen && mb_finalBuiltContrast == contrast && mb_finalBuiltVibrance == vibrance ) {
+		return;
+	}
+
+	for ( i = 0; i < 256; i++ ) {
+		float r = (float)mb_gammaRamp[i][0] / 255.0f;
+		float g = (float)mb_gammaRamp[i][1] / 255.0f;
+		float b = (float)mb_gammaRamp[i][2] / 255.0f;
+
+		if ( hasContrast ) {
+			r = fmaxf( ( r - 0.5f ) * contrast + 0.5f, 0.0f );
+			g = fmaxf( ( g - 0.5f ) * contrast + 0.5f, 0.0f );
+			b = fmaxf( ( b - 0.5f ) * contrast + 0.5f, 0.0f );
+		}
+		if ( hasVibrance ) {
+			r = powf( r, 2.2f );
+			g = powf( g, 2.2f );
+			b = powf( b, 2.2f );
+		}
+		mb_final.lutR[i] = r;
+		mb_final.lutG[i] = g;
+		mb_final.lutB[i] = b;
+	}
+	mb_final.vibrance = vibrance;
+	mb_final.hasVibrance = hasVibrance ? 1u : 0u;
+	mb_final.pad[0] = mb_final.pad[1] = 0.0f;
+	mb_finalBuiltGen = mb_gammaGen;
+	mb_finalBuiltContrast = contrast;
+	mb_finalBuiltVibrance = vibrance;
+}
 
 /*
 ** MB_EncodeFinal
@@ -3838,10 +3918,11 @@ qboolean mbInit( void *metalLayer )
 	MB_PrewarmPipelines();
 
 	for ( i = 0; i < 256; i++ ) {
-		mb_final.ramp[i][0] = mb_final.ramp[i][1] = mb_final.ramp[i][2] = i;
-		mb_final.ramp[i][3] = 255;
+		mb_gammaRamp[i][0] = mb_gammaRamp[i][1] = mb_gammaRamp[i][2] = (uint8_t)i;
 	}
-	mb_final.contrast = mb_final.vibrance = 1.0f;
+	mb_gammaGen++;
+	mb_finalBuiltGen = 0;
+	MB_UpdateFinal( 1.0f, 1.0f );
 
 	// Frames in flight: mbEndFrame waits, right after committing a frame, until the GPU has finished the frame
 	// whose ring slot the next one reuses (never between input sampling and encoding).
@@ -3955,7 +4036,16 @@ void mbShutdown( void )
 	}
 	mb_numPooled = 0;
 	for ( i = 0; i < mb_maxTextures; i++ ) {
-		MB_RELEASE( mb_textures[i].texture );
+		if ( mb_textures[i].ringCount > 0 ) {
+			int j;
+
+			for ( j = 0; j < mb_textures[i].ringCount; j++ ) {
+				MB_RELEASE( mb_textures[i].ring[j] );
+			}
+			mb_textures[i].texture = NULL;
+		} else {
+			MB_RELEASE( mb_textures[i].texture );
+		}
 	}
 	MB_RELEASE( mb_radar.buffer );	// (the UI's memory given back)
 	memset( &mb_radar, 0, sizeof( mb_radar ) );
@@ -4018,10 +4108,11 @@ void mbSetGamma( const unsigned char red[256], const unsigned char green[256], c
 	int i;
 
 	for ( i = 0; i < 256; i++ ) {
-		mb_final.ramp[i][0] = red[i];
-		mb_final.ramp[i][1] = green[i];
-		mb_final.ramp[i][2] = blue[i];
+		mb_gammaRamp[i][0] = red[i];
+		mb_gammaRamp[i][1] = green[i];
+		mb_gammaRamp[i][2] = blue[i];
 	}
+	mb_gammaGen++;
 }
 
 /*
@@ -4257,8 +4348,7 @@ void mbEndFrame( void )
 		}
 
 		// final pass into the drawable, if one is ready; the grade as it is now (a late present keeps a copy)
-		mb_final.contrast = Com_Clamp( 0.5f, 2.0f, r_contrast->value );
-		mb_final.vibrance = Com_Clamp( 0.0f, 2.0f, r_vibrance->value );
+		MB_UpdateFinal( Com_Clamp( 0.5f, 2.0f, r_contrast->value ), Com_Clamp( 0.0f, 2.0f, r_vibrance->value ) );
 		mb_viewMoved = qfalse;
 		mb_hadDrawable[mb_frameSlot] = drawable != nil;
 		mb_statFrames++;
@@ -4983,6 +5073,9 @@ static qboolean MB_PrepareDraw( void )
 			mb_encSampler[u] = t->sampler;
 		}
 		t->usedSerial = mb_frameSerial;
+		if ( t->ringCount > 0 ) {
+			t->ringSerial[t->ringSlot] = mb_frameSerial;
+		}
 
 		texMask |= 1u << u;
 		if ( t->rgbOnly ) {
@@ -5268,17 +5361,45 @@ static qboolean MB_SameTexture( id<MTLTexture> a, id<MTLTexture> b )
 		&& a.pixelFormat == b.pixelFormat && sa.alpha == sb.alpha && a.storageMode == b.storageMode;
 }
 
+static void MB_ReleaseTextureStorage( mbTexture_t *t )
+{
+	int i;
+
+	if ( t->ringCount > 0 ) {
+		for ( i = 0; i < t->ringCount; i++ ) {
+			if ( t->ring[i] ) {
+				MB_Retire( (__bridge_transfer id)t->ring[i] );
+				t->ring[i] = NULL;
+			}
+			t->ringSerial[i] = 0;
+			t->ringBlitSerial[i] = 0;
+		}
+		t->ringCount = 0;
+		t->ringSlot = 0;
+		t->texture = NULL;
+	} else if ( t->texture ) {
+		MB_Retire( (__bridge_transfer id)t->texture );
+		t->texture = NULL;
+	}
+}
+
 /*
 ** MB_ReplaceTexture
 **
 ** The name's texture is still read by a frame in flight (or by this frame): give the name a new texture
 ** (reused from the pool when one is free). copy: the new texture starts with the old contents (GPU copy).
+** Returns qfalse if allocation fails (leaving the existing texture intact).
 */
-static void MB_ReplaceTexture( mbTexture_t *t, qboolean copy, uint64_t completed )
+static qboolean MB_ReplaceTexture( mbTexture_t *t, qboolean copy, uint64_t completed )
 {
-	id<MTLTexture> old = (__bridge_transfer id<MTLTexture>)t->texture;
+	void *oldPtr = t->ringCount > 0 ? t->ring[t->ringSlot] : t->texture;
+	id<MTLTexture> old = MB_OBJ( oldPtr );
 	id<MTLTexture> fresh = nil;
 	int i;
+
+	if ( !old ) {
+		return qfalse;
+	}
 
 	for ( i = 0; i < mb_numPooled; i++ ) {
 		if ( mb_texturePool[i].serial <= completed && MB_SameTexture( MB_OBJ( mb_texturePool[i].texture ), old ) ) {
@@ -5290,6 +5411,12 @@ static void MB_ReplaceTexture( mbTexture_t *t, qboolean copy, uint64_t completed
 	if ( !fresh ) {
 		fresh = MB_NewTexture( old.pixelFormat, (int)old.width, (int)old.height, (int)old.mipmapLevelCount, t->rgbOnly );
 	}
+	if ( !fresh ) {
+		return qfalse;
+	}
+
+	// Transfer ownership of old now that fresh succeeded.
+	old = (__bridge_transfer id<MTLTexture>)oldPtr;
 
 	t->blitSerial = 0;
 	if ( copy ) {
@@ -5297,19 +5424,33 @@ static void MB_ReplaceTexture( mbTexture_t *t, qboolean copy, uint64_t completed
 		t->blitSerial = mb_frameSerial;
 	}
 
-	// keep the old one for the next replacement once its frames are done
-	if ( mb_numPooled == MB_TEXTURE_POOL ) {
-		MB_Retire( (__bridge_transfer id)mb_texturePool[0].texture );
-		mb_texturePool[0] = mb_texturePool[--mb_numPooled];
+	// Never recycle a GPU-optimized texture into mb_texturePool (subsequent CPU writes would stall).
+	if ( t->optimized ) {
+		MB_Retire( old );
+	} else {
+		// keep the old one for the next replacement once its frames are done
+		if ( mb_numPooled == MB_TEXTURE_POOL ) {
+			MB_Retire( (__bridge_transfer id)mb_texturePool[0].texture );
+			mb_texturePool[0] = mb_texturePool[--mb_numPooled];
+		}
+		mb_texturePool[mb_numPooled].texture = (__bridge_retained void *)old;
+		mb_texturePool[mb_numPooled].serial = mb_frameSerial;
+		mb_numPooled++;
 	}
-	mb_texturePool[mb_numPooled].texture = (__bridge_retained void *)old;
-	mb_texturePool[mb_numPooled].serial = mb_frameSerial;
-	mb_numPooled++;
 
-	t->texture = (__bridge_retained void *)fresh;
+	if ( t->ringCount > 0 ) {
+		t->ring[t->ringSlot] = (__bridge_retained void *)fresh;
+		t->ringSerial[t->ringSlot] = 0;
+		t->ringBlitSerial[t->ringSlot] = t->blitSerial;
+		t->texture = t->ring[t->ringSlot];
+	} else {
+		t->texture = (__bridge_retained void *)fresh;
+	}
 	t->usedSerial = 0;
+	t->immutable = qfalse;
 	t->optimized = qfalse;
 	mb_statOrphans++;
+	return qtrue;
 }
 
 /*
@@ -5322,10 +5463,12 @@ static void MB_WriteTexture( mbTexture_t *t, int level, int x, int y, int width,
 	const void *bytes, NSUInteger bytesPerRow, NSUInteger byteCount, qboolean fullImage )
 {
 	uint64_t completed = t->usedSerial || t->blitSerial ? mb_frameEvent.signaledValue : 0;
-	id<MTLTexture> texture;
+	__unsafe_unretained id<MTLTexture> texture;
 
-	if ( t->usedSerial > completed ) {
-		MB_ReplaceTexture( t, !fullImage, completed );
+	if ( t->usedSerial > completed || t->optimized ) {
+		if ( !MB_ReplaceTexture( t, !fullImage, completed ) ) {
+			return;
+		}
 	}
 	texture = MB_OBJ( t->texture );
 
@@ -5339,6 +5482,9 @@ static void MB_WriteTexture( mbTexture_t *t, int level, int x, int y, int width,
 			sourceBytesPerImage:byteCount sourceSize:MTLSizeMake( width, height, 1 )
 			toTexture:texture destinationSlice:0 destinationLevel:level destinationOrigin:MTLOriginMake( x, y, 0 )];
 		t->blitSerial = mb_frameSerial;
+		if ( t->ringCount > 0 ) {
+			t->ringBlitSerial[t->ringSlot] = mb_frameSerial;
+		}
 	} else {
 		[texture replaceRegion:MTLRegionMake2D( x, y, width, height ) mipmapLevel:level withBytes:bytes bytesPerRow:bytesPerRow];
 	}
@@ -5535,9 +5681,7 @@ qboolean mbRadarImage( int cw, int ch, int texels, void *memory, int bytes, void
 		if ( !picture ) {
 			return qfalse;	// (the buffer, released here, gives the memory back)
 		}
-		if ( t->texture ) {
-			MB_Retire( (__bridge_transfer id)t->texture );
-		}
+		MB_ReleaseTextureStorage( t );
 		t->texture = (__bridge_retained void *)picture;
 		t->width = width;
 		t->height = height;
@@ -5547,6 +5691,9 @@ qboolean mbRadarImage( int cw, int ch, int texels, void *memory, int bytes, void
 		t->usedSerial = t->blitSerial = 0;
 		t->samplerDirty = qtrue;
 		t->gpuOnly = qtrue;
+		t->optimized = qfalse;
+		t->immutable = qfalse;
+		t->dynamic = qfalse;
 	}
 
 	if ( mb_radar.name ) {
@@ -5589,14 +5736,11 @@ static mbTexture_t *MB_DefineLevel( int level, MTLPixelFormat format, qboolean r
 		// Allocate the chain once. Only defined levels are visible to the sampler.
 		int levels = mipmapped ? MB_FullMipCount( width, height ) : 1;
 		if ( !t->texture || t->width != width || t->height != height || t->levels != levels
-			|| t->format != format || t->rgbOnly != rgbOnly || t->gpuOnly ) {
+			|| t->format != format || t->rgbOnly != rgbOnly || t->gpuOnly || t->ringCount > 0 ) {
 			// a new image: a new texture (the old one lives until its frames are done)
 			MB_RadarForget( t );
 			t->gpuOnly = qfalse;
-			if ( t->texture ) {
-				MB_Retire( (__bridge_transfer id)t->texture );
-				t->texture = NULL;
-			}
+			MB_ReleaseTextureStorage( t );
 			t->texture = (__bridge_retained void *)MB_NewTexture( format, width, height, levels, rgbOnly );
 			if ( !t->texture ) {
 				return NULL;
@@ -5609,8 +5753,10 @@ static mbTexture_t *MB_DefineLevel( int level, MTLPixelFormat format, qboolean r
 			t->definedLevels = 1;
 			t->usedSerial = t->blitSerial = 0;
 			t->samplerDirty = qtrue;
+			t->optimized = qfalse;
+			t->dynamic = qfalse;
 		}
-		t->optimized = qfalse;
+		t->immutable = qfalse;
 		return t;
 	}
 
@@ -5678,10 +5824,7 @@ void mbDeleteTextures( int n, const unsigned int *textures )
 		}
 		MB_RadarForget( t );
 		t->gpuOnly = qfalse;
-		if ( t->texture ) {
-			MB_Retire( (__bridge_transfer id)t->texture );
-			t->texture = NULL;
-		}
+		MB_ReleaseTextureStorage( t );
 		t->allocated = qfalse;
 
 		// The name waits in a queue before reuse, so a stale name in the front end's bind cache rarely meets a
@@ -5803,12 +5946,135 @@ void mbTexSubImage2D( int target, int level, int xoffset, int yoffset, int width
 	}
 	w = t->width >> level ? t->width >> level : 1;
 	h = t->height >> level ? t->height >> level : 1;
-	if ( xoffset < 0 || yoffset < 0 || xoffset + width > w || yoffset + height > h ) {
+	if ( xoffset < 0 || yoffset < 0 || xoffset > w || yoffset > h || width > w - xoffset || height > h - yoffset ) {
 		return;
 	}
 	pixels = MB_UnpackRGBA( width, height, format, pixels );
+	t->dynamic = qtrue;
+	t->immutable = qfalse;
+	// Leave t->optimized set until MB_WriteTexture replaces an optimized texture safely.
 	MB_WriteTexture( t, level, xoffset, yoffset, width, height, pixels, (NSUInteger)width * 4, (NSUInteger)width * height * 4,
 		t->levels == 1 && xoffset == 0 && yoffset == 0 && width == w && height == h );
+}
+
+void mbSetTextureImmutable( unsigned int texture )
+{
+	mbTexture_t *t = MB_TextureForName( texture );
+
+	if ( t && t->texture && !t->dynamic && !t->gpuOnly ) {
+		t->immutable = qtrue;
+	}
+}
+
+/*
+** mbTexSubImage2DDiscard
+**
+** Discard-semantics sub-image upload (R_UploadDlights): cycles a lazily-allocated per-texture ring of
+** mb_framesInFlight shared MTLTextures and writes directly via replaceRegion: on Apple Silicon unified
+** memory without GPU-to-GPU copies, upload command buffers, or texture orphaning.
+*/
+void mbTexSubImage2DDiscard( int target, int level, int xoffset, int yoffset, int width, int height, int format, int type, const void *pixels )
+{
+	mbTexture_t *t = MB_BoundTexture();
+	int w, h, slots, i, chosen = -1;
+	uint64_t completed;
+	NSUInteger bytesPerRow;
+
+	if ( !t || !t->texture || !pixels || level != 0 || t->levels != 1 || MB_IsCompressed( t->format )
+		|| width <= 0 || height <= 0 || t->gpuOnly || ( (__bridge id<MTLTexture>)t->texture ).storageMode != MTLStorageModeShared ) {
+		return;
+	}
+	w = t->width;
+	h = t->height;
+	if ( xoffset < 0 || yoffset < 0 || xoffset > w || yoffset > h || width > w - xoffset || height > h - yoffset ) {
+		return;
+	}
+	if ( t->format != MTLPixelFormatR8Unorm ) {
+		pixels = MB_UnpackRGBA( width, height, format, pixels );
+	}
+	bytesPerRow = MB_LevelBytesPerRow( t->format, width );
+	completed = mb_frameEvent ? mb_frameEvent.signaledValue : 0;
+
+	t->dynamic = qtrue;
+	t->immutable = qfalse;
+	if ( t->ringCount == 0 ) {
+		slots = mb_framesInFlight < 2 ? 2 : ( mb_framesInFlight > MB_MAX_FRAMES ? MB_MAX_FRAMES : mb_framesInFlight );
+		for ( i = 0; i < MB_MAX_FRAMES; i++ ) {
+			t->ring[i] = NULL;
+			t->ringSerial[i] = 0;
+			t->ringBlitSerial[i] = 0;
+		}
+		if ( t->optimized ) {
+			// Avoid CPU replaceRegion: into a GPU-optimized texture; start ring[0] fresh.
+			id<MTLTexture> fresh = MB_NewTexture( t->format, t->width, t->height, 1, t->rgbOnly );
+			if ( !fresh ) {
+				return;
+			}
+			MB_Retire( (__bridge_transfer id)t->texture );
+			t->ring[0] = (__bridge_retained void *)fresh;
+			t->ringSerial[0] = 0;
+			t->ringBlitSerial[0] = 0;
+			t->blitSerial = 0;
+			t->usedSerial = 0;
+			t->optimized = qfalse;
+		} else {
+			t->ring[0] = t->texture;
+			t->ringSerial[0] = t->usedSerial;
+			t->ringBlitSerial[0] = t->blitSerial;
+		}
+		t->ringCount = slots;
+		t->ringSlot = 0;
+		t->texture = t->ring[0];
+	}
+
+	if ( t->ringSerial[t->ringSlot] <= completed && t->ringBlitSerial[t->ringSlot] <= completed ) {
+		chosen = t->ringSlot;
+	} else {
+		for ( i = 1; i < t->ringCount; i++ ) {
+			int cand = ( t->ringSlot + i ) % t->ringCount;
+
+			if ( !t->ring[cand] ) {
+				id<MTLTexture> fresh = MB_NewTexture( t->format, t->width, t->height, 1, t->rgbOnly );
+				if ( !fresh ) {
+					break;
+				}
+				t->ring[cand] = (__bridge_retained void *)fresh;
+				t->ringSerial[cand] = 0;
+				t->ringBlitSerial[cand] = 0;
+				chosen = cand;
+				break;
+			}
+			if ( t->ringSerial[cand] <= completed && t->ringBlitSerial[cand] <= completed ) {
+				chosen = cand;
+				break;
+			}
+		}
+	}
+
+	if ( chosen >= 0 ) {
+		t->ringSlot = chosen;
+		t->texture = t->ring[chosen];
+		// Stamp ringSerial on upload so a second discard upload within the same frame
+		// (multi-view / portal / mirror) selects a different ring slot instead of overwriting in-flight texels.
+		t->ringSerial[chosen] = mb_frameSerial;
+		t->ringBlitSerial[chosen] = 0;
+		t->usedSerial = mb_frameSerial;
+		t->blitSerial = 0;
+		t->optimized = qfalse;
+		[MB_OBJ( t->texture ) replaceRegion:MTLRegionMake2D( xoffset, yoffset, width, height )
+			mipmapLevel:0 withBytes:pixels bytesPerRow:bytesPerRow];
+		return;
+	}
+
+	// All ring slots are still in flight (more than mb_framesInFlight uploads to the same page in one frame).
+	if ( !MB_ReplaceTexture( t, qfalse, completed ) ) {
+		return;
+	}
+	t->ringSerial[t->ringSlot] = mb_frameSerial;
+	t->ringBlitSerial[t->ringSlot] = 0;
+	t->usedSerial = mb_frameSerial;
+	[MB_OBJ( t->texture ) replaceRegion:MTLRegionMake2D( xoffset, yoffset, width, height )
+		mipmapLevel:0 withBytes:pixels bytesPerRow:bytesPerRow];
 }
 
 void mbCompressedTexImage2D( int target, int level, int internalformat, int width, int height, int border, int imageSize, const void *data )
@@ -5996,7 +6262,7 @@ static void MB_EmitMeshSlices( int numSlices, const mbIndexSlice_t *slices, uint
 
 	for ( i = 0; i < numSlices; i++ ) {
 		const mbIndexSlice_t *sl = &slices[i];
-		id<MTLBuffer> buf;
+		__unsafe_unretained id<MTLBuffer> buf;
 		NSUInteger off;
 
 		if ( sl->offset >= 0 && mb_indexBuffer ) {
@@ -7054,8 +7320,9 @@ static qboolean MB_AoPipelines( void )
 			}
 		}
 	}
-	// its pipelines need their threadgroups whole (8x8, the temporal pass 16x16)
-	if ( mb_aoTemporalPipeline.maxTotalThreadsPerThreadgroup < 256 || mb_aoPrefilterPipeline.maxTotalThreadsPerThreadgroup < 64 ) {
+	// its pipelines need their threadgroups whole (8x8 prefilter with SIMD width >= 16, 16x16 temporal and denoise)
+	if ( mb_aoTemporalPipeline.maxTotalThreadsPerThreadgroup < 256 || mb_aoDenoisePipeline.maxTotalThreadsPerThreadgroup < 256
+		|| mb_aoPrefilterPipeline.maxTotalThreadsPerThreadgroup < 64 || mb_aoPrefilterPipeline.threadExecutionWidth < 16 ) {
 		ri.Printf( PRINT_WARNING, "Metal: the ambient occlusion's threadgroups are too large for this GPU\n" );
 		return qfalse;
 	}
@@ -8212,7 +8479,7 @@ void mbTemporalAo( const mbTemporalAo_t *ao )
 			[enc setTexture:mb_aoBlur atIndex:0];
 			[enc setTexture:mb_aoGrid[cur] atIndex:1];
 			[enc setTexture:mb_aoResult atIndex:2];
-			[enc dispatchThreadgroups:MTLSizeMake( ( gw + 7 ) / 8, ( gh + 7 ) / 8, 1 ) threadsPerThreadgroup:MTLSizeMake( 8, 8, 1 )];
+			[enc dispatchThreadgroups:MTLSizeMake( ( gw + 15 ) / 16, ( gh + 15 ) / 16, 1 ) threadsPerThreadgroup:MTLSizeMake( 16, 16, 1 )];
 		}
 		[enc endEncoding];
 		mb_statPasses++;
@@ -8303,14 +8570,56 @@ static void MB_BlurPass( id<MTLRenderPipelineState> pipeline, id<MTLTexture> src
 ** The scene pass ends without storing depth and stencil: a 3D view drawn after this clears them first, and a 2D
 ** draw passes the depth test against a cleared depth buffer as against any.
 */
+static void MB_BuildGaussBilinear( mbGaussParams_t *out, int w, int h, float sigma, int radius )
+{
+	double k, wsum = 1.0;
+	double wraw[MB_GAUSS_MAX_PAIRS * 2 + 1];
+	int i, np = 0;
+
+	if ( sigma < 0.5f ) {
+		sigma = 0.5f;
+	}
+	if ( radius < 1 ) {
+		radius = 1;
+	}
+	if ( radius > MB_GAUSS_MAX_PAIRS * 2 ) {
+		radius = MB_GAUSS_MAX_PAIRS * 2;
+	}
+	memset( out, 0, sizeof( *out ) );
+	out->invSize[0] = 1.0f / (float)( w > 1 ? w : 1 );
+	out->invSize[1] = 1.0f / (float)( h > 1 ? h : 1 );
+
+	k = -0.5 / ( (double)sigma * (double)sigma );
+	wraw[0] = 1.0;
+	for ( i = 1; i <= radius; i++ ) {
+		wraw[i] = exp( (double)( i * i ) * k );
+		wsum += 2.0 * wraw[i];
+	}
+	out->w0 = (float)( wraw[0] / wsum );
+	for ( i = 1; i <= radius; i += 2 ) {
+		if ( i + 1 <= radius ) {
+			double wa = wraw[i], wb = wraw[i + 1];
+			double wp = wa + wb;
+
+			out->offsets[np] = (float)( (double)i + wb / wp );
+			out->weights[np] = (float)( wp / wsum );
+		} else {
+			out->offsets[np] = (float)i;
+			out->weights[np] = (float)( wraw[i] / wsum );
+		}
+		np++;
+	}
+	out->numPairs = np;
+}
+
 void mbFrameBlur( unsigned int texture )
 {
 	static const MTLPixelFormat formats[MB_BLUR_TARGETS] = { MTLPixelFormatRGBA8Unorm, MTLPixelFormatRGBA16Float };
 	mbTexture_t *t = MB_TextureForName( texture );
 	id<MTLTexture> image;
 	mbGaussParams_t gauss;
-	float spread[2];
-	int i;
+	float spread[2], sigma;
+	int i, radius;
 
 	if ( !t || !t->texture || !mb_blurPipeline || !mb_gaussPipelines[0] || !mb_gaussPipelines[1] || !mb_sceneColor
 		|| mb_blurSerial == mb_frameSerial
@@ -8337,13 +8646,18 @@ void mbFrameBlur( unsigned int texture )
 		// frames are done); sampled as before, by its texture coordinates, whatever its size
 		image = mb_blurTargets[0];
 		if ( t->texture != (__bridge void *)image ) {
-			MB_Retire( (__bridge_transfer id)t->texture );
+			MB_ReleaseTextureStorage( t );
 			t->texture = (__bridge_retained void *)image;
+			t->width = (int)image.width;
+			t->height = (int)image.height;
 			t->format = MTLPixelFormatRGBA8Unorm;
 			t->levels = t->definedLevels = 1;
 			t->samplerDirty = qtrue;
 			t->blitSerial = 0;
 			t->usedSerial = 0;
+			t->optimized = qfalse;
+			t->immutable = qfalse;
+			t->dynamic = qfalse;
 		}
 
 		if ( mb_pendingClear ) {
@@ -8357,14 +8671,15 @@ void mbFrameBlur( unsigned int texture )
 		spread[1] = 1.0f / mb_sceneColor.height;
 		MB_BlurPass( mb_blurPipeline, mb_sceneColor, image, spread, sizeof( spread ) );
 
-		// the Gaussian: across into the half-float target, down back into the image
-		gauss.sigma = MB_BLUR_SIGMA / 4.0f * mb_height / 1080.0f;
-		gauss.radius = (int32_t)ceilf( 3.0f * gauss.sigma );
-		gauss.step[0] = 1;
-		gauss.step[1] = 0;
+		// the Gaussian: precomputed bilinear paired taps across into the half-float target, down back into the image
+		sigma = MB_BLUR_SIGMA / 4.0f * mb_height / 1080.0f;
+		radius = (int)ceilf( 3.0f * sigma );
+		MB_BuildGaussBilinear( &gauss, (int)image.width, (int)image.height, sigma, radius );
+		gauss.axis[0] = 1.0f;
+		gauss.axis[1] = 0.0f;
 		MB_BlurPass( mb_gaussPipelines[0], image, mb_blurTargets[1], &gauss, sizeof( gauss ) );
-		gauss.step[0] = 0;
-		gauss.step[1] = 1;
+		gauss.axis[0] = 0.0f;
+		gauss.axis[1] = 1.0f;
 		MB_BlurPass( mb_gaussPipelines[1], mb_blurTargets[1], image, &gauss, sizeof( gauss ) );
 	}
 	mb_blurSerial = mb_frameSerial;

@@ -36,33 +36,37 @@ fragment float4 mb_blur_fs( MbBlurVertexOut in [[stage_in]],
 	return float4( c * 0.25f, 1.0f );
 }
 
-// The Gaussian's pass: across, from the quarter into a half-float target the same size (step ( 1, 0 )), or down, from
-// it back into the quarter (step ( 0, 1 )). radius texels each side (three sigmas), each weighted
-// exp( -i^2 / 2 sigma^2 ); past the edges the edge texel. Opaque, as above.
+// The Gaussian's pass: across, from the quarter into a half-float target the same size (axis ( 1, 0 )), or down, from
+// it back into the quarter (axis ( 0, 1 )). Adjacent point-sample pairs are combined on the CPU into precomputed
+// hardware-bilinear tap offsets and normalized weights (half the texture reads, zero exp(), FP32 accumulation).
+#define MB_GAUSS_MAX_PAIRS	64
+
 struct MbGaussParams
 {
-	int2	step;
-	float	sigma;		// texels of the quarter
-	int		radius;
+	float2	invSize;
+	float2	axis;
+	int		numPairs;
+	float	w0;
+	float	pad0;
+	float	pad1;
+	float	offsets[MB_GAUSS_MAX_PAIRS];
+	float	weights[MB_GAUSS_MAX_PAIRS];
 };
 
 fragment float4 mb_gauss_fs( MbBlurVertexOut in [[stage_in]],
 	texture2d<float> source [[texture(0)]],
 	constant MbGaussParams &params [[buffer(0)]] )
 {
-	const int2 p = int2( in.position.xy );
-	const int2 hi = int2( source.get_width(), source.get_height() ) - 1;
-	const float k = -0.5f / ( params.sigma * params.sigma );
-	float3 sum = source.read( uint2( p ) ).rgb;
-	float wsum = 1.0f;
+	constexpr sampler bilinear( filter::linear, address::clamp_to_edge );
+	float2 uv = in.position.xy * params.invSize;
+	float2 stepUv = params.axis * params.invSize;
+	float3 sum = source.sample( bilinear, uv ).rgb * params.w0;
 
-	for ( int i = 1; i <= params.radius; i++ ) {
-		const float w = exp( float( i * i ) * k );
-		const int2 o = params.step * i;
+	for ( int i = 0; i < params.numPairs; i++ ) {
+		float2 off = stepUv * params.offsets[i];
+		float w = params.weights[i];
 
-		sum += w * ( source.read( uint2( clamp( p + o, int2( 0 ), hi ) ) ).rgb
-			+ source.read( uint2( clamp( p - o, int2( 0 ), hi ) ) ).rgb );
-		wsum += 2.0f * w;
+		sum += w * ( source.sample( bilinear, uv + off ).rgb + source.sample( bilinear, uv - off ).rgb );
 	}
-	return float4( sum / wsum, 1.0f );
+	return float4( sum, 1.0f );
 }

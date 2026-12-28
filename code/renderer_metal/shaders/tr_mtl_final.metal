@@ -10,13 +10,19 @@ struct MbFinalVertexOut
 	float4 position [[position]];
 };
 
-// What the pass reads (tr_mtl.m's mbFinal_t, the same layout): ramp[i].rgb = the gamma table entries for input
-// value i (0..255) per channel; the grade, 1 none.
+// What the pass reads (tr_mtl.m's mbFinal_t, the same layout): CPU-baked FP32 LUT per channel
+// (gamma + contrast, and pow(2.2) linear light when hasVibrance != 0). Stored as three float[256]
+// arrays (3,088 bytes total, well inside Metal's 4 KB inline constant buffer limit) in full FP32
+// to avoid FP16 subnormal banding near black.
 struct MbFinal
 {
-	uchar4	ramp[256];
-	float	contrast;	// r_contrast
-	float	vibrance;	// r_vibrance
+	float	lutR[256];
+	float	lutG[256];
+	float	lutB[256];
+	float	vibrance;		// r_vibrance
+	uint	hasVibrance;	// 1 when vibrance != 1.0 (LUT holds linear light)
+	float	pad0;
+	float	pad1;
 };
 
 // One triangle covering the whole target: (-1,-1), (3,-1), (-1,3).
@@ -34,18 +40,13 @@ fragment half4 mb_final_fs( MbFinalVertexOut in [[stage_in]],
 	constant MbFinal &fin [[buffer(0)]] )
 {
 	half3 s = scene.read( uint2( in.position.xy ) ).rgb;
-	uint3 i = uint3( s * 255.0h + 0.5h );
-	float3 c = float3( fin.ramp[i.r].r, fin.ramp[i.g].g, fin.ramp[i.b].b ) / 255.0f;
+	uint3 i = min( uint3( saturate( s ) * 255.0h + 0.5h ), 255u );
+	float3 c = float3( fin.lutR[i.r], fin.lutG[i.g], fin.lutB[i.b] );
 
-	// r_contrast (Project: Omaha's 843a74c0), around mid gray of the gamma-encoded picture, as a monitor's contrast
-	if ( fin.contrast != 1.0f ) {
-		c = max( ( c - float3( 0.5f ) ) * fin.contrast + float3( 0.5f ), float3( 0.0f ) );
-	}
 	// r_vibrance: the colour saturation, away from or toward the gray of the same BT.709 luma in linear light
-	if ( fin.vibrance != 1.0f ) {
-		float3 l = pow( max( c, float3( 0.0f ) ), float3( 2.2f ) );
+	if ( fin.hasVibrance ) {
+		float3 l = max( mix( float3( dot( c, float3( 0.2126f, 0.7152f, 0.0722f ) ) ), c, fin.vibrance ), float3( 0.0f ) );
 
-		l = max( mix( float3( dot( l, float3( 0.2126f, 0.7152f, 0.0722f ) ) ), l, fin.vibrance ), float3( 0.0f ) );
 		c = pow( l, float3( 1.0f / 2.2f ) );
 	}
 	return half4( half3( clamp( c, 0.0f, 1.0f ) ), 1.0h );

@@ -866,6 +866,14 @@ static float4 MB_DofApply( constant MbDofUniforms &u, int2 p, float3 sharp, dept
 	if ( around.y < 0.5f || d <= 0.0f ) {
 		return float4( sharp, 1.0f );
 	}
+	int2 tLocal = p % u.tiles.z;
+	bool onTileEdge = any( tLocal < 2 ) || any( tLocal >= u.tiles.z - 2 );
+	bool wantFar = cc > 0.5f;
+	bool wantNear = around.x >= 0.5f || onTileEdge;
+
+	if ( !wantFar && !wantNear ) {
+		return float4( sharp, 1.0f );
+	}
 	float3 lin = MB_DofLinear( sharp );
 
 	// the 3x3 half resolution texels around the nearest, a tent of 1.5 texels (the background only from texels that are
@@ -882,28 +890,34 @@ static float4 MB_DofApply( constant MbDofUniforms &u, int2 p, float3 sharp, dept
 	float2 halfSize = float2( farIn.get_width(), farIn.get_height() );
 	float2 tlo = float2( lo / 2 ), thi = float2( hi / 2 );
 	float2 uv0 = ( clamp( t0, tlo, thi ) + 0.5f ) / halfSize, uv1 = ( clamp( t1, tlo, thi ) + 0.5f ) / halfSize;
-	float4 far = farIn.sample( bilinear, uv0, level( 0 ) ) * ( w0.x * w0.y )
-		+ farIn.sample( bilinear, float2( uv1.x, uv0.y ), level( 0 ) ) * ( w1.x * w0.y )
-		+ farIn.sample( bilinear, float2( uv0.x, uv1.y ), level( 0 ) ) * ( w0.x * w1.y )
-		+ farIn.sample( bilinear, uv1, level( 0 ) ) * ( w1.x * w1.y );
-	float4 near = nearIn.sample( bilinear, uv0, level( 0 ) ) * ( w0.x * w0.y )
-		+ nearIn.sample( bilinear, float2( uv1.x, uv0.y ), level( 0 ) ) * ( w1.x * w0.y )
-		+ nearIn.sample( bilinear, float2( uv0.x, uv1.y ), level( 0 ) ) * ( w0.x * w1.y )
-		+ nearIn.sample( bilinear, uv1, level( 0 ) ) * ( w1.x * w1.y );
-	float wn = ( wl.x + wc.x + wr.x ) * ( wl.y + wc.y + wr.y );
 	bool changed = false;
 
-	if ( cc > 0.5f && far.a > 1e-4f ) {
-		lin = mix( lin, far.rgb / far.a, smoothstep( 0.5f, 2.0f, cc ) );
-		changed = true;
-	}
-	if ( near.a > 1e-4f ) {
-		// a pixel of the foreground takes its blur whole: at its edge the coverage is about half, which would leave its
-		// sharp outline
-		float alpha = max( saturate( near.a / wn ), smoothstep( 0.5f, 2.0f, -cc ) );
+	if ( wantFar ) {
+		float4 far = farIn.sample( bilinear, uv0, level( 0 ) ) * ( w0.x * w0.y )
+			+ farIn.sample( bilinear, float2( uv1.x, uv0.y ), level( 0 ) ) * ( w1.x * w0.y )
+			+ farIn.sample( bilinear, float2( uv0.x, uv1.y ), level( 0 ) ) * ( w0.x * w1.y )
+			+ farIn.sample( bilinear, uv1, level( 0 ) ) * ( w1.x * w1.y );
 
-		lin = mix( lin, near.rgb / near.a, alpha );
-		changed = true;
+		if ( far.a > 1e-4f ) {
+			lin = mix( lin, far.rgb / far.a, smoothstep( 0.5f, 2.0f, cc ) );
+			changed = true;
+		}
+	}
+	if ( wantNear ) {
+		float4 near = nearIn.sample( bilinear, uv0, level( 0 ) ) * ( w0.x * w0.y )
+			+ nearIn.sample( bilinear, float2( uv1.x, uv0.y ), level( 0 ) ) * ( w1.x * w0.y )
+			+ nearIn.sample( bilinear, float2( uv0.x, uv1.y ), level( 0 ) ) * ( w0.x * w1.y )
+			+ nearIn.sample( bilinear, uv1, level( 0 ) ) * ( w1.x * w1.y );
+
+		if ( near.a > 1e-4f ) {
+			// a pixel of the foreground takes its blur whole: at its edge the coverage is about half, which would leave its
+			// sharp outline
+			float wn = ( wl.x + wc.x + wr.x ) * ( wl.y + wc.y + wr.y );
+			float alpha = max( saturate( near.a / wn ), smoothstep( 0.5f, 2.0f, -cc ) );
+
+			lin = mix( lin, near.rgb / near.a, alpha );
+			changed = true;
+		}
 	}
 	return changed ? float4( MB_DofEncode( lin ), 0.0f ) : float4( sharp, 1.0f );
 }

@@ -471,67 +471,117 @@ static bool MB_AlphaPasses( uint func, float a, float ref )
 }
 
 // With the modes fixed (mb_fixedModes): MB_Shade without its branches. A function of its own: written as one with the
-// general pipelines' it made those 12% slower.
-static float4 MB_ShadeFixed( float4 color, float eyeZ, constant MbFSUniforms &u, float4 tex0, float4 tex1 )
+// general pipelines' it made those 12% slower. When alpha-testing and unit 1 cannot change alpha (absent, RGB-only
+// lightmap swizzled to alpha=1, or DECAL), discard immediately after unit 0 (capturing tc1 derivatives beforehand so
+// mipmapped unit 1 textures keep exact quad gradients) to skip tex1 sampling and linear fog.
+static float4 MB_ShadeFixed( float4 color, float eyeZ, constant MbFSUniforms &u,
+	float2 tc0, float2 tc1,
+	texture2d<float> tex0, texture2d<float> tex1, sampler smp0, sampler smp1 )
 {
 	const uint env0 = mb_modes & 7u, env1 = ( mb_modes >> 3 ) & 7u;
+	const bool rgb0 = ( mb_modes & ( 1u << 10 ) ) != 0u;
+	const bool rgb1 = ( mb_modes & ( 1u << 11 ) ) != 0u;
+	const bool earlyAlpha = mb_alphaTest && ( !mb_tex1 || rgb1 || env1 == MB_ENV_DECAL );
 	float4 primary = saturate( color );
+	float4 t0 = mb_tex0 ? tex0.sample( smp0, tc0 ) : float4( 1.0f );
 	float4 c = primary;
 
-	if ( mb_tex0 && mb_tex1 && env0 == MB_ENV_MODULATE && env1 == MB_ENV_MODULATE ) {
-		c = primary * tex0 * tex1;
-	} else {
+	if ( earlyAlpha ) {
+		float2 dtx1 = mb_tex1 ? dfdx( tc1 ) : float2( 0.0f );
+		float2 dty1 = mb_tex1 ? dfdy( tc1 ) : float2( 0.0f );
+
 		if ( mb_tex0 ) {
-			c = MB_TexEnv( env0, tex0, c, primary, ( mb_modes & ( 1u << 10 ) ) != 0u );
+			c = MB_TexEnv( env0, t0, c, primary, rgb0 );
+		}
+		if ( !MB_AlphaPasses( ( mb_modes >> 6 ) & 7u, c.a, u.alphaRef ) ) {
+			discard_fragment();
 		}
 		if ( mb_tex1 ) {
-			c = MB_TexEnv( env1, tex1, c, primary, ( mb_modes & ( 1u << 11 ) ) != 0u );
+			float4 t1 = tex1.sample( smp1, tc1, gradient2d( dtx1, dty1 ) );
+
+			c = MB_TexEnv( env1, t1, c, primary, rgb1 );
+		}
+	} else {
+		float4 t1 = mb_tex1 ? tex1.sample( smp1, tc1 ) : float4( 1.0f );
+
+		if ( mb_tex0 && mb_tex1 && env0 == MB_ENV_MODULATE && env1 == MB_ENV_MODULATE ) {
+			c = primary * t0 * t1;
+		} else {
+			if ( mb_tex0 ) {
+				c = MB_TexEnv( env0, t0, c, primary, rgb0 );
+			}
+			if ( mb_tex1 ) {
+				c = MB_TexEnv( env1, t1, c, primary, rgb1 );
+			}
+		}
+		if ( mb_alphaTest && !MB_AlphaPasses( ( mb_modes >> 6 ) & 7u, c.a, u.alphaRef ) ) {
+			discard_fragment();
 		}
 	}
 	if ( ( mb_modes & ( 1u << 9 ) ) != 0u ) {
 		float f = saturate( ( u.fogEnd - abs( eyeZ ) ) * u.fogScale );
 		c.rgb = mix( u.fogColor.rgb, c.rgb, f );
 	}
-	if ( mb_alphaTest && !MB_AlphaPasses( ( mb_modes >> 6 ) & 7u, c.a, u.alphaRef ) ) {
-		discard_fragment();
-	}
 	return c;
 }
 
 // Both scene passes use the same fixed-function texture, fog and alpha operations.
-// Sample the two textures independently before combining them in unit order.
-static float4 MB_Shade( float4 color, float eyeZ, constant MbFSUniforms &u, float4 tex0, float4 tex1 )
+// Discard alpha-tested fragments as early as their final alpha is known (before tex1 when unit 1 preserves alpha,
+// capturing tc1 quad gradients before discard, and always before linear fog).
+static float4 MB_Shade( float4 color, float eyeZ, constant MbFSUniforms &u,
+	float2 tc0, float2 tc1,
+	texture2d<float> tex0, texture2d<float> tex1, sampler smp0, sampler smp1 )
 {
 	if ( mb_fixed ) {
-		return MB_ShadeFixed( color, eyeZ, u, tex0, tex1 );
+		return MB_ShadeFixed( color, eyeZ, u, tc0, tc1, tex0, tex1, smp0, smp1 );
 	}
 
+	const bool rgb0 = ( u.flags & MB_FS_RGB0 ) != 0u;
+	const bool rgb1 = ( u.flags & MB_FS_RGB1 ) != 0u;
+	const bool earlyAlpha = mb_alphaTest && ( !mb_tex1 || rgb1 || u.env1 == MB_ENV_DECAL );
 	float4 primary = saturate( color );
+	float4 t0 = mb_tex0 ? tex0.sample( smp0, tc0 ) : float4( 1.0f );
 	float4 c = primary;
 
-	// Both modes are uniform across the draw. Overlapping translucent layers
-	// can shade the same pixel many times, so skip both general combiners here.
-	if ( mb_tex0 && mb_tex1 && u.env0 == MB_ENV_MODULATE && u.env1 == MB_ENV_MODULATE ) {
-		c = primary * tex0 * tex1;
-	} else {
+	if ( earlyAlpha ) {
+		float2 dtx1 = mb_tex1 ? dfdx( tc1 ) : float2( 0.0f );
+		float2 dty1 = mb_tex1 ? dfdy( tc1 ) : float2( 0.0f );
+
 		if ( mb_tex0 ) {
-			c = MB_TexEnv( u.env0, tex0, c, primary, ( u.flags & MB_FS_RGB0 ) != 0u );
+			c = MB_TexEnv( u.env0, t0, c, primary, rgb0 );
+		}
+		if ( !MB_AlphaPasses( u.alphaFunc, c.a, u.alphaRef ) ) {
+			discard_fragment();
 		}
 		if ( mb_tex1 ) {
-			c = MB_TexEnv( u.env1, tex1, c, primary, ( u.flags & MB_FS_RGB1 ) != 0u );
+			float4 t1 = tex1.sample( smp1, tc1, gradient2d( dtx1, dty1 ) );
+
+			c = MB_TexEnv( u.env1, t1, c, primary, rgb1 );
+		}
+	} else {
+		float4 t1 = mb_tex1 ? tex1.sample( smp1, tc1 ) : float4( 1.0f );
+
+		// Both modes are uniform across the draw. Overlapping translucent layers
+		// can shade the same pixel many times, so skip both general combiners here.
+		if ( mb_tex0 && mb_tex1 && u.env0 == MB_ENV_MODULATE && u.env1 == MB_ENV_MODULATE ) {
+			c = primary * t0 * t1;
+		} else {
+			if ( mb_tex0 ) {
+				c = MB_TexEnv( u.env0, t0, c, primary, rgb0 );
+			}
+			if ( mb_tex1 ) {
+				c = MB_TexEnv( u.env1, t1, c, primary, rgb1 );
+			}
+		}
+		if ( mb_alphaTest && !MB_AlphaPasses( u.alphaFunc, c.a, u.alphaRef ) ) {
+			discard_fragment();
 		}
 	}
 
 	if ( u.flags & MB_FS_FOG ) {
-		// GL linear fog on the eye-space depth, applied before the alpha test and blending
+		// GL linear fog on the eye-space depth (only affects rgb; surviving alpha-tested fragments only)
 		float f = saturate( ( u.fogEnd - abs( eyeZ ) ) * u.fogScale );
 		c.rgb = mix( u.fogColor.rgb, c.rgb, f );
-	}
-
-	if ( mb_alphaTest ) {
-		if ( !MB_AlphaPasses( u.alphaFunc, c.a, u.alphaRef ) ) {
-			discard_fragment();
-		}
 	}
 
 	return c;
@@ -544,9 +594,7 @@ fragment float4 mb_stage_fs( MbStageIn in [[stage_in]],
 	sampler smp0 [[sampler(0), function_constant(mb_tex0)]],
 	sampler smp1 [[sampler(1), function_constant(mb_tex1)]] )
 {
-	float4 c = MB_Shade( in.color, in.eyeZ, u,
-		mb_tex0 ? tex0.sample( smp0, in.tc0 ) : float4( 1.0f ),
-		mb_tex1 ? tex1.sample( smp1, in.tc1 ) : float4( 1.0f ) );
+	float4 c = MB_Shade( in.color, in.eyeZ, u, in.tc0, in.tc1, tex0, tex1, smp0, smp1 );
 
 	return mb_solid ? float4( c.rgb, 1.0f ) : c;
 }
@@ -702,9 +750,7 @@ fragment MbStageTemporalFragment mb_stage_temporal_fs( MbStageTemporalIn in [[st
 	MbStageTemporalFragment out;
 	float2 cur, prev;
 
-	out.color = MB_Shade( in.color, in.eyeZ, u,
-		mb_tex0 ? tex0.sample( smp0, in.tc0 ) : float4( 1.0f ),
-		mb_tex1 ? tex1.sample( smp1, in.tc1 ) : float4( 1.0f ) );
+	out.color = MB_Shade( in.color, in.eyeZ, u, in.tc0, in.tc1, tex0, tex1, smp0, smp1 );
 	if ( mb_solid ) {
 		out.color.a = 1.0f;
 	}

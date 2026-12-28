@@ -455,6 +455,14 @@ static void MTLimp_HideCovers( void );
 	MTLimp_UpdateCovers();
 }
 
+// Low Power Mode toggled: ProMotion refresh cap changes without screen-parameter notifications
+- (void)processInfoPowerStateDidChange:(NSNotification *)notification
+{
+	dispatch_async( dispatch_get_main_queue(), ^{
+		MTLimp_UpdateDisplay( mac_window.screen );
+	} );
+}
+
 @end
 
 /*
@@ -677,11 +685,21 @@ static void MTLimp_UpdateDisplay( NSScreen *screen )
 	{
 		mac_displayKnown = qfalse;
 	}
+	double interval = screen != nil ? screen.minimumRefreshInterval : 0.0;
+
+	if( interval > 0.0 && interval < 1.0 / 60.0 && [NSProcessInfo processInfo].lowPowerModeEnabled )
+	{
+		qboolean proMotion = screen.minimumRefreshInterval < screen.maximumRefreshInterval
+			|| ( mac_displayKnown && CGDisplayIsBuiltin( mac_display ) );
+
+		if( proMotion )
+			interval = 1.0 / 60.0;
+	}
 	mbSetDisplay( !MTLimp_IsFullScreen(),
 		mac_window.visible && mac_window.keyWindow && !mac_window.miniaturized && !mac_inDialog
 			&& ( mac_window.occlusionState & NSWindowOcclusionStateVisible ) ? qtrue : qfalse,
 		mac_displayKnown ? (unsigned int)mac_display : 0,
-		screen != nil ? screen.minimumRefreshInterval : 0.0 );
+		interval );
 }
 
 /*
@@ -942,6 +960,11 @@ void MTLimp_Shutdown( void )
 	@autoreleasepool
 	{
 		MTLimp_DestroyWindow();
+		if( mac_windowDelegate )
+		{
+			[[NSNotificationCenter defaultCenter] removeObserver:mac_windowDelegate];
+			mac_windowDelegate = nil;
+		}
 	}
 }
 
@@ -1319,6 +1342,9 @@ static int MTLimp_SetMode(int mode, qboolean fullscreen, qboolean noborder)
 		[[NSNotificationCenter defaultCenter] addObserver:mac_windowDelegate
 			selector:@selector(applicationDidChangeScreenParameters:)
 			name:NSApplicationDidChangeScreenParametersNotification object:nil];
+		[[NSNotificationCenter defaultCenter] addObserver:mac_windowDelegate
+			selector:@selector(processInfoPowerStateDidChange:)
+			name:NSProcessInfoPowerStateDidChangeNotification object:nil];
 	}
 
 	// placed relative to its screen, as SDL places it: with global coordinates and no screen, AppKit opens the

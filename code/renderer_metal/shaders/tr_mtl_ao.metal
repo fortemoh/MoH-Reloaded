@@ -232,7 +232,9 @@ kernel void mb_ao_prefilter_cs( depth2d<float> depth [[texture(0)]],
 	constant MbAoUniforms &u [[buffer(0)]],
 	uint2 gid [[thread_position_in_grid]],
 	uint2 lid [[thread_position_in_threadgroup]],
-	uint2 group [[threadgroup_position_in_grid]] )
+	uint2 group [[threadgroup_position_in_grid]],
+	uint lane [[thread_index_in_simdgroup]],
+	uint simd [[simdgroup_index_in_threadgroup]] )
 {
 	constexpr sampler nearest( filter::nearest, address::clamp_to_edge );
 	threadgroup float s_level[8 * 8];
@@ -274,37 +276,52 @@ kernel void mb_ao_prefilter_cs( depth2d<float> depth [[texture(0)]],
 	s_level[local.y * 8 + local.x] = m;
 	threadgroup_barrier( mem_flags::mem_threadgroup );
 
-	// levels 2 to 4: 4x4, 2x2, 1 texel of the threadgroup
-	for ( int i = 2; i <= MB_AO_LEVELS - 1; i++ ) {
-		int n = 8 >> ( i - 1 );		// the level's texels in the threadgroup, a side
-		int step = 1 << ( i - 2 );	// in s_level, between the level before's texels
-		bool inLevel = all( local < int2( n ) );
+	// levels 2 to 4 (4x4, 2x2, 1 texel): reduced within SIMD group 0 via simd_shuffle (1 barrier total, bit-exact)
+	if ( simd == 0 ) {
+		float m2 = 0.0f;
 
-		if ( inLevel ) {
-			int2 s = local * 2 * step;
-			float4 q = float4( s_level[s.y * 8 + s.x], s_level[s.y * 8 + s.x + step],
-				s_level[( s.y + step ) * 8 + s.x], s_level[( s.y + step ) * 8 + s.x + step] );
-			int2 texel = int2( group ) * n + local;
-			int2 levelSize = max( size >> i, int2( 1 ) );
+		if ( lane < 16 ) {
+			int lx = int( lane & 3u );
+			int ly = int( lane >> 2u );
+			int2 s = int2( lx, ly ) * 2;
+			float4 q = float4( s_level[s.y * 8 + s.x], s_level[s.y * 8 + s.x + 1],
+				s_level[( s.y + 1 ) * 8 + s.x], s_level[( s.y + 1 ) * 8 + s.x + 1] );
+			int2 texel = int2( group ) * 4 + int2( lx, ly );
 
-			m = MB_AoFilter( u, q );
-			if ( all( texel < levelSize ) ) {
-				if ( i == 2 ) {
-					level2.write( float4( m ), uint2( texel ) );
-				} else if ( i == 3 ) {
-					level3.write( float4( m ), uint2( texel ) );
-				} else {
-					level4.write( float4( m ), uint2( texel ) );
-				}
+			m2 = MB_AoFilter( u, q );
+			if ( all( texel < max( size >> 2, int2( 1 ) ) ) ) {
+				level2.write( float4( m2 ), uint2( texel ) );
 			}
 		}
-		threadgroup_barrier( mem_flags::mem_threadgroup );
-		if ( inLevel ) {
-			int2 s = local * 2 * step;
 
-			s_level[s.y * 8 + s.x] = m;
+		ushort base3 = ushort( ( ( lane & 2u ) << 2u ) + ( ( lane & 1u ) << 1u ) );
+		float q3_00 = simd_shuffle( m2, base3 );
+		float q3_10 = simd_shuffle( m2, ushort( base3 + 1u ) );
+		float q3_01 = simd_shuffle( m2, ushort( base3 + 4u ) );
+		float q3_11 = simd_shuffle( m2, ushort( base3 + 5u ) );
+		float m3 = 0.0f;
+
+		if ( lane < 4 ) {
+			int2 texel = int2( group ) * 2 + int2( int( lane & 1u ), int( lane >> 1u ) );
+
+			m3 = MB_AoFilter( u, float4( q3_00, q3_10, q3_01, q3_11 ) );
+			if ( all( texel < max( size >> 3, int2( 1 ) ) ) ) {
+				level3.write( float4( m3 ), uint2( texel ) );
+			}
 		}
-		threadgroup_barrier( mem_flags::mem_threadgroup );
+
+		float q4_00 = simd_shuffle( m3, 0 );
+		float q4_10 = simd_shuffle( m3, 1 );
+		float q4_01 = simd_shuffle( m3, 2 );
+		float q4_11 = simd_shuffle( m3, 3 );
+
+		if ( lane == 0 ) {
+			int2 texel = int2( group );
+
+			if ( all( texel < max( size >> 4, int2( 1 ) ) ) ) {
+				level4.write( float4( MB_AoFilter( u, float4( q4_00, q4_10, q4_01, q4_11 ) ) ), uint2( texel ) );
+			}
+		}
 	}
 }
 
@@ -716,36 +733,59 @@ kernel void mb_ao_temporal_cs( texture2d<float, access::read> raw [[texture(0)]]
 ** mb_ao_denoise_cs
 **
 ** The second blur (quality 3, and without history: the first frames after a cut are the noisiest): the temporal pass's
-** lighter first one blurred again into the result. 8x8 texels a threadgroup.
+** lighter first one blurred again into the result. 16x16 texels a threadgroup, sharing a 20x20 depth tile and 18x18
+** visibility/frames tile in threadgroup memory (bit-exact).
 */
 kernel void mb_ao_denoise_cs( texture2d<float, access::read> blur [[texture(0)]],
 	texture2d<float, access::read> grid [[texture(1)]],
 	texture2d<float, access::write> result [[texture(2)]],
 	constant MbAoUniforms &u [[buffer(0)]],
-	uint2 gid [[thread_position_in_grid]] )
+	uint2 group [[threadgroup_position_in_grid]],
+	uint2 lid [[thread_position_in_threadgroup]],
+	uint index [[thread_index_in_threadgroup]] )
 {
+	threadgroup float s_z[MB_AO_RT * MB_AO_RT];
+	threadgroup float s_v[MB_AO_HT * MB_AO_HT];
+	threadgroup float s_f[MB_AO_HT * MB_AO_HT];
 	int2 lo = MB_AoGridLo( u );
 	int2 hi = MB_AoGridHi( u );
-	int2 p = lo + int2( gid );
-	float v[9], z[13];
+	int2 origin = lo + int2( group ) * MB_AO_GROUP;
+	int2 local = int2( lid );
+	int2 p = origin + local;
+
+	for ( uint i = index; i < MB_AO_RT * MB_AO_RT; i += MB_AO_GROUP * MB_AO_GROUP ) {
+		uint2 q = uint2( clamp( origin - 2 + int2( int( i % MB_AO_RT ), int( i / MB_AO_RT ) ), lo, hi ) );
+
+		s_z[i] = grid.read( q ).r;
+	}
+	for ( uint i = index; i < MB_AO_HT * MB_AO_HT; i += MB_AO_GROUP * MB_AO_GROUP ) {
+		uint2 q = uint2( clamp( origin - 1 + int2( int( i % MB_AO_HT ), int( i / MB_AO_HT ) ), lo, hi ) );
+		float2 bf = blur.read( q ).rg;
+
+		s_v[i] = bf.r;
+		s_f[i] = bf.g;
+	}
+	threadgroup_barrier( mem_flags::mem_threadgroup );
 
 	if ( any( p > hi ) ) {
 		return;
 	}
+	int2 vc = local + 1;
+	int2 zc = local + 2;
+	float v[9], z[13];
+
 	for ( int y = -1; y <= 1; y++ ) {
 		for ( int x = -1; x <= 1; x++ ) {
-			uint2 q = uint2( clamp( p + int2( x, y ), lo, hi ) );
-
-			v[( y + 1 ) * 3 + x + 1] = blur.read( q ).r;
-			z[( y + 1 ) * 3 + x + 1] = grid.read( q ).r;
+			v[( y + 1 ) * 3 + x + 1] = s_v[( vc.y + y ) * MB_AO_HT + vc.x + x];
+			z[( y + 1 ) * 3 + x + 1] = s_z[( zc.y + y ) * MB_AO_RT + zc.x + x];
 		}
 	}
-	z[9] = grid.read( uint2( clamp( p - int2( 2, 0 ), lo, hi ) ) ).r;
-	z[10] = grid.read( uint2( clamp( p + int2( 2, 0 ), lo, hi ) ) ).r;
-	z[11] = grid.read( uint2( clamp( p - int2( 0, 2 ), lo, hi ) ) ).r;
-	z[12] = grid.read( uint2( clamp( p + int2( 0, 2 ), lo, hi ) ) ).r;
+	z[9] = s_z[zc.y * MB_AO_RT + zc.x - 2];
+	z[10] = s_z[zc.y * MB_AO_RT + zc.x + 2];
+	z[11] = s_z[( zc.y - 2 ) * MB_AO_RT + zc.x];
+	z[12] = s_z[( zc.y + 2 ) * MB_AO_RT + zc.x];
 
-	float frames = blur.read( uint2( p ) ).g;
+	float frames = s_f[vc.y * MB_AO_HT + vc.x];
 
 	result.write( float4( MB_AoBlur( u, v, z, frames, true ) ), uint2( p ) );
 }

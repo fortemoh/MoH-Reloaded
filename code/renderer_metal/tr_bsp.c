@@ -238,6 +238,9 @@ static	void R_LoadLightmaps(gamelump_t* l) {
         }
         tr.lightmaps[i] = R_CreateImageOld(va("*lightmap%d", i), image,
             LIGHTMAP_SIZE, LIGHTMAP_SIZE, 0, 1, qfalse, qfalse, qfalse, qfalse, MB_CLAMP, MB_CLAMP);
+        if (tr.lightmaps[i]) {
+            mbSetTextureImmutable(tr.lightmaps[i]->texnum);
+        }
     }
 
     if ( r_lightmap->integer == 2 )	{

@@ -1597,7 +1597,7 @@ void R_UploadDlights()
         }
 
         R_BindForUpload(tr.dlightImages[dli.dlightMap]);
-        mbTexSubImage2D(MB_TEXTURE_2D, 0, 0, 0, LIGHTMAP_SIZE, h, MB_RGBA, MB_UNSIGNED_BYTE, dli.lightmap_buffer);
+        mbTexSubImage2DDiscard(MB_TEXTURE_2D, 0, 0, 0, LIGHTMAP_SIZE, h, MB_RGBA, MB_UNSIGNED_BYTE, dli.lightmap_buffer);
 
         tr.pc.c_dlightMaps++;
         memset(dli.allocated, 0, sizeof(dli.allocated));
