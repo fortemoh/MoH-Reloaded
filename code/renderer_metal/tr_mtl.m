@@ -415,7 +415,11 @@ static uint64_t						mb_taaSerial;			// the frame it was written in
 static id<MTLFunction>				mb_stageTemporalVS, mb_skinTemporalVS;
 static id<MTLFunction>				mb_stageTemporalFS[16];
 static id<MTLRenderPipelineState>	mb_taaPipeline;		// a tile kernel's
+static id<MTLRenderPipelineState>	mb_taaFastPipeline;	// r_taaFastHistory: 1-tap bilinear history
 static id<MTLRenderPipelineState>	mb_compositePipeline;
+cvar_t	*r_taaFastHistory;
+cvar_t	*r_motionBlurAdaptive;
+cvar_t	*r_dofAdaptive;
 static mbTemporalView_t				mb_temporalView;		// the scene's current view
 static int							mb_temporalRect[4];		// the main view, target pixels from the top left
 static float						mb_temporalJitterPixels[2];
@@ -480,6 +484,7 @@ static int							mb_motionTilesX, mb_motionTilesY;
 static const int					mb_motionPairs[MB_MOTION_QUALITIES] = { 4, 6, 8 };	// the gather's, by r_motionBlurQuality (the Vulkan renderer's)
 static id<MTLComputePipelineState>	mb_motionTilesPipelines[2], mb_motionNeighborPipeline;	// with r_motionBlurCamera 1, under 1
 static id<MTLRenderPipelineState>	mb_compositeMotionPipelines[2][MB_MOTION_QUALITIES];
+static id<MTLRenderPipelineState>	mb_compositeMotionAdaptivePipelines[2][MB_MOTION_QUALITIES];
 
 // The depth of field's (MB_TEMPORAL_DOF): its focus (1 / F, 1x1), the half resolution's color and CoC, the largest CoC
 // of each tile and of the 3x3 tiles around it, the half resolution's background and foreground, and the result
@@ -507,6 +512,7 @@ static id<MTLComputePipelineState>	mb_dofFocusPipeline, mb_dofSetupPipeline, mb_
 #define MB_DOF_QUALITIES	3
 static const int					mb_dofSamples[MB_DOF_QUALITIES] = { 16, 32, 48 };	// a gather's, by r_dofQuality (the Vulkan renderer's)
 static id<MTLRenderPipelineState>	mb_dofGatherPipelines[MB_DOF_QUALITIES], mb_dofResultPipeline;
+static id<MTLRenderPipelineState>	mb_dofGatherAdaptivePipelines[MB_DOF_QUALITIES];
 static id<MTLRenderPipelineState>	mb_dofApplyPipelines[2];	// over the composite, over the scene as it was drawn
 static qboolean						mb_motionPixelFailed;		// optional motion-pixel allocation failed for this size/enable
 static qboolean						mb_dofResultFailed;			// optional dof-result allocation failed for this size/enable
@@ -3945,6 +3951,16 @@ qboolean mbInit( void *metalLayer )
 		return qfalse;
 	}
 
+	r_taaFastHistory = ri.Cvar_Get( "r_taaFastHistory", "0", CVAR_ARCHIVE );
+	ri.Cvar_SetDescription( r_taaFastHistory, "with r_taa 1: 1 uses 1-tap bilinear history sampling (keeps FP32 variance clip box); 0 stock 5-tap Catmull-Rom" );
+	ri.Cvar_CheckRange( r_taaFastHistory, 0, 1, qtrue );
+	r_motionBlurAdaptive = ri.Cvar_Get( "r_motionBlurAdaptive", "0", CVAR_ARCHIVE );
+	ri.Cvar_SetDescription( r_motionBlurAdaptive, "with r_motionBlur 1: 1 uses tile-uniform adaptive tap pairs (2/4/6 & 2/4/8 by tile velocity); 0 stock fixed pairs" );
+	ri.Cvar_CheckRange( r_motionBlurAdaptive, 0, 1, qtrue );
+	r_dofAdaptive = ri.Cvar_Get( "r_dofAdaptive", "0", CVAR_ARCHIVE );
+	ri.Cvar_SetDescription( r_dofAdaptive, "with r_dof 1: 1 uses adaptive FP16 disc gather (8/16/32 & 8/16/48 by CoC radius); 0 stock fixed FP32 gather" );
+	ri.Cvar_CheckRange( r_dofAdaptive, 0, 1, qtrue );
+
 	ri.Printf( PRINT_ALL, "Metal: %s, %dx%d, %d frames in flight, %d drawables, vsync %s\n",
 		mb_rendererString, mb_width, mb_height, mb_framesInFlight, (int)mb_layer.maximumDrawableCount,
 		mb_layer.displaySyncEnabled ? "on" : "off" );
@@ -7219,6 +7235,37 @@ static qboolean MB_TaaPipeline( void )
 	return qtrue;
 }
 
+// Opt-in 1-tap bilinear history TAA tile pipeline (r_taaFastHistory 1), compiled lazily on first use.
+static id<MTLRenderPipelineState> MB_TaaFastPipeline( void )
+{
+	static qboolean tried;
+
+	if ( !mb_taaFastPipeline && !tried && mb_library ) {
+		NSError *error = nil;
+		id<MTLFunction> taa = [mb_library newFunctionWithName:@"mb_taa_fast_ts"];
+
+		tried = qtrue;
+		if ( taa ) {
+			MTLTileRenderPipelineDescriptor *desc = [MTLTileRenderPipelineDescriptor new];
+
+			desc.label = @"taa (fast history)";
+			desc.tileFunction = taa;
+			desc.colorAttachments[0].pixelFormat = MTLPixelFormatRGB10A2Unorm;
+			desc.threadgroupSizeMatchesTileSize = YES;
+			mb_taaFastPipeline = [mb_device newRenderPipelineStateWithTileDescriptor:desc options:MTLPipelineOptionNone
+				reflection:nil error:&error];
+		}
+		if ( mb_taaFastPipeline && mb_taaFastPipeline.maxTotalThreadsPerThreadgroup < MB_TAA_GROUP * MB_TAA_GROUP ) {
+			mb_taaFastPipeline = nil;
+		}
+		if ( !mb_taaFastPipeline ) {
+			ri.Printf( PRINT_WARNING, "Metal: fast-history TAA pipeline failed: %s\n",
+				error ? error.localizedDescription.UTF8String : "not in the metallib" );
+		}
+	}
+	return mb_taaFastPipeline ? mb_taaFastPipeline : mb_taaPipeline;
+}
+
 /*
 ** MB_TaaPass
 **
@@ -7237,7 +7284,7 @@ static void MB_TaaPass( id<MTLTexture> scene, id<MTLTexture> last, id<MTLTexture
 	pass.threadgroupMemoryLength = MB_TAA_COLORS + MB_TAA_DEPTHS;
 	enc = [mb_cmd renderCommandEncoderWithDescriptor:pass];
 	enc.label = @"taa";
-	[enc setRenderPipelineState:mb_taaPipeline];
+	[enc setRenderPipelineState:( r_taaFastHistory && r_taaFastHistory->integer ) ? MB_TaaFastPipeline() : mb_taaPipeline];
 	[enc setTileTexture:scene atIndex:0];
 	[enc setTileTexture:mb_velocity atIndex:1];
 	[enc setTileTexture:mb_sceneDepth atIndex:2];
@@ -7489,6 +7536,39 @@ static qboolean MB_MotionPipelines( void )
 	return qtrue;
 }
 
+// Opt-in adaptive motion blur composite pipeline (r_motionBlurAdaptive 1), compiled lazily on first use.
+static id<MTLRenderPipelineState> MB_MotionAdaptivePipeline( int camera, int quality )
+{
+	static qboolean tried[2][MB_MOTION_QUALITIES];
+
+	if ( !mb_compositeMotionAdaptivePipelines[camera][quality] && !tried[camera][quality] && mb_library && mb_sceneColor ) {
+		MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+		MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
+		const bool under = camera != 0;
+		const bool adaptive = true;
+		NSError *error = nil;
+
+		tried[camera][quality] = qtrue;
+		[values setConstantValue:&mb_motionPairs[quality] type:MTLDataTypeInt atIndex:0];
+		[values setConstantValue:&under type:MTLDataTypeBool atIndex:1];
+		[values setConstantValue:&adaptive type:MTLDataTypeBool atIndex:3];
+		desc.label = @"temporal composite (motion blur adaptive)";
+		desc.vertexFunction = [mb_library newFunctionWithName:@"mb_temporal_vs"];
+		desc.fragmentFunction = [mb_library newFunctionWithName:@"mb_composite_motion_fs" constantValues:values error:&error];
+		desc.colorAttachments[0].pixelFormat = mb_sceneColor.pixelFormat;
+		desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
+		desc.stencilAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
+		mb_compositeMotionAdaptivePipelines[camera][quality] = desc.fragmentFunction ? MB_NewRenderPipeline( desc, &error ) : nil;
+		if ( !mb_compositeMotionAdaptivePipelines[camera][quality] ) {
+			ri.Printf( PRINT_WARNING, "Metal: adaptive motion blur pipeline failed: %s\n",
+				error ? error.localizedDescription.UTF8String : "not in the metallib" );
+		}
+	}
+	return mb_compositeMotionAdaptivePipelines[camera][quality]
+		? mb_compositeMotionAdaptivePipelines[camera][quality]
+		: mb_compositeMotionPipelines[camera][quality];
+}
+
 static void MB_MotionFreeTargets( void )
 {
 	MB_Retire( mb_motionPixel );
@@ -7601,6 +7681,33 @@ static qboolean MB_DofPipelines( void )
 	return qtrue;
 }
 
+// Opt-in adaptive FP16 DoF gather pipeline (r_dofAdaptive 1), compiled lazily on first use.
+static id<MTLRenderPipelineState> MB_DofAdaptivePipeline( int quality )
+{
+	static qboolean tried[MB_DOF_QUALITIES];
+
+	if ( !mb_dofGatherAdaptivePipelines[quality] && !tried[quality] && mb_library ) {
+		MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+		MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
+		NSError *error = nil;
+
+		tried[quality] = qtrue;
+		[values setConstantValue:&mb_dofSamples[quality] type:MTLDataTypeInt atIndex:2];
+		desc.label = @"mb_dof_gather_adaptive_fs";
+		desc.vertexFunction = [mb_library newFunctionWithName:@"mb_temporal_vs"];
+		desc.fragmentFunction = [mb_library newFunctionWithName:@"mb_dof_gather_adaptive_fs" constantValues:values error:&error];
+		desc.colorAttachments[0].pixelFormat = desc.colorAttachments[1].pixelFormat = MTLPixelFormatRGBA16Float;
+		mb_dofGatherAdaptivePipelines[quality] = desc.fragmentFunction ? MB_NewRenderPipeline( desc, &error ) : nil;
+		if ( !mb_dofGatherAdaptivePipelines[quality] ) {
+			ri.Printf( PRINT_WARNING, "Metal: adaptive DoF gather pipeline failed: %s\n",
+				error ? error.localizedDescription.UTF8String : "not in the metallib" );
+		}
+	}
+	return mb_dofGatherAdaptivePipelines[quality]
+		? mb_dofGatherAdaptivePipelines[quality]
+		: mb_dofGatherPipelines[quality];
+}
+
 static void MB_DofFreeTargets( void )
 {
 	MB_Retire( mb_dofFocus );
@@ -7708,6 +7815,9 @@ int mbTemporalEnable( int effects )
 				MB_TaaFreeTargets();
 				ri.Printf( PRINT_WARNING, "Metal: no memory or pipelines for the anti-aliasing\n" );
 			} else {
+				if ( r_taaFastHistory && r_taaFastHistory->integer ) {
+					(void)MB_TaaFastPipeline();
+				}
 				mb_taaSerial = 0;
 				mb_temporalEffects |= MB_TEMPORAL_TAA;
 			}
@@ -7716,6 +7826,14 @@ int mbTemporalEnable( int effects )
 			if ( !MB_MotionPipelines() || !MB_MotionTargets() ) {
 				ri.Printf( PRINT_WARNING, "Metal: no memory or pipelines for the motion blur\n" );
 			} else {
+				if ( r_motionBlurAdaptive && r_motionBlurAdaptive->integer ) {
+					int c, q;
+					for ( c = 0; c < 2; c++ ) {
+						for ( q = 0; q < MB_MOTION_QUALITIES; q++ ) {
+							(void)MB_MotionAdaptivePipeline( c, q );
+						}
+					}
+				}
 				mb_temporalEffects |= MB_TEMPORAL_MB;
 			}
 		}
@@ -7730,6 +7848,12 @@ int mbTemporalEnable( int effects )
 			if ( !MB_DofPipelines() || !MB_DofTargets() ) {
 				ri.Printf( PRINT_WARNING, "Metal: no memory or pipelines for the depth of field\n" );
 			} else {
+				if ( r_dofAdaptive && r_dofAdaptive->integer ) {
+					int q;
+					for ( q = 0; q < MB_DOF_QUALITIES; q++ ) {
+						(void)MB_DofAdaptivePipeline( q );
+					}
+				}
 				mb_temporalEffects |= MB_TEMPORAL_DOF;
 			}
 		}
@@ -7979,7 +8103,7 @@ static void MB_DofGather( id<MTLTexture> sharp, const mbDofUniforms_t *d, int qu
 	}
 	enc = [mb_cmd renderCommandEncoderWithDescriptor:pass];
 	enc.label = @"dof gather";
-	[enc setRenderPipelineState:mb_dofGatherPipelines[quality]];
+	[enc setRenderPipelineState:( r_dofAdaptive && r_dofAdaptive->integer ) ? MB_DofAdaptivePipeline( quality ) : mb_dofGatherPipelines[quality]];
 	[enc setFragmentTexture:mb_dofHalf atIndex:0];
 	[enc setFragmentTexture:mb_dofNeighbor atIndex:1];
 	[enc setFragmentBytes:d length:sizeof( *d ) atIndex:0];
@@ -8213,7 +8337,11 @@ static void MB_TemporalResolve( const mbTemporalEffects_t *effects )
 	u.params[3] = 0.0f;
 	int blurQuality = (int)Com_Clamp( 0, MB_MOTION_QUALITIES - 1, effects->blurQuality );
 
-	[mb_enc setRenderPipelineState:blur ? mb_compositeMotionPipelines[camera][blurQuality] : mb_compositePipeline];
+	[mb_enc setRenderPipelineState:blur
+		? ( ( r_motionBlurAdaptive && r_motionBlurAdaptive->integer )
+			? MB_MotionAdaptivePipeline( camera, blurQuality )
+			: mb_compositeMotionPipelines[camera][blurQuality] )
+		: mb_compositePipeline];
 	[mb_enc setDepthStencilState:MB_OBJ( MB_DepthStencilState( 0 ) )];
 	[mb_enc setViewport:(MTLViewport){ 0.0, 0.0, mb_width, mb_height, 0.0, 1.0 }];
 	[mb_enc setScissorRect:(MTLScissorRect){ 0, 0, (NSUInteger)mb_width, (NSUInteger)mb_height }];

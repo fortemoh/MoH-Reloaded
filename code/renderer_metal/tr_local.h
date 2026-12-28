@@ -1594,6 +1594,9 @@ extern	cvar_t* r_loadftx;
 
 extern  cvar_t* r_showSkeleton;
 extern  cvar_t* r_developer;
+extern  cvar_t* r_motionBlurAdaptive;
+extern  cvar_t* r_dofAdaptive;
+extern  cvar_t* r_taaFastHistory;
 
 //====================================================================
 

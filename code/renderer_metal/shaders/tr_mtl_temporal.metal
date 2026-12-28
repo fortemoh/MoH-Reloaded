@@ -182,17 +182,16 @@ struct MbTaaOut
 	float4 color [[color(0)]];
 };
 
-kernel void mb_taa_ts( imageblock<MbTaaOut, imageblock_layout_implicit> result,
-	texture2d<float, access::read> scene [[texture(0)]],
-	texture2d<float, access::read> velocity [[texture(1)]],
-	depth2d<float, access::read> depth [[texture(2)]],
-	texture2d<float> history [[texture(3)]],
-	constant MbTaaUniforms &u [[buffer(0)]],
-	threadgroup packed_half3 *tileColor [[threadgroup(0)]],
-	threadgroup float *tileDepth [[threadgroup(1)]],
-	uint2 group [[threadgroup_position_in_grid]],
-	uint2 local [[thread_position_in_threadgroup]],
-	uint index [[thread_index_in_threadgroup]] )
+static void MB_TaaTile( imageblock<MbTaaOut, imageblock_layout_implicit> result,
+	texture2d<float, access::read> scene,
+	texture2d<float, access::read> velocity,
+	depth2d<float, access::read> depth,
+	texture2d<float> history,
+	constant MbTaaUniforms &u,
+	threadgroup packed_half3 *tileColor,
+	threadgroup float *tileDepth,
+	uint2 group, uint2 local, uint index,
+	bool fastHistory )
 {
 	int2 lo = u.rect.xy, hi = u.rect.xy + u.rect.zw - 1;
 	int2 base = int2( group ) * MB_TAA_GROUP - 1;
@@ -256,10 +255,20 @@ kernel void mb_taa_ts( imageblock<MbTaaOut, imageblock_layout_implicit> result,
 	half3 sigma = sqrt( max( sum2 * ( 1.0h / 9.0h ) - mean * mean, 0.0h ) );
 	float3 boxLo = float3( max( mean - sigma, cmin ) );
 	float3 boxHi = float3( min( mean + sigma, cmax ) );
-	float2 t = prevPos - 0.5f;
-	float2 tr = round( t );
-	float3 h = all( abs( t - tr ) < 1.0f / 1024.0f ) ? history.read( uint2( tr ) ).rgb
-		: MB_HistoryAt( history, prevPos, u.params.zw, float2( lo ) + 0.5f, float2( hi ) + 0.5f );
+	float3 h;
+
+	if ( fastHistory ) {
+		constexpr sampler bilinear( filter::linear, address::clamp_to_edge );
+		float2 uv = clamp( prevPos, float2( lo ) + 0.5f, float2( hi ) + 0.5f ) * u.params.zw;
+
+		h = history.sample( bilinear, uv ).rgb;
+	} else {
+		float2 t = prevPos - 0.5f;
+		float2 tr = round( t );
+
+		h = all( abs( t - tr ) < 1.0f / 1024.0f ) ? history.read( uint2( tr ) ).rgb
+			: MB_HistoryAt( history, prevPos, u.params.zw, float2( lo ) + 0.5f, float2( hi ) + 0.5f );
+	}
 
 	h = MB_FromYCoCg( MB_ClipToBox( boxLo, boxHi, MB_ToYCoCg( h ) ) );
 
@@ -270,6 +279,37 @@ kernel void mb_taa_ts( imageblock<MbTaaOut, imageblock_layout_implicit> result,
 	float wh = feedback / ( 1.0f + MB_Luma( h ) );
 
 	result.write( MbTaaOut{ float4( max( ( cur * wc + h * wh ) / ( wc + wh ), 0.0f ), 1.0f ) }, ushort2( local ) );
+}
+
+kernel void mb_taa_ts( imageblock<MbTaaOut, imageblock_layout_implicit> result,
+	texture2d<float, access::read> scene [[texture(0)]],
+	texture2d<float, access::read> velocity [[texture(1)]],
+	depth2d<float, access::read> depth [[texture(2)]],
+	texture2d<float> history [[texture(3)]],
+	constant MbTaaUniforms &u [[buffer(0)]],
+	threadgroup packed_half3 *tileColor [[threadgroup(0)]],
+	threadgroup float *tileDepth [[threadgroup(1)]],
+	uint2 group [[threadgroup_position_in_grid]],
+	uint2 local [[thread_position_in_threadgroup]],
+	uint index [[thread_index_in_threadgroup]] )
+{
+	MB_TaaTile( result, scene, velocity, depth, history, u, tileColor, tileDepth, group, local, index, false );
+}
+
+// Opt-in 1-tap bilinear history TAA tile kernel (r_taaFastHistory 1): preserves FP32 MB_ClipToBox.
+kernel void mb_taa_fast_ts( imageblock<MbTaaOut, imageblock_layout_implicit> result,
+	texture2d<float, access::read> scene [[texture(0)]],
+	texture2d<float, access::read> velocity [[texture(1)]],
+	depth2d<float, access::read> depth [[texture(2)]],
+	texture2d<float> history [[texture(3)]],
+	constant MbTaaUniforms &u [[buffer(0)]],
+	threadgroup packed_half3 *tileColor [[threadgroup(0)]],
+	threadgroup float *tileDepth [[threadgroup(1)]],
+	uint2 group [[threadgroup_position_in_grid]],
+	uint2 local [[thread_position_in_threadgroup]],
+	uint index [[thread_index_in_threadgroup]] )
+{
+	MB_TaaTile( result, scene, velocity, depth, history, u, tileColor, tileDepth, group, local, index, true );
 }
 
 // the motion in pixels times the scale, 32 pixels a frame the most shown at 1: right red, down green, none grey
@@ -355,6 +395,8 @@ static float2 MB_MotionCamera( constant MbMotionUniforms &u, float2 pixel, float
 
 constant int MB_MOTION_PAIRS [[function_constant(0)]];		// the gather's pairs (r_motionBlurQuality): its loop unrolls
 constant bool MB_MOTION_CAMERA [[function_constant(1)]];	// r_motionBlurCamera is under 1: each pixel's blur needs its depth
+constant bool MB_MOTION_ADAPTIVE [[function_constant(3)]];	// r_motionBlurAdaptive: tile-uniform adaptive pairs (2/4/6 & 2/4/8)
+constant bool mb_motionAdaptive = is_function_constant_defined( MB_MOTION_ADAPTIVE ) && MB_MOTION_ADAPTIVE;
 
 // half the exposure's motion in pixels, no longer than a tile's side
 static float2 MB_MotionHalf( constant MbMotionUniforms &u, float2 motion )
@@ -543,10 +585,19 @@ fragment float4 mb_composite_motion_fs( MbTemporalVertexOut in [[stage_in]],
 	// its own blur differs from the tile's by more than about 25 degrees
 	bool own = cLen >= 0.5f && dot( vc, vn ) < 0.9f * cLen * nLen;
 	float4 sum = float4( 0.0f );
+	int usedPairs = MB_MOTION_PAIRS;
 
-	for ( int i = 0; i < MB_MOTION_PAIRS; i++ ) {
+	if ( mb_motionAdaptive ) {
+		if ( nLen < 3.0f ) {
+			usedPairs = min( MB_MOTION_PAIRS, 2 );
+		} else if ( MB_MOTION_PAIRS > 4 && nLen < 8.0f ) {
+			usedPairs = 4;
+		}
+	}
+
+	for ( int i = 0; i < usedPairs; i++ ) {
 		float2 v = own && ( i & 1 ) != 0 ? vc : vn;
-		float2 offset = v * ( ( float( i ) + 0.5f + jitter ) / float( MB_MOTION_PAIRS ) );
+		float2 offset = v * ( ( float( i ) + 0.5f + jitter ) / float( usedPairs ) );
 		float offsetLen = length( offset );
 		uint2 p1 = uint2( clamp( int2( pixel + offset ), lo, hi ) );
 		uint2 p2 = uint2( clamp( int2( pixel - offset ), lo, hi ) );
@@ -565,7 +616,7 @@ fragment float4 mb_composite_motion_fs( MbTemporalVertexOut in [[stage_in]],
 	if ( sum.a <= 0.0f ) {
 		return float4( center, 1.0f );
 	}
-	sum /= float( 2 * MB_MOTION_PAIRS );
+	sum /= float( 2 * usedPairs );
 	return float4( sqrt( max( sum.rgb + ( 1.0f - sum.a ) * MB_MotionLinear( center ), 0.0f ) ), 1.0f );
 }
 
@@ -839,6 +890,90 @@ fragment MbDofGatherOut mb_dof_gather_fs( MbTemporalVertexOut in [[stage_in]],
 	float a = min( near.a, 1.0f );
 
 	return { float4( far.rgb / far.a * k, k ), near.a > 0.0f ? float4( near.rgb / near.a * a, a ) : float4( 0.0f ) };
+}
+
+// Opt-in adaptive FP16 DoF gather (r_dofAdaptive 1): half4 register footprint, early-out before cos/sin,
+// FP32 spiral rotation (zero 48-step drift), and adaptive 8/16/MB_DOF_SAMPLES counts (8/16 Q0, 8/16/32 Q1, 8/16/48 Q2).
+static half2 MB_DofDiscH( int i, float rScale, thread float2 &dir, thread half &dist )
+{
+	float d = rScale * sqrt( float( i ) + 0.5f );
+	half2 o = half2( d * dir );
+
+	dist = half( d );
+	dir = float2( dir.x * MB_DOF_GOLDEN_TURN.x - dir.y * MB_DOF_GOLDEN_TURN.y,
+		dir.x * MB_DOF_GOLDEN_TURN.y + dir.y * MB_DOF_GOLDEN_TURN.x );
+	return o;
+}
+
+struct MbDofGatherOutH
+{
+	half4 far [[color(0)]];
+	half4 near [[color(1)]];
+};
+
+fragment MbDofGatherOutH mb_dof_gather_adaptive_fs( MbTemporalVertexOut in [[stage_in]],
+	texture2d<half, access::read> halfRes [[texture(0)]],
+	texture2d<half, access::read> neighbor [[texture(1)]],
+	constant MbDofUniforms &u [[buffer(0)]] )
+{
+	int2 h = int2( in.position.xy );
+	int2 lo = u.rect.xy / 2, hi = ( u.rect.xy + u.rect.zw - 1 ) / 2;
+	int side = u.tiles.z / 2;
+	half2 around = neighbor.read( uint2( h / side ) ).xy * 0.5h;
+	half4 c = halfRes.read( uint2( h ) );
+	half cc = c.a * 0.5h;
+	half nearR = around.x;
+
+	if ( cc < 0.5h && nearR < 0.5h ) {
+		half k = saturate( c.a - 0.5h );
+
+		return { half4( c.rgb * k, k ), half4( 0.0h ) };
+	}
+
+	float rot = MB_MotionNoise( float2( h ) ) * 6.2831853f;
+	float2 turn = float2( cos( rot ), sin( rot ) );
+	half4 far = half4( c.rgb, 1.0h ), near = half4( 0.0h );
+
+	if ( cc >= 0.5h ) {
+		int bgN = ( cc < 2.0h ) ? 8 : ( ( MB_DOF_SAMPLES > 16 && cc < 5.0h ) ? 16 : MB_DOF_SAMPLES );
+		float rScale = ( float( cc ) + 0.5f ) * rsqrt( float( bgN ) );
+		float2 dir = turn;
+
+		for ( int i = 0; i < bgN; i++ ) {
+			half r;
+			half2 o = MB_DofDiscH( i, rScale, dir, r );
+			half4 s = halfRes.read( uint2( clamp( h + int2( round( o ) ), lo, hi ) ) );
+			half sc = s.a * 0.5h;
+
+			if ( sc > 0.0h ) {
+				far += saturate( min( sc, cc ) - r + 1.0h ) * half4( s.rgb, 1.0h );
+			}
+		}
+	}
+
+	if ( nearR >= 0.5h ) {
+		int fgN = ( nearR < 2.0h ) ? 8 : ( ( MB_DOF_SAMPLES > 16 && nearR < 5.0h ) ? 16 : MB_DOF_SAMPLES );
+		float2 dir = turn;
+		float nr = float( nearR ) + 0.5f;
+		float rScale = nr * rsqrt( float( fgN ) );
+		half area = half( nr * nr / float( fgN ) );
+
+		for ( int i = 0; i < fgN; i++ ) {
+			half r;
+			half2 o = MB_DofDiscH( i, rScale, dir, r );
+			half4 s = halfRes.read( uint2( clamp( h + int2( round( o ) ), lo, hi ) ) );
+			half sr = -s.a * 0.5h;
+
+			if ( sr > 0.0h ) {
+				near += saturate( sr - r + 1.0h ) * area / max( sr * sr, 1.0h ) * half4( s.rgb, 1.0h );
+			}
+		}
+	}
+
+	half k = saturate( c.a - 0.5h );
+	half a = min( near.a, 1.0h );
+
+	return { half4( far.rgb / far.a * k, k ), near.a > 0.0h ? half4( near.rgb / near.a * a, a ) : half4( 0.0h ) };
 }
 
 // the depth of field at pixel p, whose sharp color is sharp: gamma-encoded, alpha 1 where the pixel is as it was, 0 where
