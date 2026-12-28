@@ -219,6 +219,10 @@ static qboolean CG_PredictBoxesOverlap3D(
         && aMax[1] >= bMin[1] - pad && aMin[2] <= bMax[2] + pad && aMax[2] >= bMin[2] - pad;
 }
 
+// How far past our box our capsule can meet a turned solid, at most: a tilted one adds the
+// 32 units from its middle to its ends' centers to 0.73 of its radius of 15
+#define CG_PREDICT_TURNED_PAD 48.0f
+
 static qboolean CG_PredictSolidAffectsTraj(
     const centity_t *cent, const cgPredictCache_t *cache, int checkTime0, int checkTime1, qboolean *rpOverlap
 )
@@ -249,7 +253,8 @@ static qboolean CG_PredictSolidAffectsTraj(
         }
         VectorAdd(rmins, cent->netLerpOrigin, rmins);
         VectorAdd(rmaxs, cent->netLerpOrigin, rmaxs);
-        if (CG_PredictBoxesOverlap3D(rmins, rmaxs, cache->trajMin, cache->trajMax, 2.0f)) {
+        const float pad = (ent->eFlags & EF_LINKANGLES) ? CG_PREDICT_TURNED_PAD : 2.0f;
+        if (CG_PredictBoxesOverlap3D(rmins, rmaxs, cache->trajMin, cache->trajMax, pad)) {
             return qtrue;
         }
 
@@ -279,7 +284,7 @@ static qboolean CG_PredictSolidAffectsTraj(
         }
         VectorAdd(rmins, cent->netLerpOrigin, rmins);
         VectorAdd(rmaxs, cent->netLerpOrigin, rmaxs);
-        return CG_PredictBoxesOverlap3D(rmins, rmaxs, cache->trajMin, cache->trajMax, 2.0f);
+        return CG_PredictBoxesOverlap3D(rmins, rmaxs, cache->trajMin, cache->trajMax, CG_PREDICT_TURNED_PAD);
     }
 
     {
