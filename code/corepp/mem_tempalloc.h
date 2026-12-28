@@ -31,7 +31,7 @@ class tempBlock_t;
 class MEM_TempAlloc
 {
 public:
-    MEM_TempAlloc();
+    MEM_TempAlloc(size_t blockSize = 65536);
 
     void *Alloc(size_t len);
     void *Alloc(size_t len, size_t alignment);

@@ -113,6 +113,20 @@ ScriptVMStack::~ScriptVMStack()
     Free();
 }
 
+static constexpr size_t SCRIPT_VM_STACK_POOL_MAX = 32;
+
+struct ScriptVMStackPoolBlock {
+    alignas(ScriptVariable) unsigned char storage[SCRIPT_VM_STACK_POOL_MAX * sizeof(ScriptVariable)];
+};
+
+static MEM_BlockAlloc<ScriptVMStackPoolBlock, 64> ScriptVMStack_allocator;
+
+#if defined(__GNUC__) || defined(__clang__)
+#define VM_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#else
+#define VM_UNLIKELY(x) (x)
+#endif
+
 void ScriptVMStack::Allocate(size_t stackSize)
 {
     if (localStack) {
@@ -124,26 +138,42 @@ void ScriptVMStack::Allocate(size_t stackSize)
         stackSize = 1;
     }
 
-    // allocate at once
-    uint8_t *data = (uint8_t *)gi.Malloc((sizeof(ScriptVariable) + sizeof(ScriptVariable *)) * stackSize);
-    localStack    = new (data) ScriptVariable[stackSize];
-    data += sizeof(ScriptVariable) * stackSize;
+    uint8_t *data;
+    if (stackSize <= SCRIPT_VM_STACK_POOL_MAX) {
+        data = static_cast<ScriptVMStackPoolBlock *>(ScriptVMStack_allocator.Alloc())->storage;
+    } else {
+        data = (uint8_t *)gi.Malloc(sizeof(ScriptVariable) * stackSize);
+    }
 
+    localStack = reinterpret_cast<ScriptVariable *>(data);
+    for (size_t i = 0; i < stackSize; ++i) {
+        ::new (&localStack[i]) ScriptVariable();
+    }
     pTop        = localStack;
     stackBottom = localStack + stackSize;
 }
 
 void ScriptVMStack::Free()
 {
+    if (!localStack) {
+        return;
+    }
+
     const size_t localStackSize = GetStackSize();
     for (uintptr_t i = 0; i < localStackSize; ++i) {
         localStack[i].~ScriptVariable();
     }
 
     uint8_t *const data = (uint8_t *)localStack;
-    if (data) {
+    if (localStackSize <= SCRIPT_VM_STACK_POOL_MAX) {
+        ScriptVMStack_allocator.Free(data);
+    } else {
         gi.Free(data);
     }
+
+    localStack  = nullptr;
+    stackBottom = nullptr;
+    pTop        = nullptr;
 }
 
 size_t ScriptVMStack::GetStackSize() const
@@ -355,8 +385,10 @@ ScriptVM::ScriptVM(ScriptClass *scriptClass, unsigned char *pCodePos, ScriptThre
 */
 ScriptVM::~ScriptVM()
 {
-    fastEvent.data     = m_pOldData;
-    fastEvent.dataSize = m_OldDataSize;
+    if (m_pOldData) {
+        fastEvent.data     = m_pOldData;
+        fastEvent.dataSize = m_OldDataSize;
+    }
 
     // clean-up the call stack
     while (callStack.NumObjects()) {
@@ -542,8 +574,8 @@ void ScriptVM::executeCommandInternal<false>(
 {
     transferVarsToEvent(ev, fromVar, iParamCount);
 
-    checkValidEvent(ev, listener);
-    listener->ProcessScriptEvent(ev);
+    ResponseDef<Class> *const def = checkValidEvent(ev, listener);
+    listener->ProcessScriptEventDef(ev, def);
 }
 
 template<>
@@ -554,8 +586,8 @@ void ScriptVM::executeCommandInternal<true>(
     transferVarsToEvent(ev, fromVar, iParamCount);
 
     try {
-        checkValidEvent(ev, listener);
-        listener->ProcessScriptEvent(ev);
+        ResponseDef<Class> *const def = checkValidEvent(ev, listener);
+        listener->ProcessScriptEventDef(ev, def);
     } catch (...) {
         m_VMStack.GetTop().Clear();
         throw;
@@ -598,11 +630,12 @@ void ScriptVM::transferVarsToEvent(Event& ev, ScriptVariable *fromVar, op_parmNu
     ev.CopyValues(fromVar, count);
 }
 
-void ScriptVM::checkValidEvent(Event& ev, Listener *listener)
+ResponseDef<Class> *ScriptVM::checkValidEvent(Event& ev, Listener *listener)
 {
-    ClassDef *c = listener->classinfo();
+    ClassDef           *c   = listener->classinfo();
+    ResponseDef<Class> *def = c->responseLookup[ev.eventnum];
 
-    if (!c->GetDef(&ev)) {
+    if (!def || !def->def) {
         if (listener == m_Thread) {
             ScriptError("Failed execution of command '%s'", ev.getName());
         } else if (listener->isSubclassOf(SimpleEntity)) {
@@ -616,25 +649,39 @@ void ScriptVM::checkValidEvent(Event& ev, Listener *listener)
             ScriptError("Failed execution of command '%s' for class '%s'", ev.getName(), c->classname);
         }
     }
+
+    return def;
 }
 
 bool ScriptVM::executeGetter(Listener *listener, op_evName_t eventName)
 {
-    int eventNum = Event::FindGetterEventNum(eventName);
+    const uint32_t packed = Event::FindPropEventsPacked(eventName);
+    if (!packed) {
+        return false;
+    }
 
-    if (eventNum && listener->classinfo()->GetDef(eventNum)) {
-        ScriptCommandEvent ev(eventNum);
+    const unsigned int getterNum = packed & 0xFFFFu;
+    ClassDef *const    c         = listener->classinfo();
 
-        listener->ProcessScriptEvent(ev);
+    if (getterNum) {
+        ResponseDef<Class> *const def = c->responseLookup[getterNum];
+        if (def && def->def) {
+            ScriptCommandEvent ev(getterNum);
 
-        ScriptVariable& pTop = m_VMStack.GetTop();
-        pTop                 = std::move(ev.GetValue());
+            listener->ProcessScriptEventDef(ev, def);
 
-        return true;
-    } else {
-        eventNum = Event::FindSetterEventNum(eventName);
-        assert(!eventNum || !listener->classinfo()->GetDef(eventNum));
-        if (eventNum && listener->classinfo()->GetDef(eventNum)) {
+            ScriptVariable& pTop = m_VMStack.GetTop();
+            pTop                 = std::move(ev.GetValue());
+
+            return true;
+        }
+    }
+
+    const unsigned int setterNum = packed >> 16;
+    if (setterNum) {
+        ResponseDef<Class> *const sdef = c->responseLookup[setterNum];
+        assert(!sdef || !sdef->def);
+        if (sdef && sdef->def) {
             ScriptError("Cannot set a read-only variable");
         }
     }
@@ -644,22 +691,25 @@ bool ScriptVM::executeGetter(Listener *listener, op_evName_t eventName)
 
 bool ScriptVM::executeSetter(Listener *listener, op_evName_t eventName)
 {
-    int eventNum = Event::FindSetterEventNum(eventName);
+    const uint32_t packed = Event::FindPropEventsPacked(eventName);
+    if (!packed) {
+        return false;
+    }
 
-    if (eventNum && listener->classinfo()->GetDef(eventNum)) {
-        ScriptCommandEvent ev(eventNum, 1);
+    const unsigned int setterNum = packed >> 16;
+    ClassDef *const    c         = listener->classinfo();
 
-        ScriptVariable& pTop = m_VMStack.GetTop();
-        ev.CopyValues(&pTop, 1);
+    if (setterNum) {
+        ResponseDef<Class> *const def = c->responseLookup[setterNum];
+        if (def && def->def) {
+            ScriptCommandEvent ev(setterNum, 1);
 
-        listener->ProcessScriptEvent(ev);
+            ScriptVariable& pTop = m_VMStack.GetTop();
+            ev.CopyValues(&pTop, 1);
 
-        return true;
-    } else {
-        eventNum = Event::FindSetterEventNum(eventName);
-        assert(!eventNum || !listener->classinfo()->GetDef(eventNum));
-        if (eventNum && listener->classinfo()->GetDef(eventNum)) {
-            ScriptError("Cannot get a write-only variable");
+            listener->ProcessScriptEventDef(ev, def);
+
+            return true;
         }
     }
 
@@ -1015,23 +1065,8 @@ Execute
 Executes a program
 ====================
 */
-void ScriptVM::Execute(ScriptVariable *data, int dataSize, str label)
+void ScriptVM::Execute(ScriptVariable *data, int dataSize, const str& label)
 {
-    unsigned char *opcode;
-
-    ScriptVariable *a;
-    ScriptVariable *b;
-    ScriptVariable *c;
-
-    op_name_t fieldNameIndex;
-
-    Listener *listener;
-
-    Event           ev;
-    ScriptVariable *var = NULL;
-
-    TargetList *targetList;
-
     if (Director.stackCount >= MAX_STACK_DEPTH) {
         state = STATE_EXECUTION;
 
@@ -1047,7 +1082,31 @@ void ScriptVM::Execute(ScriptVariable *data, int dataSize, str label)
         }
     }
 
-    if (g_scripttrace->integer && CanScriptTracePrint()) {
+    Execute(data, dataSize);
+}
+
+void ScriptVM::Execute(ScriptVariable *data, int dataSize)
+{
+    unsigned char *opcode;
+
+    ScriptVariable *a;
+    ScriptVariable *b;
+    ScriptVariable *c;
+
+    op_name_t fieldNameIndex;
+
+    Listener *listener;
+
+    TargetList *targetList;
+
+    if (Director.stackCount >= MAX_STACK_DEPTH) {
+        state = STATE_EXECUTION;
+
+        ScriptException::next_abort = -1;
+        throw ScriptException("stack overflow");
+    }
+
+    if (VM_UNLIKELY(g_scripttrace->integer != 0) && CanScriptTracePrint()) {
         gi.DPrintf2(
             "+++FRAME: %i (%p) +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++\n",
             Director.stackCount,
@@ -1063,530 +1122,714 @@ void ScriptVM::Execute(ScriptVariable *data, int dataSize, str label)
 
     state = STATE_RUNNING;
 
+    // Hoisted try/catch outside the hot inner loop with local pc/sp registers.
     while (state == STATE_RUNNING) {
-        if (g_scripttrace->integer && CanScriptTracePrint()) {
-            switch (g_scripttrace->integer) {
-            case 1:
-            case 3:
-                ScriptTrace1();
-                break;
-            case 2:
-            case 4:
-                ScriptTrace2();
-                break;
-            }
-        }
-
-        m_PrevCodePos = m_CodePos;
-
         try {
-            if (!m_VMStack.m_bMarkStack) {
-                /*
-				assert(pTop >= localStack && pTop < localStack + localStackSize);
-				if (pTop < localStack)
-				{
-					deleteThread = true;
-					state = STATE_EXECUTION;
-
-					error("VM stack error. Negative stack value %d.\n", pTop - localStack);
-					break;
-				}
-				else if (pTop >= localStack + localStackSize)
-				{
-					deleteThread = true;
-					state = STATE_EXECUTION;
-
-					error("VM stack error. Exceeded the maximum stack size %d.\n", localStackSize);
-					break;
-				}
-				*/
-            }
-
-            opcode = m_CodePos++;
-            switch (*opcode) {
-            case OP_BIN_BITWISE_AND:
-                a = &m_VMStack.Pop();
-                b = &m_VMStack.GetTop();
-
-                *b &= *a;
-                break;
-
-            case OP_BIN_BITWISE_OR:
-                a = &m_VMStack.Pop();
-                b = &m_VMStack.GetTop();
-
-                *b |= *a;
-                break;
-
-            case OP_BIN_BITWISE_EXCL_OR:
-                a = &m_VMStack.Pop();
-                b = &m_VMStack.GetTop();
-
-                *b ^= *a;
-                break;
-
-            case OP_BIN_EQUALITY:
-                a = &m_VMStack.Pop();
-                b = &m_VMStack.GetTop();
-
-                b->setIntValue(*b == *a);
-                break;
-
-            case OP_BIN_INEQUALITY:
-                a = &m_VMStack.Pop();
-                b = &m_VMStack.GetTop();
-
-                b->setIntValue(*b != *a);
-                break;
-
-            case OP_BIN_GREATER_THAN:
-                a = &m_VMStack.Pop();
-                b = &m_VMStack.GetTop();
-
-                b->greaterthan(*a);
-                break;
-
-            case OP_BIN_GREATER_THAN_OR_EQUAL:
-                a = &m_VMStack.Pop();
-                b = &m_VMStack.GetTop();
-
-                b->greaterthanorequal(*a);
-                break;
-
-            case OP_BIN_LESS_THAN:
-                a = &m_VMStack.Pop();
-                b = &m_VMStack.GetTop();
-
-                b->lessthan(*a);
-                break;
-
-            case OP_BIN_LESS_THAN_OR_EQUAL:
-                a = &m_VMStack.Pop();
-                b = &m_VMStack.GetTop();
-
-                b->lessthanorequal(*a);
-                break;
-
-            case OP_BIN_PLUS:
-                a = &m_VMStack.Pop();
-                b = &m_VMStack.GetTop();
-
-                *b += *a;
-                break;
-
-            case OP_BIN_MINUS:
-                a = &m_VMStack.Pop();
-                b = &m_VMStack.GetTop();
-
-                *b -= *a;
-                break;
-
-            case OP_BIN_MULTIPLY:
-                a = &m_VMStack.Pop();
-                b = &m_VMStack.GetTop();
-
-                *b *= *a;
-                break;
-
-            case OP_BIN_DIVIDE:
-                a = &m_VMStack.Pop();
-                b = &m_VMStack.GetTop();
-
-                *b /= *a;
-                break;
-
-            case OP_BIN_PERCENTAGE:
-                a = &m_VMStack.Pop();
-                b = &m_VMStack.GetTop();
-
-                *b %= *a;
-                break;
-
-            case OP_BIN_SHIFT_LEFT:
-                a = &m_VMStack.Pop();
-                b = &m_VMStack.GetTop();
-
-                *b <<= *a;
-                break;
-
-            case OP_BIN_SHIFT_RIGHT:
-                a = &m_VMStack.Pop();
-                b = &m_VMStack.GetTop();
-
-                *b >>= *a;
-                break;
-
-            case OP_BOOL_JUMP_FALSE4:
-                doJumpIf(!m_VMStack.Pop().m_data.intValue);
-                break;
-
-            case OP_BOOL_JUMP_TRUE4:
-                doJumpIf(m_VMStack.Pop().m_data.intValue);
-                break;
-
-            case OP_VAR_JUMP_FALSE4:
-                doJumpIf(!m_VMStack.Pop().booleanValue());
-                break;
-
-            case OP_VAR_JUMP_TRUE4:
-                doJumpIf(m_VMStack.Pop().booleanValue());
-                break;
-
-            case OP_BOOL_LOGICAL_AND:
-                doJumpVarIf(!m_VMStack.GetTop().m_data.intValue);
-                break;
-
-            case OP_BOOL_LOGICAL_OR:
-                doJumpVarIf(m_VMStack.GetTop().m_data.intValue);
-                break;
-
-            case OP_VAR_LOGICAL_AND:
-                if (!doJumpVarIf(m_VMStack.GetTop().booleanValue())) {
-                    m_VMStack.GetTop().SetFalse();
-                }
-                break;
-
-            case OP_VAR_LOGICAL_OR:
-                if (!doJumpVarIf(!m_VMStack.GetTop().booleanValue())) {
-                    m_VMStack.GetTop().SetTrue();
-                }
-                break;
-
-            case OP_BOOL_STORE_FALSE:
-                m_VMStack.PushAndGet().SetFalse();
-                break;
-
-            case OP_BOOL_STORE_TRUE:
-                m_VMStack.PushAndGet().SetTrue();
-                break;
-
-            case OP_BOOL_UN_NOT:
-                m_VMStack.GetTop().m_data.intValue = (m_VMStack.GetTop().m_data.intValue == 0);
-                break;
-
-            case OP_CALC_VECTOR:
-                c = &m_VMStack.Pop();
-                b = &m_VMStack.Pop();
-                a = &m_VMStack.GetTop();
-
-                m_VMStack.GetTop().setVectorValue(Vector(a->floatValue(), b->floatValue(), c->floatValue()));
-                break;
-
-            case OP_EXEC_CMD0:
-                {
-                    execCmdCommon(0);
-                    break;
-                }
-
-            case OP_EXEC_CMD1:
-                {
-                    execCmdCommon(1);
-                    break;
-                }
-
-            case OP_EXEC_CMD2:
-                {
-                    execCmdCommon(2);
-                    break;
-                }
-
-            case OP_EXEC_CMD3:
-                {
-                    execCmdCommon(3);
-                    break;
-                }
-
-            case OP_EXEC_CMD4:
-                {
-                    execCmdCommon(4);
-                    break;
-                }
-
-            case OP_EXEC_CMD5:
-                {
-                    execCmdCommon(5);
-                    break;
-                }
-
-            case OP_EXEC_CMD_COUNT1:
-                {
-                    const op_parmNum_t numParms = fetchOpcodeValue<op_parmNum_t>();
-                    execCmdCommon(numParms);
-                    break;
-                }
-
-            case OP_EXEC_CMD_METHOD0:
-                {
-                    execCmdMethodCommon(0);
-                    break;
-                }
-
-            case OP_EXEC_CMD_METHOD1:
-                {
-                    execCmdMethodCommon(1);
-                    break;
-                }
-
-            case OP_EXEC_CMD_METHOD2:
-                {
-                    execCmdMethodCommon(2);
-                    break;
-                }
-
-            case OP_EXEC_CMD_METHOD3:
-                {
-                    execCmdMethodCommon(3);
-                    break;
-                }
-
-            case OP_EXEC_CMD_METHOD4:
-                {
-                    execCmdMethodCommon(4);
-                    break;
-                }
-
-            case OP_EXEC_CMD_METHOD5:
-                {
-                    execCmdMethodCommon(5);
-                    break;
-                }
-
-            case OP_EXEC_CMD_METHOD_COUNT1:
-                {
-                    const op_parmNum_t numParms = fetchOpcodeValue<op_parmNum_t>();
-                    execCmdMethodCommon(numParms);
-                    break;
-                }
-
-            case OP_EXEC_METHOD0:
-                {
-                    execMethodCommon(0);
-                    break;
-                }
-
-            case OP_EXEC_METHOD1:
-                {
-                    execMethodCommon(1);
-                    break;
-                }
-
-            case OP_EXEC_METHOD2:
-                {
-                    execMethodCommon(2);
-                    break;
-                }
-
-            case OP_EXEC_METHOD3:
-                {
-                    execMethodCommon(3);
-                    break;
-                }
-
-            case OP_EXEC_METHOD4:
-                {
-                    execMethodCommon(4);
-                    break;
-                }
-
-            case OP_EXEC_METHOD5:
-                {
-                    execMethodCommon(5);
-                    break;
-                }
-
-            case OP_EXEC_METHOD_COUNT1:
-                {
-                    const op_parmNum_t numParms = fetchOpcodeValue<op_parmNum_t>();
-                    execMethodCommon(numParms);
-                    break;
-                }
-
-            case OP_FUNC:
-                {
-                    execFunction(Director);
-                    break;
-                }
-
-            case OP_JUMP4:
-                jump(fetchOpcodeValue<unsigned int>());
-                break;
-
-            case OP_JUMP_BACK4:
-                jumpBack(fetchActualOpcodeValue<unsigned int>());
-                break;
-
-            case OP_LOAD_ARRAY_VAR:
-                a = &m_VMStack.Pop();
-                b = &m_VMStack.Pop();
-                c = &m_VMStack.Pop();
-
-                b->setArrayAt(*a, *c);
-                break;
-
-            case OP_LOAD_FIELD_VAR:
-                a = &m_VMStack.Pop();
-
-                try {
-                    try {
-                        listener = a->listenerValue();
-
-                        if (listener == NULL) {
-                            fieldNameIndex = fetchActualOpcodeValue<op_name_t>();
-                            ScriptError(
-                                "Field '%s' applied to NULL listener", Director.GetString(fieldNameIndex).c_str()
-                            );
+            unsigned char  *pc = m_CodePos;
+            ScriptVariable *sp = m_VMStack.GetTopPtr();
+
+#define VM_SYNC()             \
+    do {                      \
+        m_PrevCodePos = opcode; \
+        m_CodePos     = pc;   \
+        m_VMStack.SetTopPtr(sp); \
+    } while (0)
+#define VM_RELOAD()           \
+    do {                      \
+        pc = m_CodePos;       \
+        sp = m_VMStack.GetTopPtr(); \
+    } while (0)
+
+            while (state == STATE_RUNNING) {
+                if (VM_UNLIKELY(g_scripttrace->integer != 0)) {
+                    m_CodePos = pc;
+                    m_VMStack.SetTopPtr(sp);
+                    if (CanScriptTracePrint()) {
+                        switch (g_scripttrace->integer) {
+                        case 1:
+                        case 3:
+                            ScriptTrace1();
+                            break;
+                        case 2:
+                        case 4:
+                            ScriptTrace2();
+                            break;
                         }
-                    } catch (...) {
-                        skipField();
-                        throw;
+                    }
+                }
+
+                opcode = pc++;
+                switch (*opcode) {
+                case OP_BIN_BITWISE_AND:
+                    a = sp--;
+                    b = sp;
+                    if (a->type == VARIABLE_INTEGER && b->type == VARIABLE_INTEGER) {
+                        b->m_data.intValue &= a->m_data.intValue;
+                    } else {
+                        VM_SYNC();
+                        *b &= *a;
+                    }
+                    break;
+
+                case OP_BIN_BITWISE_OR:
+                    a = sp--;
+                    b = sp;
+                    if (a->type == VARIABLE_INTEGER && b->type == VARIABLE_INTEGER) {
+                        b->m_data.intValue |= a->m_data.intValue;
+                    } else {
+                        VM_SYNC();
+                        *b |= *a;
+                    }
+                    break;
+
+                case OP_BIN_BITWISE_EXCL_OR:
+                    a = sp--;
+                    b = sp;
+                    if (a->type == VARIABLE_INTEGER && b->type == VARIABLE_INTEGER) {
+                        b->m_data.intValue ^= a->m_data.intValue;
+                    } else {
+                        VM_SYNC();
+                        *b ^= *a;
+                    }
+                    break;
+
+                case OP_BIN_EQUALITY:
+                    a = sp--;
+                    b = sp;
+                    if (a->type == VARIABLE_INTEGER && b->type == VARIABLE_INTEGER) {
+                        b->m_data.intValue = (b->m_data.intValue == a->m_data.intValue);
+                    } else {
+                        VM_SYNC();
+                        b->setIntValue(*b == *a);
+                    }
+                    break;
+
+                case OP_BIN_INEQUALITY:
+                    a = sp--;
+                    b = sp;
+                    if (a->type == VARIABLE_INTEGER && b->type == VARIABLE_INTEGER) {
+                        b->m_data.intValue = (b->m_data.intValue != a->m_data.intValue);
+                    } else {
+                        VM_SYNC();
+                        b->setIntValue(*b != *a);
+                    }
+                    break;
+
+                case OP_BIN_GREATER_THAN:
+                    a = sp--;
+                    b = sp;
+                    if (a->type == VARIABLE_INTEGER && b->type == VARIABLE_INTEGER) {
+                        b->m_data.intValue = (b->m_data.intValue > a->m_data.intValue);
+                    } else {
+                        VM_SYNC();
+                        b->greaterthan(*a);
+                    }
+                    break;
+
+                case OP_BIN_GREATER_THAN_OR_EQUAL:
+                    a = sp--;
+                    b = sp;
+                    if (a->type == VARIABLE_INTEGER && b->type == VARIABLE_INTEGER) {
+                        b->m_data.intValue = (b->m_data.intValue >= a->m_data.intValue);
+                    } else {
+                        VM_SYNC();
+                        b->greaterthanorequal(*a);
+                    }
+                    break;
+
+                case OP_BIN_LESS_THAN:
+                    a = sp--;
+                    b = sp;
+                    if (a->type == VARIABLE_INTEGER && b->type == VARIABLE_INTEGER) {
+                        b->m_data.intValue = (b->m_data.intValue < a->m_data.intValue);
+                    } else {
+                        VM_SYNC();
+                        b->lessthan(*a);
+                    }
+                    break;
+
+                case OP_BIN_LESS_THAN_OR_EQUAL:
+                    a = sp--;
+                    b = sp;
+                    if (a->type == VARIABLE_INTEGER && b->type == VARIABLE_INTEGER) {
+                        b->m_data.intValue = (b->m_data.intValue <= a->m_data.intValue);
+                    } else {
+                        VM_SYNC();
+                        b->lessthanorequal(*a);
+                    }
+                    break;
+
+                case OP_BIN_PLUS:
+                    a = sp--;
+                    b = sp;
+                    if (a->type == VARIABLE_INTEGER && b->type == VARIABLE_INTEGER) {
+                        b->m_data.intValue = (int)((unsigned int)b->m_data.intValue + (unsigned int)a->m_data.intValue);
+                    } else {
+                        VM_SYNC();
+                        *b += *a;
+                    }
+                    break;
+
+                case OP_BIN_MINUS:
+                    a = sp--;
+                    b = sp;
+                    if (a->type == VARIABLE_INTEGER && b->type == VARIABLE_INTEGER) {
+                        b->m_data.intValue = (int)((unsigned int)b->m_data.intValue - (unsigned int)a->m_data.intValue);
+                    } else {
+                        VM_SYNC();
+                        *b -= *a;
+                    }
+                    break;
+
+                case OP_BIN_MULTIPLY:
+                    a = sp--;
+                    b = sp;
+                    if (a->type == VARIABLE_INTEGER && b->type == VARIABLE_INTEGER) {
+                        b->m_data.intValue = (int)((unsigned int)b->m_data.intValue * (unsigned int)a->m_data.intValue);
+                    } else {
+                        VM_SYNC();
+                        *b *= *a;
+                    }
+                    break;
+
+                case OP_BIN_DIVIDE:
+                    a = sp--;
+                    b = sp;
+                    VM_SYNC();
+                    *b /= *a;
+                    break;
+
+                case OP_BIN_PERCENTAGE:
+                    a = sp--;
+                    b = sp;
+                    VM_SYNC();
+                    *b %= *a;
+                    break;
+
+                case OP_BIN_SHIFT_LEFT:
+                    a = sp--;
+                    b = sp;
+                    VM_SYNC();
+                    *b <<= *a;
+                    break;
+
+                case OP_BIN_SHIFT_RIGHT:
+                    a = sp--;
+                    b = sp;
+                    VM_SYNC();
+                    *b >>= *a;
+                    break;
+
+                case OP_BOOL_JUMP_FALSE4:
+                    {
+                        unsigned int offset;
+                        Com_Memcpy(&offset, pc, sizeof(offset));
+                        pc += sizeof(offset);
+                        if (!(sp--)->m_data.intValue) {
+                            pc += offset;
+                        }
+                        break;
                     }
 
-                    loadTop(listener);
-                } catch (...) {
-                    m_VMStack.Pop();
-                    throw;
-                }
+                case OP_BOOL_JUMP_TRUE4:
+                    {
+                        unsigned int offset;
+                        Com_Memcpy(&offset, pc, sizeof(offset));
+                        pc += sizeof(offset);
+                        if ((sp--)->m_data.intValue) {
+                            pc += offset;
+                        }
+                        break;
+                    }
 
-                break;
+                case OP_VAR_JUMP_FALSE4:
+                    {
+                        ScriptVariable *val = sp--;
+                        VM_SYNC();
+                        const bool cond = val->booleanValue();
+                        unsigned int offset;
+                        Com_Memcpy(&offset, pc, sizeof(offset));
+                        pc += sizeof(offset);
+                        if (!cond) {
+                            pc += offset;
+                        }
+                        break;
+                    }
 
-            case OP_LOAD_CONST_ARRAY1:
-                {
-                    op_arrayParmNum_t numParms = fetchOpcodeValue<op_arrayParmNum_t>();
+                case OP_VAR_JUMP_TRUE4:
+                    {
+                        ScriptVariable *val = sp--;
+                        VM_SYNC();
+                        const bool cond = val->booleanValue();
+                        unsigned int offset;
+                        Com_Memcpy(&offset, pc, sizeof(offset));
+                        pc += sizeof(offset);
+                        if (cond) {
+                            pc += offset;
+                        }
+                        break;
+                    }
 
-                    ScriptVariable& pTop = m_VMStack.PopAndGet(numParms - 1);
-                    pTop.setConstArrayValue(&pTop, numParms);
+                case OP_BOOL_LOGICAL_AND:
+                    {
+                        unsigned int offset;
+                        Com_Memcpy(&offset, pc, sizeof(offset));
+                        pc += sizeof(offset);
+                        if (!sp->m_data.intValue) {
+                            pc += offset;
+                        } else {
+                            sp--;
+                        }
+                        break;
+                    }
+
+                case OP_BOOL_LOGICAL_OR:
+                    {
+                        unsigned int offset;
+                        Com_Memcpy(&offset, pc, sizeof(offset));
+                        pc += sizeof(offset);
+                        if (sp->m_data.intValue) {
+                            pc += offset;
+                        } else {
+                            sp--;
+                        }
+                        break;
+                    }
+
+                case OP_VAR_LOGICAL_AND:
+                    VM_SYNC();
+                    if (!doJumpVarIf(m_VMStack.GetTop().booleanValue())) {
+                        m_VMStack.GetTop().SetFalse();
+                    }
+                    VM_RELOAD();
                     break;
-                }
 
-            case OP_LOAD_GAME_VAR:
-                loadTop(&game);
-                break;
+                case OP_VAR_LOGICAL_OR:
+                    VM_SYNC();
+                    if (!doJumpVarIf(!m_VMStack.GetTop().booleanValue())) {
+                        m_VMStack.GetTop().SetTrue();
+                    }
+                    VM_RELOAD();
+                    break;
 
-            case OP_LOAD_GROUP_VAR:
-                loadTop(m_ScriptClass);
-                break;
+                case OP_BOOL_STORE_FALSE:
+                    (++sp)->SetFalse();
+                    break;
 
-            case OP_LOAD_LEVEL_VAR:
-                loadTop(&level);
-                break;
+                case OP_BOOL_STORE_TRUE:
+                    (++sp)->SetTrue();
+                    break;
 
-            case OP_LOAD_LOCAL_VAR:
-                loadTop(m_Thread);
-                break;
+                case OP_BOOL_UN_NOT:
+                    sp->m_data.intValue = (sp->m_data.intValue == 0);
+                    break;
 
-            case OP_LOAD_OWNER_VAR:
-                if (!m_ScriptClass->m_Self) {
-                    m_VMStack.Pop();
-                    m_CodePos += sizeof(unsigned int);
-                    ScriptError("self is NULL");
-                }
+                case OP_CALC_VECTOR:
+                    c = sp--;
+                    b = sp--;
+                    a = sp;
+                    VM_SYNC();
+                    sp->setVectorValue(Vector(a->floatValue(), b->floatValue(), c->floatValue()));
+                    break;
 
-                if (!m_ScriptClass->m_Self->GetScriptOwner()) {
-                    m_VMStack.Pop();
-                    m_CodePos += sizeof(unsigned int);
-                    ScriptError("self.owner is NULL");
-                }
+                case OP_EXEC_CMD0:
+                    VM_SYNC();
+                    execCmdCommon(0);
+                    VM_RELOAD();
+                    break;
 
-                loadTop(m_ScriptClass->m_Self->GetScriptOwner());
-                break;
+                case OP_EXEC_CMD1:
+                    VM_SYNC();
+                    execCmdCommon(1);
+                    VM_RELOAD();
+                    break;
 
-            case OP_LOAD_PARM_VAR:
-                loadTop(&parm);
-                break;
+                case OP_EXEC_CMD2:
+                    VM_SYNC();
+                    execCmdCommon(2);
+                    VM_RELOAD();
+                    break;
 
-            case OP_LOAD_SELF_VAR:
-                if (!m_ScriptClass->m_Self) {
-                    m_VMStack.Pop();
-                    m_CodePos += sizeof(unsigned int);
-                    ScriptError("self is NULL");
-                }
+                case OP_EXEC_CMD3:
+                    VM_SYNC();
+                    execCmdCommon(3);
+                    VM_RELOAD();
+                    break;
 
-                loadTop(m_ScriptClass->m_Self);
-                break;
+                case OP_EXEC_CMD4:
+                    VM_SYNC();
+                    execCmdCommon(4);
+                    VM_RELOAD();
+                    break;
 
-            case OP_LOAD_STORE_GAME_VAR:
-                loadStoreTop(&game);
-                break;
+                case OP_EXEC_CMD5:
+                    VM_SYNC();
+                    execCmdCommon(5);
+                    VM_RELOAD();
+                    break;
 
-            case OP_LOAD_STORE_GROUP_VAR:
-                loadStoreTop(m_ScriptClass);
-                break;
+                case OP_EXEC_CMD_COUNT1:
+                    {
+                        op_parmNum_t numParms;
+                        Com_Memcpy(&numParms, pc, sizeof(numParms));
+                        pc += sizeof(numParms);
+                        VM_SYNC();
+                        execCmdCommon(numParms);
+                        VM_RELOAD();
+                        break;
+                    }
 
-            case OP_LOAD_STORE_LEVEL_VAR:
-                loadStoreTop(&level);
-                break;
+                case OP_EXEC_CMD_METHOD0:
+                    VM_SYNC();
+                    execCmdMethodCommon(0);
+                    VM_RELOAD();
+                    break;
 
-            case OP_LOAD_STORE_LOCAL_VAR:
-                loadStoreTop(m_Thread);
-                break;
+                case OP_EXEC_CMD_METHOD1:
+                    VM_SYNC();
+                    execCmdMethodCommon(1);
+                    VM_RELOAD();
+                    break;
 
-            case OP_LOAD_STORE_OWNER_VAR:
-                if (!m_ScriptClass->m_Self) {
-                    m_CodePos += sizeof(unsigned int);
-                    ScriptError("self is NULL");
-                }
+                case OP_EXEC_CMD_METHOD2:
+                    VM_SYNC();
+                    execCmdMethodCommon(2);
+                    VM_RELOAD();
+                    break;
 
-                if (!m_ScriptClass->m_Self->GetScriptOwner()) {
-                    m_CodePos += sizeof(unsigned int);
-                    ScriptError("self.owner is NULL");
-                }
+                case OP_EXEC_CMD_METHOD3:
+                    VM_SYNC();
+                    execCmdMethodCommon(3);
+                    VM_RELOAD();
+                    break;
 
-                loadStoreTop(m_ScriptClass->m_Self->GetScriptOwner());
-                break;
+                case OP_EXEC_CMD_METHOD4:
+                    VM_SYNC();
+                    execCmdMethodCommon(4);
+                    VM_RELOAD();
+                    break;
 
-            case OP_LOAD_STORE_PARM_VAR:
-                loadStoreTop(&parm);
-                break;
+                case OP_EXEC_CMD_METHOD5:
+                    VM_SYNC();
+                    execCmdMethodCommon(5);
+                    VM_RELOAD();
+                    break;
 
-            case OP_LOAD_STORE_SELF_VAR:
-                if (!m_ScriptClass->m_Self) {
-                    m_CodePos += sizeof(unsigned int);
-                    ScriptError("self is NULL");
-                }
+                case OP_EXEC_CMD_METHOD_COUNT1:
+                    {
+                        op_parmNum_t numParms;
+                        Com_Memcpy(&numParms, pc, sizeof(numParms));
+                        pc += sizeof(numParms);
+                        VM_SYNC();
+                        execCmdMethodCommon(numParms);
+                        VM_RELOAD();
+                        break;
+                    }
 
-                loadStoreTop(m_ScriptClass->m_Self);
-                break;
+                case OP_EXEC_METHOD0:
+                    VM_SYNC();
+                    execMethodCommon(0);
+                    VM_RELOAD();
+                    break;
 
-            case OP_MARK_STACK_POS:
-                m_StackPos             = &m_VMStack.GetTop();
-                m_VMStack.m_bMarkStack = true;
-                break;
+                case OP_EXEC_METHOD1:
+                    VM_SYNC();
+                    execMethodCommon(1);
+                    VM_RELOAD();
+                    break;
 
-            case OP_STORE_PARAM:
-                if (fastEvent.dataSize) {
-                    m_VMStack.SetTop(*(fastEvent.data++));
-                    fastEvent.dataSize--;
-                } else {
-                    m_VMStack.SetTop(*(m_StackPos + 1));
-                    m_VMStack.GetTop().Clear();
-                }
-                break;
+                case OP_EXEC_METHOD2:
+                    VM_SYNC();
+                    execMethodCommon(2);
+                    VM_RELOAD();
+                    break;
 
-            case OP_RESTORE_STACK_POS:
-                m_VMStack.SetTop(*m_StackPos);
-                m_VMStack.m_bMarkStack = false;
-                break;
+                case OP_EXEC_METHOD3:
+                    VM_SYNC();
+                    execMethodCommon(3);
+                    VM_RELOAD();
+                    break;
 
-            case OP_STORE_ARRAY:
-                m_VMStack.Pop();
-                m_VMStack.GetTop().evalArrayAt(*(m_VMStack.GetTopPtr() + 1));
-                break;
+                case OP_EXEC_METHOD4:
+                    VM_SYNC();
+                    execMethodCommon(4);
+                    VM_RELOAD();
+                    break;
 
-            case OP_STORE_ARRAY_REF:
-                m_VMStack.Pop();
-                m_VMStack.GetTop().setArrayRefValue(*(m_VMStack.GetTopPtr() + 1));
-                break;
+                case OP_EXEC_METHOD5:
+                    VM_SYNC();
+                    execMethodCommon(5);
+                    VM_RELOAD();
+                    break;
 
-            case OP_STORE_FIELD_REF:
-                try {
+                case OP_EXEC_METHOD_COUNT1:
+                    {
+                        op_parmNum_t numParms;
+                        Com_Memcpy(&numParms, pc, sizeof(numParms));
+                        pc += sizeof(numParms);
+                        VM_SYNC();
+                        execMethodCommon(numParms);
+                        VM_RELOAD();
+                        break;
+                    }
+
+                case OP_FUNC:
+                    VM_SYNC();
+                    execFunction(Director);
+                    VM_RELOAD();
+                    break;
+
+                case OP_JUMP4:
+                    {
+                        unsigned int offset;
+                        Com_Memcpy(&offset, pc, sizeof(offset));
+                        pc += sizeof(offset) + offset;
+                        break;
+                    }
+
+                case OP_JUMP_BACK4:
+                    {
+                        unsigned int offset;
+                        Com_Memcpy(&offset, pc, sizeof(offset));
+                        pc -= offset;
+                        break;
+                    }
+
+                case OP_LOAD_ARRAY_VAR:
+                    a = sp--;
+                    b = sp--;
+                    c = sp--;
+                    VM_SYNC();
+                    b->setArrayAt(*a, *c);
+                    break;
+
+                case OP_LOAD_FIELD_VAR:
+                    VM_SYNC();
+                    a = &m_VMStack.Pop();
+
+                    try {
+                        try {
+                            listener = a->listenerValue();
+
+                            if (listener == NULL) {
+                                fieldNameIndex = fetchActualOpcodeValue<op_name_t>();
+                                ScriptError(
+                                    "Field '%s' applied to NULL listener", Director.GetString(fieldNameIndex).c_str()
+                                );
+                            }
+                        } catch (...) {
+                            skipField();
+                            throw;
+                        }
+
+                        loadTop(listener);
+                    } catch (...) {
+                        m_VMStack.Pop();
+                        throw;
+                    }
+                    VM_RELOAD();
+                    break;
+
+                case OP_LOAD_CONST_ARRAY1:
+                    {
+                        op_arrayParmNum_t numParms;
+                        Com_Memcpy(&numParms, pc, sizeof(numParms));
+                        pc += sizeof(numParms);
+                        sp -= (numParms - 1);
+                        VM_SYNC();
+                        sp->setConstArrayValue(sp, numParms);
+                        break;
+                    }
+
+                case OP_LOAD_GAME_VAR:
+                    VM_SYNC();
+                    loadTop(&game);
+                    VM_RELOAD();
+                    break;
+
+                case OP_LOAD_GROUP_VAR:
+                    VM_SYNC();
+                    loadTop(m_ScriptClass);
+                    VM_RELOAD();
+                    break;
+
+                case OP_LOAD_LEVEL_VAR:
+                    VM_SYNC();
+                    loadTop(&level);
+                    VM_RELOAD();
+                    break;
+
+                case OP_LOAD_LOCAL_VAR:
+                    VM_SYNC();
+                    loadTop(m_Thread);
+                    VM_RELOAD();
+                    break;
+
+                case OP_LOAD_OWNER_VAR:
+                    VM_SYNC();
+                    if (!m_ScriptClass->m_Self) {
+                        m_VMStack.Pop();
+                        m_CodePos += sizeof(unsigned int);
+                        ScriptError("self is NULL");
+                    }
+
+                    if (!m_ScriptClass->m_Self->GetScriptOwner()) {
+                        m_VMStack.Pop();
+                        m_CodePos += sizeof(unsigned int);
+                        ScriptError("self.owner is NULL");
+                    }
+
+                    loadTop(m_ScriptClass->m_Self->GetScriptOwner());
+                    VM_RELOAD();
+                    break;
+
+                case OP_LOAD_PARM_VAR:
+                    VM_SYNC();
+                    loadTop(&parm);
+                    VM_RELOAD();
+                    break;
+
+                case OP_LOAD_SELF_VAR:
+                    VM_SYNC();
+                    if (!m_ScriptClass->m_Self) {
+                        m_VMStack.Pop();
+                        m_CodePos += sizeof(unsigned int);
+                        ScriptError("self is NULL");
+                    }
+
+                    loadTop(m_ScriptClass->m_Self);
+                    VM_RELOAD();
+                    break;
+
+                case OP_LOAD_STORE_GAME_VAR:
+                    VM_SYNC();
+                    loadStoreTop(&game);
+                    VM_RELOAD();
+                    break;
+
+                case OP_LOAD_STORE_GROUP_VAR:
+                    VM_SYNC();
+                    loadStoreTop(m_ScriptClass);
+                    VM_RELOAD();
+                    break;
+
+                case OP_LOAD_STORE_LEVEL_VAR:
+                    VM_SYNC();
+                    loadStoreTop(&level);
+                    VM_RELOAD();
+                    break;
+
+                case OP_LOAD_STORE_LOCAL_VAR:
+                    VM_SYNC();
+                    loadStoreTop(m_Thread);
+                    VM_RELOAD();
+                    break;
+
+                case OP_LOAD_STORE_OWNER_VAR:
+                    VM_SYNC();
+                    if (!m_ScriptClass->m_Self) {
+                        m_CodePos += sizeof(unsigned int);
+                        ScriptError("self is NULL");
+                    }
+
+                    if (!m_ScriptClass->m_Self->GetScriptOwner()) {
+                        m_CodePos += sizeof(unsigned int);
+                        ScriptError("self.owner is NULL");
+                    }
+
+                    loadStoreTop(m_ScriptClass->m_Self->GetScriptOwner());
+                    VM_RELOAD();
+                    break;
+
+                case OP_LOAD_STORE_PARM_VAR:
+                    VM_SYNC();
+                    loadStoreTop(&parm);
+                    VM_RELOAD();
+                    break;
+
+                case OP_LOAD_STORE_SELF_VAR:
+                    VM_SYNC();
+                    if (!m_ScriptClass->m_Self) {
+                        m_CodePos += sizeof(unsigned int);
+                        ScriptError("self is NULL");
+                    }
+
+                    loadStoreTop(m_ScriptClass->m_Self);
+                    VM_RELOAD();
+                    break;
+
+                case OP_MARK_STACK_POS:
+                    m_StackPos             = sp;
+                    m_VMStack.m_bMarkStack = true;
+                    break;
+
+                case OP_STORE_PARAM:
+                    if (fastEvent.dataSize) {
+                        sp = fastEvent.data++;
+                        fastEvent.dataSize--;
+                    } else {
+                        sp = m_StackPos + 1;
+                        sp->Clear();
+                    }
+                    break;
+
+                case OP_RESTORE_STACK_POS:
+                    sp                     = m_StackPos;
+                    m_VMStack.m_bMarkStack = false;
+                    break;
+
+                case OP_STORE_ARRAY:
+                    sp--;
+                    VM_SYNC();
+                    sp->evalArrayAt(*(sp + 1));
+                    break;
+
+                case OP_STORE_ARRAY_REF:
+                    sp--;
+                    VM_SYNC();
+                    sp->setArrayRefValue(*(sp + 1));
+                    break;
+
+                case OP_STORE_FIELD_REF:
+                    VM_SYNC();
+                    try {
+                        try {
+                            listener = m_VMStack.GetTop().listenerValue();
+
+                            if (listener == nullptr) {
+                                fieldNameIndex = fetchActualOpcodeValue<op_name_t>();
+                                ScriptError(
+                                    "Field '%s' applied to NULL listener", Director.GetString(fieldNameIndex).c_str()
+                                );
+                            }
+                        } catch (...) {
+                            skipField();
+                            m_VMStack.GetTop().Clear();
+                            throw;
+                        }
+
+                        ScriptVariable *const listenerVar = storeTop<true>(listener);
+
+                        if (listenerVar) {
+                            // having a listener variable means the variable was just created
+                            m_VMStack.GetTop().setRefValue(listenerVar);
+                        }
+                    } catch (...) {
+                        ScriptVariable *const pTop = m_VMStack.GetTopPtr();
+                        pTop->setRefValue(pTop);
+                        throw;
+                    }
+                    VM_RELOAD();
+                    break;
+
+                case OP_STORE_FIELD:
+                    VM_SYNC();
                     try {
                         listener = m_VMStack.GetTop().listenerValue();
 
                         if (listener == nullptr) {
                             fieldNameIndex = fetchActualOpcodeValue<op_name_t>();
-                            ScriptError(
-                                "Field '%s' applied to NULL listener", Director.GetString(fieldNameIndex).c_str()
-                            );
+                            ScriptError("Field '%s' applied to NULL listener", Director.GetString(fieldNameIndex).c_str());
                         }
                     } catch (...) {
                         skipField();
@@ -1594,291 +1837,331 @@ void ScriptVM::Execute(ScriptVariable *data, int dataSize, str label)
                         throw;
                     }
 
-                    ScriptVariable *const listenerVar = storeTop<true>(listener);
-
-                    if (listenerVar) {
-                        // having a listener variable means the variable was just created
-                        m_VMStack.GetTop().setRefValue(listenerVar);
-                    }
+                    storeTop<true>(listener);
+                    VM_RELOAD();
                     break;
-                } catch (...) {
-                    ScriptVariable *const pTop = m_VMStack.GetTopPtr();
-                    pTop->setRefValue(pTop);
-                    throw;
-                }
 
-            case OP_STORE_FIELD:
-                try {
-                    listener = m_VMStack.GetTop().listenerValue();
-
-                    if (listener == nullptr) {
-                        fieldNameIndex = fetchActualOpcodeValue<op_name_t>();
-                        ScriptError("Field '%s' applied to NULL listener", Director.GetString(fieldNameIndex).c_str());
+                case OP_STORE_FLOAT:
+                    {
+                        float val;
+                        Com_Memcpy(&val, pc, sizeof(val));
+                        pc += sizeof(val);
+                        (++sp)->setFloatValue(val);
+                        break;
                     }
-                } catch (...) {
-                    skipField();
-                    m_VMStack.GetTop().Clear();
-                    throw;
-                }
 
-                storeTop<true>(listener);
-                break;
+                case OP_STORE_INT0:
+                    (++sp)->setIntValue(0);
+                    break;
 
-            case OP_STORE_FLOAT:
-                m_VMStack.Push();
-                m_VMStack.GetTop().setFloatValue(fetchOpcodeValue<float>());
-                break;
+                case OP_STORE_INT1:
+                    {
+                        byte val = *pc++;
+                        (++sp)->setIntValue(val);
+                        break;
+                    }
 
-            case OP_STORE_INT0:
-                m_VMStack.Push();
-                m_VMStack.GetTop().setIntValue(0);
-                break;
+                case OP_STORE_INT2:
+                    {
+                        short val;
+                        Com_Memcpy(&val, pc, sizeof(val));
+                        pc += sizeof(val);
+                        (++sp)->setIntValue(val);
+                        break;
+                    }
 
-            case OP_STORE_INT1:
-                m_VMStack.Push();
-                m_VMStack.GetTop().setIntValue(fetchOpcodeValue<byte>());
-                break;
+                case OP_STORE_INT3:
+                    {
+                        short3 val;
+                        Com_Memcpy(&val, pc, sizeof(val));
+                        pc += sizeof(val);
+                        (++sp)->setIntValue(val);
+                        break;
+                    }
 
-            case OP_STORE_INT2:
-                m_VMStack.Push();
-                m_VMStack.GetTop().setIntValue(fetchOpcodeValue<short>());
-                break;
+                case OP_STORE_INT4:
+                    {
+                        int val;
+                        Com_Memcpy(&val, pc, sizeof(val));
+                        pc += sizeof(val);
+                        (++sp)->setIntValue(val);
+                        break;
+                    }
 
-            case OP_STORE_INT3:
-                m_VMStack.Push();
-                m_VMStack.GetTop().setIntValue(fetchOpcodeValue<short3>());
-                break;
+                case OP_STORE_GAME_VAR:
+                    VM_SYNC();
+                    storeTop(&game);
+                    VM_RELOAD();
+                    break;
 
-            case OP_STORE_INT4:
-                m_VMStack.Push();
-                m_VMStack.GetTop().setIntValue(fetchOpcodeValue<int>());
-                break;
+                case OP_STORE_GROUP_VAR:
+                    VM_SYNC();
+                    storeTop(m_ScriptClass);
+                    VM_RELOAD();
+                    break;
 
-            case OP_STORE_GAME_VAR:
-                storeTop(&game);
-                break;
+                case OP_STORE_LEVEL_VAR:
+                    VM_SYNC();
+                    storeTop(&level);
+                    VM_RELOAD();
+                    break;
 
-            case OP_STORE_GROUP_VAR:
-                storeTop(m_ScriptClass);
-                break;
+                case OP_STORE_LOCAL_VAR:
+                    VM_SYNC();
+                    storeTop(m_Thread);
+                    VM_RELOAD();
+                    break;
 
-            case OP_STORE_LEVEL_VAR:
-                storeTop(&level);
-                break;
+                case OP_STORE_OWNER_VAR:
+                    VM_SYNC();
+                    if (!m_ScriptClass->m_Self) {
+                        m_VMStack.PushAndGet().Clear();
+                        m_CodePos += sizeof(unsigned int);
+                        ScriptError("self is NULL");
+                    }
 
-            case OP_STORE_LOCAL_VAR:
-                storeTop(m_Thread);
-                break;
+                    if (!m_ScriptClass->m_Self->GetScriptOwner()) {
+                        m_VMStack.PushAndGet().Clear();
+                        m_CodePos += sizeof(unsigned int);
+                        ScriptError("self.owner is NULL");
+                    }
 
-            case OP_STORE_OWNER_VAR:
-                if (!m_ScriptClass->m_Self) {
-                    m_VMStack.PushAndGet().Clear();
-                    m_CodePos += sizeof(unsigned int);
-                    ScriptError("self is NULL");
-                }
+                    storeTop(m_ScriptClass->m_Self->GetScriptOwner());
+                    VM_RELOAD();
+                    break;
 
-                if (!m_ScriptClass->m_Self->GetScriptOwner()) {
-                    m_VMStack.PushAndGet().Clear();
-                    m_CodePos += sizeof(unsigned int);
-                    ScriptError("self.owner is NULL");
-                }
+                case OP_STORE_PARM_VAR:
+                    VM_SYNC();
+                    storeTop(&parm);
+                    VM_RELOAD();
+                    break;
 
-                storeTop(m_ScriptClass->m_Self->GetScriptOwner());
-                break;
+                case OP_STORE_SELF_VAR:
+                    VM_SYNC();
+                    if (!m_ScriptClass->m_Self) {
+                        m_VMStack.PushAndGet().Clear();
+                        m_CodePos += sizeof(unsigned int);
+                        ScriptError("self is NULL");
+                    }
 
-            case OP_STORE_PARM_VAR:
-                storeTop(&parm);
-                break;
+                    storeTop(m_ScriptClass->m_Self);
+                    VM_RELOAD();
+                    break;
 
-            case OP_STORE_SELF_VAR:
-                if (!m_ScriptClass->m_Self) {
-                    m_VMStack.PushAndGet().Clear();
-                    m_CodePos += sizeof(unsigned int);
-                    ScriptError("self is NULL");
-                }
+                case OP_STORE_GAME:
+                    (++sp)->setListenerValue(&game);
+                    break;
 
-                storeTop(m_ScriptClass->m_Self);
-                break;
+                case OP_STORE_GROUP:
+                    (++sp)->setListenerValue(m_ScriptClass);
+                    break;
 
-            case OP_STORE_GAME:
-                m_VMStack.Push();
-                m_VMStack.GetTop().setListenerValue(&game);
-                break;
+                case OP_STORE_LEVEL:
+                    (++sp)->setListenerValue(&level);
+                    break;
 
-            case OP_STORE_GROUP:
-                m_VMStack.Push();
-                m_VMStack.GetTop().setListenerValue(m_ScriptClass);
-                break;
+                case OP_STORE_LOCAL:
+                    (++sp)->setListenerValue(m_Thread);
+                    break;
 
-            case OP_STORE_LEVEL:
-                m_VMStack.Push();
-                m_VMStack.GetTop().setListenerValue(&level);
-                break;
-
-            case OP_STORE_LOCAL:
-                m_VMStack.Push();
-                m_VMStack.GetTop().setListenerValue(m_Thread);
-                break;
-
-            case OP_STORE_OWNER:
-                if (m_ScriptClass->m_Self) {
-                    m_VMStack.Push();
-                } else {
-                    m_VMStack.PushAndGet().Clear();
-                    ScriptError("self is NULL");
-                }
-
-                m_VMStack.GetTop().setListenerValue(m_ScriptClass->m_Self->GetScriptOwner());
-                break;
-
-            case OP_STORE_PARM:
-                m_VMStack.Push();
-                m_VMStack.GetTop().setListenerValue(&parm);
-                break;
-
-            case OP_STORE_SELF:
-                m_VMStack.Push();
-                m_VMStack.GetTop().setListenerValue(m_ScriptClass->m_Self);
-                break;
-
-            case OP_STORE_NIL:
-                m_VMStack.Push();
-                m_VMStack.GetTop().Clear();
-                break;
-
-            case OP_STORE_NULL:
-                m_VMStack.Push();
-                m_VMStack.GetTop().setListenerValue(NULL);
-                break;
-
-            case OP_STORE_STRING:
-                m_VMStack.Push();
-                m_VMStack.GetTop().setConstStringValue(fetchOpcodeValue<unsigned int>());
-                break;
-
-            case OP_STORE_VECTOR:
-                m_VMStack.Push();
-                m_VMStack.GetTop().setVectorValue(fetchOpcodeValue<Vector>());
-                break;
-
-            case OP_SWITCH:
-                if (!Switch(fetchActualOpcodeValue<StateScript *>(), m_VMStack.Pop())) {
-                    m_CodePos += sizeof(StateScript *);
-                }
-                break;
-
-            case OP_UN_CAST_BOOLEAN:
-                m_VMStack.GetTop().CastBoolean();
-                break;
-
-            case OP_UN_COMPLEMENT:
-                m_VMStack.GetTop().complement();
-                break;
-
-            case OP_UN_MINUS:
-                m_VMStack.GetTop().minus();
-                break;
-
-            case OP_UN_DEC:
-                m_VMStack.GetTop()--;
-                break;
-
-            case OP_UN_INC:
-                m_VMStack.GetTop()++;
-                break;
-
-            case OP_UN_SIZE:
-                m_VMStack.GetTop().setIntValue((int)m_VMStack.GetTop().size());
-                break;
-
-            case OP_UN_TARGETNAME:
-                // retrieve the target name
-                if (world) {
-                    targetList = world->GetExistingTargetList(m_VMStack.GetTop().stringValue());
-                } else {
-                    // Added in OPM
-                    //  don't use the target list if the world is NULL
-                    targetList = NULL;
-                }
-
-                if (!targetList || !targetList->list.NumObjects()) {
-                    // the target name was not found
-
-                    if (g_scriptdebug->integer) {
-                        const str targetname = m_VMStack.GetTop().stringValue();
-                        m_VMStack.GetTop().setListenerValue(NULL);
-                        ScriptError("Targetname '%s' does not exist.", targetname.c_str());
+                case OP_STORE_OWNER:
+                    if (m_ScriptClass->m_Self) {
+                        VM_SYNC();
+                        Listener *owner = m_ScriptClass->m_Self->GetScriptOwner();
+                        VM_RELOAD();
+                        (++sp)->setListenerValue(owner);
                     } else {
-                        m_VMStack.GetTop().setListenerValue(NULL);
+                        (++sp)->Clear();
+                        VM_SYNC();
+                        ScriptError("self is NULL");
                     }
-                } else if (targetList->list.NumObjects() == 1) {
-                    // single listener
-                    m_VMStack.GetTop().setListenerValue(targetList->list.ObjectAt(1));
-                } else if (targetList->list.NumObjects() > 1) {
-                    // multiple listeners
-                    m_VMStack.GetTop().setContainerValue((Container<SafePtr<Listener>> *)&targetList->list);
-                }
-                break;
+                    break;
 
-            case OP_VAR_UN_NOT:
-                m_VMStack.GetTop().setIntValue(m_VMStack.GetTop().booleanValue());
-                break;
+                case OP_STORE_PARM:
+                    (++sp)->setListenerValue(&parm);
+                    break;
 
-            case OP_DONE:
-                End();
-                break;
+                case OP_STORE_SELF:
+                    (++sp)->setListenerValue(m_ScriptClass->m_Self);
+                    break;
 
-            case OP_NOP:
-                break;
+                case OP_STORE_NIL:
+                    (++sp)->Clear();
+                    break;
 
-            default:
-                assert(!"Invalid opcode");
-                if (*opcode < OP_MAX) {
-                    gi.DPrintf("unknown opcode %d ('%s')\n", *opcode, OpcodeName(*opcode));
-                } else {
-                    gi.DPrintf("unknown opcode %d\n", *opcode);
-                }
-                break;
-            }
+                case OP_STORE_NULL:
+                    (++sp)->setListenerValue(NULL);
+                    break;
 
-            Director.cmdCount++;
-
-            if (Director.cmdCount >= 15000) {
-                if (!Director.cmdTime) {
-                    Director.cmdTime  = gi.Milliseconds();
-                    Director.cmdCount = 0;
-                    continue;
-                }
-
-                if (gi.Milliseconds() - Director.cmdTime < Director.maxTime) {
-                    Director.cmdCount = 0;
-                    continue;
-                }
-
-                // The maximum execution time was reached
-                if (level.m_LoopProtection) {
-                    Director.cmdTime = gi.Milliseconds();
-
-                    GetScript()->PrintSourcePos(m_CodePos, true);
-                    gi.DPrintf2("\n");
-
-                    state = STATE_EXECUTION;
-
-                    if (level.m_LoopDrop) {
-                        ScriptException::next_abort = -1;
+                case OP_STORE_STRING:
+                    {
+                        unsigned int val;
+                        Com_Memcpy(&val, pc, sizeof(val));
+                        pc += sizeof(val);
+                        (++sp)->setConstStringValue(val);
+                        break;
                     }
 
-                    ScriptError("Command overflow. Possible infinite loop in thread.\n");
+                case OP_STORE_VECTOR:
+                    {
+                        Vector val;
+                        Com_Memcpy(&val, pc, sizeof(val));
+                        pc += sizeof(val);
+                        (++sp)->setVectorValue(val);
+                        break;
+                    }
+
+                case OP_SWITCH:
+                    VM_SYNC();
+                    if (!Switch(fetchActualOpcodeValue<StateScript *>(), m_VMStack.Pop())) {
+                        m_CodePos += sizeof(StateScript *);
+                    }
+                    VM_RELOAD();
+                    break;
+
+                case OP_UN_CAST_BOOLEAN:
+                    VM_SYNC();
+                    sp->CastBoolean();
+                    break;
+
+                case OP_UN_COMPLEMENT:
+                    VM_SYNC();
+                    sp->complement();
+                    break;
+
+                case OP_UN_MINUS:
+                    if (sp->type == VARIABLE_INTEGER) {
+                        sp->m_data.intValue = (int)(-(unsigned int)sp->m_data.intValue);
+                    } else if (sp->type == VARIABLE_FLOAT) {
+                        sp->m_data.floatValue = -sp->m_data.floatValue;
+                    } else {
+                        VM_SYNC();
+                        sp->minus();
+                    }
+                    break;
+
+                case OP_UN_DEC:
+                    if (sp->type == VARIABLE_INTEGER) {
+                        sp->m_data.intValue = (int)((unsigned int)sp->m_data.intValue - 1u);
+                    } else {
+                        VM_SYNC();
+                        (*sp)--;
+                    }
+                    break;
+
+                case OP_UN_INC:
+                    if (sp->type == VARIABLE_INTEGER) {
+                        sp->m_data.intValue = (int)((unsigned int)sp->m_data.intValue + 1u);
+                    } else {
+                        VM_SYNC();
+                        (*sp)++;
+                    }
+                    break;
+
+                case OP_UN_SIZE:
+                    VM_SYNC();
+                    sp->setIntValue((int)sp->size());
+                    break;
+
+                case OP_UN_TARGETNAME:
+                    VM_SYNC();
+                    // retrieve the target name
+                    if (world) {
+                        targetList = world->GetExistingTargetList(m_VMStack.GetTop().stringValue());
+                    } else {
+                        // Added in OPM
+                        //  don't use the target list if the world is NULL
+                        targetList = NULL;
+                    }
+
+                    if (!targetList || !targetList->list.NumObjects()) {
+                        // the target name was not found
+
+                        if (g_scriptdebug->integer) {
+                            const str targetname = m_VMStack.GetTop().stringValue();
+                            m_VMStack.GetTop().setListenerValue(NULL);
+                            ScriptError("Targetname '%s' does not exist.", targetname.c_str());
+                        } else {
+                            m_VMStack.GetTop().setListenerValue(NULL);
+                        }
+                    } else if (targetList->list.NumObjects() == 1) {
+                        // single listener
+                        m_VMStack.GetTop().setListenerValue(targetList->list.ObjectAt(1));
+                    } else if (targetList->list.NumObjects() > 1) {
+                        // multiple listeners
+                        m_VMStack.GetTop().setContainerValue((Container<SafePtr<Listener>> *)&targetList->list);
+                    }
+                    break;
+
+                case OP_VAR_UN_NOT:
+                    VM_SYNC();
+                    sp->setIntValue(sp->booleanValue());
+                    break;
+
+                case OP_DONE:
+                    VM_SYNC();
+                    End();
+                    VM_RELOAD();
+                    break;
+
+                case OP_NOP:
+                    break;
+
+                default:
+                    assert(!"Invalid opcode");
+                    if (*opcode < OP_MAX) {
+                        gi.DPrintf("unknown opcode %d ('%s')\n", *opcode, OpcodeName(*opcode));
+                    } else {
+                        gi.DPrintf("unknown opcode %d\n", *opcode);
+                    }
                     break;
                 }
 
-                VM_DPrintf("Update of script position - This is not an error.\n");
-                VM_DPrintf("=================================================\n");
-                m_ScriptClass->GetScript()->PrintSourcePos(opcode, true);
-                VM_DPrintf("=================================================\n");
+                Director.cmdCount++;
 
-                Director.cmdCount = 0;
+                if (VM_UNLIKELY(Director.cmdCount >= 15000)) {
+                    if (!Director.cmdTime) {
+                        Director.cmdTime  = gi.Milliseconds();
+                        Director.cmdCount = 0;
+                        continue;
+                    }
+
+                    if (gi.Milliseconds() - Director.cmdTime < Director.maxTime) {
+                        Director.cmdCount = 0;
+                        continue;
+                    }
+
+                    // The maximum execution time was reached
+                    VM_SYNC();
+                    if (level.m_LoopProtection) {
+                        Director.cmdTime = gi.Milliseconds();
+
+                        GetScript()->PrintSourcePos(m_CodePos, true);
+                        gi.DPrintf2("\n");
+
+                        state = STATE_EXECUTION;
+
+                        if (level.m_LoopDrop) {
+                            ScriptException::next_abort = -1;
+                        }
+
+                        ScriptError("Command overflow. Possible infinite loop in thread.\n");
+                        break;
+                    }
+
+                    VM_DPrintf("Update of script position - This is not an error.\n");
+                    VM_DPrintf("=================================================\n");
+                    m_ScriptClass->GetScript()->PrintSourcePos(opcode, true);
+                    VM_DPrintf("=================================================\n");
+
+                    Director.cmdCount = 0;
+                }
             }
+
+            m_CodePos = pc;
+            m_VMStack.SetTopPtr(sp);
+#undef VM_SYNC
+#undef VM_RELOAD
         } catch (ScriptException& exc) {
             HandleScriptException(exc);
         }
@@ -1886,7 +2169,7 @@ void ScriptVM::Execute(ScriptVariable *data, int dataSize, str label)
 
     Director.stackCount--;
 
-    if (g_scripttrace->integer && CanScriptTracePrint()) {
+    if (VM_UNLIKELY(g_scripttrace->integer != 0) && CanScriptTracePrint()) {
         gi.DPrintf2(
             "---FRAME: %i (%p) -------------------------------------------------------------------\n",
             Director.stackCount,
@@ -1956,7 +2239,7 @@ Sets the starting virtual machine parameters
 */
 void ScriptVM::SetFastData(ScriptVariable *data, int dataSize)
 {
-    if (fastEvent.data) {
+    if (m_pOldData) {
         fastEvent.data     = m_pOldData;
         fastEvent.dataSize = m_OldDataSize;
 
@@ -1967,7 +2250,7 @@ void ScriptVM::SetFastData(ScriptVariable *data, int dataSize)
     }
 
     if (dataSize) {
-        fastEvent.data     = new ScriptVariable[dataSize];
+        fastEvent.AllocDataStorage((unsigned int)dataSize);
         fastEvent.dataSize = dataSize;
 
         for (int i = 0; i < dataSize; i++) {
@@ -2247,15 +2530,4 @@ bool ScriptVM::CanScriptTracePrint(void)
         return false;
     }
     return true;
-}
-
-void ScriptVM::fetchOpcodeValue(void *outValue, size_t size)
-{
-    Com_Memcpy(outValue, m_CodePos, size);
-    m_CodePos += size;
-}
-
-void ScriptVM::fetchActualOpcodeValue(void *outValue, size_t size)
-{
-    Com_Memcpy(outValue, m_CodePos, size);
 }

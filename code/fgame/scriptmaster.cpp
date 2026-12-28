@@ -622,6 +622,8 @@ void ScriptMaster::InitConstStrings(void)
             Event::setterCommandList[name] = eventnum;
         }
     }
+
+    Event::BuildFastCommandTables();
 }
 
 ScriptThread *ScriptMaster::CreateThread(str filename, str label, Listener *self)

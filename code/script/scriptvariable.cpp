@@ -41,6 +41,58 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include <utility>
 
+struct ScriptVec3Storage {
+    float v[3];
+};
+
+static MEM_BlockAlloc<SafePtr<Listener>, 512> ScriptListener_allocator;
+static MEM_BlockAlloc<ScriptVec3Storage, 512> ScriptVec3_allocator;
+static MEM_BlockAlloc<str, 512>               ScriptStr_allocator;
+
+static inline SafePtr<Listener> *AllocScriptListener(Listener *val)
+{
+    return ::new (ScriptListener_allocator.Alloc()) SafePtr<Listener>(val);
+}
+
+static inline SafePtr<Listener> *AllocScriptListenerCopy(const SafePtr<Listener>& val)
+{
+    return ::new (ScriptListener_allocator.Alloc()) SafePtr<Listener>(val);
+}
+
+static inline void FreeScriptListener(SafePtr<Listener> *ptr)
+{
+    ptr->~SafePtr<Listener>();
+    ScriptListener_allocator.Free(ptr);
+}
+
+static inline float *AllocScriptVec3()
+{
+    return static_cast<ScriptVec3Storage *>(ScriptVec3_allocator.Alloc())->v;
+}
+
+static inline void FreeScriptVec3(float *ptr)
+{
+    ScriptVec3_allocator.Free(ptr);
+}
+
+#if defined(ARCHIVE_SUPPORTED)
+static inline str *AllocScriptStr()
+{
+    return ::new (ScriptStr_allocator.Alloc()) str();
+}
+#endif
+
+static inline str *AllocScriptStrCopy(const str& val)
+{
+    return ::new (ScriptStr_allocator.Alloc()) str(val);
+}
+
+static inline void FreeScriptStr(str *ptr)
+{
+    ptr->~str();
+    ScriptStr_allocator.Free(ptr);
+}
+
 template<>
 int HashCode<ScriptVariable>(const ScriptVariable& key)
 {
@@ -205,7 +257,7 @@ void ScriptVariable::ArchiveInternal(Archiver& arc)
     switch (type) {
     case VARIABLE_STRING:
         if (arc.Loading()) {
-            m_data.stringValue = new str;
+            m_data.stringValue = AllocScriptStr();
         }
 
         arc.ArchiveString(m_data.stringValue);
@@ -238,7 +290,7 @@ void ScriptVariable::ArchiveInternal(Archiver& arc)
 
     case VARIABLE_LISTENER:
         if (arc.Loading()) {
-            m_data.listenerValue = new SafePtr<Listener>;
+            m_data.listenerValue = AllocScriptListener(NULL);
         }
 
         arc.ArchiveSafePointer(m_data.listenerValue);
@@ -271,7 +323,7 @@ void ScriptVariable::ArchiveInternal(Archiver& arc)
 
     case VARIABLE_VECTOR:
         if (arc.Loading()) {
-            m_data.vectorValue = new float[3];
+            m_data.vectorValue = AllocScriptVec3();
         }
 
         arc.ArchiveVec3(m_data.vectorValue);
@@ -523,7 +575,7 @@ void ScriptVariable::ClearInternal()
     switch (GetType()) {
     case VARIABLE_STRING:
         if (m_data.stringValue) {
-            delete m_data.stringValue;
+            FreeScriptStr(m_data.stringValue);
             m_data.stringValue = NULL;
         }
 
@@ -551,7 +603,7 @@ void ScriptVariable::ClearInternal()
 
     case VARIABLE_LISTENER:
         if (m_data.listenerValue) {
-            delete m_data.listenerValue;
+            FreeScriptListener(m_data.listenerValue);
             m_data.listenerValue = NULL;
         }
 
@@ -571,8 +623,10 @@ void ScriptVariable::ClearInternal()
         break;
 
     case VARIABLE_VECTOR:
-        delete[] m_data.vectorValue;
-        m_data.vectorValue = NULL;
+        if (m_data.vectorValue) {
+            FreeScriptVec3(m_data.vectorValue);
+            m_data.vectorValue = NULL;
+        }
         break;
 
     default:
@@ -1466,11 +1520,16 @@ void ScriptVariable::setIntValue(int newvalue)
 
 void ScriptVariable::setListenerValue(Listener *newvalue)
 {
+    if (type == VARIABLE_LISTENER && m_data.listenerValue) {
+        *m_data.listenerValue = newvalue;
+        return;
+    }
+
     ClearInternal();
 
     type = VARIABLE_LISTENER;
 
-    m_data.listenerValue = new SafePtr<Listener>(newvalue);
+    m_data.listenerValue = AllocScriptListener(newvalue);
 }
 
 void ScriptVariable::setPointer(const ScriptVariable& newvalue)
@@ -1490,22 +1549,28 @@ void ScriptVariable::setRefValue(ScriptVariable *ref)
 
 void ScriptVariable::setStringValue(str newvalue)
 {
-    str *s;
+    if (type == VARIABLE_STRING && m_data.stringValue) {
+        *m_data.stringValue = std::move(newvalue);
+        return;
+    }
 
     ClearInternal();
     type = VARIABLE_STRING;
 
-    s = new str(newvalue);
-
-    m_data.stringValue = s;
+    m_data.stringValue = AllocScriptStrCopy(newvalue);
 }
 
 void ScriptVariable::setVectorValue(const Vector& newvector)
 {
+    if (type == VARIABLE_VECTOR && m_data.vectorValue) {
+        newvector.copyTo(m_data.vectorValue);
+        return;
+    }
+
     ClearInternal();
 
     type               = VARIABLE_VECTOR;
-    m_data.vectorValue = new float[3];
+    m_data.vectorValue = AllocScriptVec3();
     newvector.copyTo(m_data.vectorValue);
 }
 
@@ -1746,7 +1811,7 @@ void ScriptVariable::operator/=(const ScriptVariable& value)
         break;
 
     case VARIABLE_VECTOR + VARIABLE_VECTOR *VARIABLE_MAX: // ( vector ) / ( vector )
-        m_data.vectorValue = vec_zero;
+        VectorClear(m_data.vectorValue);
 
         if (value.m_data.vectorValue[0] != 0) {
             m_data.vectorValue[0] = m_data.vectorValue[0] / value.m_data.vectorValue[0];
@@ -1857,7 +1922,7 @@ void ScriptVariable::operator%=(const ScriptVariable& value)
         break;
 
     case VARIABLE_VECTOR + VARIABLE_VECTOR *VARIABLE_MAX: // ( vector ) % ( vector )
-        m_data.vectorValue = vec_zero;
+        VectorClear(m_data.vectorValue);
 
         if (value.m_data.vectorValue[0] != 0) {
             m_data.vectorValue[0] = fmod(m_data.vectorValue[0], value.m_data.vectorValue[0]);
@@ -2074,7 +2139,7 @@ bool ScriptVariable::operator==(const ScriptVariable& value)
 
 ScriptVariable& ScriptVariable::operator=(const ScriptVariable& variable)
 {
-    if (type == variable.GetType() && m_data.anyValue == variable.m_data.anyValue) {
+    if (this == &variable) {
         return *this;
     }
 
@@ -2092,7 +2157,7 @@ ScriptVariable& ScriptVariable::operator=(const ScriptVariable& variable)
             break;
 
         case VARIABLE_STRING:
-            m_data.stringValue = new str(*variable.m_data.stringValue);
+            m_data.stringValue = AllocScriptStrCopy(*variable.m_data.stringValue);
             break;
 
         case VARIABLE_FLOAT:
@@ -2108,7 +2173,7 @@ ScriptVariable& ScriptVariable::operator=(const ScriptVariable& variable)
             break;
 
         case VARIABLE_LISTENER:
-            m_data.listenerValue = new SafePtr<Listener>(*variable.m_data.listenerValue);
+            m_data.listenerValue = AllocScriptListenerCopy(*variable.m_data.listenerValue);
             break;
 
         case VARIABLE_ARRAY:
@@ -2135,7 +2200,7 @@ ScriptVariable& ScriptVariable::operator=(const ScriptVariable& variable)
             break;
 
         case VARIABLE_VECTOR:
-            m_data.vectorValue = (float *)new float[3];
+            m_data.vectorValue = AllocScriptVec3();
             VectorCopy(variable.m_data.vectorValue, m_data.vectorValue);
             break;
         }

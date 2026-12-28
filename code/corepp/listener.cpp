@@ -68,7 +68,82 @@ con_map<const_str, unsigned int> Event::returnCommandList;
 con_map<const_str, unsigned int> Event::getterCommandList;
 con_map<const_str, unsigned int> Event::setterCommandList;
 
+uint32_t *Event::fastPropEventTable     = NULL;
+uint32_t  Event::fastPropEventTableSize = 0;
+
+void Event::ClearFastCommandTables(void)
+{
+    if (fastPropEventTable) {
+        delete[] fastPropEventTable;
+        fastPropEventTable     = NULL;
+        fastPropEventTableSize = 0;
+    }
+}
+
+void Event::BuildFastCommandTables(void)
+{
+    ClearFastCommandTables();
+
+    const_str maxKey = 0;
+    bool      hasAny = false;
+
+    {
+        con_map_enum<const_str, unsigned int> en(getterCommandList);
+        for (en.NextValue(); en.CurrentValue() != NULL; en.NextValue()) {
+            const_str k = *en.CurrentKey();
+            if (!hasAny || k > maxKey) {
+                maxKey = k;
+                hasAny = true;
+            }
+        }
+    }
+    {
+        con_map_enum<const_str, unsigned int> en(setterCommandList);
+        for (en.NextValue(); en.CurrentValue() != NULL; en.NextValue()) {
+            const_str k = *en.CurrentKey();
+            if (!hasAny || k > maxKey) {
+                maxKey = k;
+                hasAny = true;
+            }
+        }
+    }
+
+    if (!hasAny || (uint32_t)maxKey >= 0xFFFFFu) {
+        return;
+    }
+
+    uint32_t tableSize     = (uint32_t)maxKey + 1u;
+    fastPropEventTable     = new uint32_t[tableSize]();
+    fastPropEventTableSize = tableSize;
+
+    {
+        con_map_enum<const_str, unsigned int> en(getterCommandList);
+        for (en.NextValue(); en.CurrentValue() != NULL; en.NextValue()) {
+            const_str    k = *en.CurrentKey();
+            unsigned int v = *en.CurrentValue();
+            if (k < tableSize && v <= 0xFFFFu) {
+                fastPropEventTable[k] = (fastPropEventTable[k] & 0xFFFF0000u) | (v & 0xFFFFu);
+            }
+        }
+    }
+    {
+        con_map_enum<const_str, unsigned int> en(setterCommandList);
+        for (en.NextValue(); en.CurrentValue() != NULL; en.NextValue()) {
+            const_str    k = *en.CurrentKey();
+            unsigned int v = *en.CurrentValue();
+            if (k < tableSize && v <= 0xFFFFu) {
+                fastPropEventTable[k] = (fastPropEventTable[k] & 0x0000FFFFu) | ((v & 0xFFFFu) << 16);
+            }
+        }
+    }
+}
+
 #endif
+
+static_assert(
+    sizeof(ScriptVariable) <= Event::EVENT_INLINE_ELEM_SIZE && alignof(ScriptVariable) <= 8,
+    "Event::inlineStorage must fit ScriptVariable"
+);
 
 EventQueueNode Event::EventQueue;
 
@@ -446,10 +521,18 @@ void Event::Archive(Archiver& arc)
     Class::Archive(arc);
 
     arc.ArchiveUnsignedShort(&eventnum);
-    arc.ArchiveUnsignedShort(&dataSize);
 
     if (arc.Loading()) {
-        data = new ScriptVariable[dataSize + 1];
+        unsigned short loadedSize = 0;
+        arc.ArchiveUnsignedShort(&loadedSize);
+        Clear();
+        if (loadedSize >= 65535u) {
+            EVENT_Error(ERR_DROP, "Event::Archive: invalid archived argument count %u", (unsigned int)loadedSize);
+        }
+        AllocDataStorage((unsigned int)loadedSize + 1);
+        dataSize = loadedSize;
+    } else {
+        arc.ArchiveUnsignedShort(&dataSize);
     }
 
     for (int i = dataSize; i > 0; i--) {
@@ -639,6 +722,7 @@ void L_ShutdownEvents(void)
     Event::commandList.clear();
     Event::eventDefList.clear();
 #ifdef WITH_SCRIPT_ENGINE
+    Event::ClearFastCommandTables();
     Event::normalCommandList.clear();
     Event::returnCommandList.clear();
     Event::getterCommandList.clear();
@@ -1932,6 +2016,10 @@ Finds an event that act as a write-variable
 */
 unsigned int Event::FindSetterEventNum(const_str s)
 {
+    if (fastPropEventTable) {
+        return (s < fastPropEventTableSize) ? (fastPropEventTable[s] >> 16) : 0;
+    }
+
     unsigned int *eventnum = setterCommandList.find(s);
     if (eventnum) {
         return *eventnum;
@@ -1949,6 +2037,10 @@ Finds an event that act as a read-variable
 */
 unsigned int Event::FindGetterEventNum(const_str s)
 {
+    if (fastPropEventTable) {
+        return (s < fastPropEventTableSize) ? (fastPropEventTable[s] & 0xFFFFu) : 0;
+    }
+
     unsigned int *eventnum = getterCommandList.find(s);
     if (eventnum) {
         return *eventnum;
@@ -2250,21 +2342,52 @@ Event::Event(
 Event
 =======================
 */
+ScriptVariable *Event::AllocDataStorage(unsigned int count)
+{
+    if (count == 0) {
+        data        = NULL;
+        dataSize    = 0;
+        maxDataSize = 0;
+        return NULL;
+    }
+
+    if (count <= EVENT_INLINE_ARGS) {
+        ScriptVariable *base = ::new ((void *)inlineStorage) ScriptVariable();
+        for (unsigned int i = 1; i < count; i++) {
+            ::new ((void *)(base + i)) ScriptVariable();
+        }
+        data        = base;
+        dataSize    = 0;
+        maxDataSize = (unsigned short)count;
+        return base;
+    }
+
+    if (count > 65535u) {
+        EVENT_Error(ERR_DROP, "Event::AllocDataStorage: argument count %u exceeds 65535", count);
+    }
+
+    data        = new ScriptVariable[count];
+    dataSize    = 0;
+    maxDataSize = (unsigned short)count;
+    return data;
+}
+
 Event::Event(const Event& ev)
 {
-    fromScript  = ev.fromScript;
-    eventnum    = ev.eventnum;
-    dataSize    = ev.dataSize;
-    maxDataSize = ev.maxDataSize;
+    fromScript = ev.fromScript;
+    eventnum   = ev.eventnum;
 
-    if (dataSize) {
-        data = new ScriptVariable[maxDataSize];
+    if (ev.dataSize) {
+        AllocDataStorage(ev.dataSize);
+        dataSize = ev.dataSize;
 
         for (int i = 0; i < dataSize; i++) {
             data[i] = ev.data[i];
         }
     } else {
-        data = NULL;
+        data        = NULL;
+        dataSize    = 0;
+        maxDataSize = 0;
     }
 
 #ifdef _DEBUG
@@ -2274,21 +2397,22 @@ Event::Event(const Event& ev)
 
 Event::Event(const Event& ev, int numArgs)
 {
-    fromScript  = ev.fromScript;
-    eventnum    = ev.eventnum;
-    dataSize    = ev.dataSize;
-    maxDataSize = ev.maxDataSize;
+    fromScript = ev.fromScript;
+    eventnum   = ev.eventnum;
 
-    if (dataSize) {
-        data = new ScriptVariable[maxDataSize];
+    if (ev.dataSize) {
+        AllocDataStorage(ev.dataSize);
+        dataSize = ev.dataSize;
 
         for (int i = 0; i < dataSize; i++) {
             data[i] = ev.data[i];
         }
+    } else if (numArgs > 0) {
+        AllocDataStorage((unsigned int)numArgs);
     } else {
-        data        = new ScriptVariable[numArgs];
+        data        = NULL;
         dataSize    = 0;
-        maxDataSize = numArgs;
+        maxDataSize = 0;
     }
 
 #ifdef _DEBUG
@@ -2298,20 +2422,31 @@ Event::Event(const Event& ev, int numArgs)
 
 Event::Event(Event&& ev)
 {
-    fromScript  = ev.fromScript;
-    eventnum    = ev.eventnum;
-    dataSize    = ev.dataSize;
-    maxDataSize = ev.maxDataSize;
-    data        = ev.data;
+    fromScript = ev.fromScript;
+    eventnum   = ev.eventnum;
+
+    if (ev.data && (const void *)ev.data == (const void *)ev.inlineStorage) {
+        const unsigned int cap = ev.maxDataSize > ev.dataSize ? ev.maxDataSize : ev.dataSize;
+        AllocDataStorage(cap);
+        dataSize = ev.dataSize;
+        for (int i = 0; i < dataSize; i++) {
+            data[i] = std::move(ev.data[i]);
+        }
+        ev.Clear();
+    } else {
+        dataSize       = ev.dataSize;
+        maxDataSize    = ev.maxDataSize;
+        data           = ev.data;
+        ev.data        = NULL;
+        ev.dataSize    = 0;
+        ev.maxDataSize = 0;
+    }
 
 #ifdef _DEBUG
     name = ev.name;
 #endif
 
-    ev.data        = NULL;
-    ev.dataSize    = 0;
-    ev.maxDataSize = 0;
-    ev.eventnum    = 0;
+    ev.eventnum = 0;
 
 #ifdef _DEBUG
     ev.name = NULL;
@@ -2347,11 +2482,16 @@ Initializes the event with the specified index
 */
 Event::Event(int index, int numArgs)
 {
-    fromScript  = false;
-    eventnum    = index;
-    data        = new ScriptVariable[numArgs];
-    dataSize    = 0;
-    maxDataSize = numArgs;
+    fromScript = false;
+    eventnum   = index;
+
+    if (numArgs > 0) {
+        AllocDataStorage((unsigned int)numArgs);
+    } else {
+        data        = NULL;
+        dataSize    = 0;
+        maxDataSize = 0;
+    }
 
 #ifdef _DEBUG
     name = GetEventName(index);
@@ -2396,15 +2536,14 @@ Event::Event(const char *command, int numArgs)
         EVENT_DPrintf("^~^~^ Event '%s' does not exist.\n", command);
     }
 
-    fromScript  = qfalse;
-    maxDataSize = numArgs;
+    fromScript = qfalse;
 
-    if (numArgs) {
-        data     = new ScriptVariable[numArgs];
-        dataSize = 0;
+    if (numArgs > 0) {
+        AllocDataStorage((unsigned int)numArgs);
     } else {
-        dataSize = 0;
-        data     = NULL;
+        dataSize    = 0;
+        maxDataSize = 0;
+        data        = NULL;
     }
 
 #ifdef _DEBUG
@@ -2424,20 +2563,25 @@ Event::~Event()
 
 Event& Event::operator=(const Event& ev)
 {
-    Clear();
-    fromScript  = ev.fromScript;
-    eventnum    = ev.eventnum;
-    dataSize    = ev.dataSize;
-    maxDataSize = ev.maxDataSize;
+    if (this == &ev) {
+        return *this;
+    }
 
-    if (dataSize) {
-        data = new ScriptVariable[dataSize];
+    Clear();
+    fromScript = ev.fromScript;
+    eventnum   = ev.eventnum;
+
+    if (ev.dataSize) {
+        AllocDataStorage(ev.dataSize);
+        dataSize = ev.dataSize;
 
         for (int i = 0; i < dataSize; i++) {
             data[i] = ev.data[i];
         }
     } else {
-        data = NULL;
+        data        = NULL;
+        dataSize    = 0;
+        maxDataSize = 0;
     }
 
 #ifdef _DEBUG
@@ -2449,21 +2593,36 @@ Event& Event::operator=(const Event& ev)
 
 Event& Event::operator=(Event&& ev)
 {
+    if (this == &ev) {
+        return *this;
+    }
+
     Clear();
-    fromScript  = ev.fromScript;
-    eventnum    = ev.eventnum;
-    dataSize    = ev.dataSize;
-    maxDataSize = ev.maxDataSize;
-    data        = ev.data;
+    fromScript = ev.fromScript;
+    eventnum   = ev.eventnum;
+
+    if (ev.data && (const void *)ev.data == (const void *)ev.inlineStorage) {
+        const unsigned int cap = ev.maxDataSize > ev.dataSize ? ev.maxDataSize : ev.dataSize;
+        AllocDataStorage(cap);
+        dataSize = ev.dataSize;
+        for (int i = 0; i < dataSize; i++) {
+            data[i] = std::move(ev.data[i]);
+        }
+        ev.Clear();
+    } else {
+        dataSize       = ev.dataSize;
+        maxDataSize    = ev.maxDataSize;
+        data           = ev.data;
+        ev.data        = NULL;
+        ev.dataSize    = 0;
+        ev.maxDataSize = 0;
+    }
 
 #ifdef _DEBUG
     name = ev.name;
 #endif
 
-    ev.data        = NULL;
-    ev.dataSize    = 0;
-    ev.maxDataSize = 0;
-    ev.eventnum    = 0;
+    ev.eventnum = 0;
 
 #ifdef _DEBUG
     ev.name = NULL;
@@ -2651,7 +2810,13 @@ Clear
 void Event::Clear(void)
 {
     if (data) {
-        delete[] data;
+        if ((const void *)data == (const void *)inlineStorage) {
+            for (unsigned int i = 0; i < maxDataSize; i++) {
+                data[i].~ScriptVariable();
+            }
+        } else {
+            delete[] data;
+        }
 
         data        = NULL;
         dataSize    = 0;
@@ -2810,32 +2975,56 @@ GetValue
 */
 ScriptVariable& Event::GetValue(void)
 {
-    ScriptVariable *tmp;
-    int             i;
-
     if (fromScript) {
         // an event method will emit the return value
         // to the first index of the array
         // so there is no reallocation
         if (!data) {
-            data        = new ScriptVariable[1];
-            dataSize    = 1;
-            maxDataSize = 1;
+            AllocDataStorage(1);
+            dataSize = 1;
         }
         return data[0];
     }
 
+    if (!data) {
+        ScriptVariable *base = ::new ((void *)inlineStorage) ScriptVariable();
+        data        = base;
+        maxDataSize = 1;
+        dataSize    = 1;
+        return data[0];
+    }
+
     if (dataSize == maxDataSize) {
-        tmp = data;
+        if ((const void *)data == (const void *)inlineStorage && maxDataSize < EVENT_INLINE_ARGS) {
+            ::new ((void *)(data + maxDataSize)) ScriptVariable();
+            maxDataSize++;
+            dataSize++;
+            return data[dataSize - 1];
+        }
 
-        maxDataSize += 3;
-        data = new ScriptVariable[maxDataSize];
+        ScriptVariable    *tmp       = data;
+        bool               wasInline = ((const void *)tmp == (const void *)inlineStorage);
+        unsigned int       oldMax    = maxDataSize;
+        unsigned int       newMax    = oldMax + 3u;
+        if (newMax > 0xFFFFu) {
+            newMax = 0xFFFFu;
+        }
+        if (newMax <= oldMax) {
+            EVENT_Error(ERR_DROP, "Event::GetValue: argument count overflow");
+        }
 
-        if (tmp != NULL) {
-            for (i = 0; i < dataSize; i++) {
-                data[i] = std::move(tmp[i]);
+        maxDataSize = (unsigned short)newMax;
+        data        = new ScriptVariable[maxDataSize];
+
+        for (unsigned int i = 0; i < dataSize; i++) {
+            data[i] = std::move(tmp[i]);
+        }
+
+        if (wasInline) {
+            for (unsigned int i = 0; i < oldMax; i++) {
+                tmp[i].~ScriptVariable();
             }
-
+        } else {
             delete[] tmp;
         }
     }

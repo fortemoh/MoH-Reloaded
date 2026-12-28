@@ -301,11 +301,15 @@ public:
 class Event : public Class
 {
 public:
+    static constexpr unsigned int EVENT_INLINE_ARGS      = 5;
+    static constexpr unsigned int EVENT_INLINE_ELEM_SIZE = 16;
+
     qboolean           fromScript;
     short unsigned int eventnum;
     short unsigned int dataSize;
     short unsigned int maxDataSize;
     ScriptVariable    *data;
+    alignas(8) unsigned char inlineStorage[EVENT_INLINE_ARGS * EVENT_INLINE_ELEM_SIZE];
 
 #ifdef _DEBUG
     // should be used only for debugging purposes
@@ -325,6 +329,21 @@ public:
     static con_map<const_str, unsigned int> returnCommandList;
     static con_map<const_str, unsigned int> getterCommandList;
     static con_map<const_str, unsigned int> setterCommandList;
+
+#ifdef WITH_SCRIPT_ENGINE
+    // Dense const_str-indexed packed (getter | (setter << 16)) lookup table.
+    // 0 means neither getter nor setter exists for that const_str.
+    static uint32_t *fastPropEventTable;
+    static uint32_t  fastPropEventTableSize;
+
+    static void BuildFastCommandTables(void);
+    static void ClearFastCommandTables(void);
+
+    static inline uint32_t FindPropEventsPacked(const_str s)
+    {
+        return (s < fastPropEventTableSize) ? fastPropEventTable[s] : 0;
+    }
+#endif
 
     static void LoadEvents(void);
 
@@ -418,7 +437,8 @@ public:
     void AddVector(const Vector& vector);
     void CopyValues(const ScriptVariable *values, size_t count);
 
-    void Clear(void);
+    ScriptVariable *AllocDataStorage(unsigned int count);
+    void            Clear(void);
 
     void CheckPos(int pos) const;
 
@@ -572,6 +592,12 @@ public:
 
     bool ProcessScriptEvent(Event& ev);
     bool ProcessScriptEvent(Event *ev);
+    inline void ProcessScriptEventDef(Event& ev, ResponseDef<Class> *responses)
+    {
+        if (responses && responses->response) {
+            (this->*(responses->response))(&ev);
+        }
+    }
 
 #ifdef WITH_SCRIPT_ENGINE
 

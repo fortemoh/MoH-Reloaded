@@ -1,4 +1,5 @@
 #include "../corepp/class.h"
+#include <cstdint>
 
 class con_timer : public Class
 {
@@ -6,14 +7,26 @@ public:
     class Element
     {
     public:
-        Class *obj;
-        int    inttime;
+        Class   *obj;
+        int      inttime;
+        uint64_t seq;
     };
 
 private:
     Container<con_timer::Element> m_Elements;
     bool                          m_bDirty;
+    bool                          m_bHeapDirty;
     int                           m_inttime;
+    uint64_t                      m_nextSeq;
+
+    static inline bool Earlier(const Element& a, const Element& b)
+    {
+        return (a.inttime < b.inttime) || (a.inttime == b.inttime && a.seq < b.seq);
+    }
+
+    void SiftUp(int idx);
+    void SiftDown(int idx, int count);
+    void EnsureHeap(void);
 
 public:
     con_timer();

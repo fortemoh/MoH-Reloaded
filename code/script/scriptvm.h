@@ -92,6 +92,7 @@ public:
 
     size_t          GetStackSize() const;
     ScriptVariable& SetTop(ScriptVariable& newTop);
+    inline void     SetTopPtr(ScriptVariable *newTop) { pTop = newTop; }
     ScriptVariable& GetTop() const;
     ScriptVariable& GetTop(size_t offset) const;
     ScriptVariable *GetTopPtr() const;
@@ -174,10 +175,10 @@ private:
     void executeCommand(Listener *listener, op_parmNum_t iParamCount, op_evName_t eventnum);
     template<bool bReturn>
     void executeCommandInternal(Event& ev, Listener *listener, ScriptVariable *fromVar, op_parmNum_t iParamCount);
-    bool executeGetter(Listener *listener, op_evName_t eventName);
-    bool executeSetter(Listener *listener, op_evName_t eventName);
-    void transferVarsToEvent(Event& ev, ScriptVariable *fromVar, op_parmNum_t count);
-    void checkValidEvent(Event& ev, Listener *listener);
+    bool                executeGetter(Listener *listener, op_evName_t eventName);
+    bool                executeSetter(Listener *listener, op_evName_t eventName);
+    void                transferVarsToEvent(Event& ev, ScriptVariable *fromVar, op_parmNum_t count);
+    ResponseDef<Class> *checkValidEvent(Event& ev, Listener *listener);
 
     void            loadTopInternal(Listener *listener);
     ScriptVariable *storeTopInternal(Listener *listener);
@@ -211,7 +212,8 @@ public:
     void End(const ScriptVariable& returnValue);
     void End(void);
 
-    void Execute(ScriptVariable *data = NULL, int dataSize = 0, str label = "");
+    void Execute(ScriptVariable *data = NULL, int dataSize = 0);
+    void Execute(ScriptVariable *data, int dataSize, const str& label);
     void NotifyDelete(void);
     void Resume(qboolean bForce = false);
     void Suspend(void);
@@ -241,8 +243,16 @@ private:
     void doJumpIf(bool booleanValue);
     bool doJumpVarIf(bool booleanValue);
 
-    void fetchOpcodeValue(void *outValue, size_t size);
-    void fetchActualOpcodeValue(void *outValue, size_t size);
+    inline void fetchOpcodeValue(void *outValue, size_t size)
+    {
+        Com_Memcpy(outValue, m_CodePos, size);
+        m_CodePos += size;
+    }
+
+    inline void fetchActualOpcodeValue(void *outValue, size_t size)
+    {
+        Com_Memcpy(outValue, m_CodePos, size);
+    }
 
     template<typename T>
     T fetchOpcodeValue()

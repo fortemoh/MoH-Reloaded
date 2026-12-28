@@ -41,7 +41,7 @@ protected:
 
 public:
     SafePtrBase();
-    virtual ~SafePtrBase();
+    ~SafePtrBase();
     void   InitSafePtr(Class *newptr);
     Class *Pointer(void);
     void   Clear(void);
@@ -168,26 +168,26 @@ public:
     SafePtr& operator=(SafePtr&& obj);
 
 #ifdef LINUX
-    friend bool operator== <>(SafePtr<T> a, T *b);
-    friend bool operator!= <>(SafePtr<T> a, T *b);
-    friend bool operator== <>(T *a, SafePtr<T> b);
-    friend bool operator!= <>(T *a, SafePtr<T> b);
-    friend bool operator== <>(SafePtr<T> a, SafePtr<T> b);
-    friend bool operator!= <>(SafePtr<T> a, SafePtr<T> b);
+    friend bool operator== <>(const SafePtr<T>& a, T *b);
+    friend bool operator!= <>(const SafePtr<T>& a, T *b);
+    friend bool operator== <>(T *a, const SafePtr<T>& b);
+    friend bool operator!= <>(T *a, const SafePtr<T>& b);
+    friend bool operator== <>(const SafePtr<T>& a, const SafePtr<T>& b);
+    friend bool operator!= <>(const SafePtr<T>& a, const SafePtr<T>& b);
 #else
     // The compiler/linker gets confused when the friend functions definition are not templated
     template<class U>
-    friend bool operator==(SafePtr<U> a, U *b);
+    friend bool operator==(const SafePtr<U>& a, U *b);
     template<class U>
-    friend bool operator!=(SafePtr<U> a, U *b);
+    friend bool operator!=(const SafePtr<U>& a, U *b);
     template<class U>
-    friend bool operator==(U *a, SafePtr<U> b);
+    friend bool operator==(U *a, const SafePtr<U>& b);
     template<class U>
-    friend bool operator!=(U *a, SafePtr<U> b);
+    friend bool operator!=(U *a, const SafePtr<U>& b);
     template<class U>
-    friend bool operator==(SafePtr<U> a, SafePtr<U> b);
+    friend bool operator==(const SafePtr<U>& a, const SafePtr<U>& b);
     template<class U>
-    friend bool operator!=(SafePtr<U> a, SafePtr<U> b);
+    friend bool operator!=(const SafePtr<U>& a, const SafePtr<U>& b);
 #endif
 
     bool operator!() const;
@@ -238,37 +238,37 @@ inline SafePtr<T>& SafePtr<T>::operator=(T *const obj)
 }
 
 template<class T>
-inline bool operator==(SafePtr<T> a, T *b)
+inline bool operator==(const SafePtr<T>& a, T *b)
 {
     return a.ptr == b;
 }
 
 template<class T>
-inline bool operator!=(SafePtr<T> a, T *b)
+inline bool operator!=(const SafePtr<T>& a, T *b)
 {
     return a.ptr != b;
 }
 
 template<class T>
-inline bool operator==(T *a, SafePtr<T> b)
+inline bool operator==(T *a, const SafePtr<T>& b)
 {
     return a == b.ptr;
 }
 
 template<class T>
-inline bool operator!=(T *a, SafePtr<T> b)
+inline bool operator!=(T *a, const SafePtr<T>& b)
 {
     return a != b.ptr;
 }
 
 template<class T>
-inline bool operator==(SafePtr<T> a, SafePtr<T> b)
+inline bool operator==(const SafePtr<T>& a, const SafePtr<T>& b)
 {
     return a.ptr == b.ptr;
 }
 
 template<class T>
-inline bool operator!=(SafePtr<T> a, SafePtr<T> b)
+inline bool operator!=(const SafePtr<T>& a, const SafePtr<T>& b)
 {
     return a.ptr != b.ptr;
 }

@@ -52,44 +52,63 @@ public:
 
 public:
     tempBlock_t *prev;
+    size_t       blockSize;
 };
 
-MEM_TempAlloc::MEM_TempAlloc()
+MEM_TempAlloc::MEM_TempAlloc(size_t blockSize)
 {
     m_CurrentMemoryBlock = nullptr;
     m_CurrentMemoryPos   = 0;
-    m_BlockSize          = 0;
+    m_BlockSize          = blockSize ? blockSize : 65536;
     m_LastPos            = 0;
 }
 
 void *MEM_TempAlloc::Alloc(size_t len)
 {
-    if (m_CurrentMemoryBlock && m_CurrentMemoryPos + len <= m_BlockSize) {
-        void *data = m_CurrentMemoryBlock->GetData(m_CurrentMemoryPos);
-        m_LastPos  = m_CurrentMemoryPos;
-        m_CurrentMemoryPos += len;
-        return data;
-    } else {
-        return CreateBlock(len);
-    }
+    return Alloc(len, 16);
 }
 
 void *MEM_TempAlloc::Alloc(size_t len, size_t alignment)
 {
-    if (m_CurrentMemoryBlock) {
-        if (m_CurrentMemoryPos % alignment != 0) {
-            m_CurrentMemoryPos += alignment - m_CurrentMemoryPos % alignment;
-        }
+    if (alignment < 1) {
+        alignment = 1;
+    }
 
-        if (m_CurrentMemoryPos + len <= m_BlockSize) {
-            void *data = m_CurrentMemoryBlock->GetData(m_CurrentMemoryPos);
-            m_LastPos  = m_CurrentMemoryPos;
-            m_CurrentMemoryPos += len;
+    if (m_CurrentMemoryBlock) {
+        const uintptr_t baseAddr = (uintptr_t)m_CurrentMemoryBlock->GetData();
+        const uintptr_t curAddr  = baseAddr + m_CurrentMemoryPos;
+        const size_t    rem      = (size_t)(curAddr % alignment);
+        const size_t    pad      = rem ? (alignment - rem) : 0;
+
+        if (pad <= m_CurrentMemoryBlock->blockSize - m_CurrentMemoryPos
+            && len <= m_CurrentMemoryBlock->blockSize - m_CurrentMemoryPos - pad) {
+            const size_t pos   = m_CurrentMemoryPos + pad;
+            void        *data  = m_CurrentMemoryBlock->GetData(pos);
+            m_LastPos          = pos;
+            m_CurrentMemoryPos = pos + len;
             return data;
         }
     }
 
-    return CreateBlock(len);
+    // Always align against physical (uintptr_t) addresses and reserve alignment-1
+    // slack bytes so both ZONE_DEBUG (56B memblock_t -> 8-byte aligned) and
+    // over-aligned (>16B) requests are strictly aligned without header alignas UB.
+    {
+        const size_t       pad        = (alignment > 1) ? (alignment - 1) : 0;
+        if (len > SIZE_MAX - pad) {
+            return NULL;
+        }
+        tempBlock_t *const prevActive = m_CurrentMemoryBlock;
+        uint8_t           *base       = (uint8_t *)CreateBlock(len + pad);
+        const uintptr_t    addr       = (uintptr_t)base;
+        const uintptr_t    rem        = addr % alignment;
+        const size_t       delta      = rem ? (size_t)(alignment - rem) : 0;
+        if (m_CurrentMemoryBlock != prevActive) {
+            m_LastPos          = delta;
+            m_CurrentMemoryPos = delta + len;
+        }
+        return base + delta;
+    }
 }
 
 void MEM_TempAlloc::FreeAll(void)
@@ -99,16 +118,30 @@ void MEM_TempAlloc::FreeAll(void)
         MEM_TempFree(m_CurrentMemoryBlock);
         m_CurrentMemoryBlock = prev_block;
     }
+    m_CurrentMemoryPos = 0;
+    m_LastPos          = 0;
 }
 
 void *MEM_TempAlloc::CreateBlock(size_t len)
 {
-    m_CurrentMemoryPos = len;
+    if (len > m_BlockSize && m_CurrentMemoryBlock) {
+        // Oversize allocation: keep the active chunk intact for subsequent small allocs.
+        tempBlock_t *bigBlock      = (tempBlock_t *)MEM_TempAllocate(sizeof(tempBlock_t) + len);
+        bigBlock->prev             = m_CurrentMemoryBlock->prev;
+        bigBlock->blockSize        = len;
+        m_CurrentMemoryBlock->prev = bigBlock;
+        return bigBlock->GetData();
+    }
+
+    const size_t allocSize = Q_max(m_BlockSize, len);
 
     // allocate a new block
-    tempBlock_t *prev_block    = m_CurrentMemoryBlock;
-    m_CurrentMemoryBlock       = (tempBlock_t *)MEM_TempAllocate(sizeof(tempBlock_t) + Q_max(m_BlockSize, len));
-    m_CurrentMemoryBlock->prev = prev_block;
+    tempBlock_t *prev_block         = m_CurrentMemoryBlock;
+    m_CurrentMemoryBlock            = (tempBlock_t *)MEM_TempAllocate(sizeof(tempBlock_t) + allocSize);
+    m_CurrentMemoryBlock->prev      = prev_block;
+    m_CurrentMemoryBlock->blockSize = allocSize;
+    m_LastPos                       = 0;
+    m_CurrentMemoryPos              = len;
     return m_CurrentMemoryBlock->GetData();
 }
 
