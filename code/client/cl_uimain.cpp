@@ -569,6 +569,8 @@ static int RL_ConnectKind(const char *said, int other)
     } kinds[] = {
         {"Server is full",       CE_FULL    },
         {"Invalid password",     CE_PASSWORD},
+        // (as the original's servers refuse a connect, and ours: SV_DirectConnect)
+        {"Server rejected connection:\nInvalid password", CE_PASSWORD},
         {"You are banned",       CE_BANNED  },
         {"You have been banned", CE_BANNED  },
         {"Banned",               CE_BANNED  },
