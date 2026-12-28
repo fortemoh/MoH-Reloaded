@@ -560,13 +560,14 @@ void CG_ClipMoveToEntities(
     centity_t     *cent;
     qboolean       met;
 
-    // A centered sweep can reject distant unrotated boxes before building a
-    // temporary model. Leave room for clip epsilon and coordinate rounding.
-    // A capsule uses its X half-width as radius, including on the Y axis.
+    // A sweep can reject distant unrotated boxes before building a temporary
+    // model. Leave room for clip epsilon and coordinate rounding. Only a
+    // centered one, our body's, meets a player where the server will have them.
     const qboolean centered = mins && maxs && mins[0] == -maxs[0] && mins[1] == -maxs[1]
                               && (!cylinder || maxs[0] <= maxs[1]);
+    const float overhang = mins && maxs ? CG_CapsuleOverhang(mins, maxs, cylinder) : 0.0f;
     const float x0 = Q_min(start[0], end[0]), x1 = Q_max(start[0], end[0]);
-    const float y0 = Q_min(start[1], end[1]), y1 = Q_max(start[1], end[1]);
+    const float y0 = Q_min(start[1], end[1]) - overhang, y1 = Q_max(start[1], end[1]) + overhang;
 
     for (i = 0; i < cg_numSolidEntities; i++) {
         cent = cg_solidEntities[i];
@@ -588,12 +589,12 @@ void CG_ClipMoveToEntities(
                 continue;
             }
             IntegerToBoundingBox(ent->solid, bmins, bmaxs);
-            if (centered && !(ent->eFlags & EF_LINKANGLES)) {
+            if (mins && maxs && !(ent->eFlags & EF_LINKANGLES)) {
                 const float *o = cent->netLerpOrigin;
                 float gap;
                 // Added: our own movement meets a player where the server will have them. No
                 // one gets further than this from the stock position in the time predicted
-                if (cg_moveTime && fabs(start[0] - o[0]) < 256.0f && fabs(start[1] - o[1]) < 256.0f
+                if (centered && cg_moveTime && fabs(start[0] - o[0]) < 256.0f && fabs(start[1] - o[1]) < 256.0f
                     && CG_MoveMeets(cent, start, mins, maxs, bmins, bmaxs, origin)) {
                     met         = qtrue;
                     cg_moveNear = qtrue;
