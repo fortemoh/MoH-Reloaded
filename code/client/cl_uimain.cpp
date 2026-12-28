@@ -141,6 +141,7 @@ enum {
     ID_VNO,
     ID_VCALL,
     ID_VFIELD,
+    ID_FORCE,   // the profile's Force Models
     ID_ROW  = 1000, // + the row shown
     ID_FAV  = ID_ROW + 1000,
     ID_PICK = ID_FAV + 1000, // + the model
@@ -1787,18 +1788,32 @@ static void RL_Browser(UIReloadedMenu *m, const rlView_t& v, float x, float y, f
     }
 }
 
+static void RL_Toggle(const rlView_t& v, float x, float y, bool on, bool hot, bool off = false)
+{
+    if (off) {
+        RL_Round(v, x, y, 56, 28, 14, RL_Rgb(255, 255, 255, 14));
+        RL_Round(v, x + 3, y + 3, 22, 22, 11, RL_Rgb(255, 255, 255, 40));
+        return;
+    }
+    RL_Round(v, x, y, 56, 28, 14, on ? (hot ? RL_BRASS_HOT : RL_BRASS) : RL_Rgb(255, 255, 255, hot ? 64 : 40));
+    RL_Round(v, x + (on ? 31 : 3), y + 3, 22, 22, 11, on ? RL_INK : RL_Rgb(214, 220, 228));
+}
+
 /*
 ================
 MULTIPLAYER's profile: the name (APPLY sets it), each side's model in a 3D view
 (the back layer places the views over the columns) under the side's
 emblem, and a list to pick it from (open: over the view, in the front
-layer), the pickers on the foot row's line
+layer), the pickers over the foot row's line; on it Force Models, everyone
+else drawn in the two models picked (cg_forceModel; cg_modelanim.c)
 ================
 */
 static void RL_Profile(UIReloadedMenu *m, const rlView_t& v, float x, float y, float w, float h)
 {
     static cvar_t *views[2];
-    const float    aw = 110, cw = (w - 2 * RL_PAD - 10) / 2, fy = y + h - RL_FOOT + (RL_FOOT - RL_CTRL) / 2;
+    const float    aw = 110, cw = (w - 2 * RL_PAD - 10) / 2;
+    // (Force Models on the foot row's line, the pickers over it)
+    const float    my = y + h - RL_FOOT + (RL_FOOT - RL_CTRL) / 2, fy = my - 10 - RL_CTRL;
     // the views: as tall as the figures fit the columns' width (arms out), on the pickers
     // (the emblems 44 across, 26 over the views, 16 under the name's line at least)
     const float    vh = Q_min(fy - 14 - (y + 148 + 16 + 70), cw * 2.5f), vy = fy - 14 - vh;
@@ -1838,6 +1853,15 @@ static void RL_Profile(UIReloadedMenu *m, const rlView_t& v, float x, float y, f
                 16, RL_FG, false, RL_LEFT, 0, RL_MID);
         RL_Arrow(v, cx + cw - 26, fy + fh / 2 - 4, 12, 8, rl_mm.pick == t, hot ? RL_FG : RL_FG_MUTED);
         m->Hit(v, cx, fy, cw, fh, ID_SELECT + t);
+    }
+    {
+        // (the whole row clicked, not the switch alone)
+        const float tw = w - 2 * RL_PAD - 56 - 16;
+
+        RL_Text(v, x + RL_PAD, my + 12, "Force Models", 17, RL_FG, false, RL_LEFT, 0, RL_MID, tw);
+        RL_Text(v, x + RL_PAD, my + 32, "Everyone else in these two models.", 14, RL_FG_MUTED, false, RL_LEFT, 0, RL_MID, tw);
+        RL_Toggle(v, x + w - RL_PAD - 56, my + RL_CTRL / 2 - 14, Cvar_VariableIntegerValue("cg_forceModel") != 0, m->Hot(ID_FORCE));
+        m->Hit(v, x + RL_PAD, my, w - 2 * RL_PAD, RL_CTRL, ID_FORCE);
     }
     if (rl_mm.pick >= 0) {
         // the side's models, over its view (scrolled by the wheel when they don't fit)
@@ -2277,9 +2301,6 @@ static const rlOpt_t rl_opts[] = {
     O_TOGGLE("Smooth Lagging Players", "A player whose updates come late keeps moving, not freezing.", "cg_remotePredictionPush", "1", OF_RP),
     O_TOGGLE("View Kick Prediction", "The weapon's kick timed to the server, not a round trip late.", "cg_viewkickPrediction", "0", 0),
     O_TOGGLE("Scoreboard Cursor", "Right-click while TAB is held: a cursor to sort the columns.", "cl_scoreboardcursor", "0", 0),
-    // (the models: MULTIPLAYER's profile's, dm_playermodel and dm_playergermanmodel; cg_modelanim.c)
-    O_SECTION(OT_GAMEPLAY, "PLAYERS", 0),
-    O_TOGGLE("Force Models", "Everyone else in the Allied and Axis models you picked.", "cg_forceModel", "0", 0),
     // (by the Field of View, which turns the view faster as it widens: cl_mouseturn_logic.h)
     O_SECTION(OT_GAMEPLAY, "MOUSE", OF_RIGHT),
     O_SLIDER("Sensitivity", "How far the view turns.", "sensitivity", "5", 0.1f, 20, 0.05f, OF_NOTCS),
@@ -3163,17 +3184,6 @@ static void RL_Cycle(UIReloadedMenu *m, const rlView_t& v, float x, float y, con
     m->Hit(v, x + 32, y, 228, 32, id + 1);
 }
 
-static void RL_Toggle(const rlView_t& v, float x, float y, bool on, bool hot, bool off = false)
-{
-    if (off) {
-        RL_Round(v, x, y, 56, 28, 14, RL_Rgb(255, 255, 255, 14));
-        RL_Round(v, x + 3, y + 3, 22, 22, 11, RL_Rgb(255, 255, 255, 40));
-        return;
-    }
-    RL_Round(v, x, y, 56, 28, 14, on ? (hot ? RL_BRASS_HOT : RL_BRASS) : RL_Rgb(255, 255, 255, hot ? 64 : 40));
-    RL_Round(v, x + (on ? 31 : 3), y + 3, 22, 22, 11, on ? RL_INK : RL_Rgb(214, 220, 228));
-}
-
 static void RL_Swatches(UIReloadedMenu *m, const rlView_t& v, int i, float right, float top, int id)
 {
     const char *const *c = rl_opts[i].choices;
@@ -4000,6 +4010,8 @@ void UIReloadedMenu::DrawMain(const rlView_t& v)
     // (the cvars it draws from: the cache draws again when one changes)
     UI_DrawDep(Cvar_Get("dm_playermodel", "", 0));
     UI_DrawDep(Cvar_Get("dm_playergermanmodel", "", 0));
+    // (the cgame's, made here before the first map loads it)
+    UI_DrawDep(Cvar_Get("cg_forceModel", "0", CVAR_ARCHIVE));
     if (m_back) {
         RL_Background(v);
         if (rl_mm.page == PAGE_PLAY) {
@@ -4534,6 +4546,9 @@ void UIReloadedMenu::ChooseMain(int id)
             rl_mm.pick    = t;
             rl_mm.pickTop = Q_max(0, RL_OwnIndex(t) - 3);
         }
+        break;
+    case ID_FORCE:
+        Cvar_Set("cg_forceModel", Cvar_VariableIntegerValue("cg_forceModel") ? "0" : "1");
         break;
     }
 }
