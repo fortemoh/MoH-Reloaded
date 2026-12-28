@@ -325,6 +325,80 @@ static void checkSlotWaits(void)
     puts("Ring reuse and ordered signal recovery at depths one through four passed");
 }
 
+static int retiredDeallocs;
+@interface TestRetired : NSObject
+@end
+@implementation TestRetired
+- (void)dealloc { retiredDeallocs++; }
+@end
+
+@interface TestStubFunction : NSObject
+@property MTLFunctionType functionType;
+@end
+@implementation TestStubFunction
+@end
+
+@interface TestFallbackDevice : NSObject
+@property int pipelinesCreated;
+@end
+@implementation TestFallbackDevice
+- (id)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)desc error:(NSError **)error {
+    (void)desc; (void)error;
+    self.pipelinesCreated++;
+    return [TestRetired new];
+}
+@end
+
+static void checkPipelineCacheSafety(void)
+{
+    // R13: validate disk-cached pipeline keys before indexing blend factors or shaders.
+    const uint32_t rgbMask = (MTLColorWriteMaskRed | MTLColorWriteMaskGreen | MTLColorWriteMaskBlue) << 12;
+    assert(MB_ValidPipelineKey(rgbMask | 1));
+    assert(MB_ValidPipelineKey(rgbMask | 1 | (1u << 3) | (4u << 4) | (5u << 8)));
+    assert(MB_ValidPipelineKey(MB_PIPE_CLEAR | rgbMask | MB_PIPE_TEMPORAL));
+    assert(MB_ValidPipelineKey(rgbMask | 3 | MB_PIPE_SPECIAL | ((uint32_t)MB_ENV_COMBINE << MB_PIPE_MODES_SHIFT)));
+
+    // Invalid blend factors (11..15), blend factors without blend bit, alpha write mask, bad modes, extra clear bits.
+    assert(!MB_ValidPipelineKey(rgbMask | (1u << 3) | (11u << 4) | (1u << 8)));
+    assert(!MB_ValidPipelineKey(rgbMask | (1u << 3) | (1u << 4) | (15u << 8)));
+    assert(!MB_ValidPipelineKey(rgbMask | (1u << 4)));
+    assert(!MB_ValidPipelineKey((MTLColorWriteMaskAlpha << 12) | 1));
+    assert(!MB_ValidPipelineKey(rgbMask | 1 | (1u << MB_PIPE_MODES_SHIFT)));
+    assert(!MB_ValidPipelineKey(rgbMask | 1 | MB_PIPE_SPECIAL | (5u << MB_PIPE_MODES_SHIFT)));
+    assert(!MB_ValidPipelineKey(rgbMask | 1 | MB_PIPE_SPECIAL | ((5u << 3) << MB_PIPE_MODES_SHIFT)));
+    assert(!MB_ValidPipelineKey(MB_PIPE_CLEAR | MB_PIPE_SPECIAL));
+    assert(!MB_ValidPipelineKey(0xffffffffu));
+
+    // R12: MB_AskSpecial reserves pipeline-table headroom for general pipelines.
+    mb_numPipelines = MB_PIPELINE_SLOTS * 3 / 4 - 1;
+    mb_numSpecialsAsked = 1;
+    assert(!MB_AskSpecial(rgbMask | 1 | MB_PIPE_SPECIAL, qfalse));
+    mb_numPipelines = 0;
+    mb_numSpecialsAsked = 0;
+
+    // Table-full fallback: MB_Pipeline still returns a functional retained pipeline and retires the prior fallback.
+    TestFallbackDevice *dev = [TestFallbackDevice new];
+    TestStubFunction *vs = [TestStubFunction new], *fs = [TestStubFunction new];
+    vs.functionType = MTLFunctionTypeVertex;
+    fs.functionType = MTLFunctionTypeFragment;
+    mb_device = (id)dev;
+    mb_clearVS = (id)vs;
+    mb_clearFS = (id)fs;
+    mb_numPipelines = MB_PIPELINE_SLOTS - 1;
+    int beforeDeallocs = retiredDeallocs;
+    void *p1 = MB_Pipeline(MB_PIPE_CLEAR | rgbMask);
+    assert(p1 != NULL && mb_fallbackPipeline != nil && dev.pipelinesCreated == 1);
+    void *p2 = MB_Pipeline(MB_PIPE_CLEAR | rgbMask);
+    assert(p2 != NULL && p2 != p1 && mb_fallbackPipeline != nil && dev.pipelinesCreated == 2 && mb_numRetired == 1);
+    mb_fallbackPipeline = nil;
+    MB_ReleaseRetired(UINT64_MAX);
+    assert(retiredDeallocs == beforeDeallocs + 2 && !mb_numRetired);
+    mb_numPipelines = 0;
+    mb_clearVS = mb_clearFS = nil;
+    mb_device = nil;
+    puts("Pipeline key validation, specialization headroom, and table-full fallback passed");
+}
+
 int main(void)
 {
     @autoreleasepool {
@@ -332,6 +406,7 @@ int main(void)
         checkRaster();
         checkStreams();
         checkSlotWaits();
+        checkPipelineCacheSafety();
         @try {
             MB_NewRingBuffer(4096); // no device, must stop before a zero-length ring can be selected
             assert(0);

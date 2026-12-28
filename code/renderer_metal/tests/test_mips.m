@@ -58,13 +58,14 @@ static void checkPipelines(void)
     assert(MB_CreatePipelines());
     assert(![mb_library.functionNames containsObject:@"mb_query_vs"]);
     const uint32_t key = (MTLColorWriteMaskRed | MTLColorWriteMaskGreen | MTLColorWriteMaskBlue) << 12 | 1 | MB_PIPE_TEMPORAL;
+    const int solidTex0 = (key & 7) | (MB_PipelineSolid(key) ? 8 : 0);
     MB_DeferTemporalKey(key);
     mbPrecachePipeline(1, qfalse, qfalse, 0, 0, qfalse);
-    assert(mb_numDeferred == 1 && !mb_stageTemporalFS[1] && !mb_stageTemporalVS);
+    assert(mb_numDeferred == 1 && !mb_stageTemporalFS[solidTex0] && !mb_stageTemporalVS);
     assert(MB_TemporalPipelines() && MB_TaaPipeline());
     MB_PrecacheDeferred();
     MB_PrecacheWaitAll();
-    assert(!mb_numDeferred && mb_stageTemporalFS[1] && mb_pipelines[MB_PipelineSlot(key)].object);
+    assert(!mb_numDeferred && mb_stageTemporalFS[solidTex0] && mb_pipelines[MB_PipelineSlot(key)].object);
     assert(!mb_statPipelinesAtDraw);
     puts("Metal startup and temporal pipelines passed");
 }
@@ -73,7 +74,7 @@ static void checkLevel(int level, int w, int h, int row, int size, const byte *e
 {
     byte actual[sizeof(pixels)];
     id<MTLTexture> tex = MB_OBJ(MB_BoundTexture()->texture);
-    assert(tex && size <= sizeof(actual));
+    assert(tex && size >= 0 && (size_t)size <= sizeof(actual));
     [tex getBytes:actual bytesPerRow:row fromRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:level];
     assert(!memcmp(expected, actual, size));
 }
@@ -121,6 +122,7 @@ int main(void)
         checkPipelines();
         mb_queue = [mb_device newCommandQueue];
         mb_frameEvent = [mb_device newSharedEvent];
+        mb_framesInFlight = 1;
         mb_ringBuffers[0] = MB_NewRingBuffer(4096);
         MB_SelectRing(0);
         unsigned name;
@@ -170,10 +172,7 @@ int main(void)
         memset(pixels + 32, 73, 4);
         mbTexSubImage2D(0, 0, 0, 1, 1, 1, MB_RGBA, MB_UNSIGNED_BYTE, pixels + 32);
         assert(t->blitSerial == mb_frameSerial);
-        id<MTLCommandBuffer> cmd = MB_UploadCommands();
-        [cmd commit];
-        [cmd waitUntilCompleted];
-        assert(cmd.status == MTLCommandBufferStatusCompleted);
+        MB_DrainCommands();
         checkLevel(0, 8, 8, 32, 256, pixels);
         const byte bgr[] = {1, 2, 3, 0, 4, 5, 6, 0};
         const byte rgba[] = {3, 2, 1, 255, 6, 5, 4, 255};
@@ -183,7 +182,9 @@ int main(void)
         assert(t->levels == 1 && t->format == MTLPixelFormatR8Unorm);
         checkLevel(0, 16, 4, 16, 64, pixels);
         mbDeleteTextures(1, &name);
+        MB_DrainCommands();
         MB_ReleaseRetired(UINT64_MAX);
+        assert(!mb_numRetired);
         puts("mips: RGBA, RGB, alpha, BC1-3, partial chains and dynamic updates passed");
     }
 }

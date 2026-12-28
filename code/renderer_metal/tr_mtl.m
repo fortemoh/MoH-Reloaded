@@ -100,7 +100,7 @@ static id<MTLCommandQueue>			mb_queue;
 static id<MTLLibrary>				mb_library;
 static id<MTLRenderPipelineState>	mb_finalPipeline;
 static id<MTLFunction>				mb_stageVS;
-static id<MTLFunction>				mb_stageFS[8];		// [texMask | alphaTest << 2]
+static id<MTLFunction>				mb_stageFS[16];		// [texMask | alphaTest << 2 | solid << 3]
 static id<MTLFunction>				mb_clearVS, mb_clearFS;
 static CAMetalLayer					*mb_layer;
 static id<MTLTexture>				mb_sceneColor;		// offscreen RGBA8, what the front end renders into
@@ -333,7 +333,7 @@ static id<MTLTexture>				mb_taaHistory[2];		// RGB10A2Unorm, the anti-aliased sc
 static int							mb_taaCurrent;			// the history the last scene wrote
 static uint64_t						mb_taaSerial;			// the frame it was written in
 static id<MTLFunction>				mb_stageTemporalVS, mb_skinTemporalVS;
-static id<MTLFunction>				mb_stageTemporalFS[8];
+static id<MTLFunction>				mb_stageTemporalFS[16];
 static id<MTLRenderPipelineState>	mb_taaPipeline;		// a tile kernel's
 static id<MTLRenderPipelineState>	mb_compositePipeline;
 static mbTemporalView_t				mb_temporalView;		// the scene's current view
@@ -575,6 +575,7 @@ static qboolean		mb_encDepthClamp;					// MTLDepthClipModeClamp (a new encoder c
 static mbVSUniforms_t	mb_encStaticVSU;
 static mbFSUniforms_t	mb_encFSU;
 static qboolean		mb_encFSUValid;
+static qboolean		mb_fsuPending;						// they changed, but the pipeline doesn't read them
 static void			*mb_encTexture[MB_MAX_UNITS], *mb_encSampler[MB_MAX_UNITS];
 static __unsafe_unretained id<MTLBuffer>	mb_encStreams;
 static uint32_t		mb_texMask;							// units sampled by the current draw
@@ -643,7 +644,10 @@ typedef struct {
 } mbCacheSlot64_t;
 
 static mbCacheSlot32_t	mb_pipelines[MB_PIPELINE_SLOTS];
+static int				mb_numPipelines;
+static id<MTLRenderPipelineState> mb_fallbackPipeline;	// uncached fallback if mb_pipelines ever fills
 static mbCacheSlot64_t	mb_depthStencils[MB_DS_SLOTS];
+static int				mb_numDepthStencils;
 // Texture records borrow these states. Keep them across cache growth and vid_restart.
 static NSMutableDictionary<NSNumber *, id<MTLSamplerState>> *mb_samplers;
 
@@ -682,6 +686,7 @@ typedef struct {
 	int				minFilter, magFilter, wrapS, wrapT, anisotropy;
 	qboolean		samplerDirty;
 	qboolean		gpuOnly;		// private, written by the GPU only (the radar's): a CPU image replaces it
+	qboolean		optimized;		// laid out for the GPU since its last new texture (MB_OptimizeTextures)
 	qboolean		allocated;		// the name is in use
 	int				nextFree;		// name queue
 } mbTexture_t;
@@ -856,13 +861,16 @@ static void MB_SelectRing( int slot )
 
 static id<MTLBuffer> MB_NewRingBuffer( NSUInteger size )
 {
-	id<MTLBuffer> buffer = [mb_device newBufferWithLength:size
-		options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
+	id<MTLBuffer> buffer;
 
-	if ( !buffer ) {
-		ri.Error( ERR_FATAL, "Metal: cannot allocate %llu bytes for the frame ring", (unsigned long long)size );
+	@autoreleasepool {
+		buffer = [mb_device newBufferWithLength:size
+			options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
+		if ( !buffer ) {
+			ri.Error( ERR_FATAL, "Metal: cannot allocate %llu bytes for the frame ring", (unsigned long long)size );
+		}
+		buffer.label = @"frame ring";
 	}
-	buffer.label = @"frame ring";
 	return buffer;
 }
 
@@ -970,6 +978,7 @@ static void MB_InvalidateEncoderState( void )
 	mb_encDepthStencil = NULL;
 	mb_encDepthClamp = qfalse;
 	mb_encFSUValid = qfalse;
+	mb_fsuPending = qfalse;
 	mb_encStreams = nil;
 	mb_encSkin = nil;
 	mb_tvsuDirty = qtrue;
@@ -1197,8 +1206,15 @@ static NSMutableArray			*mb_archiveDescs;	// descriptors of the pipelines create
 static qboolean					mb_archiveDirty;	// a pipeline was compiled since the archive was read or written
 static NSString					*mb_archivePath, *mb_keysPath;
 static uint32_t					mb_cacheKeys[MB_PIPELINE_SLOTS];	// stage/clear pipeline keys created in this process
-static int						mb_numCacheKeys, mb_savedCacheKeys;
+static int						mb_numCacheKeys;
+static uint32_t					mb_cachedSpecialKeys[MB_PIPELINE_SLOTS];	// disk-cached special keys queued at startup
+static int						mb_numCachedSpecials;	// the special ones among those the cache listed at the start
+static qboolean					mb_keysDirty;			// a pipeline key not already on disk was created
+static qboolean					mb_prewarming;			// inside MB_PrewarmPipelines
 static qboolean					mb_cacheOpened;
+static void MB_InBackground( dispatch_block_t work );
+static qboolean MB_ValidPipelineKey( uint32_t key );
+static uint32_t MB_PipelineSlot( uint32_t key );
 
 // Pipelines compiling on Metal's threads (MB_PrecacheKey): the completion handler writes a slot's pipeline, error and
 // end time, then signals its semaphore; the main thread reads them after waiting on it (MB_PrecacheComplete).
@@ -1385,7 +1401,8 @@ static void MB_PrecacheDeferred( void )
 ** MB_PrewarmPipelines
 **
 ** Creates the pipelines the cache lists (once per process, after the shader library is loaded): those in the archive
-** at once, the others compiled in parallel on Metal's threads.
+** at once, the others compiled in parallel on Metal's threads; the special ones in the background, the game's start
+** doesn't wait for them.
 */
 static void MB_PrewarmPipelines( void )
 {
@@ -1393,7 +1410,7 @@ static void MB_PrewarmPipelines( void )
 	uint32_t header[3], key;
 	uint64_t t0;
 	FILE *f;
-	int i, count, cached;
+	int i, nkeys, count, cached;
 
 	if ( done || !mb_archive ) {
 		return;
@@ -1407,11 +1424,18 @@ static void MB_PrewarmPipelines( void )
 	t0 = mach_absolute_time();
 	count = mb_numCacheKeys;
 	cached = mb_statArchiveHits;
+	mb_prewarming = qtrue;
 	if ( fread( header, sizeof( header ), 1, f ) == 1 && header[0] == MB_CACHE_MAGIC && header[1] == MB_CACHE_VERSION ) {
-		for ( i = 0; i < (int)header[2] && fread( &key, sizeof( key ), 1, f ) == 1; i++ ) {
+		const int prewarmLimit = MB_PIPELINE_SLOTS * 3 / 4;
+
+		nkeys = header[2] < MB_PIPELINE_SLOTS ? (int)header[2] : MB_PIPELINE_SLOTS;
+		for ( i = 0; i < nkeys && fread( &key, sizeof( key ), 1, f ) == 1; i++ ) {
+			if ( !MB_ValidPipelineKey( key ) ) {
+				continue;
+			}
 			if ( MB_PipelineWritesVelocity( key ) ) {
 				MB_DeferTemporalKey( key );
-			} else {
+			} else if ( mb_numPipelines + mb_numPrecache < prewarmLimit ) {
 				MB_PrecacheKey( key );
 			}
 		}
@@ -1419,15 +1443,15 @@ static void MB_PrewarmPipelines( void )
 	mb_diskDeferred = mb_numDeferred;
 	fclose( f );
 	MB_PrecacheFinish( qfalse );
-	mb_savedCacheKeys = mb_numCacheKeys;
+	mb_prewarming = qfalse;
 
 	{
 		mach_timebase_info_data_t tb;
 
 		mach_timebase_info( &tb );
-		ri.Printf( PRINT_ALL, "Metal: %d pipelines created up front (%d from the pipeline cache) in %.1f ms\n",
+		ri.Printf( PRINT_ALL, "Metal: %d pipelines created up front (%d from the pipeline cache) in %.1f ms, %d more in the background\n",
 			mb_numCacheKeys - count, mb_statArchiveHits - cached,
-			(double)( mach_absolute_time() - t0 ) * tb.numer / tb.denom / 1e6 );
+			(double)( mach_absolute_time() - t0 ) * tb.numer / tb.denom / 1e6, mb_numCachedSpecials );
 	}
 }
 
@@ -1446,9 +1470,11 @@ static void MB_SavePipelineCache( void )
 	NSString *tmp;
 	NSError *error = nil;
 	uint32_t header[3];
+	uint32_t outKeys[MB_PIPELINE_SLOTS];
+	int outCount, i;
 	FILE *f;
 
-	if ( !mb_archive || ( !mb_archiveDirty && mb_numCacheKeys == mb_savedCacheKeys ) ) {
+	if ( !mb_archive || ( !mb_archiveDirty && !mb_keysDirty ) ) {
 		return;
 	}
 
@@ -1472,24 +1498,45 @@ static void MB_SavePipelineCache( void )
 			}
 		}
 
-		if ( mb_numCacheKeys != mb_savedCacheKeys ) {
+		if ( mb_keysDirty ) {
+			outCount = 0;
+			for ( i = 0; i < mb_numCacheKeys && outCount < MB_PIPELINE_SLOTS; i++ ) {
+				outKeys[outCount++] = mb_cacheKeys[i];
+			}
+			for ( i = 0; i < mb_diskDeferred && outCount < MB_PIPELINE_SLOTS; i++ ) {
+				outKeys[outCount++] = mb_deferredKeys[i];
+			}
+			// Preserve disk-cached specials cancelled before background compilation finished.
+			for ( i = 0; i < mb_numCachedSpecials && outCount < MB_PIPELINE_SLOTS; i++ ) {
+				uint32_t k = mb_cachedSpecialKeys[i];
+
+				if ( mb_pipelines[MB_PipelineSlot( k )].key != k + 1 ) {
+					outKeys[outCount++] = k;
+				}
+			}
+
 			tmp = [mb_keysPath stringByAppendingString:@".tmp"];
 			f = fopen( tmp.fileSystemRepresentation, "wb" );
 			if ( !f ) {
+				ri.Printf( PRINT_WARNING, "Metal: pipeline keys not written: %s\n", strerror( errno ) );
 				return;
 			}
 			header[0] = MB_CACHE_MAGIC;
 			header[1] = MB_CACHE_VERSION;
-			header[2] = mb_numCacheKeys + mb_diskDeferred;
-			fwrite( header, sizeof( header ), 1, f );
-			fwrite( mb_cacheKeys, sizeof( mb_cacheKeys[0] ), mb_numCacheKeys, f );
-			fwrite( mb_deferredKeys, sizeof( mb_deferredKeys[0] ), mb_diskDeferred, f );
-			if ( fclose( f ) == 0 ) {
-				rename( tmp.fileSystemRepresentation, mb_keysPath.fileSystemRepresentation );
+			header[2] = (uint32_t)outCount;
+			qboolean ok = fwrite( header, sizeof( header ), 1, f ) == 1
+				&& ( outCount == 0 || fwrite( outKeys, sizeof( outKeys[0] ), (size_t)outCount, f ) == (size_t)outCount );
+			if ( fclose( f ) != 0 ) {
+				ok = qfalse;
+			}
+			if ( ok && rename( tmp.fileSystemRepresentation, mb_keysPath.fileSystemRepresentation ) == 0 ) {
+				mb_keysDirty = qfalse;
+			} else {
+				ri.Printf( PRINT_WARNING, "Metal: pipeline keys not written: %s\n", strerror( errno ) );
+				unlink( tmp.fileSystemRepresentation );
 			}
 		}
 	}
-	mb_savedCacheKeys = mb_numCacheKeys;
 }
 
 /*
@@ -1500,10 +1547,51 @@ PIPELINES, DEPTH/STENCIL STATES, SAMPLERS
 =============================================================
 */
 
-static id<MTLFunction> MB_StageFragmentFunction( uint32_t texMask, qboolean alphaTest, qboolean temporal )
+// key bits: 0-1 texture units, 2 alpha test, 3 blend, 4-7 src factor, 8-11 dst factor, 12-15 color write
+// mask (MTLColorWriteMask >> 0, alpha never set), 16 clear pipeline, 17 skinning vertex shader, 18 the temporal
+// path's scene pass (its second attachment, the motion vectors: written by the draws that write color without
+// blending, with the temporal shaders), 19-30 the modes a special pipeline's fragment shader is made for
+// (mb_fixedModes: MB_SpecialKey), 31 it is a special one
+#define MB_PIPE_CLEAR		( 1u << 16 )
+#define MB_PIPE_SKIN		( 1u << 17 )
+#define MB_PIPE_TEMPORAL	( 1u << 18 )
+#define MB_PIPE_MODES_SHIFT	19
+#define MB_PIPE_MODES		0xfffu
+#define MB_PIPE_FOG			( 1u << 28 )
+#define MB_PIPE_SPECIAL		( 1u << 31 )
+
+/*
+** MB_PipelineSolid
+**
+** A draw without blending over all three colors. The target's alpha is always 1 and was left out of the color mask, which
+** made every draw look translucent to the GPU (what is under it had to be drawn for its alpha): no hidden surface
+** removal. Such a draw writes the 1 as well instead (mb_solid in tr_mtl_stage.metal), and what it covers isn't drawn.
+*/
+static qboolean MB_PipelineSolid( uint32_t key )
 {
-	int index = texMask | ( alphaTest ? 4 : 0 );
+	return !( key & ( 1u << 3 ) ) && ( ( key >> 12 ) & 15 ) == ( MTLColorWriteMaskRed | MTLColorWriteMaskGreen | MTLColorWriteMaskBlue );
+}
+
+// Of a pipeline key's fragment shader. A special key's is made on the special pipelines' queue too: nothing of it is kept.
+static id<MTLFunction> MB_StageFragmentFunction( uint32_t key, qboolean temporal )
+{
+	uint32_t texMask = key & 3;
+	qboolean alphaTest = ( key >> 2 ) & 1;
+	bool solid = MB_PipelineSolid( key );
+	int index = ( key & 7 ) | ( solid ? 8 : 0 );
 	__strong id<MTLFunction> *functions = temporal ? mb_stageTemporalFS : mb_stageFS;
+
+	if ( key & MB_PIPE_SPECIAL ) {
+		MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+		uint32_t modes = ( key >> MB_PIPE_MODES_SHIFT ) & MB_PIPE_MODES;
+		bool discard = alphaTest ? true : false;
+
+		[values setConstantValue:&texMask type:MTLDataTypeUInt atIndex:0];
+		[values setConstantValue:&discard type:MTLDataTypeBool atIndex:1];
+		[values setConstantValue:&modes type:MTLDataTypeUInt atIndex:2];
+		[values setConstantValue:&solid type:MTLDataTypeBool atIndex:3];
+		return [mb_library newFunctionWithName:temporal ? @"mb_stage_temporal_fs" : @"mb_stage_fs" constantValues:values error:nil];
+	}
 
 	if ( !functions[index] ) {
 		MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
@@ -1513,6 +1601,7 @@ static id<MTLFunction> MB_StageFragmentFunction( uint32_t texMask, qboolean alph
 
 		[values setConstantValue:&mask type:MTLDataTypeUInt atIndex:0];
 		[values setConstantValue:&discard type:MTLDataTypeBool atIndex:1];
+		[values setConstantValue:&solid type:MTLDataTypeBool atIndex:3];
 		functions[index] = [mb_library newFunctionWithName:temporal ? @"mb_stage_temporal_fs" : @"mb_stage_fs"
 			constantValues:values error:&error];
 		if ( !functions[index] ) {
@@ -1522,14 +1611,6 @@ static id<MTLFunction> MB_StageFragmentFunction( uint32_t texMask, qboolean alph
 	}
 	return functions[index];
 }
-
-// key bits: 0-1 texture units, 2 alpha test, 3 blend, 4-7 src factor, 8-11 dst factor, 12-15 color write
-// mask (MTLColorWriteMask >> 0, alpha never set), 16 clear pipeline, 17 skinning vertex shader, 18 the temporal
-// path's scene pass (its second attachment, the motion vectors: written by the draws that write color without
-// blending, with the temporal shaders)
-#define MB_PIPE_CLEAR		( 1u << 16 )
-#define MB_PIPE_SKIN		( 1u << 17 )
-#define MB_PIPE_TEMPORAL	( 1u << 18 )
 
 static qboolean MB_PipelineWritesVelocity( uint32_t key )
 {
@@ -1556,15 +1637,51 @@ static uint32_t MB_PipelineKey( void )
 	return key;
 }
 
+static qboolean MB_ValidPipelineKey( uint32_t key )
+{
+	const uint32_t numBlend = (uint32_t)( sizeof( mb_blendFactors ) / sizeof( mb_blendFactors[0] ) );
+	uint32_t colorMask = ( key >> 12 ) & 15;
+
+	if ( colorMask & MTLColorWriteMaskAlpha ) {
+		return qfalse;
+	}
+	if ( key & MB_PIPE_CLEAR ) {
+		return ( key & ~( MB_PIPE_CLEAR | MB_PIPE_TEMPORAL | ( 15u << 12 ) ) ) == 0 ? qtrue : qfalse;
+	}
+	if ( key & ( 1u << 3 ) ) {
+		if ( ( ( key >> 4 ) & 15 ) >= numBlend || ( ( key >> 8 ) & 15 ) >= numBlend ) {
+			return qfalse;
+		}
+	} else if ( key & ( 0xffu << 4 ) ) {
+		return qfalse;
+	}
+	if ( key & MB_PIPE_SPECIAL ) {
+		uint32_t modes = ( key >> MB_PIPE_MODES_SHIFT ) & MB_PIPE_MODES;
+
+		if ( ( modes & 7 ) > MB_ENV_COMBINE || ( ( modes >> 3 ) & 7 ) > MB_ENV_COMBINE ) {
+			return qfalse;
+		}
+	} else if ( ( key >> MB_PIPE_MODES_SHIFT ) & MB_PIPE_MODES ) {
+		return qfalse;
+	}
+	return qtrue;
+}
+
 /*
 ** MB_PipelineDescriptor
 **
-** The descriptor of a stage/clear pipeline key, nil if its fragment function failed.
+** The descriptor of a stage/clear pipeline key, nil if invalid or its functions failed.
 */
 static MTLRenderPipelineDescriptor *MB_PipelineDescriptor( uint32_t key )
 {
-	MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
-	MTLRenderPipelineColorAttachmentDescriptor *color = desc.colorAttachments[0];
+	MTLRenderPipelineDescriptor *desc;
+	MTLRenderPipelineColorAttachmentDescriptor *color;
+
+	if ( !MB_ValidPipelineKey( key ) ) {
+		return nil;
+	}
+	desc = [MTLRenderPipelineDescriptor new];
+	color = desc.colorAttachments[0];
 
 	if ( key & MB_PIPE_CLEAR ) {
 		desc.label = @"clear";
@@ -1573,15 +1690,15 @@ static MTLRenderPipelineDescriptor *MB_PipelineDescriptor( uint32_t key )
 	} else if ( MB_PipelineWritesVelocity( key ) ) {
 		desc.label = ( key & MB_PIPE_SKIN ) ? @"skin (temporal)" : @"stage (temporal)";
 		desc.vertexFunction = ( key & MB_PIPE_SKIN ) ? mb_skinTemporalVS : mb_stageTemporalVS;
-		desc.fragmentFunction = MB_StageFragmentFunction( key & 3, ( key >> 2 ) & 1, qtrue );
+		desc.fragmentFunction = MB_StageFragmentFunction( key, qtrue );
 		if ( !desc.vertexFunction || !desc.fragmentFunction ) {
 			return nil;
 		}
 	} else {
 		desc.label = ( key & MB_PIPE_SKIN ) ? @"skin" : @"stage";
 		desc.vertexFunction = ( key & MB_PIPE_SKIN ) ? mb_skinVS : mb_stageVS;
-		desc.fragmentFunction = MB_StageFragmentFunction( key & 3, ( key >> 2 ) & 1, qfalse );
-		if ( !desc.fragmentFunction ) {
+		desc.fragmentFunction = MB_StageFragmentFunction( key, qfalse );
+		if ( !desc.vertexFunction || !desc.fragmentFunction ) {
 			return nil;
 		}
 	}
@@ -1592,7 +1709,7 @@ static MTLRenderPipelineDescriptor *MB_PipelineDescriptor( uint32_t key )
 	}
 
 	color.pixelFormat = MTLPixelFormatRGBA8Unorm;
-	color.writeMask = ( key >> 12 ) & 15;
+	color.writeMask = MB_PipelineSolid( key ) ? MTLColorWriteMaskAll : ( key >> 12 ) & 15;
 	if ( !( key & MB_PIPE_CLEAR ) && ( key & ( 1u << 3 ) ) ) {
 		color.blendingEnabled = YES;
 		color.sourceRGBBlendFactor = color.sourceAlphaBlendFactor = mb_blendFactors[( key >> 4 ) & 15];
@@ -1626,30 +1743,47 @@ static double MB_TicksMs( uint64_t ticks )
 // the key's slot in mb_pipelines, or the empty slot it goes into
 static uint32_t MB_PipelineSlot( uint32_t key )
 {
-	uint32_t i = ( key * 2654435761u ) & ( MB_PIPELINE_SLOTS - 1 );
+	uint32_t i = ( ( key * 2654435761u ) >> 22 ) & ( MB_PIPELINE_SLOTS - 1 );
+	int n;
 
-	while ( mb_pipelines[i].key && mb_pipelines[i].key != key + 1 ) {
-		i = ( i + 1 ) & ( MB_PIPELINE_SLOTS - 1 );
+	for ( n = 0; n < MB_PIPELINE_SLOTS; n++, i = ( i + 1 ) & ( MB_PIPELINE_SLOTS - 1 ) ) {
+		if ( !mb_pipelines[i].key || mb_pipelines[i].key == key + 1 ) {
+			return i;
+		}
 	}
 	return i;
 }
 
-static void MB_SetPipeline( uint32_t key, id<MTLRenderPipelineState> pipeline )
+static qboolean MB_SetPipeline( uint32_t key, id<MTLRenderPipelineState> pipeline, qboolean fromCache )
 {
 	uint32_t i = MB_PipelineSlot( key );
 
+	if ( mb_pipelines[i].key == key + 1 ) {
+		return qtrue;
+	}
+	if ( mb_pipelines[i].key || mb_numPipelines >= MB_PIPELINE_SLOTS - 1 ) {
+		return qfalse;
+	}
 	mb_pipelines[i].object = (__bridge_retained void *)pipeline;
 	mb_pipelines[i].key = key + 1;
+	mb_numPipelines++;
 	mb_statPipelines++;
 	if ( mb_numCacheKeys < MB_PIPELINE_SLOTS ) {
 		mb_cacheKeys[mb_numCacheKeys++] = key;		// for the pipeline cache
 	}
+	if ( !fromCache ) {
+		mb_keysDirty = qtrue;
+	}
+	return qtrue;
 }
+
+static qboolean MB_AskSpecial( uint32_t key, qboolean cached );
 
 /*
 ** MB_PrecacheKey
 **
-** Creates a key's pipeline ahead of its first draw: from the archive at once, else compiled on Metal's threads.
+** Creates a key's pipeline ahead of its first draw: from the archive at once, else compiled on Metal's threads; a special
+** one (the pipeline cache's) in the background.
 */
 static void MB_PrecacheKey( uint32_t key )
 {
@@ -1657,9 +1791,17 @@ static void MB_PrecacheKey( uint32_t key )
 	id<MTLRenderPipelineState> pipeline;
 	dispatch_semaphore_t done;
 	uint64_t t0;
+	uint32_t slot;
 	int i, n;
 
-	if ( mb_pipelines[MB_PipelineSlot( key )].key ) {
+	slot = MB_PipelineSlot( key );
+	if ( mb_pipelines[slot].key == key + 1 ) {
+		return;
+	}
+	if ( key & MB_PIPE_SPECIAL ) {
+		if ( MB_AskSpecial( key, qtrue ) && mb_numCachedSpecials < MB_PIPELINE_SLOTS ) {
+			mb_cachedSpecialKeys[mb_numCachedSpecials++] = key;
+		}
 		return;
 	}
 	for ( i = 0; i < mb_numPrecache; i++ ) {
@@ -1680,7 +1822,9 @@ static void MB_PrecacheKey( uint32_t key )
 		pipeline = MB_ArchivePipeline( desc );
 		if ( pipeline ) {
 			MB_PipelineTime( mach_absolute_time() - t0 );
-			MB_SetPipeline( key, pipeline );
+			if ( !MB_SetPipeline( key, pipeline, mb_prewarming ) ) {
+				[mb_archiveDescs removeObjectIdenticalTo:desc];
+			}
 			return;
 		}
 
@@ -1708,11 +1852,14 @@ static void MB_PrecacheComplete( int n )
 {
 	dispatch_semaphore_wait( mb_precacheDone[n], DISPATCH_TIME_FOREVER );
 	if ( mb_precacheResults[n] ) {
-		MB_SetPipeline( mb_precacheKeys[n], mb_precacheResults[n] );
-		mb_statPipelinesAhead++;
-		mb_precacheCompiled++;
-		if ( mb_precacheEnd[n] - mb_precacheSubmit[n] > mb_precacheSlowest ) {
-			mb_precacheSlowest = mb_precacheEnd[n] - mb_precacheSubmit[n];
+		if ( MB_SetPipeline( mb_precacheKeys[n], mb_precacheResults[n], mb_prewarming ) ) {
+			mb_statPipelinesAhead++;
+			mb_precacheCompiled++;
+			if ( mb_precacheEnd[n] - mb_precacheSubmit[n] > mb_precacheSlowest ) {
+				mb_precacheSlowest = mb_precacheEnd[n] - mb_precacheSubmit[n];
+			}
+		} else {
+			[mb_archiveDescs removeObjectIdenticalTo:mb_precacheDescs[n]];
 		}
 	} else {
 		ri.Printf( PRINT_WARNING, "Metal: pipeline 0x%x failed: %s\n", mb_precacheKeys[n],
@@ -1787,11 +1934,59 @@ void mbPrecachePipeline( int numUnits, qboolean alphaTest, qboolean blend, int s
 }
 
 /*
+** MB_OptimizeTextures
+**
+** The world's and the models' images as the GPU reads them best (Metal's own layout and lossless compression, the same
+** texels): 2 to 4% off a frame's GPU time at 3840x1884, for ~5 ms of it once a level. Those with mipmaps only: the
+** others (lightmaps, the UI's) can get new texels in play, which a texture laid out for the GPU takes more slowly.
+** Committed and waited for here so the ~5 ms blit completes behind the load screen rather than stalling the first frame.
+*/
+static void MB_OptimizeTextures( void )
+{
+	int optimizedTo = 0;
+	int i;
+
+	@autoreleasepool {
+		for ( i = 0; i < mb_maxTextures; i++ ) {
+			mbTexture_t *t = &mb_textures[i];
+
+			if ( t->allocated && t->texture && t->levels > 1 && t->definedLevels == t->levels && !t->optimized && !t->gpuOnly ) {
+				id<MTLBlitCommandEncoder> blit = MB_UploadBlit();
+
+				if ( !blit ) {
+					break;
+				}
+				[blit optimizeContentsForGPUAccess:MB_OBJ( t->texture )];
+				optimizedTo = i + 1;
+			}
+		}
+		if ( optimizedTo > 0 && mb_uploadCmd ) {
+			id<MTLCommandBuffer> cmd = MB_UploadCommands();
+
+			mb_uploadCmd = nil;
+			[cmd commit];
+			MB_WaitSubmission( cmd );
+			[cmd waitUntilCompleted];
+			if ( cmd.status == MTLCommandBufferStatusCompleted ) {
+				for ( i = 0; i < optimizedTo; i++ ) {
+					mbTexture_t *t = &mb_textures[i];
+
+					if ( t->allocated && t->texture && t->levels > 1 && t->definedLevels == t->levels && !t->optimized && !t->gpuOnly ) {
+						t->optimized = qtrue;
+					}
+				}
+			}
+		}
+	}
+}
+
+/*
 ** mbPrecacheFinish
 */
 void mbPrecacheFinish( void )
 {
 	MB_PrecacheFinish( qtrue );
+	MB_OptimizeTextures();
 }
 
 /*
@@ -1808,7 +2003,7 @@ static void *MB_Pipeline( uint32_t key )
 	uint64_t t0;
 	int n;
 
-	if ( mb_pipelines[i].key ) {
+	if ( mb_pipelines[i].key == key + 1 ) {
 		return mb_pipelines[i].object;
 	}
 
@@ -1816,7 +2011,7 @@ static void *MB_Pipeline( uint32_t key )
 		if ( mb_precacheKeys[n] == key && mb_precacheDone[n] ) {
 			MB_PrecacheComplete( n );
 			i = MB_PipelineSlot( key );
-			if ( mb_pipelines[i].key ) {
+			if ( mb_pipelines[i].key == key + 1 ) {
 				return mb_pipelines[i].object;
 			}
 			break;
@@ -1837,9 +2032,234 @@ static void *MB_Pipeline( uint32_t key )
 		MB_PipelineTime( t0 );
 		mb_statPipelinesAtDraw++;
 		ri.Printf( PRINT_DEVELOPER, "Metal: pipeline 0x%x created at its first draw in %.2f ms\n", key, MB_TicksMs( t0 ) );
-		MB_SetPipeline( key, pipeline );
+		if ( !MB_SetPipeline( key, pipeline, qfalse ) ) {
+			[mb_archiveDescs removeObjectIdenticalTo:desc];
+			ri.Printf( PRINT_WARNING, "Metal: pipeline cache table full (0x%x)\n", key );
+			if ( mb_fallbackPipeline ) {
+				MB_Retire( mb_fallbackPipeline );
+			}
+			mb_fallbackPipeline = pipeline;
+			return (__bridge void *)pipeline;
+		}
 	}
 	return mb_pipelines[MB_PipelineSlot( key )].object;
+}
+
+/*
+** Special pipelines
+**
+** The general pipelines pick the texenv modes, the alpha function and fog for every pixel, from the uniforms. A special
+** one has them fixed: at 3840x1884 a frame of mohdm5 takes the GPU 1.0 ms with them, not 2.0. Any combination a draw asks
+** for is made on a queue of its own, so nothing waits: the general pipeline draws until it is there, the same picture
+** but for a last bit here and there. The pipeline cache keeps both kinds, the next run makes them as it starts.
+*/
+typedef struct {
+	uint32_t	key;
+	void		*pipeline;	// retained, NULL: failed
+	void		*desc;		// retained
+	qboolean	compiled;	// the archive lacked it
+	qboolean	cached;		// listed in the keys file at startup
+} mbSpecial_t;
+
+static dispatch_queue_t		mb_specialQueue;
+static os_unfair_lock		mb_specialLock = OS_UNFAIR_LOCK_INIT;
+static mbSpecial_t			mb_specials[MB_PIPELINE_SLOTS];		// made, not yet installed; guarded by mb_specialLock
+static _Atomic int			mb_numSpecials;
+static uint32_t				mb_specialAsked[MB_PIPELINE_SLOTS];	// key + 1, as mb_pipelines
+static int					mb_numSpecialsAsked;
+static _Atomic qboolean		mb_specialQuit;
+static int					mb_statSpecials;
+
+// Work that nothing waits for, one after the other
+static void MB_InBackground( dispatch_block_t work )
+{
+	if ( !mb_specialQueue ) {
+		mb_specialQueue = dispatch_queue_create( "openmohaa.pipelines",
+			dispatch_queue_attr_make_with_qos_class( DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0 ) );
+	}
+	dispatch_async( mb_specialQueue, work );
+}
+
+static uint32_t MB_SpecialKey( uint32_t key )
+{
+	uint32_t modes = 0;
+	int u;
+
+	for ( u = 0; u < MB_MAX_UNITS; u++ ) {
+		if ( !( key & ( 1u << u ) ) ) {
+			continue;
+		}
+		modes |= (uint32_t)mb_units[u].env << ( 3 * u );
+		if ( mb_units[u].env == MB_ENV_REPLACE && ( mb_texFlags & ( MB_FS_RGB0 << u ) ) ) {
+			modes |= 1u << ( 10 + u );		// only replace looks at it
+		}
+	}
+	if ( key & ( 1u << 2 ) ) {
+		modes |= (uint32_t)MB_CompareIndex( mb_alphaFunc ) << 6;
+	}
+	if ( mb_fog ) {
+		modes |= 1u << 9;
+	}
+	return key | modes << MB_PIPE_MODES_SHIFT | MB_PIPE_SPECIAL;
+}
+
+// On mb_specialQueue; cached: one of the cache's (preserved in the keys file if cancelled on shutdown)
+static void MB_MakeSpecial( uint32_t key, qboolean cached )
+{
+	MTLRenderPipelineDescriptor *desc;
+	id<MTLRenderPipelineState> pipeline = nil;
+	mbSpecial_t *special;
+	qboolean compiled = qfalse;
+
+	if ( mb_specialQuit ) {
+		return;
+	}
+	@autoreleasepool {
+		desc = MB_PipelineDescriptor( key );
+		if ( desc && mb_archive ) {
+			desc.binaryArchives = @[ mb_archive ];
+			pipeline = [mb_device newRenderPipelineStateWithDescriptor:desc options:MTLPipelineOptionFailOnBinaryArchiveMiss
+				reflection:nil error:nil];
+			desc.binaryArchives = nil;
+		}
+		if ( desc && !pipeline && !mb_specialQuit ) {
+			pipeline = [mb_device newRenderPipelineStateWithDescriptor:desc error:nil];
+			compiled = qtrue;
+		}
+		os_unfair_lock_lock( &mb_specialLock );
+		if ( mb_numSpecials < MB_PIPELINE_SLOTS ) {
+			special = &mb_specials[mb_numSpecials];
+			special->key = key;
+			special->pipeline = (__bridge_retained void *)pipeline;
+			special->desc = (__bridge_retained void *)desc;
+			special->compiled = compiled;
+			special->cached = cached;
+			mb_numSpecials++;
+		}
+		os_unfair_lock_unlock( &mb_specialLock );
+	}
+}
+
+/*
+** MB_InstallSpecials
+**
+** At a frame's end: install up to maxInstall finished special pipelines without holding mb_specialLock
+** across table/archive bookkeeping.
+*/
+static void MB_InstallSpecials( int maxInstall )
+{
+	mbSpecial_t batch[16];
+	int total = 0;
+
+	while ( mb_numSpecials && total < maxInstall ) {
+		int count, i;
+
+		os_unfair_lock_lock( &mb_specialLock );
+		count = mb_numSpecials;
+		if ( count > maxInstall - total ) {
+			count = maxInstall - total;
+		}
+		if ( count > (int)( sizeof( batch ) / sizeof( batch[0] ) ) ) {
+			count = (int)( sizeof( batch ) / sizeof( batch[0] ) );
+		}
+		if ( count > 0 ) {
+			memcpy( batch, mb_specials, (size_t)count * sizeof( batch[0] ) );
+			mb_numSpecials -= count;
+			if ( mb_numSpecials > 0 ) {
+				memmove( mb_specials, mb_specials + count, (size_t)mb_numSpecials * sizeof( batch[0] ) );
+			}
+		}
+		os_unfair_lock_unlock( &mb_specialLock );
+		if ( !count ) {
+			break;
+		}
+		total += count;
+		for ( i = 0; i < count; i++ ) {
+			id<MTLRenderPipelineState> pipeline = (__bridge_transfer id<MTLRenderPipelineState>)batch[i].pipeline;
+			MTLRenderPipelineDescriptor *desc = (__bridge_transfer MTLRenderPipelineDescriptor *)batch[i].desc;
+			uint32_t slot = MB_PipelineSlot( batch[i].key );
+
+			if ( !pipeline || mb_pipelines[slot].key == batch[i].key + 1
+				|| mb_numPipelines >= MB_PIPELINE_SLOTS * 3 / 4
+				|| !MB_SetPipeline( batch[i].key, pipeline, batch[i].cached ) ) {
+				continue;		// failed or table headroom reached: the general one stays
+			}
+			if ( mb_archive ) {
+				[mb_archiveDescs addObject:desc];
+				mb_statArchiveLookups++;
+				if ( batch[i].compiled ) {
+					mb_archiveDirty = qtrue;
+				} else {
+					mb_statArchiveHits++;
+				}
+			}
+			mb_statSpecials++;
+		}
+	}
+}
+
+// It is made in the background, once. Returns qtrue when queued.
+static qboolean MB_AskSpecial( uint32_t key, qboolean cached )
+{
+	uint32_t i = ( ( key * 2654435761u ) >> 22 ) & ( MB_PIPELINE_SLOTS - 1 );
+	int n;
+
+	if ( mb_numSpecialsAsked >= MB_PIPELINE_SLOTS / 4
+		|| mb_numPipelines + mb_numSpecialsAsked >= MB_PIPELINE_SLOTS * 3 / 4 ) {
+		return qfalse;		// keep ample headroom in mb_pipelines for general pipelines
+	}
+	for ( n = 0; n < MB_PIPELINE_SLOTS; n++, i = ( i + 1 ) & ( MB_PIPELINE_SLOTS - 1 ) ) {
+		if ( !mb_specialAsked[i] ) {
+			break;
+		}
+		if ( mb_specialAsked[i] == key + 1 ) {
+			return qfalse;
+		}
+	}
+	if ( n == MB_PIPELINE_SLOTS ) {
+		return qfalse;
+	}
+	mb_numSpecialsAsked++;
+	mb_specialAsked[i] = key + 1;
+	MB_InBackground( ^{
+		MB_MakeSpecial( key, cached );
+	} );
+	return qtrue;
+}
+
+/*
+** MB_SpecialPipeline
+**
+** The special pipeline of a key, NULL while it isn't there.
+*/
+static void *MB_SpecialPipeline( uint32_t key )
+{
+	uint32_t i = MB_PipelineSlot( key );
+
+	if ( mb_pipelines[i].key == key + 1 ) {
+		return mb_pipelines[i].object;
+	}
+	MB_AskSpecial( key, qfalse );
+	return NULL;
+}
+
+/*
+** MB_FinishSpecials
+**
+** At shutdown: the one being made ends, unstarted ones are skipped so shutdown doesn't stall.
+*/
+static void MB_FinishSpecials( void )
+{
+	if ( !mb_specialQueue ) {
+		return;
+	}
+	mb_specialQuit = qtrue;
+	dispatch_sync( mb_specialQueue, ^{
+	} );
+	mb_specialQuit = qfalse;
+	MB_InstallSpecials( MB_PIPELINE_SLOTS );
+	memset( mb_specialAsked, 0, sizeof( mb_specialAsked ) );
+	mb_numSpecialsAsked = 0;
 }
 
 // key bits: 0 depth test, 1-3 depth func, 4 depth write, 5 stencil test, 6-8 stencil func, 9-11 fail op,
@@ -1867,12 +2287,18 @@ static void *MB_DepthStencilState( uint64_t key )
 	uint32_t i = (uint32_t)( ( key * 0x9E3779B97F4A7C15ull ) >> 57 ) & ( MB_DS_SLOTS - 1 );
 	MTLDepthStencilDescriptor *desc;
 	id<MTLDepthStencilState> state;
+	int n;
 
-	while ( mb_depthStencils[i].key ) {
+	for ( n = 0; n < MB_DS_SLOTS; n++, i = ( i + 1 ) & ( MB_DS_SLOTS - 1 ) ) {
+		if ( !mb_depthStencils[i].key ) {
+			break;
+		}
 		if ( mb_depthStencils[i].key == key + 1 ) {
 			return mb_depthStencils[i].object;
 		}
-		i = ( i + 1 ) & ( MB_DS_SLOTS - 1 );
+	}
+	if ( n == MB_DS_SLOTS || mb_numDepthStencils >= MB_DS_SLOTS - 1 ) {
+		ri.Error( ERR_FATAL, "Metal: depth/stencil state cache full" );
 	}
 
 	@autoreleasepool {
@@ -1902,6 +2328,7 @@ static void *MB_DepthStencilState( uint64_t key )
 
 	mb_depthStencils[i].key = key + 1;
 	mb_depthStencils[i].object = (__bridge_retained void *)state;
+	mb_numDepthStencils++;
 	return mb_depthStencils[i].object;
 }
 
@@ -2594,7 +3021,9 @@ qboolean mbInit( void *metalLayer )
 		mb_queue = [mb_device newCommandQueue];
 		mb_queue.label = @"openmohaa";
 		mb_wakeBuffer = [mb_device newBufferWithLength:16 options:MTLResourceStorageModePrivate];
-		MB_WakeCommit();	// the first one costs ~0.5 ms or more on the CPU (the driver's first blit): here, not in play
+		MB_InBackground( ^{
+			MB_WakeCommit();	// the first one costs ~0.5 ms or more on the CPU (the driver's first blit): here, not in play
+		} );
 		Com_sprintf( mb_rendererString, sizeof( mb_rendererString ), "%s (Metal)", mb_device.name.UTF8String );
 	}
 
@@ -2651,11 +3080,12 @@ void mbShutdown( void )
 {
 	int i;
 
-	// finish what was recorded, then wait for every frame in flight
+	// finish background work (including MB_WakeCommit on mb_specialQueue) before draining the GPU queue
 	MB_EndPass( qfalse );
+	MB_PrecacheWaitAll();
+	MB_FinishSpecials();
 	MB_DrainCommands();
 
-	MB_PrecacheWaitAll();
 	MB_SavePipelineCache();
 	MB_StopDrawableAcquisition();
 
@@ -2677,11 +3107,11 @@ void mbShutdown( void )
 			(double)mb_statDrawableWait * tb.numer / tb.denom / 1e6 / mb_statFrames,
 			(double)mb_statSlotWait * tb.numer / tb.denom / 1e6 / mb_statFrames );
 		ri.Printf( PRINT_ALL, "Metal: per frame %.1f draws, %.2f passes, %.2f clear quads, %.1f KB ring; "
-			"%d stage/clear pipelines (%d compiled ahead, %d created at first draw; %.2f ms on the main thread, "
+			"%d stage/clear pipelines (%d compiled ahead, %d created at first draw, %d special; %.2f ms on the main thread, "
 			"slowest %.2f ms), %d/%d archive hits (all pipeline families), %llu texture copies (in use), %d ring growths\n",
 			(double)mb_statDraws / mb_statFrames, (double)mb_statPasses / mb_statFrames,
 			(double)mb_statClearQuads / mb_statFrames, (double)mb_statRingBytes / mb_statFrames / 1024.0,
-			mb_statPipelines, mb_statPipelinesAhead, mb_statPipelinesAtDraw,
+			mb_statPipelines, mb_statPipelinesAhead, mb_statPipelinesAtDraw, mb_statSpecials,
 			(double)mb_statPipelineTime * tb.numer / tb.denom / 1e6,
 			(double)mb_statPipelineMax * tb.numer / tb.denom / 1e6,
 			mb_statArchiveHits, mb_statArchiveLookups, (unsigned long long)mb_statOrphans, mb_statRingGrowths );
@@ -2743,6 +3173,7 @@ void mbShutdown( void )
 
 	mb_sceneColor = nil;
 	mb_sceneDepth = nil;
+	mb_fallbackPipeline = nil;
 	MB_TemporalFreeTargets();
 	MB_TaaFreeTargets();
 	MB_AoFreeTargets();
@@ -3087,6 +3518,7 @@ void mbEndFrame( void )
 			MB_ReleaseRetired( mb_frameEvent.signaledValue );
 		}
 		MB_ProcessReadbacks( qfalse );
+		MB_InstallSpecials( 8 );
 	}
 }
 
@@ -3723,21 +4155,34 @@ static qboolean MB_PrepareDraw( void )
 		mb_dirty |= MB_DIRTY_FSUNIFORMS;
 	}
 
-	if ( mb_dirty & MB_DIRTY_PIPELINE ) {
-		uint32_t key = MB_PipelineKey();
+	if ( mb_dirty & ( MB_DIRTY_PIPELINE | MB_DIRTY_FSUNIFORMS ) ) {
+		uint32_t key = MB_PipelineKey(), special = MB_SpecialKey( key );
 
-		if ( key != mb_encPipelineKey ) {
-			void *pipeline = MB_Pipeline( key );
+		if ( special != mb_encPipelineKey ) {
+			void *pipeline = MB_SpecialPipeline( special );
 
-			if ( !pipeline ) {
-				return qfalse;
+			if ( pipeline ) {
+				key = special;
 			}
-			[mb_enc setRenderPipelineState:MB_OBJ( pipeline )];
-			mb_encPipelineKey = key;
+			if ( key != mb_encPipelineKey ) {
+				if ( !pipeline ) {
+					pipeline = MB_Pipeline( key );
+				}
+				if ( !pipeline ) {
+					return qfalse;
+				}
+				[mb_enc setRenderPipelineState:MB_OBJ( pipeline )];
+				mb_encPipelineKey = key;
+			}
 		}
 	}
 
-	if ( mb_dirty & MB_DIRTY_FSUNIFORMS ) {
+	if ( ( mb_encPipelineKey & MB_PIPE_SPECIAL ) && !( mb_encPipelineKey & ( ( 1u << 2 ) | MB_PIPE_FOG ) ) ) {
+		// a special pipeline without alpha test and fog reads none of them
+		if ( mb_dirty & MB_DIRTY_FSUNIFORMS ) {
+			mb_fsuPending = qtrue;
+		}
+	} else if ( ( mb_dirty & MB_DIRTY_FSUNIFORMS ) || mb_fsuPending ) {
 		mbFSUniforms_t fsu;
 		float range = mb_fogEnd - mb_fogStart;
 
@@ -3755,6 +4200,7 @@ static qboolean MB_PrepareDraw( void )
 			mb_encFSU = fsu;
 			mb_encFSUValid = qtrue;
 		}
+		mb_fsuPending = qfalse;
 	}
 
 	if ( mb_dirty & MB_DIRTY_TRANSFORM ) {
@@ -3885,6 +4331,7 @@ static void MB_ClearQuad( unsigned int mask )
 	mb_encPipelineKey = 0xffffffff;
 	mb_encDepthStencil = NULL;
 	mb_encFSUValid = qfalse;
+	mb_fsuPending = qfalse;
 	mb_dirty |= MB_DIRTY_VIEWPORT | MB_DIRTY_RASTER | MB_DIRTY_DEPTHSTENCIL | MB_DIRTY_STENCILREF
 		| MB_DIRTY_PIPELINE | MB_DIRTY_FSUNIFORMS;
 }
@@ -4018,6 +4465,7 @@ static void MB_ReplaceTexture( mbTexture_t *t, qboolean copy, uint64_t completed
 
 	t->texture = (__bridge_retained void *)fresh;
 	t->usedSerial = 0;
+	t->optimized = qfalse;
 	mb_statOrphans++;
 }
 
@@ -4319,6 +4767,7 @@ static mbTexture_t *MB_DefineLevel( int level, MTLPixelFormat format, qboolean r
 			t->usedSerial = t->blitSerial = 0;
 			t->samplerDirty = qtrue;
 		}
+		t->optimized = qfalse;
 		return t;
 	}
 
@@ -4874,17 +5323,21 @@ void *mbStaticAlloc( size_t bytes, int *offset )
 		if ( size > MB_STATIC_BUFFER_MAX ) {
 			return NULL;
 		}
-		buffer = [mb_device newBufferWithLength:size options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
-		if ( !buffer ) {
-			return NULL;
+		// Metal autoreleases some of its buffers on the way, and a level's load has no pool of its own: without this one
+		// every level's stayed until the game quit
+		@autoreleasepool {
+			buffer = [mb_device newBufferWithLength:size options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
+			if ( !buffer ) {
+				return NULL;
+			}
+			buffer.label = @"static vertex data";
+			if ( mb_staticBuffer ) {
+				// draws already recorded keep the old buffer until their frames are done
+				memcpy( buffer.contents, mb_staticBuffer.contents, mb_staticUsed );
+				MB_Retire( mb_staticBuffer );
+			}
+			mb_staticBuffer = buffer;
 		}
-		buffer.label = @"static vertex data";
-		if ( mb_staticBuffer ) {
-			// draws already recorded keep the old buffer until their frames are done
-			memcpy( buffer.contents, mb_staticBuffer.contents, mb_staticUsed );
-			MB_Retire( mb_staticBuffer );
-		}
-		mb_staticBuffer = buffer;
 	}
 
 	mb_staticUsed = start + bytes;
@@ -4946,17 +5399,19 @@ int mbIndexStatic( const short *indices, int count )
 		if ( size > MB_INDEX_BUFFER_MAX ) {
 			return -1;
 		}
-		buffer = [mb_device newBufferWithLength:size options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
-		if ( !buffer ) {
-			return -1;
+		@autoreleasepool {	// as in mbStaticAlloc
+			buffer = [mb_device newBufferWithLength:size options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
+			if ( !buffer ) {
+				return -1;
+			}
+			buffer.label = @"static model indexes";
+			if ( mb_indexBuffer ) {
+				// draws already recorded keep the old buffer until their frames are done
+				memcpy( buffer.contents, mb_indexBuffer.contents, mb_indexUsed );
+				MB_Retire( mb_indexBuffer );
+			}
+			mb_indexBuffer = buffer;
 		}
-		buffer.label = @"static model indexes";
-		if ( mb_indexBuffer ) {
-			// draws already recorded keep the old buffer until their frames are done
-			memcpy( buffer.contents, mb_indexBuffer.contents, mb_indexUsed );
-			MB_Retire( mb_indexBuffer );
-		}
-		mb_indexBuffer = buffer;
 	}
 
 	memcpy( (byte *)mb_indexBuffer.contents + start, indices, bytes );
@@ -4996,17 +5451,19 @@ int mbSkinStatic( const void *data, int bytes )
 		if ( size > MB_SKIN_BUFFER_MAX ) {
 			return -1;
 		}
-		buffer = [mb_device newBufferWithLength:size options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
-		if ( !buffer ) {
-			return -1;
+		@autoreleasepool {	// as in mbStaticAlloc
+			buffer = [mb_device newBufferWithLength:size options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
+			if ( !buffer ) {
+				return -1;
+			}
+			buffer.label = @"skinning data";
+			if ( mb_skinBuffer ) {
+				// draws already recorded keep the old buffer until their frames are done
+				memcpy( buffer.contents, mb_skinBuffer.contents, mb_skinUsed );
+				MB_Retire( mb_skinBuffer );
+			}
+			mb_skinBuffer = buffer;
 		}
-		buffer.label = @"skinning data";
-		if ( mb_skinBuffer ) {
-			// draws already recorded keep the old buffer until their frames are done
-			memcpy( buffer.contents, mb_skinBuffer.contents, mb_skinUsed );
-			MB_Retire( mb_skinBuffer );
-		}
-		mb_skinBuffer = buffer;
 	}
 
 	memcpy( (byte *)mb_skinBuffer.contents + start, data, (size_t)bytes );

@@ -6,10 +6,12 @@
 // arrays (or the immediate-mode vertices) into the ring as they are, and passes per-stream offsets and
 // strides. So no array is reformatted on the CPU and the pipelines don't depend on vertex layouts.
 //
-// Specialization (function constants) is kept to what changes the shader's structure: which texture units
-// are sampled, and whether the shader can discard (alpha test; a discard in every pipeline would cost hidden
-// surface removal on opaque surfaces). Texenv modes, the alpha function and fog are uniform branches, so the
-// number of pipelines (and first-use compiles) stays small.
+// Specialization (function constants) comes in two steps. What changes the shader's structure always is one: which
+// texture units are sampled, and whether the shader can discard (alpha test; a discard in every pipeline would cost
+// hidden surface removal on opaque surfaces). Texenv modes, the alpha function and fog are uniform branches in those
+// general pipelines, so few are needed and all are made before a level's first frame. But the branches are most of
+// what a pixel costs (at 3840x1884 half the GPU's time on mohdm5): each combination drawn also gets a pipeline with
+// them fixed (mb_fixedModes), made in the background, which takes over once it is there (MB_SpecialPipeline).
 // Measured side effect: hidden surface removal breaks exact depth ties between triangles of one draw
 // differently from GL1 on Apple's GL (which behaves like a pipeline that can discard). So models with
 // coincident faces (static models, the view weapon, stitched terrain) differ from GL1 by a few levels in up
@@ -23,6 +25,12 @@ using namespace metal;
 
 constant uint mb_texMask	[[function_constant(0)]];	// bit 0: unit 0 sampled, bit 1: unit 1
 constant bool mb_alphaTest	[[function_constant(1)]];
+constant uint mb_fixedModes	[[function_constant(2)]];	// bits 0-2 and 3-5: units 0 and 1's texenv, 6-8: alpha function, 9: fog, 10-11: MB_FS_RGB0, 1
+
+constant bool mb_fixed = is_function_constant_defined( mb_fixedModes );
+constant bool mb_solidDraw	[[function_constant(3)]];	// not blended: writes alpha too, the 1 that is there (MB_PipelineDescriptor)
+constant bool mb_solid = is_function_constant_defined( mb_solidDraw ) && mb_solidDraw;
+constant uint mb_modes = mb_fixed ? mb_fixedModes : 0u;
 
 constant bool mb_tex0 = ( mb_texMask & 1u ) != 0u;
 constant bool mb_tex1 = ( mb_texMask & 2u ) != 0u;
@@ -462,10 +470,42 @@ static bool MB_AlphaPasses( uint func, float a, float ref )
 	}
 }
 
+// With the modes fixed (mb_fixedModes): MB_Shade without its branches. A function of its own: written as one with the
+// general pipelines' it made those 12% slower.
+static float4 MB_ShadeFixed( float4 color, float eyeZ, constant MbFSUniforms &u, float4 tex0, float4 tex1 )
+{
+	const uint env0 = mb_modes & 7u, env1 = ( mb_modes >> 3 ) & 7u;
+	float4 primary = saturate( color );
+	float4 c = primary;
+
+	if ( mb_tex0 && mb_tex1 && env0 == MB_ENV_MODULATE && env1 == MB_ENV_MODULATE ) {
+		c = primary * tex0 * tex1;
+	} else {
+		if ( mb_tex0 ) {
+			c = MB_TexEnv( env0, tex0, c, primary, ( mb_modes & ( 1u << 10 ) ) != 0u );
+		}
+		if ( mb_tex1 ) {
+			c = MB_TexEnv( env1, tex1, c, primary, ( mb_modes & ( 1u << 11 ) ) != 0u );
+		}
+	}
+	if ( ( mb_modes & ( 1u << 9 ) ) != 0u ) {
+		float f = saturate( ( u.fogEnd - abs( eyeZ ) ) * u.fogScale );
+		c.rgb = mix( u.fogColor.rgb, c.rgb, f );
+	}
+	if ( mb_alphaTest && !MB_AlphaPasses( ( mb_modes >> 6 ) & 7u, c.a, u.alphaRef ) ) {
+		discard_fragment();
+	}
+	return c;
+}
+
 // Both scene passes use the same fixed-function texture, fog and alpha operations.
 // Sample the two textures independently before combining them in unit order.
 static float4 MB_Shade( float4 color, float eyeZ, constant MbFSUniforms &u, float4 tex0, float4 tex1 )
 {
+	if ( mb_fixed ) {
+		return MB_ShadeFixed( color, eyeZ, u, tex0, tex1 );
+	}
+
 	float4 primary = saturate( color );
 	float4 c = primary;
 
@@ -504,9 +544,11 @@ fragment float4 mb_stage_fs( MbStageIn in [[stage_in]],
 	sampler smp0 [[sampler(0), function_constant(mb_tex0)]],
 	sampler smp1 [[sampler(1), function_constant(mb_tex1)]] )
 {
-	return MB_Shade( in.color, in.eyeZ, u,
+	float4 c = MB_Shade( in.color, in.eyeZ, u,
 		mb_tex0 ? tex0.sample( smp0, in.tc0 ) : float4( 1.0f ),
 		mb_tex1 ? tex1.sample( smp1, in.tc1 ) : float4( 1.0f ) );
+
+	return mb_solid ? float4( c.rgb, 1.0f ) : c;
 }
 
 //
@@ -663,6 +705,9 @@ fragment MbStageTemporalFragment mb_stage_temporal_fs( MbStageTemporalIn in [[st
 	out.color = MB_Shade( in.color, in.eyeZ, u,
 		mb_tex0 ? tex0.sample( smp0, in.tc0 ) : float4( 1.0f ),
 		mb_tex1 ? tex1.sample( smp1, in.tc1 ) : float4( 1.0f ) );
+	if ( mb_solid ) {
+		out.color.a = 1.0f;
+	}
 
 	// behind the last frame's eye: no motion of its own (the effects then see only this frame there)
 	cur = in.curClip.xy / in.curClip.z;
