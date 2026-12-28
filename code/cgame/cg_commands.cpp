@@ -4897,6 +4897,8 @@ void ClientGameCommandManager::UpdateEmitter(
     float          scale = 1.0f;
     int            entnum;
 
+    m_spawnthing = NULL;
+
     if (!tiki) {
         return;
     }

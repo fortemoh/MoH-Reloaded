@@ -288,11 +288,6 @@ void CG_InterpolateAnimParms(entityState_t *state, entityState_t *sNext, refEnti
         model->actionWeight = (sNext->actionWeight - state->actionWeight) * t + state->actionWeight;
 
         for (i = 0; i < MAX_FRAMEINFOS; i++) {
-            if (!sNext->frameInfo[i].weight && !state->frameInfo[i].weight) {
-                model->frameInfo[i].index  = -1;
-                model->frameInfo[i].weight = 0.0f;
-                continue;
-            }
             if (sNext->frameInfo[i].weight) {
                 model->frameInfo[i].index = sNext->frameInfo[i].index;
                 if (sNext->frameInfo[i].index == state->frameInfo[i].index && state->frameInfo[i].weight) {

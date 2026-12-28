@@ -44,7 +44,6 @@ void RainTouch(ctempmodel_t *ct, trace_t *trace)
     norm.x            = -norm.x;
     norm.y            = -norm.y;
     ct->cgd.angles    = norm.toAngles();
-    ct->lastEntValid  = false;
     ct->ent.scale     = 0.3f;
     ct->cgd.scaleRate = 4.0;
     ct->cgd.flags |= T_FADE;

@@ -528,7 +528,7 @@ may then move where another player is drawn
 void CG_CalcEntityLerpPositions(centity_t *cent)
 {
     vec3_t         oldNetOrigin, oldAngles;
-    const qboolean isSolid = (cent->currentState.solid != 0);
+    const qboolean isSolid = (cent->currentState.solid != 0 || cent->nextState.solid != 0);
 
     if (isSolid) {
         VectorCopy(cent->netLerpOrigin, oldNetOrigin);

@@ -620,9 +620,9 @@ qboolean ClientGameCommandManager::TempModelPhysics(ctempmodel_t *p, float ftime
     p->cgd.angles[1] = AngleMod(p->cgd.angles[1]);
     p->cgd.angles[2] = AngleMod(p->cgd.angles[2]);
 
-    // Convert to axis (skip redundant AnglesToAxis for settled non-rotating tempmodels)
-    if ((p->cgd.flags & (T_ALIGN | T_RANDOMROLL | T_PARENTLINK | T_HARDLINK)) || (p->cgd.flags2 & T2_AMOVE)
-        || ((p->cgd.flags & T_ANGLES) && !p->lastEntValid)) {
+    // Convert to axis
+    if ((p->cgd.flags & (T_ALIGN | T_RANDOMROLL | T_PARENTLINK | T_HARDLINK | T_ANGLES))
+        || (p->cgd.flags2 & T2_AMOVE)) {
         // Add in parent angles
         tempangles = p->cgd.angles + parentAngles;
 
