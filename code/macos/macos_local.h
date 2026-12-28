@@ -35,8 +35,10 @@ void		MacOS_InitApp( void );				// the application, created once (before the fir
 qboolean	MacOS_AppStarted( void );
 void		MacOS_PumpEvents( void );			// handles every pending event, never waits (IN_Frame)
 qboolean	MacOS_TakeQuitRequest( void );		// Cmd+Q, the close button or a quit from the system since the last call
+void		MacOS_SetLatencyCritical( qboolean active ); // NSActivityUserInitiated | NSActivityLatencyCritical while focused
 
 // macos_input.m
+qboolean	MacOS_ShouldSkipSendEvent( NSEvent *event ); // skip discarded AppKit dispatch for captured mouse/gameplay keys
 void		MacOS_KeyEvent( NSEvent *event );		// a key or modifier event, from the pump before AppKit dispatches it
 void		MacOS_InsertText( NSString *text );	// text from the window's text input client (the content view)
 void		MacOS_MouseMotion( NSEvent *event );	// a mouse movement, from the pump before AppKit dispatches it
@@ -48,5 +50,7 @@ void		MacOS_ReleaseMouse( void );			// a dialog is coming: the cursor is the sys
 
 // macos_window.m
 NSRect		MacOS_GameRect( void );				// the game's image in the content view, in points (the whole view but for scaled exclusive fullscreen)
+CGFloat		MacOS_EffectiveScale( void );		// effective backing scale factor for the current window/display under r_hidpi
+qboolean	MacOS_IsExclusiveFixedPixels( void ); // MAC_EXCLUSIVE with explicit pixel resolution (mode != -2)
 
 #endif

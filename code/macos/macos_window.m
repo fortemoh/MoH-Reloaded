@@ -102,6 +102,7 @@ static macWindowMode_t		mac_windowMode;
 static CGDirectDisplayID	mac_display;			// the window's display
 static qboolean				mac_displayKnown;		// mac_window.screen resolved to mac_display
 static qboolean				mac_exclusiveActive;	// the exclusive window is up (not minimized for a focus loss)
+static qboolean				mac_exclusiveFixedPixels; // MAC_EXCLUSIVE with explicit pixel mode (mode != -2)
 static qboolean				mac_exitingFullScreen;	// between windowWillExitFullScreen and Did/DidFailExitFullScreen
 static NSRect				mac_gameRect;			// the game's image in the content view, in points (MacOS_GameRect)
 static NSMutableArray<MacOSCoverWindow *>	*mac_covers;	// r_blackOutDisplays: one per other display, kept for reuse
@@ -116,6 +117,7 @@ cvar_t *r_metalDrawables; // CAMetalLayer.maximumDrawableCount (2 or 3; 0 = 3 fo
 static cvar_t *r_borderlessWindow; // borderless fullscreen: 1 = a borderless window over the screen, 0 = a fullscreen Space
 static cvar_t *r_blackOutDisplays; // 1 = the other displays covered black while the game is in fullscreen in front
 static cvar_t *r_fullscreenStretch; // exclusive fullscreen at another size than the display's: 1 = stretched to the screen, 0 = its own shape, 2 = 1:1, centered
+static cvar_t *r_hidpi; // Retina backing scale: 1 = full backingScaleFactor (default), 2 = cap to native physical panel pixels, 0 = 1x point scale (hardware upscale)
 
 static void MTLimp_EnterExclusive( void );
 static void MTLimp_LeaveExclusive( qboolean minimize );
@@ -123,6 +125,7 @@ static void MTLimp_UpdateCovers( void );
 static void MTLimp_UpdateDisplay( NSScreen *screen );
 static void MTLimp_UpdateLevel( void );
 static void MTLimp_HideCovers( void );
+static CGFloat MTLimp_EffectiveScale( CGDirectDisplayID display, NSScreen *screen );
 
 @implementation MacOSWindow
 
@@ -424,8 +427,9 @@ static void MTLimp_HideCovers( void );
 - (void)windowDidChangeBackingProperties:(NSNotification *)notification
 {
 	// the drawable keeps its size until the vid_restart that the input side queues (macos_input.m)
-	mac_layer.contentsScale = mac_window.backingScaleFactor;
 	MTLimp_UpdateDisplay( mac_window.screen );
+	if( mac_layer )
+		mac_layer.contentsScale = MacOS_EffectiveScale();
 	MTLimp_UpdateCovers();
 }
 
@@ -445,6 +449,8 @@ static void MTLimp_HideCovers( void );
 - (void)applicationDidChangeScreenParameters:(NSNotification *)notification
 {
 	MTLimp_UpdateDisplay( mac_window.screen );
+	if( mac_layer )
+		mac_layer.contentsScale = MacOS_EffectiveScale();
 	MTLimp_UpdateCovers();
 }
 
@@ -452,6 +458,8 @@ static void MTLimp_HideCovers( void );
 - (void)windowDidChangeScreen:(NSNotification *)notification
 {
 	MTLimp_UpdateDisplay( mac_window.screen );
+	if( mac_layer )
+		mac_layer.contentsScale = MacOS_EffectiveScale();
 	MTLimp_UpdateCovers();
 }
 
@@ -597,6 +605,144 @@ static CFArrayRef MTLimp_CopyDisplayModes( CGDirectDisplayID display )
 	NSDictionary *options = @{ (__bridge NSString *)kCGDisplayShowDuplicateLowResolutionModes: @YES };
 
 	return CGDisplayCopyAllDisplayModes( display, (__bridge CFDictionaryRef)options );
+}
+
+/*
+===============
+MTLimp_NativePanelPixels
+
+Physical panel resolution of a display: largest usable 1:1 (pixel == point) mode (preferring kDisplayModeNativeFlag
+when present). Used by r_hidpi 2 to cap scaled HiDPI backing stores (e.g. 5K-6.7K virtual targets on 4K displays)
+back down to the panel's true native pixels.
+===============
+*/
+static qboolean MTLimp_NativePanelPixels( CGDirectDisplayID display, int *outW, int *outH )
+{
+	CFArrayRef all = MTLimp_CopyDisplayModes( display );
+	CFIndex count = all ? CFArrayGetCount( all ) : 0;
+	int bestW = 0, bestH = 0;
+	int nativeW = 0, nativeH = 0;
+	CFIndex i;
+
+	for( i = 0; i < count; i++ )
+	{
+		CGDisplayModeRef m = (CGDisplayModeRef)CFArrayGetValueAtIndex( all, i );
+		size_t w, h, pw, ph;
+		uint32_t flags;
+
+		if( !MTLimp_ModeUsable( m ) )
+			continue;
+
+		w = CGDisplayModeGetWidth( m );
+		h = CGDisplayModeGetHeight( m );
+		pw = CGDisplayModeGetPixelWidth( m );
+		ph = CGDisplayModeGetPixelHeight( m );
+		flags = CGDisplayModeGetIOFlags( m );
+
+		// 1:1 physical modes (not 2x scaled virtual HiDPI modes)
+		if( pw == w && ph == h )
+		{
+			if( ( flags & kDisplayModeNativeFlag ) && (long long)pw * ph > (long long)nativeW * nativeH )
+			{
+				nativeW = (int)pw;
+				nativeH = (int)ph;
+			}
+			if( (long long)pw * ph > (long long)bestW * bestH )
+			{
+				bestW = (int)pw;
+				bestH = (int)ph;
+			}
+		}
+	}
+
+	if( all )
+		CFRelease( all );
+
+	if( nativeW > 0 && nativeH > 0 )
+	{
+		*outW = nativeW;
+		*outH = nativeH;
+		return qtrue;
+	}
+	if( bestW > 0 && bestH > 0 )
+	{
+		*outW = bestW;
+		*outH = bestH;
+		return qtrue;
+	}
+	return qfalse;
+}
+
+/*
+===============
+MTLimp_EffectiveScale
+
+Effective backing scale factor for CAMetalLayer.contentsScale and drawableSize under r_hidpi:
+  1 = stock full backingScaleFactor (default, pixel-identical)
+  2 = cap backing pixels to native physical panel density (stops 5K-6.7K scaled HiDPI oversampling;
+      computed against screen.frame.size so DPI stays constant across windowed resizes)
+  0 = 1x point scale (4x fewer pixels; hardware upscaled by AppleDCP in Direct-to-Display fullscreen)
+===============
+*/
+static CGFloat MTLimp_EffectiveScale( CGDirectDisplayID display, NSScreen *screen )
+{
+	CGFloat scale = screen ? screen.backingScaleFactor : 1.0;
+
+	if( scale <= 1.0 || !r_hidpi )
+		return scale > 0.0 ? scale : 1.0;
+
+	if( r_hidpi->integer == 0 )
+		return 1.0;
+
+	if( r_hidpi->integer == 2 && screen )
+	{
+		CGFloat screenW = NSWidth( screen.frame );
+		CGFloat screenH = NSHeight( screen.frame );
+		int nativeW = 0, nativeH = 0;
+
+		if( screenW > 0.0 && screenH > 0.0 && MTLimp_NativePanelPixels( display, &nativeW, &nativeH )
+			&& ( screenW * scale > (CGFloat)nativeW || screenH * scale > (CGFloat)nativeH ) )
+		{
+			CGFloat sx = (CGFloat)nativeW / screenW;
+			CGFloat sy = (CGFloat)nativeH / screenH;
+			CGFloat capped = sx < sy ? sx : sy;
+
+			if( capped < 1.0 )
+				capped = 1.0;
+			if( capped < scale )
+				return capped;
+		}
+	}
+
+	return scale;
+}
+
+/*
+===============
+MacOS_EffectiveScale
+===============
+*/
+CGFloat MacOS_EffectiveScale( void )
+{
+	NSScreen *screen;
+	NSNumber *number;
+	CGDirectDisplayID display;
+
+	if( !mac_window )
+		return 1.0;
+
+	if( mac_exclusiveFixedPixels )
+		return mac_window.backingScaleFactor;
+
+	screen = mac_window.screen;
+	number = screen ? screen.deviceDescription[ @"NSScreenNumber" ] : nil;
+	display = number ? [number unsignedIntValue] : mac_display;
+	return MTLimp_EffectiveScale( display, screen );
+}
+
+qboolean MacOS_IsExclusiveFixedPixels( void )
+{
+	return mac_exclusiveFixedPixels;
 }
 
 /*
@@ -945,6 +1091,7 @@ static void MTLimp_DestroyWindow( void )
 	}
 
 	mac_exclusiveActive = qfalse;
+	mac_exclusiveFixedPixels = qfalse;
 	mac_exitingFullScreen = qfalse;
 	mac_displayKnown = qfalse;
 	mac_gameRect = NSZeroRect;
@@ -1128,7 +1275,10 @@ static void MTLimp_SetGameRect( int screenWidth, int screenHeight, CGFloat scale
 
 	mac_gameRect = NSZeroRect;
 	if( width == screenWidth && height == screenHeight )
+	{
+		mac_layer.contentsGravity = kCAGravityResize;
 		return;
+	}
 
 	mac_layer.contentsGravity = r_fullscreenStretch->integer == 2 ? kCAGravityCenter :
 		r_fullscreenStretch->integer ? kCAGravityResize : kCAGravityResizeAspect;
@@ -1398,7 +1548,11 @@ static int MTLimp_SetMode(int mode, qboolean fullscreen, qboolean noborder)
 	mac_window.contentView = mac_view;
 	[mac_window makeFirstResponder:mac_view];
 
-	scale = mac_window.backingScaleFactor;
+	mac_exclusiveFixedPixels = ( mac_windowMode == MAC_EXCLUSIVE && mode != -2 ) ? qtrue : qfalse;
+	if( mac_exclusiveFixedPixels )
+		scale = mac_window.backingScaleFactor;
+	else
+		scale = MTLimp_EffectiveScale( mac_display, screen );
 	mac_layer.contentsScale = scale;
 
 	// the game renders at the window's full pixel size (Retina: 2x the window size in points), the drawable's, but
@@ -1569,6 +1723,7 @@ void MTLimp_Init( qboolean fixedFunction )
 	// not latched: MTLimp_EndFrame puts the covers up or down at once
 	r_blackOutDisplays = ri.Cvar_Get( "r_blackOutDisplays", "1", CVAR_ARCHIVE );
 	r_fullscreenStretch = ri.Cvar_Get( "r_fullscreenStretch", "0", CVAR_ARCHIVE | CVAR_LATCH );
+	r_hidpi = ri.Cvar_Get( "r_hidpi", "1", CVAR_ARCHIVE | CVAR_LATCH );
 
 	// Create the window and its Metal layer
 	if(MTLimp_StartDriverAndSetMode(r_mode->integer, r_fullscreen->integer, r_noborder->integer))

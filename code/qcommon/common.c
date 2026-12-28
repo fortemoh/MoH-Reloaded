@@ -113,6 +113,9 @@ cvar_t	*com_legacyprotocol;
 cvar_t	*com_basegame;
 cvar_t  *com_homepath;
 cvar_t	*com_busyWait;
+#ifdef __APPLE__
+cvar_t	*com_macosRT;
+#endif
 #ifndef DEDICATED
 cvar_t  *con_autochat;
 #endif
@@ -484,6 +487,9 @@ void QDECL Com_Error( int code, const char *fmt, ... ) {
 		Cvar_Set("com_errorMessage", com_errorMessage);
 
 	if (code == ERR_DISCONNECT || code == ERR_SERVERDISCONNECT) {
+#if defined(__APPLE__) && !defined(DEDICATED)
+		Sys_SetFrameRealtime( 0 );
+#endif
 		if (com_cl_running && com_cl_running->integer) {
 			CL_AbnormalDisconnect();
 			CL_FlushMemory();
@@ -495,10 +501,14 @@ void QDECL Com_Error( int code, const char *fmt, ... ) {
             SV_Shutdown(va("Server disconnected: %s", com_errorMessage));
 		}
 		// make sure we can get at our local stuff
+		FS_ReleaseBspCache( qtrue );
 		FS_PureServerSetLoadedPaks("", "");
 		com_errorEntered = qfalse;
 		longjmp (abortframe, -1);
 	} else if (code == ERR_DROP) {
+#if defined(__APPLE__) && !defined(DEDICATED)
+		Sys_SetFrameRealtime( 0 );
+#endif
 		Com_Printf ("********************\nERROR: %s\n********************\n", com_errorMessage);
         SV_Shutdown(va("Server crashed: %s", com_errorMessage));
 #ifndef DEDICATED
@@ -511,10 +521,14 @@ void QDECL Com_Error( int code, const char *fmt, ... ) {
 			SCR_AbortUpdate();
 		}
 #endif
+		FS_ReleaseBspCache( qtrue );
 		FS_PureServerSetLoadedPaks("", "");
 		com_errorEntered = qfalse;
 		longjmp (abortframe, -1);
 	} else if ( code == ERR_NEED_CD ) {
+#if defined(__APPLE__) && !defined(DEDICATED)
+		Sys_SetFrameRealtime( 0 );
+#endif
         SV_Shutdown("Server didn't have CD");
         if (com_cl_running && com_cl_running->integer) {
             CL_Disconnect();
@@ -524,9 +538,13 @@ void QDECL Com_Error( int code, const char *fmt, ... ) {
         } else {
             Com_Printf("Server didn't have CD\n");
         }
+		FS_ReleaseBspCache( qtrue );
 		FS_PureServerSetLoadedPaks("", "");
 		longjmp (abortframe, -1);
 	} else {
+#if defined(__APPLE__) && !defined(DEDICATED)
+		Sys_SetFrameRealtime( 0 );
+#endif
 		CL_Shutdown (va("Client fatal crashed: %s", com_errorMessage), qtrue, qtrue);
 		SV_Shutdown (va("Server fatal crashed: %s", com_errorMessage));
 	}
@@ -1024,7 +1042,7 @@ EVENT LOOP
 ========================================================================
 */
 
-#define MAX_QUEUED_EVENTS  256
+#define MAX_QUEUED_EVENTS  1024
 #define MASK_QUEUED_EVENTS ( MAX_QUEUED_EVENTS - 1 )
 
 static sysEvent_t  eventQueue[ MAX_QUEUED_EVENTS ];
@@ -1940,6 +1958,11 @@ void Com_Init( char *commandLine ) {
 	com_minimized = Cvar_Get( "com_minimized", "0", CVAR_ROM );
 	com_maxfpsMinimized = Cvar_Get( "com_maxfpsMinimized", "0", CVAR_ARCHIVE );
 	com_busyWait = Cvar_Get("com_busyWait", "0", CVAR_ARCHIVE);
+#ifdef __APPLE__
+	// Opt-in Mach real-time pacing (THREAD_TIME_CONSTRAINT_POLICY, preemptible=TRUE)
+	// for capped, focused gameplay frames; reduces spin-wait CPU while leaving audio callbacks unaffected.
+	com_macosRT = Cvar_Get("com_macosRT", "0", CVAR_ARCHIVE);
+#endif
 
 	if( com_dedicated->integer )
 	{
@@ -2227,39 +2250,93 @@ as they come; a local server sends its queued packets when they are due), then
 polling (Metal port).
 =================
 */
-static void Com_FrameWait( long long deadlineUs, long long pollUs )
+static void Com_FrameWait( long long *deadlineUs, long long pollUs, qboolean allowSubGridWake )
 {
+	long long	deadline = *deadlineUs;
 	long long	sleepUs, nowUs;
-#if defined(__APPLE__) && !defined(DEDICATED)
-	long long	nextPollUs = 0;
-#endif
+	qboolean	didNetCheck = qfalse;
+	qboolean	didSvCheck = qfalse;
+	qboolean	spunAfterPoll = qfalse;
+	long long	nextSvPollUs = 0;
+	long long	lastNetPollUs = Sys_Microseconds();
 	int			timeValSV;
+#if defined(__APPLE__) && !defined(DEDICATED)
+	qboolean	pendingClick = IN_ArmRawWake( allowSubGridWake );
+#endif
 
 	for (;;) {
 		nowUs = Sys_Microseconds();
-		sleepUs = deadlineUs - nowUs - pollUs;
 
-		if ( com_sv_running->integer ) {
-			timeValSV = SV_SendQueuedPackets();
-			if ( sleepUs > ( timeValSV - 1 ) * 1000LL ) {
-				sleepUs = ( timeValSV - 1 ) * 1000LL;
+#if defined(__APPLE__) && !defined(DEDICATED)
+		{
+			// Consume NET_TakeWake() unconditionally so a late EVFILT_USER wake
+			// can never stay latched and busy-spin subsequent waits.
+			qboolean woke = NET_TakeWake() || pendingClick;
+			pendingClick = qfalse;
+			if ( allowSubGridWake && woke ) {
+				long long subUs;
+				if ( CL_CmdSubGridDeadlineUs( &subUs ) && subUs < deadline ) {
+					deadline = subUs;
+					*deadlineUs = deadline;
+				}
+			}
+		}
+#endif
+
+		if ( nowUs >= deadline ) {
+			break;
+		}
+		sleepUs = deadline - nowUs - pollUs;
+
+		if ( com_sv_running->integer && SV_HasQueuedPackets() ) {
+			if ( sleepUs > 0 || nowUs >= nextSvPollUs ) {
+				timeValSV = SV_SendQueuedPackets();
+				didSvCheck = qtrue;
+				nextSvPollUs = nowUs + 250;
+				if ( sleepUs > ( timeValSV - 1 ) * 1000LL ) {
+					sleepUs = ( timeValSV - 1 ) * 1000LL;
+				}
 			}
 		}
 
-		if ( com_busyWait->integer || sleepUs < 0 ) {
-			sleepUs = 0;
-		}
-#if defined(__APPLE__) && !defined(DEDICATED)
-		// Limit select calls during the final spin. Only a socket check can end the wait.
-		if ( !sleepUs && !com_busyWait->integer && !com_sv_running->integer && !com_dedicated->integer ) {
-			if ( nowUs < nextPollUs && nowUs + 1 < deadlineUs )
-				continue;
-			nextPollUs = nowUs + 8;
-		}
+		if ( com_busyWait->integer || sleepUs <= 0 ) {
+			// Periodically poll sockets during any spin tail (including dedicated-server
+			// packet bursts and com_busyWait 1) so packet timestamps stay fresh.
+			if ( nowUs - lastNetPollUs >= 250 ) {
+				NET_SleepUs( 0 );
+				didNetCheck = qtrue;
+				lastNetPollUs = nowUs;
+				spunAfterPoll = qfalse;
+			} else {
+				spunAfterPoll = qtrue;
+			}
+#if defined(__aarch64__) || defined(__arm64__)
+			__builtin_arm_yield();
 #endif
+			continue;
+		}
+
 		NET_SleepUs( sleepUs );
-		if ( Sys_Microseconds() >= deadlineUs )
-			break;
+		didNetCheck = qtrue;
+		lastNetPollUs = Sys_Microseconds();
+		spunAfterPoll = qfalse;
+	}
+
+#if defined(__APPLE__) && !defined(DEDICATED)
+	if ( allowSubGridWake ) {
+		IN_ArmRawWake( qfalse );
+	}
+#endif
+
+	// Always service queued server fragments/downloads at least once per frame,
+	// even if the frame started late (nowUs >= deadline) or finished in a spin tail.
+	if ( com_sv_running->integer && ( !didSvCheck || spunAfterPoll ) && SV_HasQueuedPackets() ) {
+		SV_SendQueuedPackets();
+	}
+
+	// Ensure a fresh non-blocking network poll after spinning or if no sleep ran.
+	if ( !didNetCheck || spunAfterPoll ) {
+		NET_SleepUs( 0 );
 	}
 }
 
@@ -2436,13 +2513,34 @@ void Com_Frame( void ) {
     // of its frame: macOS runs a thread that sleeps longer than it works on
     // the efficiency cores, where a frame takes ~1.5 ms from input to commit
     // instead of ~0.2 (at 125 to 250 frames a second; Metal port).
-    pollUs = 1000;
-    if (periodUs / 2 > pollUs && !com_unfocused->integer && !com_minimized->integer)
+    // Dedicated servers run at 20-40 Hz and do not need a 1 ms busy-spin poll tail;
+    // kevent64 wakes within ~20 us on timer or immediately on any incoming UDP packet.
+    // When opt-in com_macosRT is enabled on capped focused gameplay frames,
+    // Mach THREAD_TIME_CONSTRAINT_POLICY requests low-jitter scheduling with a
+    // shorter 120 us spin tail instead of half a frame.
+    pollUs = com_dedicated->integer ? 0 : 1000;
+#if defined(__APPLE__) && !defined(DEDICATED)
+    {
+        long long wantRtUs = 0;
+        if ( com_macosRT && com_macosRT->integer && !com_dedicated->integer
+            && !com_unfocused->integer && !com_minimized->integer && !com_timedemo->integer
+            && periodUs >= 1500 && CL_AllowRealtimePacing() ) {
+            wantRtUs = periodUs;
+        }
+        if ( Sys_SetFrameRealtime( wantRtUs ) ) {
+            pollUs = 120;
+        } else if ( !com_dedicated->integer && periodUs / 2 > pollUs && !com_unfocused->integer && !com_minimized->integer ) {
+            pollUs = periodUs / 2;
+        }
+    }
+#else
+    if (!com_dedicated->integer && periodUs / 2 > pollUs && !com_unfocused->integer && !com_minimized->integer)
         pollUs = periodUs / 2;
+#endif
 
     waitStartUsec = com_timedemo->integer ? Sys_Microseconds() : 0;
 
-    Com_FrameWait(deadlineUs, pollUs);
+    Com_FrameWait(&deadlineUs, pollUs, com_cmdClock);
 
     if (com_timedemo->integer) {
         com_timedemoWaitUsec += Sys_Microseconds() - waitStartUsec;
@@ -2611,6 +2709,9 @@ Com_Shutdown
 =================
 */
 void Com_Shutdown (void) {
+#if defined(__APPLE__) && !defined(DEDICATED)
+	Sys_SetFrameRealtime( 0 );
+#endif
 	if (logfile) {
 		FS_FCloseFile (logfile);
 		logfile = 0;

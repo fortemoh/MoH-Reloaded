@@ -27,8 +27,10 @@
 	<key>LSMinimumSystemVersion</key>
 	<string>@MACOS_APP_DEPLOYMENT_TARGET@</string>
 	<key>LSApplicationCategoryType</key>
-	<string>public.app-category.games</string>
+	<string>public.app-category.action-games</string>
 	<key>GCSupportsGameMode</key>
+	<true/>
+	<key>LSSupportsGameMode</key>
 	<true/>
 	<key>NSHighResolutionCapable</key>
 	<true/>

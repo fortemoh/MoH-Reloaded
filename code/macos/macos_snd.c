@@ -261,12 +261,20 @@ static struct {
 	double			latency;
 	char			deviceName[128];
 	_Atomic int		reopen;
+	_Atomic int		bufferChanged;
+	_Atomic int		focusCheck;
+	int				initialFrames;	// buffer frames achieved at open (prevents retrying devices that refuse wantFrames, e.g. Bluetooth)
+	int				restoreRetries;
+	uint64_t		restoreAfter;
+	uint64_t		stableSince;
 
 	// headphone 3D: the game thread makes the unit (spatialMade published), the IO thread renders it
 	AudioUnit		spatialUnit;
 	sndInput_t		*inputs;
 	float			*inputData;
 	float			*spatialOut;	// [2][SND_BLOCK]
+	uint64_t		spatialActiveMask[16];	// bit i set while inputs[i] is used or enabled (up to 1024 buses)
+	int				spatialMaskWords;
 	double			spatialRate;
 	int				spatialFlush;	// frames
 	int				personalized;
@@ -1167,6 +1175,7 @@ static void SND_Fold( const sndVoice_t *v, int n, int on )
 			in->used = 1;
 			in->wantAzimuth = v->azimuth;
 			in->wantElevation = v->elevation;
+			snd.spatialActiveMask[v->input >> 6] |= 1ULL << ( v->input & 63 );
 		} else {
 			for( i = 0; i < n; i++ )
 				d[i] += ( s[2 * i] + s[2 * i + 1] ) * 0.5f;
@@ -1194,23 +1203,35 @@ static OSStatus SND_SpatialInput( void *ref, AudioUnitRenderActionFlags *flags, 
 	return noErr;
 }
 
-// one ear of the unit's block through the EQ (transposed direct form II), added to the interleaved mix
-static void SND_SpatialEQ( float ( *z )[2], const float *in, float *mix, int n )
+// both ears of the unit's block through the EQ simultaneously in NEON float32x2_t
+// (transposed direct form II), added to the interleaved stereo mix
+static void SND_SpatialEQStereo( const float *l, const float *r, float *mix, int n )
 {
 	const sndBiquad_t	*bq = snd.eq;
+	float32x2_t			z0[SND_SPATIAL_EQS], z1[SND_SPATIAL_EQS];
 	int					i, k;
 
+	for( k = 0; k < SND_SPATIAL_EQS; k++ ) {
+		z0[k] = (float32x2_t){ snd.eqState[0][k][0], snd.eqState[1][k][0] };
+		z1[k] = (float32x2_t){ snd.eqState[0][k][1], snd.eqState[1][k][1] };
+	}
 	for( i = 0; i < n; i++ ) {
-		float	x = in[i];
+		float32x2_t	x = (float32x2_t){ l[i], r[i] };
 
 		for( k = 0; k < SND_SPATIAL_EQS; k++ ) {
-			const float	y = bq[k].b0 * x + z[k][0];
+			const float32x2_t	y = vfma_n_f32( z0[k], x, bq[k].b0 );
 
-			z[k][0] = bq[k].b1 * x - bq[k].a1 * y + z[k][1];
-			z[k][1] = bq[k].b2 * x - bq[k].a2 * y;
+			z0[k] = vadd_f32( vfms_n_f32( vmul_n_f32( x, bq[k].b1 ), y, bq[k].a1 ), z1[k] );
+			z1[k] = vfms_n_f32( vmul_n_f32( x, bq[k].b2 ), y, bq[k].a2 );
 			x = y;
 		}
-		mix[2 * i] += x;
+		vst1_f32( mix + 2 * i, vadd_f32( vld1_f32( mix + 2 * i ), x ) );
+	}
+	for( k = 0; k < SND_SPATIAL_EQS; k++ ) {
+		snd.eqState[0][k][0] = vget_lane_f32( z0[k], 0 );
+		snd.eqState[1][k][0] = vget_lane_f32( z0[k], 1 );
+		snd.eqState[0][k][1] = vget_lane_f32( z1[k], 0 );
+		snd.eqState[1][k][1] = vget_lane_f32( z1[k], 1 );
 	}
 }
 
@@ -1224,38 +1245,53 @@ static void SND_SpatialRender( int n )
 	AudioUnitRenderActionFlags	flags = 0;
 	AudioTimeStamp				ts;
 	const float					*l, *r;
-	int							i, enabled = 0;
+	int							w, enabled = 0;
 
-	for( i = 0; i < snd.maxSpatial; i++ ) {
-		sndInput_t	*in = &snd.inputs[i];
+	for( w = 0; w < snd.spatialMaskWords; w++ ) {
+		uint64_t	bits = snd.spatialActiveMask[w];
 
-		if( in->used ) {
-			if( in->wantAzimuth != in->azimuth ) {
-				AudioUnitSetParameter( snd.spatialUnit, kSpatialMixerParam_Azimuth, kAudioUnitScope_Input, i,
-					in->wantAzimuth, 0 );
-				in->azimuth = in->wantAzimuth;
-			}
-			if( in->wantElevation != in->elevation ) {
-				AudioUnitSetParameter( snd.spatialUnit, kSpatialMixerParam_Elevation, kAudioUnitScope_Input, i,
-					in->wantElevation, 0 );
-				in->elevation = in->wantElevation;
-			}
-			if( !in->enabled ) {
-				AudioUnitSetParameter( snd.spatialUnit, kSpatialMixerParam_Enable, kAudioUnitScope_Input, i, 1.0f, 0 );
-				in->enabled = 1;
-			}
-			in->used = 0;
-			in->idle = 0;
-		} else if( in->enabled ) {
-			in->idle += n;
-			if( in->idle >= snd.spatialFlush ) {
-				AudioUnitSetParameter( snd.spatialUnit, kSpatialMixerParam_Enable, kAudioUnitScope_Input, i, 0.0f, 0 );
-				in->enabled = 0;
+		while( bits ) {
+			const int	bit = __builtin_ctzll( bits );
+			const int	i = ( w << 6 ) + bit;
+			sndInput_t	*in;
+
+			bits &= bits - 1;
+			if( i >= snd.maxSpatial )
+				break;
+			in = &snd.inputs[i];
+
+			if( in->used ) {
+				if( in->wantAzimuth != in->azimuth ) {
+					AudioUnitSetParameter( snd.spatialUnit, kSpatialMixerParam_Azimuth, kAudioUnitScope_Input, i,
+						in->wantAzimuth, 0 );
+					in->azimuth = in->wantAzimuth;
+				}
+				if( in->wantElevation != in->elevation ) {
+					AudioUnitSetParameter( snd.spatialUnit, kSpatialMixerParam_Elevation, kAudioUnitScope_Input, i,
+						in->wantElevation, 0 );
+					in->elevation = in->wantElevation;
+				}
+				if( !in->enabled ) {
+					AudioUnitSetParameter( snd.spatialUnit, kSpatialMixerParam_Enable, kAudioUnitScope_Input, i, 1.0f, 0 );
+					in->enabled = 1;
+				}
+				in->used = 0;
+				in->idle = 0;
+			} else if( in->enabled ) {
+				in->idle += n;
+				if( in->idle >= snd.spatialFlush ) {
+					AudioUnitSetParameter( snd.spatialUnit, kSpatialMixerParam_Enable, kAudioUnitScope_Input, i, 0.0f, 0 );
+					in->enabled = 0;
+					snd.spatialActiveMask[w] &= ~( 1ULL << bit );
+					continue;
+				}
+				memset( in->data, 0, sizeof( float ) * n );
+			} else {
+				snd.spatialActiveMask[w] &= ~( 1ULL << bit );
 				continue;
 			}
-			memset( in->data, 0, sizeof( float ) * n );
+			enabled += in->enabled;
 		}
-		enabled += in->enabled;
 	}
 	atomic_store_explicit( &snd.spatialInputs, enabled, memory_order_relaxed );
 	if( !enabled ) {
@@ -1282,8 +1318,7 @@ static void SND_SpatialRender( int n )
 	}
 	l = out.list.mBuffers[0].mData;
 	r = out.list.mBuffers[1].mData;
-	SND_SpatialEQ( snd.eqState[0], l, snd.mix, n );
-	SND_SpatialEQ( snd.eqState[1], r, snd.mix + 1, n );
+	SND_SpatialEQStereo( l, r, snd.mix, n );
 	snd.eqRunning = 1;
 }
 
@@ -1479,6 +1514,8 @@ static OSStatus SND_Listener( AudioObjectID object, UInt32 count, const AudioObj
 	for( i = 0; i < count; i++ ) {
 		if( addresses[i].mSelector == kAudioDeviceProcessorOverload )
 			atomic_fetch_add_explicit( &snd.overloads, 1, memory_order_relaxed );
+		else if( addresses[i].mSelector == kAudioDevicePropertyBufferFrameSize )
+			atomic_store_explicit( &snd.bufferChanged, 1, memory_order_relaxed );
 		else
 			atomic_store_explicit( &snd.reopen, 1, memory_order_relaxed );
 	}
@@ -1490,18 +1527,28 @@ static const AudioObjectPropertyAddress	snd_defaultDevice = { kAudioHardwareProp
 static const AudioObjectPropertyAddress	snd_deviceEvents[] = {
 	{ kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain },
 	{ kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain },
-	{ kAudioDeviceProcessorOverload, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain }
+	{ kAudioDeviceProcessorOverload, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain },
+	{ kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain }
 };
 
-static UInt32 SND_DeviceU32( AudioObjectID object, AudioObjectPropertySelector selector,
-	AudioObjectPropertyScope scope )
+static int SND_DeviceU32Checked( AudioObjectID object, AudioObjectPropertySelector selector,
+	AudioObjectPropertyScope scope, UInt32 *out )
 {
 	AudioObjectPropertyAddress	a = { selector, scope, kAudioObjectPropertyElementMain };
 	UInt32						value = 0, size = sizeof( value );
 
-	if( AudioObjectGetPropertyData( object, &a, 0, NULL, &size, &value ) != noErr )
+	if( AudioObjectGetPropertyData( object, &a, 0, NULL, &size, &value ) != noErr || size < sizeof( value ) )
 		return 0;
-	return value;
+	*out = value;
+	return 1;
+}
+
+static UInt32 SND_DeviceU32( AudioObjectID object, AudioObjectPropertySelector selector,
+	AudioObjectPropertyScope scope )
+{
+	UInt32	value = 0;
+
+	return SND_DeviceU32Checked( object, selector, scope, &value ) ? value : 0;
 }
 
 static void SND_DeviceString( AudioObjectID object, AudioObjectPropertySelector selector, char *buf, int size )
@@ -1667,6 +1714,8 @@ static OSStatus SND_SpatialInit( void )
 		in->used = in->enabled = in->idle = 0;
 		in->azimuth = in->elevation = NAN;		// the voices that own one keep it
 	}
+	memset( snd.spatialActiveMask, 0, sizeof( snd.spatialActiveMask ) );
+	snd.spatialMaskWords = ( snd.maxSpatial + 63 ) >> 6;
 	snd.spatialRate = snd.rate;
 	snd.spatialFlush = (int)( snd.rate * SND_SPATIAL_FLUSH );
 	SND_SpatialEQInit();
@@ -1694,6 +1743,8 @@ static void SND_FreeSpatial( void )
 	snd.inputs = NULL;
 	snd.inputData = NULL;
 	snd.spatialOut = NULL;
+	memset( snd.spatialActiveMask, 0, sizeof( snd.spatialActiveMask ) );
+	snd.spatialMaskWords = 0;
 	atomic_store_explicit( &snd.spatialMade, 0, memory_order_relaxed );
 	atomic_store_explicit( &snd.spatialOn, 0, memory_order_relaxed );
 }
@@ -1817,6 +1868,137 @@ static void SND_SetRate( double rate )
 	}
 }
 
+static UInt32 SND_ClampedFrames( AudioDeviceID device, UInt32 want )
+{
+	AudioObjectPropertyAddress	a = { kAudioDevicePropertyBufferFrameSizeRange, kAudioObjectPropertyScopeGlobal,
+		kAudioObjectPropertyElementMain };
+	AudioValueRange				range = { 0, 0 };
+	UInt32						size = sizeof( range );
+
+	if( AudioObjectGetPropertyData( device, &a, 0, NULL, &size, &range ) == noErr && range.mMaximum > 0 ) {
+		if( want < range.mMinimum )
+			want = (UInt32)range.mMinimum;
+		if( want > range.mMaximum )
+			want = (UInt32)range.mMaximum;
+	}
+	return want;
+}
+
+static int SND_RefreshDeviceLatency( AudioDeviceID device, double rate )
+{
+	AudioObjectPropertyAddress	a = { kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput,
+		kAudioObjectPropertyElementMain };
+	AudioStreamID				streams[16];
+	UInt32						size = sizeof( streams );
+	UInt32						frames = 0;
+	int							gotFrames;
+
+	gotFrames = SND_DeviceU32Checked( device, kAudioDevicePropertyBufferFrameSize,
+		kAudioObjectPropertyScopeGlobal, &frames ) && frames > 0;
+	if( gotFrames )
+		snd.bufferFrames = (int)frames;
+	snd.latency = SND_DeviceU32( device, kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput );
+	if( AudioObjectGetPropertyData( device, &a, 0, NULL, &size, streams ) == noErr && size >= sizeof( streams[0] ) )
+		snd.latency += SND_DeviceU32( streams[0], kAudioStreamPropertyLatency, kAudioObjectPropertyScopeGlobal );
+	snd.latency /= rate;
+	return gotFrames;
+}
+
+static uint64_t SND_MsToTicks( uint64_t ms )
+{
+	if( !snd.timebase.numer )
+		return 0;
+	return (uint64_t)( ( (__uint128_t)ms * 1000000ULL * snd.timebase.denom ) / snd.timebase.numer );
+}
+
+/*
+===============
+SND_CheckBufferSize
+
+Core Audio shares one hardware buffer frame size per device: another app
+opening audio at 512 frames bumps this output unit from 64 to 512 frames and
+leaves it stuck there even after the other app closes. Re-read the real size
+and perform a bounded-backoff restore (at most 2 retries per incident, reset
+after 5 seconds of stability or when the window regains focus so we never
+tug-of-war with a DAW or hammer Bluetooth devices that refuse smaller sizes).
+===============
+*/
+static void SND_CheckBufferSize( int forceRetry )
+{
+	UInt32		want, target, actual;
+	uint64_t	now;
+	OSStatus	err;
+	int			verified;
+
+	if( !snd.unit || !snd.device || snd.rate <= 0.0 )
+		return;
+
+	now = mach_absolute_time();
+	if( !SND_RefreshDeviceLatency( snd.device, snd.rate ) ) {
+		// Advance or clear an expired retry deadline so a failing device query
+		// never bypasses backoff and hammers Core Audio every frame.
+		if( snd.restoreAfter && now >= snd.restoreAfter ) {
+			snd.restoreRetries++;
+			snd.restoreAfter = snd.restoreRetries < 2 ? now + SND_MsToTicks( 500 ) : 0;
+			snd.stableSince = 0;
+		}
+		return;
+	}
+	want = SND_ClampedFrames( snd.device, (UInt32)snd.wantFrames );
+	target = ( snd.initialFrames > 0 && (UInt32)snd.initialFrames > want ) ? (UInt32)snd.initialFrames : want;
+	actual = (UInt32)snd.bufferFrames;
+	if( actual <= target ) {
+		snd.restoreAfter = 0;
+		if( snd.restoreRetries > 0 ) {
+			if( !snd.stableSince )
+				snd.stableSince = now;
+			else if( now - snd.stableSince >= SND_MsToTicks( 5000 ) ) {
+				snd.restoreRetries = 0;
+				snd.stableSince = 0;
+			}
+		}
+		return;
+	}
+	// If the buffer stayed healthy for >= 5 s before this new bump, reset retry budget.
+	if( snd.stableSince && now - snd.stableSince >= SND_MsToTicks( 5000 ) )
+		snd.restoreRetries = 0;
+	snd.stableSince = 0;
+
+	if( forceRetry ) {
+		snd.restoreRetries = 0;
+		snd.restoreAfter = 0;
+	}
+	if( snd.restoreRetries >= 2 )
+		return;
+
+	if( !forceRetry && !snd.restoreAfter ) {
+		// Brief defer (250 ms) lets transient alert/chime apps close before reclaiming.
+		snd.restoreAfter = now + SND_MsToTicks( 250 );
+		return;
+	}
+	if( snd.restoreAfter && now < snd.restoreAfter )
+		return;
+
+	err = AudioUnitSetProperty( snd.unit, kAudioDevicePropertyBufferFrameSize, kAudioUnitScope_Global, 0,
+		&target, sizeof( target ) );
+	verified = SND_RefreshDeviceLatency( snd.device, snd.rate );
+	if( err != noErr || !verified || (UInt32)snd.bufferFrames > target ) {
+		AudioObjectPropertyAddress	a = { kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal,
+			kAudioObjectPropertyElementMain };
+		OSStatus	devErr = AudioObjectSetPropertyData( snd.device, &a, 0, NULL, sizeof( target ), &target );
+		verified = SND_RefreshDeviceLatency( snd.device, snd.rate ) && ( err == noErr || devErr == noErr );
+	}
+
+	snd.restoreRetries++;
+	if( verified && snd.bufferFrames > 0 && (UInt32)snd.bufferFrames <= target ) {
+		snd.restoreAfter = 0;
+		snd.stableSince = now;
+	} else {
+		snd.restoreAfter = snd.restoreRetries < 2 ? now + SND_MsToTicks( 500 ) : 0;
+		snd.stableSince = 0;
+	}
+}
+
 static int SND_OpenDevice( void )
 {
 	AudioComponentDescription	desc = { kAudioUnitType_Output, kAudioUnitSubType_HALOutput,
@@ -1825,9 +2007,7 @@ static int SND_OpenDevice( void )
 		kAudioObjectPropertyElementMain };
 	AudioStreamBasicDescription	format;
 	AURenderCallbackStruct		callback = { SND_Callback, NULL };
-	AudioValueRange				range = { 0, 0 };
 	AudioComponent				component;
-	AudioStreamID				streams[16];
 	AudioDeviceID				device;
 	Float64						rate = 0;
 	UInt32						size, frames, maxSlice = 4096;
@@ -1854,15 +2034,7 @@ static int SND_OpenDevice( void )
 	err = AudioUnitSetProperty( snd.unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
 		&device, sizeof( device ) );
 
-	frames = snd.wantFrames;
-	a.mSelector = kAudioDevicePropertyBufferFrameSizeRange;
-	size = sizeof( range );
-	if( AudioObjectGetPropertyData( device, &a, 0, NULL, &size, &range ) == noErr && range.mMaximum > 0 ) {
-		if( frames < range.mMinimum )
-			frames = (UInt32)range.mMinimum;
-		if( frames > range.mMaximum )
-			frames = (UInt32)range.mMaximum;
-	}
+	frames = SND_ClampedFrames( device, (UInt32)snd.wantFrames );
 	if( !err )
 		err = AudioUnitSetProperty( snd.unit, kAudioDevicePropertyBufferFrameSize, kAudioUnitScope_Global, 0,
 			&frames, sizeof( frames ) );
@@ -1895,16 +2067,13 @@ static int SND_OpenDevice( void )
 	}
 
 	snd.device = device;
+	snd.restoreRetries = 0;
+	snd.restoreAfter = 0;
+	snd.stableSince = 0;
+	atomic_store_explicit( &snd.bufferChanged, 0, memory_order_relaxed );
 	SND_DeviceString( device, kAudioObjectPropertyName, snd.deviceName, sizeof( snd.deviceName ) );
-	snd.bufferFrames = (int)SND_DeviceU32( device, kAudioDevicePropertyBufferFrameSize,
-		kAudioObjectPropertyScopeGlobal );
-	snd.latency = SND_DeviceU32( device, kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput );
-	a.mSelector = kAudioDevicePropertyStreams;
-	a.mScope = kAudioObjectPropertyScopeOutput;
-	size = sizeof( streams );
-	if( AudioObjectGetPropertyData( device, &a, 0, NULL, &size, streams ) == noErr && size >= sizeof( streams[0] ) )
-		snd.latency += SND_DeviceU32( streams[0], kAudioStreamPropertyLatency, kAudioObjectPropertyScopeGlobal );
-	snd.latency /= rate;
+	SND_RefreshDeviceLatency( device, rate );
+	snd.initialFrames = snd.bufferFrames;
 
 	for( i = 0; i < (int)( sizeof( snd_deviceEvents ) / sizeof( snd_deviceEvents[0] ) ); i++ )
 		AudioObjectAddPropertyListener( device, &snd_deviceEvents[i], SND_Listener, NULL );
@@ -1952,8 +2121,8 @@ int MacSnd_Init( const macSndConfig_t *config )
 	memset( &snd, 0, sizeof( snd ) );
 	snd.print = config->print;
 	snd.wantFrames = config->bufferFrames > 0 ? config->bufferFrames : 64;
-	if( snd.wantFrames < 32 )
-		snd.wantFrames = 32;
+	if( snd.wantFrames < 14 )
+		snd.wantFrames = 14;
 	if( snd.wantFrames > 512 )
 		snd.wantFrames = 512;
 	snd.maxVoices = config->maxVoices > 0 && config->maxVoices <= 65535 ? config->maxVoices : 128;
@@ -2065,6 +2234,13 @@ void MacSnd_Update( void )
 		SND_OpenDevice();
 		atomic_fetch_add_explicit( &snd.reopens, 1, memory_order_relaxed );
 	}
+	if( !snd.offline && snd.unit && snd.device ) {
+		const int	focus = atomic_exchange_explicit( &snd.focusCheck, 0, memory_order_relaxed );
+		const int	changed = atomic_exchange_explicit( &snd.bufferChanged, 0, memory_order_relaxed );
+
+		if( focus || changed || ( snd.restoreAfter && mach_absolute_time() >= snd.restoreAfter ) )
+			SND_CheckBufferSize( focus );
+	}
 	if( !snd.offline && !snd.unit )
 		SND_Render( NULL, 0, 0 );
 	SND_Flush();
@@ -2094,6 +2270,13 @@ void MacSnd_Restart( void )
 		return;
 	atomic_store( &snd.reopen, 1 );
 	MacSnd_Update();
+}
+
+void MacSnd_NotifyFocus( void )
+{
+	if( !snd.initialized || snd.offline )
+		return;
+	atomic_store_explicit( &snd.focusCheck, 1, memory_order_relaxed );
 }
 
 static int SND_Post( const sndCmd_t *c )

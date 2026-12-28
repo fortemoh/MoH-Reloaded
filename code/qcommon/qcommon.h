@@ -249,6 +249,10 @@ void		NET_SleepUs(long long usec);
 #ifdef __APPLE__
 void		NET_WakeSleep(void);
 qboolean	NET_TakeWake(void);
+qboolean	Sys_SetFrameRealtime(long long periodUs);
+#ifndef DEDICATED
+qboolean	IN_ArmRawWake(qboolean armed);
+#endif
 #endif
 
 

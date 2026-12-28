@@ -43,6 +43,12 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include <sys/wait.h>
 #include <time.h>
 #include <sys/resource.h>
+#ifdef __APPLE__
+#include <dispatch/dispatch.h>
+#include <mach/mach.h>
+#include <mach/mach_time.h>
+#include <mach/thread_policy.h>
+#endif
 
 qboolean stdinIsATTY;
 
@@ -561,17 +567,149 @@ any other thread starts, so Sys_Milliseconds starts at 0-999 as it always has.
 Only differences of these values mean anything.
 ================
 */
+#ifdef __APPLE__
+static mach_timebase_info_data_t	sys_timebase;
+static uint64_t						sys_baseTicks;
+static int64_t						sys_subSecOffsetNs;
+static dispatch_once_t				sys_timeOnce;
+
+static void Sys_InitTimeOnceCb( void *ctx )
+{
+	uint64_t t0;
+	int64_t ns0;
+
+	(void)ctx;
+	mach_timebase_info( &sys_timebase );
+	t0 = mach_absolute_time();
+	ns0 = (int64_t)( ( (__uint128_t)t0 * sys_timebase.numer ) / sys_timebase.denom );
+	sys_baseTicks = t0;
+	sys_subSecOffsetNs = ns0 % 1000000000LL;
+}
+
+static void Sys_InitTimeOnce( void )
+{
+	dispatch_once_f( &sys_timeOnce, NULL, Sys_InitTimeOnceCb );
+}
+
+static inline int64_t Sys_TicksToNs( uint64_t ticks )
+{
+	if ( sys_timebase.numer == 125 && sys_timebase.denom == 3 )
+	{
+		return (int64_t)( ( ticks * 125ULL ) / 3ULL );
+	}
+	if ( sys_timebase.numer == sys_timebase.denom )
+	{
+		return (int64_t)ticks;
+	}
+	return (int64_t)( ( (__uint128_t)ticks * sys_timebase.numer ) / sys_timebase.denom );
+}
+
+static inline uint32_t Sys_UsToMachTicks( long long usec )
+{
+	Sys_InitTimeOnce();
+	return (uint32_t)( ( (__uint128_t)usec * 1000ULL * sys_timebase.denom ) / sys_timebase.numer );
+}
+
+/*
+================
+Sys_SetFrameRealtime
+
+Opt-in Mach real-time frame pacing (com_macosRT 1): requests preemptible
+THREAD_TIME_CONSTRAINT_POLICY for capped, focused gameplay frames.
+Reverts to THREAD_STANDARD_POLICY whenever periodUs <= 0 (uncapped, unfocused,
+minimized, loading, Com_Error, or shutdown). Always deallocates the Mach thread
+port right returned by mach_thread_self() to prevent send-right leaks.
+================
+*/
+qboolean Sys_SetFrameRealtime( long long periodUs )
+{
+	static long long rt_activePeriodUs = 0;
+	static qboolean rt_restoreWarned = qfalse;
+
+	if ( periodUs > 0 )
+	{
+		if ( periodUs < 1500 )
+			periodUs = 0;
+		else if ( periodUs > 33333 )
+			periodUs = 33333;
+	}
+
+	if ( periodUs == rt_activePeriodUs )
+	{
+		return rt_activePeriodUs > 0 ? qtrue : qfalse;
+	}
+
+	if ( periodUs > 0 )
+	{
+		thread_time_constraint_policy_data_t policy;
+		long long compUs = periodUs / 3;
+		long long consUs = ( periodUs * 2 ) / 3;
+		mach_port_t threadPort;
+		kern_return_t kr;
+
+		if ( compUs > 600 )
+			compUs = 600;
+		if ( compUs < 200 )
+			compUs = 200;
+		if ( consUs > 1800 )
+			consUs = 1800;
+		if ( consUs < compUs + 200 )
+			consUs = compUs + 200;
+
+		policy.period = Sys_UsToMachTicks( periodUs );
+		policy.computation = Sys_UsToMachTicks( compUs );
+		policy.constraint = Sys_UsToMachTicks( consUs );
+		policy.preemptible = TRUE;
+
+		threadPort = mach_thread_self();
+		kr = thread_policy_set( threadPort, THREAD_TIME_CONSTRAINT_POLICY,
+			(thread_policy_t)&policy, THREAD_TIME_CONSTRAINT_POLICY_COUNT );
+		mach_port_deallocate( mach_task_self(), threadPort );
+		if ( kr == KERN_SUCCESS )
+		{
+			rt_activePeriodUs = periodUs;
+			rt_restoreWarned = qfalse;
+			return qtrue;
+		}
+		// Leave rt_activePeriodUs unchanged if a prior RT policy is still active.
+		return rt_activePeriodUs > 0 ? qtrue : qfalse;
+	}
+
+	{
+		thread_standard_policy_data_t std;
+		mach_port_t threadPort;
+		kern_return_t kr;
+		std.no_data = 0;
+		threadPort = mach_thread_self();
+		kr = thread_policy_set( threadPort, THREAD_STANDARD_POLICY,
+			(thread_policy_t)&std, THREAD_STANDARD_POLICY_COUNT );
+		mach_port_deallocate( mach_task_self(), threadPort );
+		if ( kr == KERN_SUCCESS )
+		{
+			rt_activePeriodUs = 0;
+			rt_restoreWarned = qfalse;
+		}
+		else if ( !rt_restoreWarned )
+		{
+			rt_restoreWarned = qtrue;
+			Com_Printf( "WARNING: Sys_SetFrameRealtime failed to restore standard policy (%d)\n", (int)kr );
+		}
+	}
+	return rt_activePeriodUs > 0 ? qtrue : qfalse;
+}
+#endif
+
 int64_t Sys_Nanoseconds (void)
 {
+#ifdef __APPLE__
+	Sys_InitTimeOnce();
+	return Sys_TicksToNs( mach_absolute_time() - sys_baseTicks ) + sys_subSecOffsetNs;
+#else
 	static int64_t	timeBase = -1;
 	struct timespec	ts;
 	int64_t			now;
 
-#ifdef __APPLE__
-	clock_gettime(CLOCK_UPTIME_RAW, &ts);
-#else
 	clock_gettime(CLOCK_MONOTONIC, &ts);
-#endif
 	now = (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
 
 	if (timeBase < 0)
@@ -580,6 +718,7 @@ int64_t Sys_Nanoseconds (void)
 	}
 
 	return now - timeBase;
+#endif
 }
 
 /*
@@ -685,6 +824,23 @@ Sys_FOpen
 */
 FILE *Sys_FOpen( const char *ospath, const char *mode ) {
 	struct stat buf;
+
+	// Fast path for plain read-only opens: single open() syscall on miss (avoids stat + open).
+	if ( mode && ( strcmp( mode, "r" ) == 0 || strcmp( mode, "rb" ) == 0 ) ) {
+		int fd = open( ospath, O_RDONLY );
+		if ( fd < 0 ) {
+			return NULL;
+		}
+		if ( fstat( fd, &buf ) != 0 || S_ISDIR( buf.st_mode ) ) {
+			close( fd );
+			return NULL;
+		}
+		FILE *fp = fdopen( fd, mode );
+		if ( !fp ) {
+			close( fd );
+		}
+		return fp;
+	}
 
 	// check if path exists and is a directory
 	if ( !stat( ospath, &buf ) && S_ISDIR( buf.st_mode ) )

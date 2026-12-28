@@ -57,7 +57,21 @@ int Key_RightModifier(int key, int left) { return left; } // no right-hand bindi
 const char *Key_KeynumToString(int key) { return ""; }
 void Com_Printf(const char *fmt, ...) {}
 void Cvar_SetValue(const char *name, float value) {}
+@interface WheelMock : NSObject
+@property CGFloat deltaY;
+@property BOOL hasPreciseScrollingDeltas;
+@end
+@implementation WheelMock
+@end
+
+static int wakes, wakePending;
 NSRect MacOS_GameRect(void) { return NSZeroRect; }
+CGFloat MacOS_EffectiveScale(void) { return 1.0; }
+qboolean MacOS_IsExclusiveFixedPixels(void) { return qfalse; }
+void MacOS_SetLatencyCritical(qboolean active) { (void)active; }
+void MacSnd_NotifyFocus(void) {}
+void NET_WakeSleep(void) { wakes++; wakePending = 1; }
+qboolean NET_TakeWake(void) { qboolean was = wakePending ? qtrue : qfalse; wakePending = 0; return was; }
 
 void Com_QueueEvent(int time, sysEventType_t type, int key, int down, size_t length, void *ptr)
 {
@@ -559,5 +573,45 @@ int main(void)
         assert(presses[K_CONSOLE] == 1 && releases[K_CONSOLE] == 1 && !presses['0']);
         puts("Console key by position passed");
         recapture();
+
+        // Verify raw wake handshake, detach draining click sequence, and 1-pair wheel semantics.
+        {
+            RawMouseState *st = [RawMouseState new];
+            TestButton *btn = [TestButton new];
+            wakes = wakePending = 0;
+            in_rawOn = qtrue;
+            in_guimouse = qfalse;
+            atomic_store_explicit(&in_rawGuiMouse, qfalse, memory_order_relaxed);
+            IN_WatchRawButton((id)btn, SDL_BUTTON_LEFT, st);
+            assert(!IN_ArmRawWake(qtrue));
+            btn.pressedChangedHandler((id)btn, 1.0f, YES);
+            assert(wakes == 1 && NET_TakeWake());
+            // Detaching drains the queued button AND advances in_drainedClickSeq so no phantom click remains.
+            IN_DrainRawMouse(st);
+            assert(!IN_ArmRawWake(qtrue));
+            IN_ArmRawWake(qfalse);
+            in_rawOn = qfalse;
+
+            // Mouse wheel: single press/release pair per qualifying event, even for large deltas; NaN/Inf ignored.
+            int prevUp = presses[K_MWHEELUP], prevUpRel = releases[K_MWHEELUP];
+            int prevDn = presses[K_MWHEELDOWN], prevDnRel = releases[K_MWHEELDOWN];
+            WheelMock *wheel = [WheelMock new];
+            in_window = (id)[NSObject new];
+            in_wheelY = 0;
+            wheel.hasPreciseScrollingDeltas = NO;
+            wheel.deltaY = 25.0;
+            MacOS_MouseWheel((NSEvent *)wheel);
+            assert(presses[K_MWHEELUP] == prevUp + 1 && releases[K_MWHEELUP] == prevUpRel + 1);
+            wheel.deltaY = -25.0;
+            MacOS_MouseWheel((NSEvent *)wheel);
+            assert(presses[K_MWHEELDOWN] == prevDn + 1 && releases[K_MWHEELDOWN] == prevDnRel + 1);
+            wheel.deltaY = NAN;
+            MacOS_MouseWheel((NSEvent *)wheel);
+            wheel.deltaY = INFINITY;
+            MacOS_MouseWheel((NSEvent *)wheel);
+            assert(presses[K_MWHEELUP] == prevUp + 1 && presses[K_MWHEELDOWN] == prevDn + 1);
+            in_window = nil;
+            puts("Raw wake handshake, detach click-sequence drain and 1-step wheel passed");
+        }
     }
 }

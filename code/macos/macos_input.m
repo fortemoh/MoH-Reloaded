@@ -28,9 +28,11 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #import <Carbon/Carbon.h>	// the keyboard layout (TIS, UCKeyTranslate) and the kVK_* virtual key codes
 #import <GameController/GameController.h>	// GCMouse: the mouse's raw movement (in_mouseRaw)
 #include <os/lock.h>
+#include <stdatomic.h>
 #include <time.h>
 
 #include "macos_local.h"
+#include "macos_snd.h"
 #include "../client/client.h"
 #include "../sys/sys_local.h"
 
@@ -131,8 +133,17 @@ static int					in_keyHolds[ MAX_KEYS ]; // physical keys holding each logical ke
 static int					in_keymap[ SC_NUM ];	// scancode -> sym, for the current layout
 static int					in_modState;			// KMOD_*
 static TISInputSourceRef	in_keyLayout;			// the layout in_keymap was built from
+static qboolean				in_keymapDirty = qtrue;	// set by kTISNotifySelectedKeyboardInputSourceChanged
+static qboolean				in_keymapObserverAdded;
 static keyNum_t				lastKeyDown = 0;
 static qboolean				in_textInput;			// key presses go through the text input client (IN_UpdateTextInput)
+
+static void IN_KeymapChanged( CFNotificationCenterRef center, void *observer, CFNotificationName name,
+	const void *object, CFDictionaryRef userInfo )
+{
+	(void)center; (void)observer; (void)name; (void)object; (void)userInfo;
+	in_keymapDirty = qtrue;
+}
 
 /*
 ===============
@@ -189,11 +200,17 @@ pointer compare), each key with a character gets the layout's unshifted characte
 */
 static void IN_UpdateKeymap( void )
 {
-	TISInputSourceRef layout = TISCopyCurrentKeyboardLayoutInputSource( );
+	TISInputSourceRef layout;
 	CFDataRef uchr;
 	const UCKeyboardLayout *keyboardLayout;
 	UInt32 keyboardType;
 	int i;
+
+	if( !in_keymapDirty && in_keymap[ SC_A ] )
+		return;
+	in_keymapDirty = qfalse;
+
+	layout = TISCopyCurrentKeyboardLayoutInputSource( );
 
 	if( !in_keymap[ SC_A ] )
 	{
@@ -758,6 +775,7 @@ static qboolean mouseAvailable = qfalse;
 static qboolean mouseActive = qfalse;
 
 static qboolean		in_focused;				// the window has the keyboard (SDL_WINDOW_INPUT_FOCUS)
+static qboolean		in_occluded;			// window fully covered (NSWindowDidChangeOcclusionStateNotification)
 static qboolean		in_captured;			// the cursor is captured (SDL's relative mode)
 static qboolean		in_cursorHidden;		// the capture hid the cursor (CGDisplayHideCursor)
 static dispatch_queue_t	in_cursorQueue;		// the capture's WindowServer calls, off the main thread
@@ -797,6 +815,10 @@ static int				in_rawNumButtons;					// under in_rawLock
 
 static unsigned			in_rawHolders[ 32 ];				// under in_rawLock: mice holding each button
 static unsigned			in_rawOverflow;						// buttons whose last edge didn't fit
+static _Atomic qboolean	in_rawGuiMouse;						// atomic mirror of in_guimouse for in_rawQueue
+static _Atomic qboolean	in_rawWakeArmed;					// armed only while Com_FrameWait allows sub-grid wakes
+static _Atomic uint64_t	in_rawClickSeq;						// incremented on eligible raw L/R press (under in_rawLock)
+static uint64_t			in_drainedClickSeq;					// last in_rawClickSeq drained into Com_QueueEvent
 
 // cl_latencyStats: the times of the movement that reached the game (Sys_MouseEventMonitor)
 static qboolean		in_eventTimes;
@@ -870,6 +892,61 @@ static qboolean IN_RawButtonsUsed( void )
 	return in_rawOn && in_rawMice.count > 0;
 }
 
+/*
+===============
+MacOS_ShouldSkipSendEvent
+
+Skip AppKit responder-chain dispatch for captured mouse motion/drag (no AppKit
+UI consumer) and non-Cmd gameplay key events when text input is inactive.
+Never skips events belonging to another window (e.g. Cocoa modal dialogs/sheets).
+===============
+*/
+qboolean MacOS_ShouldSkipSendEvent( NSEvent *event )
+{
+	if( !in_window || ( event.window && event.window != in_window ) )
+		return qfalse;
+
+	switch( event.type )
+	{
+		case NSEventTypeMouseMoved:
+		case NSEventTypeLeftMouseDragged:
+		case NSEventTypeRightMouseDragged:
+		case NSEventTypeOtherMouseDragged:
+			return in_captured && in_focused;
+
+		case NSEventTypeKeyDown:
+		case NSEventTypeKeyUp:
+			return in_focused && !in_textInput && !( event.modifierFlags & NSEventModifierFlagCommand );
+
+		default:
+			return qfalse;
+	}
+}
+
+/*
+===============
+IN_ArmRawWake
+
+Called by Com_FrameWait around its sleep loop. Arms EVFILT_USER wakes from
+in_rawQueue ONLY while sub-grid click wake is active, returning qtrue if an
+undrained eligible click already arrived since the last IN_DrainRawMouse.
+===============
+*/
+qboolean IN_ArmRawWake( qboolean armed )
+{
+	atomic_store_explicit( &in_rawGuiMouse, in_guimouse != qfalse, memory_order_relaxed );
+	if( !armed )
+	{
+		atomic_store_explicit( &in_rawWakeArmed, qfalse, memory_order_relaxed );
+		(void)NET_TakeWake( );
+		return qfalse;
+	}
+
+	(void)NET_TakeWake( );
+	atomic_store_explicit( &in_rawWakeArmed, qtrue, memory_order_seq_cst );
+	return atomic_load_explicit( &in_rawClickSeq, memory_order_seq_cst ) != in_drainedClickSeq ? qtrue : qfalse;
+}
+
 // Under in_rawLock. All mice share one logical button, including on disconnect.
 static void IN_RawButton( RawMouseState *state, int button, qboolean down )
 {
@@ -904,10 +981,24 @@ static void IN_WatchRawButton( GCControllerButtonInput *input, int button, RawMo
 
 	input.pressedChangedHandler = ^( GCControllerButtonInput *b, float value, BOOL pressed )
 	{
+		qboolean wake = qfalse;
 		os_unfair_lock_lock( &in_rawLock );
 		if( !state->detached )
+		{
+			int before = in_rawNumButtons;
 			IN_RawButton( state, button, pressed );
+			if( pressed && !atomic_load_explicit( &in_rawGuiMouse, memory_order_relaxed )
+				&& ( button == SDL_BUTTON_LEFT || button == SDL_BUTTON_RIGHT )
+				&& in_rawNumButtons != before )
+			{
+				atomic_fetch_add_explicit( &in_rawClickSeq, 1, memory_order_seq_cst );
+				if( atomic_load_explicit( &in_rawWakeArmed, memory_order_seq_cst ) )
+					wake = qtrue;
+			}
+		}
 		os_unfair_lock_unlock( &in_rawLock );
+		if( wake )
+			NET_WakeSleep( );
 	};
 }
 
@@ -1092,6 +1183,7 @@ static void IN_DrainRawMouse( RawMouseState *leaving )
 	if( count )
 		memcpy( buttons, in_rawButtons, count * sizeof( buttons[ 0 ] ) );
 	in_rawNumButtons = 0;
+	in_drainedClickSeq = atomic_load_explicit( &in_rawClickSeq, memory_order_relaxed );
 	// A long stall can fill the edge list. Preserve the final state of affected buttons.
 	overflow = in_rawOverflow;
 	if( overflow )
@@ -1356,7 +1448,7 @@ void MacOS_MouseWheel( NSEvent *event )
 	float y;
 	int steps;
 
-	if( !in_window )
+	if( !in_window || !isfinite( delta ) )
 		return;
 
 	if( !event.hasPreciseScrollingDeltas )
@@ -1366,6 +1458,10 @@ void MacOS_MouseWheel( NSEvent *event )
 		else if( delta < 0 )
 			delta = floor( delta );
 	}
+	if( delta > 1000.0 )
+		delta = 1000.0;
+	else if( delta < -1000.0 )
+		delta = -1000.0;
 	y = (float)delta;
 
 	if( y > 0 )
@@ -1385,15 +1481,11 @@ void MacOS_MouseWheel( NSEvent *event )
 	steps = in_wheelY > 0 ? (int)floor( in_wheelY ) : in_wheelY < 0 ? (int)ceil( in_wheelY ) : 0;
 	in_wheelY -= steps;
 
-	if( steps > 0 )
+	if( steps != 0 )
 	{
-		Com_QueueEvent( in_eventTime, SE_KEY, K_MWHEELUP, qtrue, 0, NULL );
-		Com_QueueEvent( in_eventTime, SE_KEY, K_MWHEELUP, qfalse, 0, NULL );
-	}
-	else if( steps < 0 )
-	{
-		Com_QueueEvent( in_eventTime, SE_KEY, K_MWHEELDOWN, qtrue, 0, NULL );
-		Com_QueueEvent( in_eventTime, SE_KEY, K_MWHEELDOWN, qfalse, 0, NULL );
+		const keyNum_t key = steps > 0 ? K_MWHEELUP : K_MWHEELDOWN;
+		Com_QueueEvent( in_eventTime, SE_KEY, key, qtrue, 0, NULL );
+		Com_QueueEvent( in_eventTime, SE_KEY, key, qfalse, 0, NULL );
 	}
 }
 
@@ -1436,14 +1528,19 @@ WindowServer call (0.1-1.8 ms in a window, the look 2 us), and the cursor a capt
 is still there at the release. qfalse = no warp.
 ===============
 */
-static qboolean IN_WarpCursor( CGPoint point )
+static qboolean IN_CursorAtPoint( CGPoint point )
 {
 	CGEventRef event = CGEventCreate( NULL );
 	qboolean there = event && CGPointEqualToPoint( CGEventGetLocation( event ), point );
 
 	if( event )
 		CFRelease( event );
-	if( there )
+	return there;
+}
+
+static qboolean IN_WarpCursor( CGPoint point )
+{
+	if( IN_CursorAtPoint( point ) )
 		return qfalse;
 
 	CGWarpMouseCursorPosition( point );
@@ -1514,9 +1611,11 @@ static void IN_Capture( qboolean capture )
 	{
 		if( capture )
 		{
+			// Warp cursor to window center synchronously before detaching; drop the next
+			// AppKit motion event after a warp to avoid a large cursor-recenter jump under in_mouseRaw 0.
+			if( IN_WarpCursor( IN_WindowCenter( ) ) )
+				in_skipMotion = qtrue;
 			CL_RestoreGameMouse( );
-			IN_WarpCursor( IN_WindowCenter( ) );
-			in_skipMotion = qtrue;
 			IN_GrabCursor( qfalse, qfalse );
 		}
 		else
@@ -1727,18 +1826,30 @@ the drawable's pixels, r_customwidth/height the window's points (as with SDL).
 static void IN_WindowResized( void )
 {
 	NSSize size = in_window.contentView.bounds.size;
-	CGFloat scale = in_window.backingScaleFactor;
+	CGFloat scale = MacOS_EffectiveScale( );
 	int width = (int)size.width, height = (int)size.height;
+	int pixWidth = (int)lround( width * scale );
+	int pixHeight = (int)lround( height * scale );
 
-	// ignore this event on fullscreen
 	if( cls.glconfig.isFullscreen )
 	{
+		// Preserve explicit exclusive pixel modes; reconcile desktop-sized fullscreen
+		// drawables if display scaling or screen assignment genuinely changed.
+		if( MacOS_IsExclusiveFixedPixels( ) )
+			return;
+		if( cls.glconfig.vidWidth == pixWidth && cls.glconfig.vidHeight == pixHeight )
+		{
+			vidRestartTime = 0;
+			return;
+		}
+		vidRestartTime = Sys_Milliseconds( ) + 250;
 		return;
 	}
 
-	// check if size actually changed
-	if( cls.glconfig.vidWidth == (int)lround( width * scale ) && cls.glconfig.vidHeight == (int)lround( height * scale ) )
+	// check if size actually changed (cancel any stale pending restart if reverted)
+	if( cls.glconfig.vidWidth == pixWidth && cls.glconfig.vidHeight == pixHeight )
 	{
+		vidRestartTime = 0;
 		return;
 	}
 
@@ -1762,13 +1873,24 @@ parked (SDL's windowDidResignKey); IN_Frame captures it again when the window ha
 reads where the cursor is (SDL's windowDidBecomeKey).
 ===============
 */
+static void IN_UpdateMinimizedState( void )
+{
+	qboolean hidden = ( in_window && in_window.miniaturized ) || in_occluded;
+
+	Cvar_SetValue( "com_minimized", hidden ? 1 : 0 );
+	MacOS_SetLatencyCritical( in_focused && !hidden );
+}
+
 static void IN_WindowFocused( qboolean focused )
 {
 	in_focused = focused;
 
 	if( focused )
 	{
+		in_occluded = qfalse;
+		in_keymapDirty = qtrue;
 		IN_SyncCapsLock( );
+		MacSnd_NotifyFocus( );
 
 		if( !in_captured )
 			IN_MouseAt( in_window.mouseLocationOutsideOfEventStream, nil );
@@ -1788,6 +1910,7 @@ static void IN_WindowFocused( qboolean focused )
 	}
 
 	Cvar_SetValue( "com_unfocused", !focused );
+	IN_UpdateMinimizedState( );
 }
 
 /*
@@ -1814,9 +1937,15 @@ static void IN_ObserveWindow( void )
 		[center addObserverForName:NSWindowDidBecomeKeyNotification object:in_window queue:queue usingBlock:focusChanged],
 		[center addObserverForName:NSWindowDidResignKeyNotification object:in_window queue:queue usingBlock:focusChanged],
 		[center addObserverForName:NSWindowDidMiniaturizeNotification object:in_window queue:queue
-			usingBlock:^( NSNotification *n ) { Cvar_SetValue( "com_minimized", 1 ); focusChanged( n ); }],
+			usingBlock:^( NSNotification *n ) { IN_UpdateMinimizedState( ); focusChanged( n ); }],
 		[center addObserverForName:NSWindowDidDeminiaturizeNotification object:in_window queue:queue
-			usingBlock:^( NSNotification *n ) { Cvar_SetValue( "com_minimized", 0 ); focusChanged( n ); }],
+			usingBlock:^( NSNotification *n ) { in_occluded = qfalse; IN_UpdateMinimizedState( ); focusChanged( n ); }],
+		[center addObserverForName:NSWindowDidChangeOcclusionStateNotification object:in_window queue:queue
+			usingBlock:^( NSNotification *n ) {
+				(void)n;
+				in_occluded = !( in_window.occlusionState & NSWindowOcclusionStateVisible );
+				IN_UpdateMinimizedState( );
+			}],
 		// A Space transition can restore the system cursor while the window stays key.
 		[center addObserverForName:NSWindowDidEnterFullScreenNotification object:in_window queue:queue
 			usingBlock:^( NSNotification *n ) { MacOS_ReleaseMouse( ); focusChanged( n ); }],
@@ -1825,6 +1954,10 @@ static void IN_ObserveWindow( void )
 		[center addObserverForName:NSWindowDidResizeNotification object:in_window queue:queue
 			usingBlock:^( NSNotification *n ) { IN_WindowResized(); }],
 		[center addObserverForName:NSWindowDidChangeBackingPropertiesNotification object:in_window queue:queue
+			usingBlock:^( NSNotification *n ) { IN_WindowResized(); }],
+		[center addObserverForName:NSWindowDidChangeScreenNotification object:in_window queue:queue
+			usingBlock:^( NSNotification *n ) { IN_WindowResized(); }],
+		[center addObserverForName:NSApplicationDidChangeScreenParametersNotification object:NSApp queue:queue
 			usingBlock:^( NSNotification *n ) { IN_WindowResized(); }],
 	];
 }
@@ -1964,6 +2097,13 @@ void IN_Init( void *windowData )
 
 	// no gamepads or joysticks (the user's decision, 2026-10-18): in_joystick and joy_threshold are SDL's only
 
+	if( !in_keymapObserverAdded )
+	{
+		CFNotificationCenterAddObserver( CFNotificationCenterGetDistributedCenter( ), NULL, IN_KeymapChanged,
+			kTISNotifySelectedKeyboardInputSourceChanged, NULL, CFNotificationSuspensionBehaviorDeliverImmediately );
+		in_keymapObserverAdded = qtrue;
+	}
+	in_keymapDirty = qtrue;
 	IN_UpdateKeymap( );
 	IN_SyncCapsLock( );
 
@@ -1981,8 +2121,9 @@ void IN_Init( void *windowData )
 	if( in_mouseRaw->integer )
 		IN_InitRawMouse( );
 
+	in_occluded = qfalse;
 	Cvar_SetValue( "com_unfocused", !in_focused );
-	Cvar_SetValue( "com_minimized", in_window.miniaturized );
+	IN_UpdateMinimizedState( );
 
 	Com_DPrintf( "------------------------------------\n" );
 }
@@ -2006,6 +2147,7 @@ void IN_Shutdown( void )
 
 	IN_StopObservingWindow( );
 
+	in_focused = qfalse;
 	in_window = nil;
 }
 
@@ -2049,7 +2191,14 @@ pixels then, so it is as big over a window on a Retina display as the menus' sca
 qboolean IN_SetCursorFromImage( const byte *pic, int width, int height, pCursorFree cursorFreeFn )
 {
 	NSBitmapImageRep *bitmap;
-	const CGFloat scale = !cursorFreeFn && in_window && in_window.backingScaleFactor > 1.0 ? in_window.backingScaleFactor : 1.0;
+	CGFloat scale = 1.0;
+
+	if( !cursorFreeFn && in_window )
+	{
+		CGFloat contentScale = MacOS_EffectiveScale( );
+		if( contentScale > 1.0 )
+			scale = contentScale;
+	}
 
 	IN_FreeCursor( );
 

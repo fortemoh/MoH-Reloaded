@@ -844,6 +844,9 @@ memory on the hunk from cgame, ui, and renderer
 =====================
 */
 void CL_MapLoading( qboolean flush, const char *pszMapName ) {
+#if defined(__APPLE__) && !defined(DEDICATED)
+	Sys_SetFrameRealtime( 0 );
+#endif
 	if ( !com_cl_running->integer ) {
 		return;
 	}
@@ -1559,6 +1562,10 @@ void CL_Vid_Restart_f( void ) {
 		return;
 	}
 
+#if defined(__APPLE__) && !defined(DEDICATED)
+	Sys_SetFrameRealtime( 0 );
+#endif
+
 	Com_Printf("-------- CL_Vid_Restart_f --------\n");
 	cls.vid_restart = qtrue;
 
@@ -1638,6 +1645,10 @@ void CL_Snd_Restart_f( void ) {
 	int tm_loopcount;
 	int tm_offset;
 	char current_soundtrack[128];
+
+#if defined(__APPLE__) && !defined(DEDICATED)
+	Sys_SetFrameRealtime( 0 );
+#endif
 
 	full = S_NeedFullRestart();
 

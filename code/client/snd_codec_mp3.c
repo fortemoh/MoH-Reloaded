@@ -30,6 +30,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "client.h"
 #include "snd_codec.h"
 #include <limits.h>
+#include <stddef.h>
 #include <stdint.h>
 
 // includes for the MP3 codec
@@ -73,6 +74,7 @@ struct snd_codec_mp3_info
     byte* dest;			// copy decoded data here.
     int destlen;			// amount of already copied data.
     int destsize;			// amount of bytes we must decode.
+    qboolean error;			// sticky decode error flag so S_MP3_CodecLoad rejects truncated clips
 };
 
 /*************** MP3 utility functions ***************/
@@ -83,11 +85,37 @@ S_MP3_ReadData
 =================
 */
 
+/*
+=================
+S_MP3_FSReadChecked
+
+Wraps FS_Read with signed & upper-bound checks so negative error returns
+(e.g. (size_t)-1 or 32-bit wrapped (size_t)(unsigned int)-1 from unzReadCurrentFile)
+can never underflow/wrap and trigger OOB buffer access.
+=================
+*/
+static int S_MP3_FSReadChecked(void* buffer, size_t want, fileHandle_t f)
+{
+    size_t raw;
+
+    if (want == 0)
+        return 0;
+    if (want > (size_t)INT_MAX)
+        want = (size_t)INT_MAX;
+
+    raw = FS_Read(buffer, want, f);
+    if ((ptrdiff_t)raw < 0 || raw > want)
+        return -1;
+
+    return (int)raw;
+}
+
 // feed libmad with data
 int S_MP3_ReadData(snd_stream_t* stream, struct mad_stream* madstream, byte* encbuf, unsigned long encbufsize)
 {
-    size_t retval;
+    int retval;
     size_t leftover = 0;
+    size_t want;
 
     if (!stream || !madstream || !encbuf || encbufsize == 0)
         return -1;
@@ -104,9 +132,13 @@ int S_MP3_ReadData(snd_stream_t* stream, struct mad_stream* madstream, byte* enc
     if (leftover >= encbufsize)
         return 0;
 
-    // Fill the buffer right to the end
+    want = encbufsize - leftover;
 
-    retval = FS_Read(&encbuf[leftover], encbufsize - leftover, stream->file);
+    // Fill the buffer right to the end (checked against negative/wrapped FS_Read error returns)
+    retval = S_MP3_FSReadChecked(&encbuf[leftover], want, stream->file);
+
+    if (retval < 0)
+        return -1;
 
     if (retval == 0)
     {
@@ -114,11 +146,10 @@ int S_MP3_ReadData(snd_stream_t* stream, struct mad_stream* madstream, byte* enc
         return 0;
     }
 
-    mad_stream_buffer(madstream, encbuf, (unsigned long)(retval + leftover));
+    mad_stream_buffer(madstream, encbuf, (unsigned long)((size_t)retval + leftover));
 
-    return (int)retval;
+    return retval;
 }
-
 
 /*
 =================
@@ -174,7 +205,7 @@ int S_MP3_Scanfile(snd_stream_t* stream)
                 if (!MAD_RECOVERABLE(madstream.error))
                 {
                     // unrecoverable error... we must bail out.
-                    status = retval;
+                    status = -1;
                     goto done;
                 }
 
@@ -473,7 +504,7 @@ int S_MP3_Decode(snd_stream_t* stream)
     int wrote;
     int retval;
 
-    if (!stream)
+    if (!stream || !stream->ptr)
         return -1;
 
     mp3info = stream->ptr;
@@ -545,8 +576,14 @@ int S_MP3_Decode(snd_stream_t* stream)
         if (samplecount < pcm->length)
         {
             // The pcm buffer was not large enough. Make it bigger.
-            int newsize = mp3info->buflen + cursize;
-            byte* newbuf = Z_Malloc(newsize);
+            int newsize;
+            byte* newbuf;
+
+            if (cursize <= 0 || mp3info->buflen < 0 || mp3info->buflen > INT_MAX - cursize)
+                return -1;
+            newsize = mp3info->buflen + cursize;
+
+            newbuf = Z_Malloc(newsize);
             if (!newbuf)
                 return -1;
 
@@ -602,15 +639,20 @@ snd_stream_t* S_MP3_CodecOpenStream(const char* filename)
         return NULL;
     }
 
-    // We have to scan through the MP3 to determine the important mp3 info.
+    // Run full hardened whole-stream scan (validates constant rate/channels/layer and exact sample count).
     if (S_MP3_Scanfile(stream) < 0)
     {
-        // scanning didn't work out...
         S_CodecUtilClose(&stream);
         return NULL;
     }
 
-    // Initialize the mp3 info structure we need for streaming
+    if (FS_Seek(stream->file, 0, FS_SEEK_SET) < 0)
+    {
+        S_CodecUtilClose(&stream);
+        return NULL;
+    }
+
+    // Initialize the mp3 info structure.
     mp3info = Z_Malloc(sizeof(*mp3info));
     if (!mp3info)
     {
@@ -627,7 +669,6 @@ snd_stream_t* S_MP3_CodecOpenStream(const char* filename)
 
     if (S_MP3_ReadData(stream, &mp3info->madstream, mp3info->encbuf, sizeof(mp3info->encbuf)) <= 0)
     {
-        // we didnt read anything, that's bad.
         S_MP3_CodecCloseStream(stream);
         return NULL;
     }
@@ -723,9 +764,12 @@ int S_MP3_CodecReadStream(snd_stream_t* stream, int bytes, void* buffer)
         retval = S_MP3_Decode(stream);
     } while (retval > 0);
 
-    // if there was an error return nothing.
+    // if there was an error return nothing and latch sticky error for S_MP3_CodecLoad.
     if (retval < 0)
+    {
+        mp3info->error = qtrue;
         return 0;
+    }
 
     return mp3info->destlen;
 }
@@ -741,18 +785,26 @@ where we read the whole stream at once.
 void* S_MP3_CodecLoad(const char* filename, snd_info_t* info)
 {
     snd_stream_t* stream;
+    struct snd_codec_mp3_info* mp3info;
     byte* pcmbuffer;
+    int64_t maxInitial;
+    int64_t maxTotal;
+    int64_t cap64;
+    int capacity;
+    int total = 0;
+    int got;
+    int frameBytes;
 
     // check if input is valid
     if (!filename || !info)
         return NULL;
 
     stream = S_MP3_CodecOpenStream(filename);
-
     if (!stream)
         return NULL;
+    mp3info = stream->ptr;
 
-    if (stream->info.size <= 0 || stream->info.channels <= 0)
+    if (stream->info.channels <= 0 || stream->info.channels > 2 || stream->info.rate <= 0)
     {
         S_MP3_CodecCloseStream(stream);
         return NULL;
@@ -762,29 +814,96 @@ void* S_MP3_CodecLoad(const char* filename, snd_info_t* info)
     info->rate = stream->info.rate;
     info->width = stream->info.width;
     info->channels = stream->info.channels;
-    info->samples = stream->info.samples;
     info->dataofs = stream->info.dataofs;
     info->dataalign = 0;
 
-    // allocate enough buffer for all pcm data
-    pcmbuffer = Hunk_AllocateTempMemory(stream->info.size);
+    frameBytes = info->channels * (int)info->width;
+    if (frameBytes <= 0)
+    {
+        S_MP3_CodecCloseStream(stream);
+        return NULL;
+    }
+
+    // Cap initial allocation independently (2 MiB max) and grow boundedly as PCM bytes decode.
+    maxInitial = (int64_t)stream->length * 64;
+    if (maxInitial < 65536)
+        maxInitial = 65536;
+    if (maxInitial > 2 * 1024 * 1024)
+        maxInitial = 2 * 1024 * 1024;
+
+    maxTotal = (int64_t)stream->length * 128;
+    if (maxTotal < 256 * 1024)
+        maxTotal = 256 * 1024;
+    if (maxTotal > INT_MAX)
+        maxTotal = INT_MAX;
+
+    cap64 = stream->info.size > 0 ? (int64_t)stream->info.size : 65536;
+    if (cap64 > maxInitial)
+        cap64 = maxInitial;
+    if (cap64 < 65536)
+        cap64 = 65536;
+    capacity = (int)cap64;
+
+    pcmbuffer = Hunk_AllocateTempMemory(capacity);
     if (!pcmbuffer)
     {
         S_MP3_CodecCloseStream(stream);
         return NULL;
     }
 
-    info->size = S_MP3_CodecReadStream(stream, stream->info.size, pcmbuffer);
+    while (total < (int)maxTotal)
+    {
+        int space = capacity - total;
+        if (space < 32768 && capacity < (int)maxTotal)
+        {
+            int64_t grownCap;
+            byte* grown;
+
+            grownCap = (int64_t)capacity * 2;
+            if (grownCap > maxTotal)
+                grownCap = maxTotal;
+            if (grownCap <= capacity)
+                break;
+
+            grown = Hunk_AllocateTempMemory((int)grownCap);
+            if (!grown)
+            {
+                Hunk_FreeTempMemory(pcmbuffer);
+                S_MP3_CodecCloseStream(stream);
+                return NULL;
+            }
+            if (total > 0)
+                memcpy(grown, pcmbuffer, (size_t)total);
+            Hunk_FreeTempMemory(pcmbuffer);
+            pcmbuffer = grown;
+            capacity = (int)grownCap;
+            space = capacity - total;
+        }
+
+        if (space > (int)maxTotal - total)
+            space = (int)maxTotal - total;
+
+        got = S_MP3_CodecReadStream(stream, space, pcmbuffer + total);
+        if (got <= 0)
+            break;
+        total += got;
+    }
+
+    if (mp3info && mp3info->error)
+    {
+        Hunk_FreeTempMemory(pcmbuffer);
+        S_MP3_CodecCloseStream(stream);
+        return NULL;
+    }
+
+    info->size = total;
+    info->samples = total / frameBytes;
 
     if (info->size <= 0)
     {
         // we didn't read anything at all. darn.
         Hunk_FreeTempMemory(pcmbuffer);
         pcmbuffer = NULL;
-    }
-    else
-    {
-        info->samples = info->size / (info->channels * MP3_SAMPLE_WIDTH);
     }
 
     S_MP3_CodecCloseStream(stream);

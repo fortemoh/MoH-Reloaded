@@ -342,7 +342,7 @@ char *CON_Input( void )
 	if(ttycon_on)
 	{
 		avail = read(STDIN_FILENO, &key, 1);
-		if (avail != -1)
+		if (avail > 0)
 		{
 			// we have something
 			// backspace?
@@ -478,7 +478,9 @@ char *CON_Input( void )
 		timeout.tv_sec = 0;
 		timeout.tv_usec = 0;
 		if(select (STDIN_FILENO + 1, &fdset, NULL, NULL, &timeout) == -1 || !FD_ISSET(STDIN_FILENO, &fdset))
+		{
 			return NULL;
+		}
 
 		len = read(STDIN_FILENO, text, sizeof(text));
 		if (len == 0)

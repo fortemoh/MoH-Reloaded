@@ -35,6 +35,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 static MacOSAppDelegate	*mac_appDelegate;
 static id<NSObject>		mac_displayActivity;
+static qboolean			mac_latencyCritical;
 static qboolean			mac_quitRequested;
 
 @implementation MacOSAppDelegate
@@ -118,9 +119,41 @@ void MacOS_InitApp( void )
 		[NSApp finishLaunching];
 		[NSApp activateIgnoringOtherApps:YES];
 
-		// the display stays on while the game runs (SDL's screen saver suspension)
-		mac_displayActivity = [[NSProcessInfo processInfo] beginActivityWithOptions:NSActivityIdleDisplaySleepDisabled
+		// Prevent display sleep, App Nap, and kernel timer coalescing while focused.
+		mac_latencyCritical = qtrue;
+		mac_displayActivity = [[NSProcessInfo processInfo]
+			beginActivityWithOptions:( NSActivityIdleDisplaySleepDisabled | NSActivityUserInitiated | NSActivityLatencyCritical )
 			reason:@"game"];
+	}
+}
+
+/*
+===============
+MacOS_SetLatencyCritical
+
+Hold NSActivityUserInitiated | NSActivityLatencyCritical while the game window
+is focused and visible; downgrade to display-sleep-only when unfocused/hidden.
+Starts the replacement activity before ending the old one so display-sleep
+prevention never has a gap.
+===============
+*/
+void MacOS_SetLatencyCritical( qboolean active )
+{
+	if( !mac_appDelegate || active == mac_latencyCritical )
+		return;
+
+	@autoreleasepool
+	{
+		NSActivityOptions opts = NSActivityIdleDisplaySleepDisabled;
+		id<NSObject> next;
+
+		if( active )
+			opts |= NSActivityUserInitiated | NSActivityLatencyCritical;
+		next = [[NSProcessInfo processInfo] beginActivityWithOptions:opts reason:@"game"];
+		if( mac_displayActivity )
+			[[NSProcessInfo processInfo] endActivity:mac_displayActivity];
+		mac_displayActivity = next;
+		mac_latencyCritical = active;
 	}
 }
 
@@ -179,7 +212,8 @@ void MacOS_PumpEvents( void )
 					break;
 			}
 
-			[NSApp sendEvent:event];
+			if( !MacOS_ShouldSkipSendEvent( event ) )
+				[NSApp sendEvent:event];
 		}
 	}
 }

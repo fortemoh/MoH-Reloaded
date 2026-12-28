@@ -55,7 +55,7 @@ extern "C" {
 
 typedef struct {
 	const char	*device;		// an output device's name or UID; NULL or "" = the system's default output, followed
-	int			bufferFrames;	// the IO buffer in frames, 32-512 (s_bufferFrames; 0 = 64)
+	int			bufferFrames;	// the IO buffer in frames, 14-512 (s_bufferFrames; 0 = 64)
 	int			maxVoices;		// voice numbers 0 .. maxVoices-1 (0 = 128)
 	int			maxTails;		// stopped voices still fading out (0 = 32)
 	int			maxSounds;		// (0 = 2048)
@@ -144,6 +144,7 @@ void		MacSnd_SetResampler( int mode );
 void		MacSnd_SetStopFade( float ms );		// stops, pauses, seeks; 0 = cut at once, as Miles did
 int			MacSnd_SetSpatial( int mode );		// MACSND_*: the mode in effect (stereo if the unit can't be made)
 void		MacSnd_Restart( void );				// re-creates the output unit (what a device change does)
+void		MacSnd_NotifyFocus( void );			// window became key: re-check/restore IO buffer frame size
 void		MacSnd_GetStats( macSndStats_t *stats );
 
 // A capture of the final mix (after the master gain, the limiter and the clip), for tests: a ring of frames (0 stops

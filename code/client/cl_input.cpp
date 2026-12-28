@@ -1604,7 +1604,7 @@ qboolean CL_CmdSubGridDeadlineUs( long long *subGridUs ) {
 qboolean CL_AllowRealtimePacing( void ) {
 	return com_cl_running && com_cl_running->integer
 		&& clc.state == CA_ACTIVE && !clc.demoplaying
-		&& !( com_sv_running && com_sv_running->integer && paused && paused->integer )
+		&& !( com_sv_running && com_sv_running->integer )
 		? qtrue : qfalse;
 }
 

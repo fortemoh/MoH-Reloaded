@@ -713,6 +713,10 @@ void SV_SpawnServer( const char *server, qboolean loadgame, qboolean restart, qb
 	qboolean	keep_scripts;
 	const char	*p;
 
+#if defined(__APPLE__) && !defined(DEDICATED)
+	Sys_SetFrameRealtime( 0 );
+#endif
+
 	SV_SnapshotListReset();
 
 	keep_scripts = restart;
