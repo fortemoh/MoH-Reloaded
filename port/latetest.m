@@ -21,6 +21,8 @@ static int wakes, failFetches;
 }
 - (void)enqueue { assert(++queued == 1); enqueued++; }
 - (void)commit { assert(queued == 1 && ++commits == 1); committed++; }
+- (void)waitUntilCompleted {}
+- (MTLCommandBufferStatus)status { return MTLCommandBufferStatusCompleted; }
 - (id)renderCommandEncoderWithDescriptor:(id)pass { return nil; }
 - (void)presentDrawable:(id)drawable { presented++; }
 @end

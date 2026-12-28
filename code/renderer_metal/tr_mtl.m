@@ -257,6 +257,16 @@ typedef struct {
 static mbRetired_t	*mb_retired;
 static int			mb_numRetired, mb_maxRetired;
 
+// Committed unretained command buffers kept until host completion (including MetalTools
+// postCompletionHandlers) finishes releasing their external references.
+typedef struct {
+	void		*cmd;		// id<MTLCommandBuffer>, retained until status >= Completed
+	uint64_t	serial;
+} mbPendingCmd_t;
+
+static mbPendingCmd_t	*mb_pendingCmds;
+static int				mb_numPendingCmds, mb_maxPendingCmds;
+
 // Readbacks (mbReadPixelsAsync): a blit into a shared buffer at that point of the frame, handed to the callback
 // once the command containing the copy has completed successfully.
 #define MB_MAX_READBACKS	16
@@ -734,26 +744,103 @@ static qboolean MB_WantPrivateDepth( void )
 	return mb_depthMemory || ( r_metalMeasureOverdraw && r_metalMeasureOverdraw->integer ) ? qtrue : qfalse;
 }
 
+static void MB_CheckCmdError( id<MTLCommandBuffer> cmd )
+{
+	if ( cmd.status != MTLCommandBufferStatusError ) {
+		return;
+	}
+	if ( !mb_depthMemory && cmd.error.code == MTLCommandBufferErrorMemoryless ) {
+		mb_depthMemory = qtrue;		// a pass had too much geometry for memoryless depth
+		ri.Printf( PRINT_WARNING, "Metal: %s\n", cmd.error.localizedDescription.UTF8String );
+	}
+	// A failed GPU command cannot be trusted as persistent color, temporal history, or fence producer.
+	mb_sceneColorValid = qfalse;
+	mb_sceneFenceArmed = qfalse;
+	mb_taaSerial = mb_aoSerial = mb_dofSerial = 0;
+}
+
+static void MB_PrunePendingCmds( void )
+{
+	int i, kept;
+
+	for ( i = kept = 0; i < mb_numPendingCmds; i++ ) {
+		id<MTLCommandBuffer> cmd = MB_OBJ( mb_pendingCmds[i].cmd );
+
+		if ( cmd.status >= MTLCommandBufferStatusCompleted ) {
+			// Metal writes status >= Completed before running postCompletionHandlers
+			// (which release unretained references under MTL_DEBUG_LAYER=1). Never remove
+			// a terminal command until host completion synchronization has finished.
+			[cmd waitUntilCompleted];
+			MB_CheckCmdError( cmd );
+			MB_RELEASE( mb_pendingCmds[i].cmd );
+		} else {
+			mb_pendingCmds[kept++] = mb_pendingCmds[i];
+		}
+	}
+	mb_numPendingCmds = kept;
+}
+
+static void MB_TrackPendingCmd( id<MTLCommandBuffer> cmd, uint64_t serial )
+{
+	if ( !cmd ) {
+		return;
+	}
+	if ( mb_numPendingCmds == mb_maxPendingCmds ) {
+		int nextCap = mb_maxPendingCmds ? mb_maxPendingCmds * 2 : 16;
+		mbPendingCmd_t *grown = nextCap > mb_maxPendingCmds ? realloc( mb_pendingCmds, (size_t)nextCap * sizeof( *grown ) ) : NULL;
+
+		if ( !grown ) {
+			ri.Error( ERR_FATAL, "Metal: out of memory tracking command buffers" );
+		}
+		mb_pendingCmds = grown;
+		mb_maxPendingCmds = nextCap;
+	}
+	mb_pendingCmds[mb_numPendingCmds].cmd = (__bridge_retained void *)cmd;
+	mb_pendingCmds[mb_numPendingCmds].serial = serial;
+	mb_numPendingCmds++;
+}
+
 static void MB_Retire( id object )
 {
 	if ( !object ) {
 		return;
 	}
 	if ( mb_numRetired == mb_maxRetired ) {
-		mb_maxRetired = mb_maxRetired ? mb_maxRetired * 2 : 256;
-		mb_retired = realloc( mb_retired, mb_maxRetired * sizeof( *mb_retired ) );
+		int nextCap = mb_maxRetired ? mb_maxRetired * 2 : 256;
+		mbRetired_t *grown = nextCap > mb_maxRetired ? realloc( mb_retired, (size_t)nextCap * sizeof( *grown ) ) : NULL;
+
+		if ( !grown ) {
+			ri.Error( ERR_FATAL, "Metal: out of memory retiring resources" );
+		}
+		mb_retired = grown;
+		mb_maxRetired = nextCap;
 	}
 	mb_retired[mb_numRetired].object = (__bridge_retained void *)object;
-	mb_retired[mb_numRetired].serial = mb_frameSerial;
+	// If no command buffer is open for the current serial, the last command buffer that
+	// could reference this resource belonged to mb_frameSerial - 1 (already committed).
+	mb_retired[mb_numRetired].serial = ( mb_cmd || mb_uploadCmd ) ? mb_frameSerial
+		: ( mb_frameSerial ? mb_frameSerial - 1 : 0 );
 	mb_numRetired++;
 }
 
 static void MB_ReleaseRetired( uint64_t completed )
 {
+	uint64_t safe = completed;
 	int i, kept;
 
+	if ( ( mb_cmd || mb_uploadCmd ) && mb_frameSerial && mb_frameSerial - 1 < safe ) {
+		safe = mb_frameSerial - 1;
+	}
+	MB_PrunePendingCmds();
+	for ( i = 0; i < mb_numPendingCmds; i++ ) {
+		uint64_t limit = mb_pendingCmds[i].serial ? mb_pendingCmds[i].serial - 1 : 0;
+
+		if ( limit < safe ) {
+			safe = limit;
+		}
+	}
 	for ( i = kept = 0; i < mb_numRetired; i++ ) {
-		if ( mb_retired[i].serial <= completed ) {
+		if ( mb_retired[i].serial <= safe ) {
 			MB_RELEASE( mb_retired[i].object );
 		} else {
 			mb_retired[kept++] = mb_retired[i];
@@ -984,6 +1071,7 @@ static void MB_CommitUploads( void )
 	if ( mb_uploadCmd ) {
 		MB_UploadCommands();	// (its encoder ended)
 		[mb_uploadCmd commit];
+		MB_TrackPendingCmd( mb_uploadCmd, mb_frameSerial );
 		mb_submittedUploads[mb_frameSlot] = mb_uploadCmd;
 		mb_uploadCmd = nil;
 	}
@@ -1269,6 +1357,7 @@ static void MB_DrainCommands( void )
 			mb_sceneFenceArmed = qtrue;
 			mb_sceneFenceUpdated = qfalse;
 		}
+		MB_TrackPendingCmd( mb_cmd, mb_frameSerial );
 		mb_submitted[mb_frameSlot] = mb_cmd;
 		mb_cmd = nil;
 	}
@@ -1285,6 +1374,15 @@ static void MB_DrainCommands( void )
 		MB_WaitSubmission( mb_submitted[slot] );
 		mb_submittedUploads[slot] = mb_submitted[slot] = nil;
 	}
+	for ( int i = 0; i < mb_numPendingCmds; i++ ) {
+		id<MTLCommandBuffer> cmd = MB_OBJ( mb_pendingCmds[i].cmd );
+
+		MB_WaitSubmission( cmd );
+		[cmd waitUntilCompleted];
+		MB_CheckCmdError( cmd );
+		MB_RELEASE( mb_pendingCmds[i].cmd );
+	}
+	mb_numPendingCmds = 0;
 	MB_ProcessReadbacks( qtrue );
 }
 
@@ -3672,17 +3770,13 @@ void mbEndFrame( void )
 			mb_sceneFenceArmed = qtrue;
 			mb_sceneFenceUpdated = qfalse;
 		}
+		MB_TrackPendingCmd( mb_cmd, serial );
 		mb_lastSubmit = mach_absolute_time();
 		if ( late && !MB_PostLatePresent( latency, late ) ) {
 			late = 0;
 		}
 		if ( latency ) {
 			MB_LatencyCommitted( latency, committed, drawable != nil || late );
-		}
-		if ( mb_depthTiles && mb_submitted[mb_frameSlot].status == MTLCommandBufferStatusError
-			&& mb_submitted[mb_frameSlot].error.code == MTLCommandBufferErrorMemoryless ) {
-			mb_depthMemory = qtrue;		// the slot's last frame had too much geometry
-			ri.Printf( PRINT_WARNING, "Metal: %s\n", mb_submitted[mb_frameSlot].error.localizedDescription.UTF8String );
 		}
 		mb_submitted[mb_frameSlot] = mb_cmd;
 		mb_cmd = nil;
@@ -3713,6 +3807,8 @@ void mbEndFrame( void )
 		MB_SelectRing( (int)( mb_frameSerial % mb_framesInFlight ) );
 		if ( mb_numRetired ) {
 			MB_ReleaseRetired( mb_frameEvent.signaledValue );
+		} else {
+			MB_PrunePendingCmds();
 		}
 		MB_ProcessReadbacks( qfalse );
 		MB_InstallSpecials( 8 );
@@ -6123,6 +6219,7 @@ static void MB_DeliverReadback( mbReadback_t *r )
 	int row, col;
 
 	id<MTLCommandBuffer> cmd = (__bridge_transfer id<MTLCommandBuffer>)r->command;
+	[cmd waitUntilCompleted];	// already status >= Completed; ensures MetalTools postCompletionHandlers released r->buffer
 	if ( cmd.status != MTLCommandBufferStatusCompleted ) {
 		r->done( NULL, 0, 0, r->arg );
 		return;
@@ -6165,8 +6262,8 @@ static void MB_ProcessReadbacks( qboolean drain )
 	mbReadback_t ready[MB_MAX_READBACKS];
 	int i, numReady;
 
-	// A higher event value can skip a failed command. Check the exact copy,
-	// without waiting for its completion handler during ordinary frames.
+	// A higher event value can skip a failed command. Check each readback's
+	// exact command buffer; MB_DeliverReadback runs waitUntilCompleted once terminal.
 	for ( numReady = 0; numReady < mb_numReadbacks; numReady++ ) {
 		id<MTLCommandBuffer> cmd = MB_OBJ( mb_readbacks[numReady].command );
 		if ( drain ) {

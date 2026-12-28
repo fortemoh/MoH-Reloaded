@@ -184,7 +184,7 @@ int main(void)
         mbDeleteTextures(1, &name);
         MB_DrainCommands();
         MB_ReleaseRetired(UINT64_MAX);
-        assert(!mb_numRetired);
+        assert(!mb_numRetired && !mb_numPendingCmds);
         puts("mips: RGBA, RGB, alpha, BC1-3, partial chains and dynamic updates passed");
     }
 }

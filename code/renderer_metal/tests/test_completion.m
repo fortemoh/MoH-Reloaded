@@ -13,11 +13,12 @@ refimport_t ri = {.Printf = logWarning, .Error = allocationFailed};
 
 @interface TestCommand : NSObject
 @property MTLCommandBufferStatus state;
-@property int commits, polls;
+@property int commits, polls, waits;
 @end
 
 @implementation TestCommand
 - (void)commit { self.commits++; }
+- (void)waitUntilCompleted { self.waits++; }
 - (MTLCommandBufferStatus)status {
     self.polls++;
     if (self.polls > 3 && self.state == MTLCommandBufferStatusScheduled)
@@ -200,7 +201,7 @@ static void checkStreams(void)
         colors[11] = i;
         uv[2][3] = 24 + i;
         indices = MB_StreamArrays(3, 3, list, qtrue);
-        assert(indices == 96 && mb_ringUsed == 112 + i * 64);
+        assert(indices == 96 && mb_ringUsed == (NSUInteger)(112 + i * 64));
         assert(mb_vsu.offset[0] == 0 && mb_vsu.stride[0] == 16);
         assert(!memcmp(ring + mb_vsu.offset[1], colors, sizeof(colors)));
         assert(!memcmp(ring + mb_vsu.offset[2], uv, sizeof(uv)));
@@ -332,6 +333,83 @@ static int retiredDeallocs;
 - (void)dealloc { retiredDeallocs++; }
 @end
 
+static void checkRetire(void)
+{
+    // Case 1: prev still running when next tracks; retired object waits for prev host completion.
+    TestCommand *prev = [TestCommand new], *next = [TestCommand new];
+    prev.state = MTLCommandBufferStatusCommitted; // host completion not yet done
+    next.state = MTLCommandBufferStatusCompleted;
+    mb_frameSerial = 10;
+    MB_TrackPendingCmd((id)prev, 10);
+    mb_frameSerial = 11;
+    @autoreleasepool {
+        MB_Retire([TestRetired new]);
+    }
+    MB_TrackPendingCmd((id)next, 11);
+    MB_ReleaseRetired(11); // GPU event reached 11, but prev (serial 10) has not completed on host
+    assert(retiredDeallocs == 0 && mb_numRetired == 1 && prev.waits == 0 && next.waits == 1);
+    prev.state = MTLCommandBufferStatusCompleted;
+    MB_ReleaseRetired(11);
+    assert(retiredDeallocs == 1 && mb_numRetired == 0 && prev.waits == 1 && mb_numPendingCmds == 0);
+
+    // Case 2 (adversarial B1): prev reaches Completed BEFORE MB_TrackPendingCmd(next) runs.
+    // MB_TrackPendingCmd must NEVER drop prev without waitUntilCompleted.
+    TestCommand *fastPrev = [TestCommand new], *fastNext = [TestCommand new];
+    fastPrev.state = MTLCommandBufferStatusCompleted;
+    fastNext.state = MTLCommandBufferStatusCommitted;
+    mb_frameSerial = 15;
+    MB_TrackPendingCmd((id)fastPrev, 15);
+    mb_frameSerial = 16;
+    @autoreleasepool {
+        MB_Retire([TestRetired new]);
+    }
+    MB_TrackPendingCmd((id)fastNext, 16);
+    assert(fastPrev.waits == 0 && mb_numPendingCmds == 2 && retiredDeallocs == 1);
+    MB_ReleaseRetired(15);
+    assert(fastPrev.waits == 1 && retiredDeallocs == 2 && mb_numRetired == 0 && mb_numPendingCmds == 1);
+    fastNext.state = MTLCommandBufferStatusCompleted;
+    MB_PrunePendingCmds();
+    assert(fastNext.waits == 1 && mb_numPendingCmds == 0);
+
+    // Case 3: Errored command still runs waitUntilCompleted before release and invalidates scene/temporal state.
+    TestCommand *errCmd = [TestCommand new];
+    errCmd.state = MTLCommandBufferStatusError;
+    mb_sceneColorValid = qtrue;
+    mb_sceneFenceArmed = qtrue;
+    mb_taaSerial = mb_aoSerial = mb_dofSerial = 17;
+    mb_frameSerial = 17;
+    MB_TrackPendingCmd((id)errCmd, 17);
+    mb_frameSerial = 18;
+    @autoreleasepool {
+        MB_Retire([TestRetired new]);
+    }
+    MB_ReleaseRetired(18);
+    assert(errCmd.waits == 1 && retiredDeallocs == 3 && !mb_numRetired && !mb_numPendingCmds);
+    assert(!mb_sceneColorValid && !mb_sceneFenceArmed && !mb_taaSerial && !mb_aoSerial && !mb_dofSerial);
+
+    // Case 4: Upload command sharing its scene's serial (upload finishes before scene commits).
+    TestCommand *up = [TestCommand new], *scene = [TestCommand new];
+    up.state = MTLCommandBufferStatusCompleted;
+    scene.state = MTLCommandBufferStatusCommitted;
+    mb_frameSerial = 20;
+    MB_TrackPendingCmd((id)up, 20);
+    @autoreleasepool {
+        mb_cmd = (id)scene;
+        MB_Retire([TestRetired new]);
+        mb_cmd = nil;
+    }
+    MB_TrackPendingCmd((id)scene, 20);
+    assert(up.waits == 0 && mb_numPendingCmds == 2);
+    MB_ReleaseRetired(20);
+    assert(up.waits == 1 && scene.waits == 0 && retiredDeallocs == 3 && mb_numRetired == 1 && mb_numPendingCmds == 1);
+    scene.state = MTLCommandBufferStatusCompleted;
+    MB_ReleaseRetired(20);
+    assert(scene.waits == 1 && retiredDeallocs == 4 && mb_numRetired == 0 && mb_numPendingCmds == 0);
+
+    mb_frameSerial = 1;
+    puts("Host-completion-safe retirement of unretained resources passed");
+}
+
 @interface TestStubFunction : NSObject
 @property MTLFunctionType functionType;
 @end
@@ -389,7 +467,6 @@ static void checkPipelineCacheSafety(void)
     assert(!MB_AskSpecial(rgbMask | 1 | MB_PIPE_SPECIAL, qfalse));
     mb_numPipelines = 0;
     mb_numSpecialsAsked = 0;
-
     // Table-full fallback: MB_Pipeline still returns a functional retained pipeline and retires the prior fallback.
     TestFallbackDevice *dev = [TestFallbackDevice new];
     TestStubFunction *vs = [TestStubFunction new], *fs = [TestStubFunction new];
@@ -431,6 +508,7 @@ int main(void)
         checkRaster();
         checkStreams();
         checkSlotWaits();
+        checkRetire();
         checkPipelineCacheSafety();
         @try {
             MB_NewRingBuffer(4096); // no device, must stop before a zero-length ring can be selected
