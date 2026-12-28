@@ -895,6 +895,149 @@ static void checkShortFrames(void) {
     puts("Short-frame presentation eligibility and cancellation passed");
 }
 
+@interface TestDLUpdate : NSObject
+@property(strong) id drawable;
+@property CFTimeInterval targetTimestamp;
+@end
+@implementation TestDLUpdate
+@end
+
+static void checkDisplayLink(void) {
+    MBDisplayLinkDelegate *delegate = [[MBDisplayLinkDelegate alloc] init];
+    CAMetalDisplayLink *fakeLink = (CAMetalDisplayLink *)[NSObject new];
+    id fakeDrawable = [NSObject new];
+    cvar_t dlCvar = { .integer = 1 };
+    int reqBefore = requests;
+
+    MB_InitTiming();
+    r_metalLowLatencyVsync = &dlCvar;
+    mb_vsync = qtrue;
+    mb_windowed = qfalse;
+    mb_displayActive = qtrue;
+    mb_displayVisible = qtrue;
+    pthread_mutex_lock( &mb_dlLock );
+    mb_dlVisible = qtrue;
+    mb_dlDrawable = nil;
+    mb_dlTargetTS = 0.0;
+    pthread_mutex_unlock( &mb_dlLock );
+    mb_displayLinkOn = qtrue;
+    mb_nextDrawable = nil;
+    mb_nextDrawableTS = 0.0;
+    mb_statDlWaits = 0;
+    mb_statDlTimeouts = 0;
+
+    // 1. Pre-filled updates claimed over many frames must not leak wakeups or busy-spin later.
+    for (int i = 0; i < 64; i++) {
+        TestDLUpdate *upd = [TestDLUpdate new];
+        upd.drawable = fakeDrawable;
+        upd.targetTimestamp = CACurrentMediaTime() + 0.001;
+        [delegate metalDisplayLink:fakeLink needsUpdate:(id)upd];
+        MB_DisplayLinkWait();
+        assert(mb_nextDrawable == fakeDrawable);
+        mb_nextDrawable = nil;
+        mb_nextDrawableTS = 0.0;
+    }
+    assert(mb_statDlWaits == 64 && mb_statDlTimeouts == 0 && requests == reqBefore);
+
+    // 2. Background thread delivery with future targetTimestamp wakes MB_DisplayLinkWait and sleeps JIT.
+    dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+    dispatch_async(q, ^{
+        usleep(2000);
+        TestDLUpdate *upd = [TestDLUpdate new];
+        upd.drawable = fakeDrawable;
+        upd.targetTimestamp = CACurrentMediaTime() + 0.012;
+        [delegate metalDisplayLink:fakeLink needsUpdate:(id)upd];
+    });
+    uint64_t t0 = mach_absolute_time();
+    MB_DisplayLinkWait();
+    uint64_t elapsedMs = (mach_absolute_time() - t0) / mb_msec;
+    assert(mb_nextDrawable == fakeDrawable && mb_statDlWaits == 65 && mb_statDlTimeouts == 0);
+    assert(elapsedMs >= 5 && elapsedMs < 40);
+    mb_nextDrawable = nil;
+    mb_nextDrawableTS = 0.0;
+
+    // 3. Expired targetTimestamp is discarded; MB_TakeDrawable drops expired prefetched drawables
+    // and reacquires a fresh display-link update so low com_maxfps / slow frames never freeze output.
+    {
+        TestDLUpdate *upd = [TestDLUpdate new];
+        upd.drawable = fakeDrawable;
+        upd.targetTimestamp = CACurrentMediaTime() - 0.005;
+        [delegate metalDisplayLink:fakeLink needsUpdate:(id)upd];
+        mbSetCmdDeadline(1); // overdue: must not block waiting for a new update
+        MB_DisplayLinkWait();
+        assert(mb_nextDrawable == nil && mb_statDlTimeouts == 0 && requests == reqBefore);
+        mb_cmdDeadline = 0;
+    }
+    {
+        id<CAMetalDrawable> freshDrawable = (id)[NSObject new];
+        TestDLUpdate *upd = [TestDLUpdate new];
+        upd.drawable = freshDrawable;
+        upd.targetTimestamp = CACurrentMediaTime() + 0.050;
+        [delegate metalDisplayLink:fakeLink needsUpdate:(id)upd];
+        mb_nextDrawable = fakeDrawable;
+        mb_nextDrawableTS = CACurrentMediaTime() - 0.005;
+        mb_statFrames = 1;
+        assert(MB_TakeDrawable() == freshDrawable && mb_nextDrawable == nil && mb_nextDrawableTS == 0.0);
+        // When expired and overdue with no replacement queued, drops cleanly without blocking.
+        mb_nextDrawable = fakeDrawable;
+        mb_nextDrawableTS = CACurrentMediaTime() - 0.005;
+        mbSetCmdDeadline(-1);
+        assert(MB_TakeDrawable() == nil && mb_nextDrawable == nil && mb_nextDrawableTS == 0.0);
+        mb_cmdDeadline = 0;
+        mb_statFrames = 0;
+    }
+
+    // 4. Overdue usercmd deadline clamps MB_DisplayLinkWait without counting a DisplayLink timeout.
+    mbSetCmdDeadline(-1);
+    t0 = mach_absolute_time();
+    MB_DisplayLinkWait();
+    elapsedMs = (mach_absolute_time() - t0) / mb_msec;
+    assert(mb_nextDrawable == nil && elapsedMs < 10 && mb_statDlTimeouts == 0 && requests == reqBefore);
+    mb_cmdDeadline = 0;
+
+    // 5. Timeout while CAMetalDisplayLink is attached must NOT call [mb_layer nextDrawable].
+    t0 = mach_absolute_time();
+    MB_DisplayLinkWait();
+    elapsedMs = (mach_absolute_time() - t0) / mb_msec;
+    assert(mb_nextDrawable == nil && mb_statDlTimeouts == 1 && requests == reqBefore);
+    assert(elapsedMs >= 40 && elapsedMs < 200);
+
+    // 6. Visible-but-unfocused window keeps receiving DisplayLink drawables (unlike occluded/minimized).
+    mbSetVisible(qtrue);
+    mbSetDisplay(qfalse, qfalse, 0, 1.0 / 60.0);
+    {
+        TestDLUpdate *upd = [TestDLUpdate new];
+        upd.drawable = fakeDrawable;
+        upd.targetTimestamp = CACurrentMediaTime() + 0.001;
+        [delegate metalDisplayLink:fakeLink needsUpdate:(id)upd];
+        MB_DisplayLinkWait();
+        assert(mb_nextDrawable == fakeDrawable);
+        mb_nextDrawable = nil;
+        mb_nextDrawableTS = 0.0;
+    }
+
+    // 7. Becoming occluded/minimized drops any buffered drawable and short-circuits immediately.
+    {
+        TestDLUpdate *upd = [TestDLUpdate new];
+        upd.drawable = fakeDrawable;
+        upd.targetTimestamp = CACurrentMediaTime() + 0.010;
+        [delegate metalDisplayLink:fakeLink needsUpdate:(id)upd];
+    }
+    mbSetVisible(qfalse);
+    t0 = mach_absolute_time();
+    MB_DisplayLinkWait();
+    elapsedMs = (mach_absolute_time() - t0) / mb_msec;
+    assert(mb_nextDrawable == nil && elapsedMs < 10 && requests == reqBefore && mb_statDlTimeouts == 1);
+
+    // Restore clean state for subsequent tests.
+    mb_displayLinkOn = qfalse;
+    mb_vsync = qfalse;
+    r_metalLowLatencyVsync = NULL;
+    mbSetVisible(qtrue);
+    mbSetDisplay(qfalse, qtrue, 0, 0.0);
+    puts("CAMetalDisplayLink handoff, deadline clamp, focus/occlusion and timeout contract passed");
+}
+
 int main(void) {
     @autoreleasepool {
         mb_layer = (id)[TestLayer new];
@@ -911,6 +1054,7 @@ int main(void) {
         checkLateWindow();
         checkPacing();
         checkShortFrames();
+        checkDisplayLink();
         for (int cycle = 0; cycle < 20; cycle++) {
             int next = requests + 1, shown = mb_statTracked;
             releaseDrawable = dispatch_semaphore_create(0);

@@ -695,9 +695,12 @@ static void MTLimp_UpdateDisplay( NSScreen *screen )
 		if( proMotion )
 			interval = 1.0 / 60.0;
 	}
+	qboolean visible = mac_window.visible && !mac_window.miniaturized
+		&& ( mac_window.occlusionState & NSWindowOcclusionStateVisible ) ? qtrue : qfalse;
+
+	mbSetVisible( visible );
 	mbSetDisplay( !MTLimp_IsFullScreen(),
-		mac_window.visible && mac_window.keyWindow && !mac_window.miniaturized && !mac_inDialog
-			&& ( mac_window.occlusionState & NSWindowOcclusionStateVisible ) ? qtrue : qfalse,
+		visible && mac_window.keyWindow && !mac_inDialog ? qtrue : qfalse,
 		mac_displayKnown ? (unsigned int)mac_display : 0,
 		interval );
 }

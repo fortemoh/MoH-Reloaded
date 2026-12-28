@@ -64,6 +64,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
+#import <QuartzCore/CAMetalDisplayLink.h>
 #include <errno.h>
 #include <mach/mach_time.h>
 #include <os/lock.h>
@@ -124,10 +125,12 @@ static id<MTLSharedEvent>			mb_frameEvent;		// the GPU signals each frame's seri
 static qboolean						mb_vsync;
 static qboolean						mb_windowed;		// composited window (qfalse: direct-to-display fullscreen)
 static qboolean						mb_displayActive = qtrue;	// key, visible, unminimized, no modal dialog
+static qboolean						mb_displayVisible = qtrue;	// visible and unminimized (separate from key focus)
 static uint32_t						mb_displayID;		// current CGDirectDisplayID (0 if unknown)
 static uint64_t						mb_refresh;			// mach time: the window's display refresh period (0 in fullscreen or unknown)
 static uint64_t						mb_displayRefresh;	// mach time: current display's refresh period in any mode (0 if unknown)
 static id<CAMetalDrawable>			mb_nextDrawable;	// vsync: acquired at the end of the previous frame
+static CFTimeInterval				mb_nextDrawableTS;	// targetTimestamp of mb_nextDrawable when acquired from CAMetalDisplayLink
 
 // vsync: the images on their way to the display (MB_ShortenQueue), all guarded by mb_vsyncLock
 static pthread_mutex_t				mb_vsyncLock = PTHREAD_MUTEX_INITIALIZER;
@@ -140,6 +143,28 @@ static uint64_t						mb_vsyncPeriod;		// mach time: shortest valid refresh inter
 static uint64_t						mb_vsyncRough;		// mach time: deadline after a missed refresh / timeout
 static uint64_t						mb_vsyncWork;		// mach time: smoothed frame start to GPU completion
 static uint64_t						mb_vsyncDisplayRefresh;	// snapshot of mb_displayRefresh under mb_vsyncLock
+
+// opt-in JIT vsync via CAMetalDisplayLink (r_metalLowLatencyVsync)
+@class MBDisplayLinkDelegate;
+static qboolean						mb_displayLinkOn;	// active for this window (vsync on + cvar + eligible mode)
+static pthread_t					mb_dlThread;		// dedicated runloop thread hosting CAMetalDisplayLink
+static qboolean						mb_dlThreadRunning;
+static _Atomic qboolean				mb_dlQuit;
+static _Atomic qboolean				mb_dlRateDirty;		// display Hz changed; update preferredFrameRateRange on dl thread
+static _Atomic float				mb_displayHz = 60.0f;
+static pthread_mutex_t				mb_dlLock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t				mb_dlCond = PTHREAD_COND_INITIALIZER;
+static CFRunLoopRef					mb_dlRunLoop;		// guarded by mb_dlLock
+static qboolean						mb_dlReady;			// dl thread finished init (guarded by mb_dlLock)
+static qboolean						mb_dlStarted;		// CAMetalDisplayLink created successfully (guarded by mb_dlLock)
+static qboolean						mb_dlVisible = qtrue;// snapshot of mb_displayVisible (guarded by mb_dlLock)
+static MBDisplayLinkDelegate		*mb_dlDelegate;
+static id<CAMetalDrawable>			mb_dlDrawable;		// latest update.drawable (guarded by mb_dlLock)
+static CFTimeInterval				mb_dlTargetTS;		// latest update.targetTimestamp (guarded by mb_dlLock)
+static _Atomic uint64_t				mb_dlGpuWork;		// mach time: commit-to-GPUEnd EMA for JIT lead estimate
+static uint32_t						mb_statDlWaits;
+static uint32_t						mb_statDlTimeouts;
+static void MB_SyncDisplayLink( void );
 static pthread_t					mb_acquireThread;	// no vsync: keeps mb_readyDrawable filled
 static qboolean						mb_acquireThreadRunning;
 static _Atomic qboolean				mb_acquireQuit;
@@ -208,6 +233,7 @@ static cvar_t	*r_metalPresentStats;
 static cvar_t	*r_metalLatePresent;
 static cvar_t	*r_metalPipelineCache;
 static cvar_t	*r_metalWakeGPU;
+static cvar_t	*r_metalLowLatencyVsync;
 static cvar_t	*r_metalTimedemo;		// timedemo
 static cvar_t	*r_metalMeasureOverdraw;	// r_measureOverdraw
 static cvar_t	*r_contrast;
@@ -1460,6 +1486,34 @@ static void MB_ResetVsyncState( uint64_t displayRefresh )
 	pthread_mutex_unlock( &mb_vsyncLock );
 }
 
+void mbSetVisible( qboolean visible )
+{
+	qboolean nextVisible = visible ? qtrue : qfalse;
+
+	if ( nextVisible == mb_displayVisible ) {
+		return;
+	}
+	mb_displayVisible = nextVisible;
+	{
+		__attribute__((objc_precise_lifetime)) id<CAMetalDrawable> dropped = nil;
+
+		pthread_mutex_lock( &mb_dlLock );
+		mb_dlVisible = nextVisible;
+		if ( !nextVisible ) {
+			dropped = mb_dlDrawable;
+			mb_dlDrawable = nil;
+			mb_dlTargetTS = 0.0;
+			pthread_cond_signal( &mb_dlCond );
+		}
+		pthread_mutex_unlock( &mb_dlLock );
+		(void)dropped;
+	}
+	if ( !nextVisible && mb_displayLinkOn ) {
+		mb_nextDrawable = nil;
+		mb_nextDrawableTS = 0.0;
+	}
+}
+
 void mbSetDisplay( qboolean windowed, qboolean active, unsigned int displayID, double refreshSeconds )
 {
 	qboolean nextWindowed = windowed ? qtrue : qfalse;
@@ -1477,6 +1531,26 @@ void mbSetDisplay( qboolean windowed, qboolean active, unsigned int displayID, d
 	mb_displayID = nextDisplayID;
 	mb_displayRefresh = nextDisplay;
 	mb_refresh = nextRefresh;
+	{
+		float hz = ( refreshSeconds >= 1.0 / 500.0 && refreshSeconds <= 1.0 / 24.0 )
+			? (float)( 1.0 / refreshSeconds ) : 60.0f;
+
+		if ( hz != atomic_load_explicit( &mb_displayHz, memory_order_relaxed ) ) {
+			CFRunLoopRef wakeLoop = NULL;
+
+			atomic_store_explicit( &mb_displayHz, hz, memory_order_relaxed );
+			atomic_store_explicit( &mb_dlRateDirty, qtrue, memory_order_release );
+			pthread_mutex_lock( &mb_dlLock );
+			if ( mb_dlRunLoop ) {
+				wakeLoop = (CFRunLoopRef)CFRetain( mb_dlRunLoop );
+			}
+			pthread_mutex_unlock( &mb_dlLock );
+			if ( wakeLoop ) {
+				CFRunLoopWakeUp( wakeLoop );
+				CFRelease( wakeLoop );
+			}
+		}
+	}
 	if ( prevWindowed != nextWindowed || prevDisplay != nextDisplay || prevDisplayID != nextDisplayID ) {
 		MB_CancelLatePresent();
 		os_unfair_lock_lock( &mb_readyLock );
@@ -1490,6 +1564,9 @@ void mbSetDisplay( qboolean windowed, qboolean active, unsigned int displayID, d
 		mb_heldBack = qfalse;
 		memset( mb_hadDrawable, 0, sizeof( mb_hadDrawable ) );
 		MB_ResetVsyncState( nextDisplay );
+		if ( mb_layer && mb_vsync ) {
+			MB_SyncDisplayLink();
+		}
 	}
 }
 
@@ -3604,6 +3681,371 @@ static void *MB_AcquireThread( void *arg )
 	return NULL;
 }
 
+@interface MBDisplayLinkDelegate : NSObject <CAMetalDisplayLinkDelegate>
+@end
+
+@implementation MBDisplayLinkDelegate
+- (void)metalDisplayLink:(CAMetalDisplayLink *)link needsUpdate:(CAMetalDisplayLinkUpdate *)update
+{
+	__attribute__((objc_precise_lifetime)) id<CAMetalDrawable> replaced = nil;
+
+	(void)link;
+	pthread_mutex_lock( &mb_dlLock );
+	if ( mb_dlVisible ) {
+		replaced = mb_dlDrawable;
+		mb_dlDrawable = update.drawable;
+		mb_dlTargetTS = update.targetTimestamp;
+		pthread_cond_signal( &mb_dlCond );
+	}
+	pthread_mutex_unlock( &mb_dlLock );
+	(void)replaced;
+}
+@end
+
+/*
+** MB_DisplayLinkThread
+**
+** Runs CAMetalDisplayLink on a dedicated user-interactive CFRunLoop so updates arrive at hardware
+** vsync precision without requiring the engine main loop to spin CoreFoundation.
+*/
+static void *MB_DisplayLinkThread( void *arg )
+{
+	CAMetalLayer *layer = mb_layer;
+
+	(void)arg;
+	pthread_setname_np( "openmohaa displaylink" );
+	@autoreleasepool {
+		CFRunLoopRef rl = CFRunLoopGetCurrent();
+		CAMetalDisplayLink *link = [[CAMetalDisplayLink alloc] initWithMetalLayer:layer];
+
+		if ( !link ) {
+			pthread_mutex_lock( &mb_dlLock );
+			mb_dlStarted = qfalse;
+			mb_dlReady = qtrue;
+			pthread_cond_signal( &mb_dlCond );
+			pthread_mutex_unlock( &mb_dlLock );
+			return NULL;
+		}
+		// Clear rate-dirty with acq_rel before reading mb_displayHz and publishing mb_dlRunLoop
+		// so any concurrent refresh-rate change arriving during startup is never erased.
+		(void)atomic_exchange_explicit( &mb_dlRateDirty, qfalse, memory_order_acq_rel );
+		float hz = atomic_load_explicit( &mb_displayHz, memory_order_acquire );
+
+		if ( hz < 24.0f || hz > 500.0f ) {
+			hz = 60.0f;
+		}
+		link.delegate = mb_dlDelegate;
+		link.preferredFrameLatency = 1.0f;
+		link.preferredFrameRateRange = CAFrameRateRangeMake( hz, hz, hz );
+		[link addToRunLoop:[NSRunLoop currentRunLoop] forMode:NSRunLoopCommonModes];
+
+		pthread_mutex_lock( &mb_dlLock );
+		mb_dlRunLoop = rl;
+		mb_dlStarted = qtrue;
+		mb_dlReady = qtrue;
+		pthread_cond_signal( &mb_dlCond );
+		pthread_mutex_unlock( &mb_dlLock );
+
+		while ( !atomic_load_explicit( &mb_dlQuit, memory_order_acquire ) ) {
+			@autoreleasepool {
+				if ( atomic_exchange_explicit( &mb_dlRateDirty, qfalse, memory_order_acq_rel ) ) {
+					float newHz = atomic_load_explicit( &mb_displayHz, memory_order_relaxed );
+
+					if ( newHz >= 24.0f && newHz <= 500.0f ) {
+						link.preferredFrameRateRange = CAFrameRateRangeMake( newHz, newHz, newHz );
+					}
+				}
+				CFRunLoopRunInMode( kCFRunLoopDefaultMode, 0.05, true );
+			}
+		}
+
+		pthread_mutex_lock( &mb_dlLock );
+		mb_dlRunLoop = NULL;
+		pthread_mutex_unlock( &mb_dlLock );
+		[link invalidate];
+		link = nil;
+	}
+	return NULL;
+}
+
+static void MB_StopDisplayLink( void )
+{
+	__attribute__((objc_precise_lifetime)) id<CAMetalDrawable> dropped = nil;
+
+	if ( mb_dlThreadRunning ) {
+		CFRunLoopRef rl = NULL;
+
+		atomic_store_explicit( &mb_dlQuit, qtrue, memory_order_release );
+		pthread_mutex_lock( &mb_dlLock );
+		if ( mb_dlRunLoop ) {
+			rl = (CFRunLoopRef)CFRetain( mb_dlRunLoop );
+		}
+		pthread_mutex_unlock( &mb_dlLock );
+		if ( rl ) {
+			CFRunLoopPerformBlock( rl, kCFRunLoopCommonModes, ^{
+				CFRunLoopStop( CFRunLoopGetCurrent() );
+			} );
+			CFRunLoopWakeUp( rl );
+			CFRelease( rl );
+		}
+		pthread_join( mb_dlThread, NULL );
+		mb_dlThreadRunning = qfalse;
+	}
+	mb_displayLinkOn = qfalse;
+	pthread_mutex_lock( &mb_dlLock );
+	dropped = mb_dlDrawable;
+	mb_dlDrawable = nil;
+	mb_dlTargetTS = 0.0;
+	mb_dlReady = qfalse;
+	mb_dlStarted = qfalse;
+	pthread_mutex_unlock( &mb_dlLock );
+	(void)dropped;
+	mb_dlDelegate = nil;
+}
+
+static void MB_StartDisplayLink( void )
+{
+	pthread_attr_t attr;
+	int err;
+
+	if ( mb_displayLinkOn || !mb_layer ) {
+		return;
+	}
+	if ( @available( macOS 14.0, * ) ) {
+		atomic_store_explicit( &mb_dlQuit, qfalse, memory_order_relaxed );
+		atomic_store_explicit( &mb_dlGpuWork, 0, memory_order_relaxed );
+		mb_dlDelegate = [[MBDisplayLinkDelegate alloc] init];
+		pthread_mutex_lock( &mb_dlLock );
+		mb_dlDrawable = nil;
+		mb_dlTargetTS = 0.0;
+		mb_dlReady = qfalse;
+		mb_dlStarted = qfalse;
+		mb_dlVisible = mb_displayVisible;
+		pthread_mutex_unlock( &mb_dlLock );
+
+		pthread_attr_init( &attr );
+		pthread_attr_set_qos_class_np( &attr, QOS_CLASS_USER_INTERACTIVE, 0 );
+		err = pthread_create( &mb_dlThread, &attr, MB_DisplayLinkThread, NULL );
+		pthread_attr_destroy( &attr );
+		if ( !err ) {
+			qboolean started;
+
+			pthread_mutex_lock( &mb_dlLock );
+			while ( !mb_dlReady ) {
+				pthread_cond_wait( &mb_dlCond, &mb_dlLock );
+			}
+			started = mb_dlStarted;
+			pthread_mutex_unlock( &mb_dlLock );
+			if ( started ) {
+				mb_dlThreadRunning = qtrue;
+				mb_displayLinkOn = qtrue;
+			} else {
+				pthread_join( mb_dlThread, NULL );
+				ri.Printf( PRINT_WARNING, "mbInit: CAMetalDisplayLink unavailable for layer, falling back to stock vsync\n" );
+				mb_dlDelegate = nil;
+			}
+		} else {
+			ri.Printf( PRINT_WARNING, "mbInit: can't start CAMetalDisplayLink thread (%d), falling back to stock vsync\n", err );
+			mb_dlDelegate = nil;
+		}
+	}
+}
+
+static void MB_SyncDisplayLink( void )
+{
+	int dlMode = r_metalLowLatencyVsync ? r_metalLowLatencyVsync->integer : 0;
+	// Mode 1: fullscreen direct-to-display only (!mb_windowed); mode 2 forces all modes.
+	qboolean want = mb_vsync && dlMode > 0 && ( dlMode >= 2 || !mb_windowed ) ? qtrue : qfalse;
+
+	if ( want && !mb_displayLinkOn ) {
+		mb_nextDrawable = nil;
+		mb_nextDrawableTS = 0.0;
+		MB_StartDisplayLink();
+	} else if ( !want && mb_displayLinkOn ) {
+		MB_StopDisplayLink();
+		mb_nextDrawable = nil;
+		mb_nextDrawableTS = 0.0;
+	}
+}
+
+/*
+** MB_SleepUntilTick
+**
+** High-precision absolute wake matching MB_PaceQueue's critical kqueue timer.
+*/
+static void MB_SleepUntilTick( uint64_t target )
+{
+	uint64_t now = mach_absolute_time();
+
+	if ( target <= now ) {
+		return;
+	}
+	if ( mb_paceQueue == -1 ) {
+		mb_paceQueue = kqueue();
+	}
+	struct kevent64_s timer, event;
+
+	EV_SET64( &timer, 0, EVFILT_TIMER, EV_ADD | EV_ONESHOT, NOTE_MACHTIME | NOTE_ABSOLUTE | NOTE_CRITICAL, target, 0, 0, 0 );
+	if ( mb_paceQueue == -1 || kevent64( mb_paceQueue, &timer, 1, &event, 1, 0, NULL ) <= 0 || ( event.flags & EV_ERROR ) ) {
+		mach_wait_until( target );
+	}
+}
+
+/*
+** MB_DisplayLinkWait
+**
+** Claims the next non-expired CAMetalDisplayLinkUpdate drawable (clamped against mb_cmdDeadline
+** so decoupled usercmds are never delayed) and sleeps until just before targetTimestamp minus
+** the smoothed CPU + GPU work estimate and a 1.5 ms safety margin.
+*/
+static void MB_DisplayLinkWait( void )
+{
+	id<CAMetalDrawable> drawable = nil;
+	CFTimeInterval targetTS = 0.0;
+	uint64_t now = mach_absolute_time();
+	uint64_t waitEnd = now + 50 * mb_msec;
+	qboolean cmdCapped = qfalse;
+
+	if ( !mb_displayVisible || !mb_displayLinkOn ) {
+		mb_nextDrawable = nil;
+		mb_nextDrawableTS = 0.0;
+		return;
+	}
+	if ( mb_cmdDeadline ) {
+		uint64_t cmdLimit = MB_CmdLimit();
+
+		if ( cmdLimit < waitEnd ) {
+			waitEnd = cmdLimit;
+			cmdCapped = qtrue;
+		}
+	}
+
+	for ( ;; ) {
+		__attribute__((objc_precise_lifetime)) id<CAMetalDrawable> expired = nil;
+
+		pthread_mutex_lock( &mb_dlLock );
+		for ( ;; ) {
+			now = mach_absolute_time();
+			if ( mb_dlVisible && mb_dlDrawable ) {
+				if ( mb_dlTargetTS > 0.0 && MB_HostTicks( mb_dlTargetTS ) <= now ) {
+					// Discard already-expired update (release strictly outside lock).
+					expired = mb_dlDrawable;
+					mb_dlDrawable = nil;
+					mb_dlTargetTS = 0.0;
+					break;
+				} else {
+					drawable = mb_dlDrawable;
+					targetTS = mb_dlTargetTS;
+					mb_dlDrawable = nil;
+					mb_dlTargetTS = 0.0;
+					break;
+				}
+			}
+			if ( !mb_dlVisible || now >= waitEnd ) {
+				break;
+			}
+			{
+				uint64_t remNs = MB_TicksNs( waitEnd - now );
+				struct timespec rel;
+
+				if ( !remNs ) {
+					remNs = 1;
+				}
+				rel.tv_sec = (time_t)( remNs / 1000000000ull );
+				rel.tv_nsec = (long)( remNs % 1000000000ull );
+				pthread_cond_timedwait_relative_np( &mb_dlCond, &mb_dlLock, &rel );
+			}
+		}
+		pthread_mutex_unlock( &mb_dlLock );
+		if ( expired ) {
+			expired = nil;
+			continue;
+		}
+		break;
+	}
+
+	if ( !drawable ) {
+		if ( mb_displayVisible && !cmdCapped ) {
+			mb_statDlTimeouts++;
+		}
+		// Never call [mb_layer nextDrawable] while CAMetalDisplayLink is attached: skip present cleanly.
+		mb_nextDrawable = nil;
+		mb_nextDrawableTS = 0.0;
+		return;
+	}
+
+	mb_nextDrawable = drawable;
+	mb_nextDrawableTS = targetTS;
+	mb_statDlWaits++;
+	if ( MB_Timedemo() ) {
+		return;
+	}
+
+	uint64_t targetTick = MB_HostTicks( targetTS );
+	now = mach_absolute_time();
+	float hz = atomic_load_explicit( &mb_displayHz, memory_order_relaxed );
+	uint64_t period = MB_HostTicks( ( hz >= 24.0f && hz <= 500.0f ) ? ( 1.0 / (double)hz ) : ( 1.0 / 60.0 ) );
+
+	if ( targetTick > now && period && targetTick - now < period * 2 ) {
+		uint64_t cpuEst = mb_cpuTime ? mb_cpuTime : mb_msec;
+		uint64_t gpuEst = atomic_load_explicit( &mb_dlGpuWork, memory_order_relaxed );
+		uint64_t safety = mb_msec + mb_msec / 2;	// 1.5 ms margin
+		uint64_t lead, wakeAt;
+
+		if ( !gpuEst ) {
+			gpuEst = 2 * mb_msec;
+		}
+		if ( cpuEst > period / 2 ) {
+			cpuEst = period / 2;
+		}
+		lead = cpuEst + gpuEst + safety;
+		if ( lead > period ) {
+			lead = period;
+		}
+		if ( targetTick > now + lead ) {
+			wakeAt = targetTick - lead;
+			if ( mb_cmdDeadline ) {
+				uint64_t cmdLimit = MB_CmdLimit();
+
+				if ( cmdLimit <= now ) {
+					return;
+				}
+				if ( cmdLimit < wakeAt ) {
+					wakeAt = cmdLimit;
+				}
+			}
+			MB_SleepUntilTick( wakeAt );
+		}
+	}
+}
+
+static void MB_TrackDisplayLinkGpuWork( void )
+{
+	uint64_t commitTick = mach_absolute_time();
+
+	[mb_cmd addCompletedHandler:^( id<MTLCommandBuffer> buffer ) {
+		uint64_t end;
+
+		if ( buffer.status != MTLCommandBufferStatusCompleted ) {
+			return;
+		}
+		end = MB_HostTicks( buffer.GPUEndTime );
+		if ( end ) {
+			uint64_t gpuStart = MB_HostTicks( buffer.GPUStartTime );
+			uint64_t gpuDur = ( gpuStart && end > gpuStart ) ? ( end - gpuStart ) : 0;
+			uint64_t subDur = ( commitTick && end > commitTick ) ? ( end - commitTick ) : gpuDur;
+			uint64_t est = subDur > gpuDur ? subDur : gpuDur;
+
+			if ( est ) {
+				uint64_t prev = atomic_load_explicit( &mb_dlGpuWork, memory_order_relaxed );
+				uint64_t next = !prev ? est : ( est > prev ? prev + ( est - prev ) / 2 : prev - ( prev - est ) / 16 );
+
+				atomic_store_explicit( &mb_dlGpuWork, next, memory_order_relaxed );
+			}
+		}
+	}];
+}
+
 /*
 ** MB_StartDrawableAcquisition
 */
@@ -3613,6 +4055,7 @@ static qboolean MB_StartDrawableAcquisition( void )
 	int err;
 
 	mb_vsync = mb_layer.displaySyncEnabled ? qtrue : qfalse;
+	mb_displayLinkOn = qfalse;
 	mb_latePresent = !mb_vsync && r_metalLatePresent->integer ? qtrue : qfalse;
 	MB_InitTiming();
 	mb_frameEnd = mb_frameInterval = mb_viewEnd = 0;
@@ -3623,7 +4066,10 @@ static qboolean MB_StartDrawableAcquisition( void )
 	os_unfair_lock_unlock( &mb_readyLock );
 	mb_heldBack = mb_viewMoved = qfalse;
 	MB_ResetVsyncState( mb_displayRefresh );
+	atomic_store_explicit( &mb_dlGpuWork, 0, memory_order_relaxed );
+	mb_statDlWaits = mb_statDlTimeouts = 0;
 	if ( mb_vsync ) {
+		MB_SyncDisplayLink();
 		return qtrue;
 	}
 
@@ -3650,6 +4096,7 @@ static qboolean MB_StartDrawableAcquisition( void )
 */
 static void MB_StopDrawableAcquisition( void )
 {
+	MB_StopDisplayLink();
 	if ( mb_acquireThreadRunning ) {
 		mb_acquireQuit = qtrue;
 		dispatch_semaphore_signal( mb_acquireRequest );
@@ -3659,6 +4106,7 @@ static void MB_StopDrawableAcquisition( void )
 	mb_acquireRequest = nil;
 	mb_readyDrawable = nil;
 	mb_nextDrawable = nil;
+	mb_nextDrawableTS = 0.0;
 	MB_CancelLatePresent();
 	mb_spareLateCmd = nil;
 }
@@ -3671,16 +4119,35 @@ static void MB_StopDrawableAcquisition( void )
 static id<CAMetalDrawable> MB_TakeDrawable( void )
 {
 	id<CAMetalDrawable> drawable;
+	CFTimeInterval targetTS;
 	uint64_t t0;
 
 	if ( mb_vsync ) {
+		qboolean expired = qfalse;
 		drawable = mb_nextDrawable;
+		targetTS = mb_nextDrawableTS;
 		mb_nextDrawable = nil;
-		// Only the first frame lacks a prefetch. If a later one timed out,
-		// retry after submission instead of blocking twice on the same frame.
-		if ( !mb_statFrames ) {
+		mb_nextDrawableTS = 0.0;
+		if ( mb_displayLinkOn && drawable && targetTS > 0.0 && MB_HostTicks( targetTS ) <= mach_absolute_time() ) {
+			// Prefetched update expired during frame-cap wait or slow frame; drop and acquire a fresh one.
+			drawable = nil;
+			targetTS = 0.0;
+			expired = qtrue;
+		}
+		// Acquire immediately on the first frame or whenever a prefetched display-link
+		// drawable expired (e.g. low com_maxfps or slow frame) so presentation never stalls.
+		// If a prior prefetch timed out (non-expired nil), retry after submission instead of
+		// blocking twice on the same frame.
+		if ( ( !mb_statFrames || expired ) && !drawable ) {
 			t0 = mach_absolute_time();
-			drawable = [mb_layer nextDrawable];
+			if ( mb_displayLinkOn ) {
+				MB_DisplayLinkWait();
+				drawable = mb_nextDrawable;
+				mb_nextDrawable = nil;
+				mb_nextDrawableTS = 0.0;
+			} else {
+				drawable = [mb_layer nextDrawable];
+			}
 			mb_statDrawableWait += mach_absolute_time() - t0;
 		}
 		return drawable;
@@ -3885,6 +4352,9 @@ qboolean mbInit( void *metalLayer )
 	r_metalLatePresent = ri.Cvar_Get( "r_metalLatePresent", "1", CVAR_LATCH );
 	r_metalPipelineCache = ri.Cvar_Get( "r_metalPipelineCache", "1", CVAR_ARCHIVE | CVAR_LATCH );
 	r_metalWakeGPU = ri.Cvar_Get( "r_metalWakeGPU", "1", 0 );
+	r_metalLowLatencyVsync = ri.Cvar_Get( "r_metalLowLatencyVsync", "0", CVAR_ARCHIVE | CVAR_LATCH );
+	ri.Cvar_SetDescription( r_metalLowLatencyVsync, "with vsync (r_swapInterval 1), use CAMetalDisplayLink JIT pacing before scanout (0: off, 1: fullscreen direct-to-display, 2: all modes)" );
+	ri.Cvar_CheckRange( r_metalLowLatencyVsync, 0, 2, qtrue );
 	r_metalTimedemo = ri.Cvar_Get( "timedemo", "0", 0 );
 	r_metalMeasureOverdraw = ri.Cvar_Get( "r_measureOverdraw", "0", CVAR_CHEAT );
 	// vulkan-reloaded's (its vk_output.c): the whole picture's grade (the 3D view, the HUD and the menus), live, in the
@@ -3963,7 +4433,7 @@ qboolean mbInit( void *metalLayer )
 
 	ri.Printf( PRINT_ALL, "Metal: %s, %dx%d, %d frames in flight, %d drawables, vsync %s\n",
 		mb_rendererString, mb_width, mb_height, mb_framesInFlight, (int)mb_layer.maximumDrawableCount,
-		mb_layer.displaySyncEnabled ? "on" : "off" );
+		mb_layer.displaySyncEnabled ? ( mb_displayLinkOn ? "on (CAMetalDisplayLink JIT)" : "on" ) : "off" );
 
 	return qtrue;
 }
@@ -4023,6 +4493,10 @@ void mbShutdown( void )
 		}
 		ri.Printf( PRINT_ALL, "Metal: %d GPU wake-ups before a frame (r_metalWakeGPU), %llu frames paced for the GPU's end\n",
 			mb_statWakes, (unsigned long long)mb_statPaced );
+		if ( mb_statDlWaits || mb_statDlTimeouts ) {
+			ri.Printf( PRINT_ALL, "Metal: CAMetalDisplayLink JIT vsync: %u paced frames, %u timeouts\n",
+				mb_statDlWaits, mb_statDlTimeouts );
+		}
 		ri.Printf( PRINT_ALL, "Metal: %.1f MB allocated on the device, the temporal path %s%s%s%s%s\n",
 			(double)mb_device.currentAllocatedSize / ( 1024.0 * 1024.0 ), mb_temporalOn ? "on:" : "off",
 			( mb_temporalEffects & MB_TEMPORAL_TAA ) ? " taa" : "", ( mb_temporalEffects & MB_TEMPORAL_AO ) ? " ao" : "",
@@ -4037,6 +4511,7 @@ void mbShutdown( void )
 	mb_statGPUTime = mb_statGPULatency = mb_statCompletion = 0;
 	mb_statGPUFrames = 0;
 	mb_statWakes = 0;
+	mb_statDlWaits = mb_statDlTimeouts = 0;
 	mb_statRingGrowths = 0;
 
 	mb_staticBuffer = nil;
@@ -4391,7 +4866,9 @@ void mbEndFrame( void )
 			[mb_cmd addCompletedHandler:^( id<MTLCommandBuffer> buffer ) {
 				(void)target;
 			}];
-			if ( mb_vsync && !mb_windowed && mb_layer.maximumDrawableCount >= 3 && !MB_Timedemo() ) {
+			if ( mb_displayLinkOn ) {
+				MB_TrackDisplayLinkGpuWork();
+			} else if ( mb_vsync && !mb_windowed && mb_layer.maximumDrawableCount >= 3 && !MB_Timedemo() ) {
 				MB_WatchVsync( drawable );
 			}
 			[mb_cmd presentDrawable:drawable];
@@ -4446,9 +4923,13 @@ void mbEndFrame( void )
 		mb_statSlotWait += t1 - t0;
 
 		if ( mb_vsync ) {
-			MB_ShortenQueue();
-			@autoreleasepool {
-				mb_nextDrawable = [mb_layer nextDrawable];
+			if ( mb_displayLinkOn ) {
+				MB_DisplayLinkWait();
+			} else {
+				MB_ShortenQueue();
+				@autoreleasepool {
+					mb_nextDrawable = [mb_layer nextDrawable];
+				}
 			}
 			mb_statDrawableWait += mach_absolute_time() - t1;
 		}
