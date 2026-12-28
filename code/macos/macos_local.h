@@ -47,10 +47,12 @@ void		MacOS_MouseButton( NSEvent *event, qboolean down );	// a button, from the 
 void		MacOS_MouseWheel( NSEvent *event );	// the wheel, from the content view
 NSCursor	*MacOS_Cursor( void );				// the cursor over the content view
 void		MacOS_ReleaseMouse( void );			// a dialog is coming: the cursor is the system's until IN_Frame
+void		MacOS_WindowResized( void );		// re-evaluate window size/scale after a geometry or Space-entry change
 
 // macos_window.m
 NSRect		MacOS_GameRect( void );				// the game's image in the content view, in points (the whole view but for scaled exclusive fullscreen)
 CGFloat		MacOS_EffectiveScale( void );		// effective backing scale factor for the current window/display under r_hidpi
 qboolean	MacOS_IsExclusiveFixedPixels( void ); // MAC_EXCLUSIVE with explicit pixel resolution (mode != -2)
+qboolean	MacOS_IsFullScreenSpace( void );	// MAC_SPACE, also once the user has left the Space; not if it couldn't be entered
 
 #endif

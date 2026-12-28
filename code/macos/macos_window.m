@@ -103,6 +103,7 @@ static CGDirectDisplayID	mac_display;			// the window's display
 static qboolean				mac_displayKnown;		// mac_window.screen resolved to mac_display
 static qboolean				mac_exclusiveActive;	// the exclusive window is up (not minimized for a focus loss)
 static qboolean				mac_exclusiveFixedPixels; // MAC_EXCLUSIVE with explicit pixel mode (mode != -2)
+static qboolean				mac_spaceFailed;		// MAC_SPACE couldn't enter its Space: the vid_restart tries again
 static qboolean				mac_exitingFullScreen;	// between windowWillExitFullScreen and Did/DidFailExitFullScreen
 static NSRect				mac_gameRect;			// the game's image in the content view, in points (MacOS_GameRect)
 static NSMutableArray<MacOSCoverWindow *>	*mac_covers;	// r_blackOutDisplays: one per other display, kept for reuse
@@ -387,6 +388,15 @@ static CGFloat MTLimp_EffectiveScale( CGDirectDisplayID display, NSScreen *scree
 	MTLimp_UpdateDisplay( mac_window.screen );
 	MTLimp_UpdateLevel();
 	MTLimp_UpdateCovers();
+}
+
+- (void)windowDidFailToEnterFullScreen:(NSWindow *)window
+{
+	mac_spaceFailed = qtrue;
+	MTLimp_UpdateDisplay( mac_window.screen );
+	MTLimp_UpdateLevel();
+	MTLimp_UpdateCovers();
+	MacOS_WindowResized();
 }
 
 - (void)windowWillExitFullScreen:(NSNotification *)notification
@@ -745,6 +755,11 @@ qboolean MacOS_IsExclusiveFixedPixels( void )
 	return mac_exclusiveFixedPixels;
 }
 
+qboolean MacOS_IsFullScreenSpace( void )
+{
+	return mac_windowMode == MAC_SPACE && !mac_spaceFailed ? qtrue : qfalse;
+}
+
 /*
 ===============
 MTLimp_EnterExclusive
@@ -1092,6 +1107,7 @@ static void MTLimp_DestroyWindow( void )
 
 	mac_exclusiveActive = qfalse;
 	mac_exclusiveFixedPixels = qfalse;
+	mac_spaceFailed = qfalse;
 	mac_exitingFullScreen = qfalse;
 	mac_displayKnown = qfalse;
 	mac_gameRect = NSZeroRect;
@@ -1524,7 +1540,13 @@ static int MTLimp_SetMode(int mode, qboolean fullscreen, qboolean noborder)
 	mac_window.opaque = YES;
 	mac_window.acceptsMouseMovedEvents = YES;
 	mac_window.delegate = mac_windowDelegate;
-	if( mac_windowMode == MAC_SPACE || ( mac_windowMode == MAC_WINDOWED && r_allowResize->integer ) )
+	if( mac_windowMode == MAC_SPACE )
+	{
+		// fullscreen Spaces keep the whole display (no Split View tiling)
+		mac_window.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary |
+			NSWindowCollectionBehaviorFullScreenDisallowsTiling;
+	}
+	else if( mac_windowMode == MAC_WINDOWED && r_allowResize->integer )
 	{
 		// resizable windows get the green button's fullscreen Space, as SDL's do
 		mac_window.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;

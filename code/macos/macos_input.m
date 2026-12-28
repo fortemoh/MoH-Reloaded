@@ -1817,14 +1817,17 @@ THE WINDOW
 
 /*
 ===============
-IN_WindowResized
+MacOS_WindowResized
 
 A window's size or backing scale changed: rebuild at the new size once the user stops dragging. glConfig holds
 the drawable's pixels, r_customwidth/height the window's points (as with SDL).
 ===============
 */
-static void IN_WindowResized( void )
+void MacOS_WindowResized( void )
 {
+	if( !in_window )
+		return;
+
 	NSSize size = in_window.contentView.bounds.size;
 	CGFloat scale = MacOS_EffectiveScale( );
 	int width = (int)size.width, height = (int)size.height;
@@ -1837,6 +1840,17 @@ static void IN_WindowResized( void )
 		// drawables if display scaling or screen assignment genuinely changed.
 		if( MacOS_IsExclusiveFixedPixels( ) )
 			return;
+		// MTLimp_SetMode sizes the Space drawable from the full display frame, but contentView
+		// is below the camera housing on notched displays, and smaller again once the user
+		// leaves the Space: a vid_restart there would only put the window back into it.
+		if( MacOS_IsFullScreenSpace( ) )
+		{
+			NSScreen *screen = in_window.screen;
+			if( !screen )
+				return;
+			pixWidth = (int)lround( screen.frame.size.width * scale );
+			pixHeight = (int)lround( screen.frame.size.height * scale );
+		}
 		if( cls.glconfig.vidWidth == pixWidth && cls.glconfig.vidHeight == pixHeight )
 		{
 			vidRestartTime = 0;
@@ -1952,13 +1966,13 @@ static void IN_ObserveWindow( void )
 		[center addObserverForName:NSWindowDidExitFullScreenNotification object:in_window queue:queue
 			usingBlock:^( NSNotification *n ) { MacOS_ReleaseMouse( ); focusChanged( n ); }],
 		[center addObserverForName:NSWindowDidResizeNotification object:in_window queue:queue
-			usingBlock:^( NSNotification *n ) { IN_WindowResized(); }],
+			usingBlock:^( NSNotification *n ) { MacOS_WindowResized(); }],
 		[center addObserverForName:NSWindowDidChangeBackingPropertiesNotification object:in_window queue:queue
-			usingBlock:^( NSNotification *n ) { IN_WindowResized(); }],
+			usingBlock:^( NSNotification *n ) { MacOS_WindowResized(); }],
 		[center addObserverForName:NSWindowDidChangeScreenNotification object:in_window queue:queue
-			usingBlock:^( NSNotification *n ) { IN_WindowResized(); }],
+			usingBlock:^( NSNotification *n ) { MacOS_WindowResized(); }],
 		[center addObserverForName:NSApplicationDidChangeScreenParametersNotification object:NSApp queue:queue
-			usingBlock:^( NSNotification *n ) { IN_WindowResized(); }],
+			usingBlock:^( NSNotification *n ) { MacOS_WindowResized(); }],
 	];
 }
 

@@ -68,6 +68,7 @@ static int wakes, wakePending;
 NSRect MacOS_GameRect(void) { return NSZeroRect; }
 CGFloat MacOS_EffectiveScale(void) { return 1.0; }
 qboolean MacOS_IsExclusiveFixedPixels(void) { return qfalse; }
+qboolean MacOS_IsFullScreenSpace(void) { return qfalse; }
 void MacOS_SetLatencyCritical(qboolean active) { (void)active; }
 void MacSnd_NotifyFocus(void) {}
 void NET_WakeSleep(void) { wakes++; wakePending = 1; }
