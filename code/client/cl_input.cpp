@@ -46,7 +46,7 @@ static usereyes_t	cmd_aimEye;
 // Last rendered frame's viewangles/delta_angles (SCR_UpdateScreen -> CG_CalcViewValues)
 // so CL_WritePacket can refresh stale previous-frame CG_EyeAngles with current-frame rotation.
 static vec2_t	cmd_drawnViewAngles;
-static short	cmd_drawnDeltaAngles[2];
+static int		cmd_drawnDeltaAngles[2];
 static qboolean	cmd_drawnViewAnglesValid;
 // the sub-grid (cl_movesubgrid): a fire click or a jump between usercmds
 // brings the next usercmd forward to the grid's half step, and the grid goes
