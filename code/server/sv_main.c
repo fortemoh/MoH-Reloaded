@@ -1190,10 +1190,8 @@ void SV_Frame( int msec ) {
 		SV_CheckTimeouts();
 	}
 
-	// send messages back to the clients (skip non-tick frames when no client is rate-delayed/connecting)
-	if ( ranTick || svs.needNonTickSend ) {
-		SV_SendClientMessages();
-	}
+	// send messages back to the clients
+	SV_SendClientMessages();
 
 	if ( ranTick ) {
 		// send a heartbeat to the master if needed
@@ -1207,7 +1205,7 @@ void SV_Frame( int msec ) {
 	// process all gamespy queries (throttled to <=20 Hz on non-tick listen-server frames)
 	{
 		int nowMs = Sys_Milliseconds();
-		if ( ranTick || (unsigned)( nowMs - lastGamespyTime ) >= 50u ) {
+		if ( ranTick || (unsigned)nowMs - (unsigned)lastGamespyTime >= 50u ) {
 			lastGamespyTime = nowMs;
 			SV_ProcessGamespyQueries();
 		}

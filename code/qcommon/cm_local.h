@@ -119,7 +119,6 @@ typedef struct {
 	vec3_t		bounds[2];
 	int			numsides;
 	cbrushside_t	*sides;
-	int			checkcount;		// to avoid repeated testings
 	qboolean	axialFirst6;	// first 6 sides are exact -X,+X,-Y,+Y,-Z,+Z matching bounds
 
 	// Added in Reloaded: what a shot is tested against instead, if it's a static model's clip, from the bottom up
@@ -142,7 +141,6 @@ typedef struct {
 
 
 typedef struct cmPatch_s {
-	int			checkcount;				// to avoid repeated testings
 	int			surfaceFlags;
 	int			contents;
 
@@ -153,7 +151,6 @@ typedef struct cmPatch_s {
 } cPatch_t;
 
 typedef struct {
-	int checkcount;
 	int surfaceFlags;
 	int contents;
 	int shaderNum;
@@ -167,8 +164,6 @@ typedef struct {
 
 // IneQuation
 typedef struct cPatch_s {
-	int			checkcount;				// to avoid repeated testings
-
 	struct terPatchCollide_s	*tc;
 } cterPatch_t;
 
@@ -229,7 +224,6 @@ typedef struct {
 	cTerrain_t		*terrain;
 
 	int				floodvalid;
-	int				checkcount;					// incremented on each trace
 
 	cLeafBrushCompact_t *compactLeafBrushes;
 	int                  numCompactLeafBrushes;
@@ -252,6 +246,22 @@ typedef struct
 	vec3_t		offset;
 } sphere_t;
 
+typedef struct cmThreadState_s {
+	unsigned int	mapGen;
+	unsigned int	checkcount;
+	int				brushCap;
+	int				surfaceCap;
+	int				terrainCap;
+	unsigned int	*brushCheck;
+	unsigned int	*patchCheck;
+	unsigned int	*terrainCheck;
+	cmodel_t		box_model;
+	cbrush_t		box_brush;
+	cbrushside_t	box_sides[6];
+	cplane_t		box_planes[12];
+	qboolean		box_init;
+} cmThreadState_t;
+
 typedef struct {
 	vec3_t		start;
 	vec3_t		end;
@@ -264,6 +274,9 @@ typedef struct {
 	float		radius;
 	int			contents;	// ored contents of the model tracing through
 	qboolean	isPoint;	// optimized case
+	sphere_t	sphere;		// per-trace capsule state (re-entrant)
+	cmThreadState_t *ts;	// thread-local checkcount / temp-box scratch
+	unsigned int checkcount;
 	trace_t		trace;		// returned from trace call
 } traceWork_t;
 
@@ -292,7 +305,10 @@ extern	cvar_t		*cm_playerCurveClip;
 extern	cvar_t		*cm_FCMcacheall;
 extern	cvar_t		*cm_FCMdebug;
 extern	cvar_t		*cm_ter_usesphere;
-extern	sphere_t	sphere;
+extern	cvar_t		*cm_debugSurfaceUpdate;
+
+cmThreadState_t *CM_GetThreadState( void );
+unsigned int CM_NextCheckCount( cmThreadState_t *ts );
 
 
 int CM_BoxBrushes( const vec3_t mins, const vec3_t maxs, cbrush_t **list, int listsize );

@@ -22,6 +22,15 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // cmodel.c -- model loading
 
 #include "cm_local.h"
+#if !defined(_WIN32)
+#include <pthread.h>
+#endif
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(__STDC_NO_ATOMICS__)
+#include <stdatomic.h>
+#define CM_HAVE_STDATOMIC 1
+#else
+#define CM_HAVE_STDATOMIC 0
+#endif
 #include "cm_patch.h"
 #include "../client/client.h"
 
@@ -67,18 +76,274 @@ cvar_t		*cm_playerCurveClip;
 cvar_t		*cm_FCMcacheall;
 cvar_t		*cm_FCMdebug;
 cvar_t		*cm_ter_usesphere;
+cvar_t		*cm_debugSurfaceUpdate;
 #endif
 
-cmodel_t	box_model;
-cplane_t	*box_planes;
-cbrush_t	*box_brush;
+#if CM_HAVE_STDATOMIC
+static _Atomic qboolean		cm_parallelActive = qfalse;
+static _Atomic unsigned int	cm_mapGen = 1;
+#else
+static volatile qboolean	cm_parallelActive = qfalse;
+static volatile unsigned int cm_mapGen = 1;
+#endif
+
+void CM_SetParallelActive( qboolean active ) {
+#if CM_HAVE_STDATOMIC
+	atomic_store_explicit( &cm_parallelActive, active, memory_order_release );
+#else
+	cm_parallelActive = active;
+#endif
+}
+
+qboolean CM_IsParallelActive( void ) {
+#if CM_HAVE_STDATOMIC
+	return atomic_load_explicit( &cm_parallelActive, memory_order_acquire );
+#else
+	return cm_parallelActive;
+#endif
+}
+
+static void CM_BumpMapGen( void ) {
+#if CM_HAVE_STDATOMIC
+	unsigned int next = atomic_fetch_add_explicit( &cm_mapGen, 1u, memory_order_acq_rel ) + 1u;
+	if ( next == 0u ) {
+		atomic_store_explicit( &cm_mapGen, 1u, memory_order_release );
+	}
+#else
+	if ( ++cm_mapGen == 0u ) {
+		cm_mapGen = 1u;
+	}
+#endif
+}
+
+#if !defined(_WIN32)
+static pthread_key_t	cm_tlsKey;
+static pthread_once_t	cm_tlsOnce = PTHREAD_ONCE_INIT;
+
+static void CM_FreeThreadState( void *ptr ) {
+	cmThreadState_t *ts = (cmThreadState_t *)ptr;
+	if ( !ts ) {
+		return;
+	}
+	free( ts->brushCheck );
+	free( ts->patchCheck );
+	free( ts->terrainCheck );
+	free( ts );
+}
+
+static void CM_InitTlsKey( void ) {
+	if ( pthread_key_create( &cm_tlsKey, CM_FreeThreadState ) != 0 ) {
+		Sys_Error( "CM_InitTlsKey: pthread_key_create failed" );
+	}
+}
+
+static cmThreadState_t *CM_GetRawThreadState( void ) {
+	cmThreadState_t *ts;
+	pthread_once( &cm_tlsOnce, CM_InitTlsKey );
+	ts = (cmThreadState_t *)pthread_getspecific( cm_tlsKey );
+	if ( !ts ) {
+		ts = (cmThreadState_t *)calloc( 1, sizeof( *ts ) );
+		if ( !ts ) {
+			Sys_Error( "CM_GetThreadState: out of memory" );
+		}
+		if ( pthread_setspecific( cm_tlsKey, ts ) != 0 ) {
+			free( ts );
+			Sys_Error( "CM_GetThreadState: pthread_setspecific failed" );
+		}
+	}
+	return ts;
+}
+#else
+static __declspec(thread) cmThreadState_t cm_tls;
+static cmThreadState_t *CM_GetRawThreadState( void ) {
+	return &cm_tls;
+}
+#endif
+
+static void CM_InitThreadBoxHull( cmThreadState_t *ts ) {
+	int i, side;
+	cplane_t *p;
+	cbrushside_t *s;
+
+	Com_Memset( &ts->box_model, 0, sizeof( ts->box_model ) );
+	Com_Memset( &ts->box_brush, 0, sizeof( ts->box_brush ) );
+	Com_Memset( ts->box_sides, 0, sizeof( ts->box_sides ) );
+	Com_Memset( ts->box_planes, 0, sizeof( ts->box_planes ) );
+
+	ts->box_brush.numsides = 6;
+	ts->box_brush.sides = ts->box_sides;
+	ts->box_brush.contents = CONTENTS_BBOX;
+	ts->box_brush.axialFirst6 = qfalse;
+
+	ts->box_model.leaf.numLeafBrushes = 1;
+	ts->box_model.leaf.firstLeafBrush = -1;
+	ts->box_model.leaf.numCompactBrushes = -1;
+	ts->box_model.leaf.numCompactPatches = -1;
+
+	for ( i = 0; i < 6; i++ ) {
+		side = i & 1;
+
+		s = &ts->box_sides[i];
+		s->plane = &ts->box_planes[i * 2 + side];
+		s->surfaceFlags = 0;
+
+		p = &ts->box_planes[i * 2];
+		p->type = i >> 1;
+		p->signbits = 0;
+		VectorClear( p->normal );
+		p->normal[i >> 1] = 1;
+
+		p = &ts->box_planes[i * 2 + 1];
+		p->type = 3 + ( i >> 1 );
+		p->signbits = 0;
+		VectorClear( p->normal );
+		p->normal[i >> 1] = -1;
+
+		SetPlaneSignbits( p );
+	}
+	ts->box_init = qtrue;
+}
+
+#define CM_MAX_PARALLEL_WORKERS 8
+static cmThreadState_t	cm_parallelWorkers[CM_MAX_PARALLEL_WORKERS];
+static int				cm_parallelWorkerCount = 0;
+#if defined(_MSC_VER)
+static __declspec(thread) int cm_boundWorkerSlot = -1;
+#else
+static __thread int		cm_boundWorkerSlot = -1;
+#endif
+
+static qboolean CM_SyncThreadState( cmThreadState_t *ts, qboolean fatalOnOom ) {
+#if CM_HAVE_STDATOMIC
+	const unsigned int gen = atomic_load_explicit( &cm_mapGen, memory_order_acquire );
+#else
+	const unsigned int gen = cm_mapGen;
+#endif
+	const int needBrushes = cm.numBrushes + 2;
+	const int needSurfaces = cm.numSurfaces + 2;
+	const int needTerrain = cm.numTerrain + 2;
+
+	if ( ts->mapGen == gen && ts->box_init
+		&& ts->brushCap >= needBrushes
+		&& ts->surfaceCap >= needSurfaces
+		&& ts->terrainCap >= needTerrain ) {
+		return qtrue;
+	}
+
+	if ( !ts->box_init ) {
+		CM_InitThreadBoxHull( ts );
+	}
+
+	if ( needBrushes > ts->brushCap ) {
+		unsigned int *nb = (unsigned int *)calloc( (size_t)needBrushes, sizeof( unsigned int ) );
+		if ( !nb ) {
+			if ( fatalOnOom ) {
+				Sys_Error( "CM_GetThreadState: out of memory allocating brushCheck (%i)", needBrushes );
+			}
+			return qfalse;
+		}
+		free( ts->brushCheck );
+		ts->brushCheck = nb;
+		ts->brushCap = needBrushes;
+	} else if ( ts->brushCheck && ts->brushCap > 0 ) {
+		Com_Memset( ts->brushCheck, 0, (size_t)ts->brushCap * sizeof( unsigned int ) );
+	}
+
+	if ( needSurfaces > ts->surfaceCap ) {
+		unsigned int *ns = (unsigned int *)calloc( (size_t)needSurfaces, sizeof( unsigned int ) );
+		if ( !ns ) {
+			if ( fatalOnOom ) {
+				Sys_Error( "CM_GetThreadState: out of memory allocating patchCheck (%i)", needSurfaces );
+			}
+			return qfalse;
+		}
+		free( ts->patchCheck );
+		ts->patchCheck = ns;
+		ts->surfaceCap = needSurfaces;
+	} else if ( ts->patchCheck && ts->surfaceCap > 0 ) {
+		Com_Memset( ts->patchCheck, 0, (size_t)ts->surfaceCap * sizeof( unsigned int ) );
+	}
+
+	if ( needTerrain > ts->terrainCap ) {
+		unsigned int *nt = (unsigned int *)calloc( (size_t)needTerrain, sizeof( unsigned int ) );
+		if ( !nt ) {
+			if ( fatalOnOom ) {
+				Sys_Error( "CM_GetThreadState: out of memory allocating terrainCheck (%i)", needTerrain );
+			}
+			return qfalse;
+		}
+		free( ts->terrainCheck );
+		ts->terrainCheck = nt;
+		ts->terrainCap = needTerrain;
+	} else if ( ts->terrainCheck && ts->terrainCap > 0 ) {
+		Com_Memset( ts->terrainCheck, 0, (size_t)ts->terrainCap * sizeof( unsigned int ) );
+	}
+
+	ts->checkcount = 0;
+	ts->mapGen = gen;
+	return qtrue;
+}
+
+qboolean CM_PrepareParallelWorkers( int numWorkers ) {
+	int i;
+	if ( numWorkers < 0 || numWorkers > CM_MAX_PARALLEL_WORKERS ) {
+		return qfalse;
+	}
+	for ( i = 0; i < numWorkers; i++ ) {
+		if ( !CM_SyncThreadState( &cm_parallelWorkers[i], qfalse ) ) {
+			return qfalse;
+		}
+	}
+	cm_parallelWorkerCount = numWorkers;
+	return qtrue;
+}
+
+void CM_BindParallelWorker( int slot ) {
+	cm_boundWorkerSlot = ( slot >= 0 && slot < cm_parallelWorkerCount ) ? slot : -1;
+}
+
+void CM_ShutdownParallelWorkers( void ) {
+	int i;
+	for ( i = 0; i < CM_MAX_PARALLEL_WORKERS; i++ ) {
+		free( cm_parallelWorkers[i].brushCheck );
+		free( cm_parallelWorkers[i].patchCheck );
+		free( cm_parallelWorkers[i].terrainCheck );
+		Com_Memset( &cm_parallelWorkers[i], 0, sizeof( cm_parallelWorkers[i] ) );
+	}
+	cm_parallelWorkerCount = 0;
+}
+
+cmThreadState_t *CM_GetThreadState( void ) {
+	cmThreadState_t *ts;
+	if ( cm_boundWorkerSlot >= 0 && cm_boundWorkerSlot < cm_parallelWorkerCount ) {
+		return &cm_parallelWorkers[cm_boundWorkerSlot];
+	}
+	ts = CM_GetRawThreadState();
+	CM_SyncThreadState( ts, qtrue );
+	return ts;
+}
+
+unsigned int CM_NextCheckCount( cmThreadState_t *ts ) {
+	if ( ++ts->checkcount == 0 ) {
+		if ( ts->brushCheck && ts->brushCap > 0 ) {
+			Com_Memset( ts->brushCheck, 0, (size_t)ts->brushCap * sizeof( unsigned int ) );
+		}
+		if ( ts->patchCheck && ts->surfaceCap > 0 ) {
+			Com_Memset( ts->patchCheck, 0, (size_t)ts->surfaceCap * sizeof( unsigned int ) );
+		}
+		if ( ts->terrainCheck && ts->terrainCap > 0 ) {
+			Com_Memset( ts->terrainCheck, 0, (size_t)ts->terrainCap * sizeof( unsigned int ) );
+		}
+		ts->checkcount = 1;
+	}
+	return ts->checkcount;
+}
 
 static unsigned int numleafbrushes;
 static unsigned int g_iNumSideEquations;
 
 
 
-void	CM_InitBoxHull (void);
 void	CM_FloodAreaConnections (void);
 static void CM_ValidateLeafReferences( void );
 static void CM_BuildTraceCaches( void );
@@ -973,6 +1238,7 @@ void CM_LoadMap( const char *name, qboolean clientload, int *checksum ) {
 	cm_FCMcacheall = Cvar_Get( "cm_FCMcacheall", "0", CVAR_CHEAT );
 	cm_FCMdebug = Cvar_Get( "cm_FCMdebug", "0", CVAR_CHEAT );
 	cm_ter_usesphere = Cvar_Get( "cm_ter_usesphere", "1", CVAR_CHEAT );
+	cm_debugSurfaceUpdate = Cvar_Get( "r_debugSurfaceUpdate", "1", 0 );
 #endif
 	Com_DPrintf( "CM_LoadMap( %s, %i )\n", name, clientload );
 
@@ -984,6 +1250,7 @@ void CM_LoadMap( const char *name, qboolean clientload, int *checksum ) {
 	// free old stuff
 	Com_Memset( &cm, 0, sizeof( cm ) );
 	CM_ClearLevelPatches();
+	CM_BumpMapGen();
 
 	if ( !name[0] ) {
 		cm.numLeafs = 1;
@@ -1135,13 +1402,14 @@ void CM_LoadMap( const char *name, qboolean clientload, int *checksum ) {
 	// Validate all leaf spans and brush/surface/terrain indices before static-model processing or caching.
 	CM_ValidateLeafReferences();
 	// Added in Reloaded
+	CM_BumpMapGen();
 	CM_LoadLump( h, Q_GetLumpByVersion( &header, LUMP_STATICMODELDEF ), &lump, 0 );
 	CMod_LoadStaticModels( &lump );
 	CM_FreeLump( &lump );
 	_R( 47 );
 	FS_FCloseFile( h );
 	_R( 48 );
-	CM_InitBoxHull();
+	CM_BumpMapGen();
 	CM_BuildTraceCaches();
 	_R( 49 );
 	CM_FloodAreaConnections();
@@ -1237,9 +1505,6 @@ static void CM_BuildTraceCaches( void ) {
 				b->axialFirst6 = qtrue;
 			}
 		}
-	}
-	if ( box_brush ) {
-		box_brush->axialFirst6 = qfalse;
 	}
 
 	for ( i = 0; i < cm.numLeafs; i++ ) {
@@ -1341,9 +1606,6 @@ static void CM_BuildTraceCaches( void ) {
 		}
 		leaf->numCompactPatches = cm.numCompactLeafPatches - leaf->firstCompactPatch;
 	}
-
-	box_model.leaf.numCompactBrushes = -1;
-	box_model.leaf.numCompactPatches = -1;
 }
 
 /*
@@ -1354,6 +1616,7 @@ CM_ClearMap
 void CM_ClearMap( void ) {
 	Com_Memset( &cm, 0, sizeof( cm ) );
 	CM_ClearLevelPatches();
+	CM_BumpMapGen();
 }
 
 /*
@@ -1369,7 +1632,7 @@ cmodel_t	*CM_ClipHandleToModel( clipHandle_t handle ) {
 		return &cm.cmodels[handle];
 	}
 	if ( handle == BOX_MODEL_HANDLE ) {
-		return &box_model;
+		return &CM_GetThreadState()->box_model;
 	}
 	if ( handle < MAX_SUBMODELS ) {
 		Com_Error( ERR_DROP, "CM_ClipHandleToModel: bad handle %i < %i < %i",
@@ -1395,6 +1658,10 @@ clipHandle_t	CM_InlineModel( int index ) {
 
 int		CM_NumClusters( void ) {
 	return cm.numClusters;
+}
+
+int		CM_NumAreas( void ) {
+	return cm.numAreas;
 }
 
 int		CM_NumInlineModels( void ) {
@@ -1454,59 +1721,6 @@ int		CM_LeafArea( int leafnum ) {
 
 /*
 ===================
-CM_InitBoxHull
-
-Set up the planes and nodes so that the six floats of a bounding box
-can just be stored out and get a proper clipping hull structure.
-===================
-*/
-void CM_InitBoxHull (void)
-{
-	int			i;
-	int			side;
-	cplane_t	*p;
-	cbrushside_t	*s;
-
-	box_planes = &cm.planes[cm.numPlanes];
-
-	box_brush = &cm.brushes[cm.numBrushes];
-	box_brush->numsides = 6;
-	box_brush->sides = cm.brushsides + cm.numBrushSides;
-	box_brush->contents = CONTENTS_BBOX;
-
-	box_model.leaf.numLeafBrushes = 1;
-//	box_model.leaf.firstLeafBrush = cm.numBrushes;
-	box_model.leaf.firstLeafBrush = cm.numLeafBrushes;
-	cm.leafbrushes[cm.numLeafBrushes] = cm.numBrushes;
-
-	for (i=0 ; i<6 ; i++)
-	{
-		side = i&1;
-
-		// brush sides
-		s = &cm.brushsides[cm.numBrushSides+i];
-		s->plane = 	cm.planes + (cm.numPlanes+i*2+side);
-		s->surfaceFlags = 0;
-
-		// planes
-		p = &box_planes[i*2];
-		p->type = i>>1;
-		p->signbits = 0;
-		VectorClear (p->normal);
-		p->normal[i>>1] = 1;
-
-		p = &box_planes[i*2+1];
-		p->type = 3 + (i>>1);
-		p->signbits = 0;
-		VectorClear (p->normal);
-		p->normal[i>>1] = -1;
-
-		SetPlaneSignbits( p );
-	}
-}
-
-/*
-===================
 CM_TempBoxModel
 
 To keep everything totally uniform, bounding boxes are turned into small
@@ -1515,22 +1729,26 @@ Capsules are handled differently though.
 ===================
 */
 clipHandle_t CM_TempBoxModel( const vec3_t mins, const vec3_t maxs, int contents ) {
-	box_planes[0].dist = maxs[0];
-	box_planes[1].dist = -maxs[0];
-	box_planes[2].dist = mins[0];
-	box_planes[3].dist = -mins[0];
-	box_planes[4].dist = maxs[1];
-	box_planes[5].dist = -maxs[1];
-	box_planes[6].dist = mins[1];
-	box_planes[7].dist = -mins[1];
-	box_planes[8].dist = maxs[2];
-	box_planes[9].dist = -maxs[2];
-	box_planes[10].dist = mins[2];
-	box_planes[11].dist = -mins[2];
+	cmThreadState_t *ts = CM_GetThreadState();
 
-	VectorCopy( mins, box_brush->bounds[0] );
-	VectorCopy( maxs, box_brush->bounds[1] );
-	box_brush->contents = contents;
+	ts->box_planes[0].dist = maxs[0];
+	ts->box_planes[1].dist = -maxs[0];
+	ts->box_planes[2].dist = mins[0];
+	ts->box_planes[3].dist = -mins[0];
+	ts->box_planes[4].dist = maxs[1];
+	ts->box_planes[5].dist = -maxs[1];
+	ts->box_planes[6].dist = mins[1];
+	ts->box_planes[7].dist = -mins[1];
+	ts->box_planes[8].dist = maxs[2];
+	ts->box_planes[9].dist = -maxs[2];
+	ts->box_planes[10].dist = mins[2];
+	ts->box_planes[11].dist = -mins[2];
+
+	VectorCopy( mins, ts->box_brush.bounds[0] );
+	VectorCopy( maxs, ts->box_brush.bounds[1] );
+	VectorCopy( mins, ts->box_model.mins );
+	VectorCopy( maxs, ts->box_model.maxs );
+	ts->box_brush.contents = contents;
 
 	return BOX_MODEL_HANDLE;
 }

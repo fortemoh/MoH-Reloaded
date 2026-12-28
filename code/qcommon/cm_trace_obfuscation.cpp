@@ -321,9 +321,15 @@ CM_ObfuscationTraceToLeaf
 */
 float CM_ObfuscationTraceToLeaf(traceWork_t *tw, cLeaf_t *leaf)
 {
-    int       k;
-    cbrush_t *b;
-    float     total;
+    int                k;
+    cbrush_t          *b;
+    float              total;
+    cmThreadState_t   *ts = tw->ts;
+    const unsigned int cc = tw->checkcount;
+
+    if (leaf == &ts->box_model.leaf) {
+        return 0;
+    }
 
     total = 0;
     // test box position against all brushes in the leaf
@@ -333,11 +339,11 @@ float CM_ObfuscationTraceToLeaf(traceWork_t *tw, cLeaf_t *leaf)
             if (!(lb->contents & CONTENTS_DONOTENTER)) {
                 continue;
             }
-            b = &cm.brushes[lb->brushIdx];
-            if (b->checkcount == cm.checkcount) {
+            if (ts->brushCheck[lb->brushIdx] == cc) {
                 continue; // already checked this brush in another leaf
             }
-            b->checkcount = cm.checkcount;
+            ts->brushCheck[lb->brushIdx] = cc;
+            b = &cm.brushes[lb->brushIdx];
 
             total += CM_ObfuscationTraceThroughBrush(tw, b);
         }
@@ -457,9 +463,12 @@ float CM_ObfuscationTrace(const vec3_t start, const vec3_t end, clipHandle_t han
     traceWork_t tw;
 
     model = CM_ClipHandleToModel(handle);
+    tw.ts = CM_GetThreadState();
 
-    c_traces++;
-    cm.checkcount++;
+    if (!CM_IsParallelActive()) {
+        c_traces++;
+    }
+    tw.checkcount = CM_NextCheckCount(tw.ts);
 
     VectorCopy(start, tw.start);
     VectorCopy(end, tw.end);

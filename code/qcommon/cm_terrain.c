@@ -387,7 +387,7 @@ float CM_CheckTerrainTriSpherePoint(const pointtrace_t *pt, vec3_t v)
 
     VectorSubtract(pt->vStart, v, vDir);
 
-    fRadSq = Square(sphere.radius);
+    fRadSq = Square(pt->tw->sphere.radius);
     fLenSq = VectorLengthSquared(vDir);
 
     if (fLenSq <= fRadSq) {
@@ -496,7 +496,7 @@ float CM_CheckTerrainTriSphereEdge(
     VectorMA(vDirTrace, -S, vDirEdge, vRFromT_Const);
     VectorMA(vDeltaStart, -T, vDirEdge, vRFromT_Scale);
 
-    fRadSq    = Square(sphere.radius);
+    fRadSq    = Square(pt->tw->sphere.radius);
     fLengthSq = VectorLengthSquared(vRFromT_Const);
 
     if (fLengthSq <= fRadSq) {
@@ -571,12 +571,12 @@ float CM_CheckTerrainTriSphere(pointtrace_t *pt, float x0, float y0, int iPlane)
     d2    = DotProduct(pt->vEnd, plane) - plane[3];
 
     // if completely in front of face, no intersection with the entire brush
-    if (d1 > sphere.radius && (d2 >= sphere.radius + SURFACE_CLIP_EPSILON || d2 >= d1)) {
+    if (d1 > pt->tw->sphere.radius && (d2 >= pt->tw->sphere.radius + SURFACE_CLIP_EPSILON || d2 >= d1)) {
         return pt->tw->trace.fraction;
     }
 
     // if it doesn't cross the plane, the plane isn't relevent
-    if (d1 <= -sphere.radius && d2 <= -sphere.radius) {
+    if (d1 <= -pt->tw->sphere.radius && d2 <= -pt->tw->sphere.radius) {
         return pt->tw->trace.fraction;
     }
 
@@ -587,7 +587,7 @@ float CM_CheckTerrainTriSphere(pointtrace_t *pt, float x0, float y0, int iPlane)
 
     fMaxFraction            = SURFACE_CLIP_EPSILON / (d1 - d2);
     pt->fSurfaceClipEpsilon = fMaxFraction;
-    fSpherePlane            = (d1 - sphere.radius) / (d1 - d2) - fMaxFraction;
+    fSpherePlane            = (d1 - pt->tw->sphere.radius) / (d1 - d2) - fMaxFraction;
 
     if (fSpherePlane < 0) {
         fSpherePlane = 0;
@@ -601,18 +601,18 @@ float CM_CheckTerrainTriSphere(pointtrace_t *pt, float x0, float y0, int iPlane)
     //  Also check when leaving the terrain (usually from below).
     // crosses face
     if (d1 > d2) { // enter
-        fSpherePlane = (d1 - sphere.radius) / (d1 - d2) - fMaxFraction;
+        fSpherePlane = (d1 - pt->tw->sphere.radius) / (d1 - d2) - fMaxFraction;
 
         if (fSpherePlane < 0) {
             fSpherePlane = 0;
         }
     } else {
-        if (d1 > -sphere.radius) {
+        if (d1 > -pt->tw->sphere.radius) {
             // already touching it, and on the way out
             return pt->tw->trace.fraction;
         }
 
-        fSpherePlane = (d1 + sphere.radius) / (d1 - d2) - fMaxFraction;
+        fSpherePlane = (d1 + pt->tw->sphere.radius) / (d1 - d2) - fMaxFraction;
 
         if (fSpherePlane > 1) {
             fSpherePlane = 1;
@@ -634,11 +634,11 @@ float CM_CheckTerrainTriSphere(pointtrace_t *pt, float x0, float y0, int iPlane)
     //
     fContact = fSpherePlane;
     if (d1 > d2) { // enter
-        fContact = Com_Clamp(0, 1, (d1 - sphere.radius) / (d1 - d2));
+        fContact = Com_Clamp(0, 1, (d1 - pt->tw->sphere.radius) / (d1 - d2));
     }
 
-    d1 = (pt->vEnd[0] - pt->vStart[0]) * fContact + pt->vStart[0] - sphere.radius * plane[0] - x0;
-    d2 = (pt->vEnd[1] - pt->vStart[1]) * fContact + pt->vStart[1] - sphere.radius * plane[1] - y0;
+    d1 = (pt->vEnd[0] - pt->vStart[0]) * fContact + pt->vStart[0] - pt->tw->sphere.radius * plane[0] - x0;
+    d2 = (pt->vEnd[1] - pt->vStart[1]) * fContact + pt->vStart[1] - pt->tw->sphere.radius * plane[1] - y0;
 
     eMode = pt->tc->squares[pt->i][pt->j].eMode;
 
@@ -1299,9 +1299,9 @@ void CM_TraceThroughTerrainCollide(traceWork_t *tw, terrainCollide_t *tc)
     VectorCopy(tw->start, pt.vStart);
     VectorCopy(tw->end, pt.vEnd);
 
-    if (sphere.use && cm_ter_usesphere->integer) {
-        VectorSubtract(tw->start, sphere.offset, pt.vStart);
-        VectorSubtract(tw->end, sphere.offset, pt.vEnd);
+    if (tw->sphere.use && cm_ter_usesphere->integer) {
+        VectorSubtract(tw->start, tw->sphere.offset, pt.vStart);
+        VectorSubtract(tw->end, tw->sphere.offset, pt.vEnd);
         CM_TraceCylinderThroughTerrainCollide(&pt, tw, tc);
     } else if (tw->isPoint) {
         VectorCopy(tw->start, pt.vStart);
@@ -1359,9 +1359,9 @@ qboolean CM_PositionTestInTerrainCollide(traceWork_t *tw, terrainCollide_t *tc)
     VectorCopy(tw->start, pt.vStart);
     VectorCopy(tw->end, pt.vEnd);
 
-    if (sphere.use && cm_ter_usesphere->integer) {
-        VectorSubtract(tw->start, sphere.offset, pt.vStart);
-        VectorSubtract(tw->end, sphere.offset, pt.vEnd);
+    if (tw->sphere.use && cm_ter_usesphere->integer) {
+        VectorSubtract(tw->start, tw->sphere.offset, pt.vStart);
+        VectorSubtract(tw->end, tw->sphere.offset, pt.vEnd);
         CM_TraceCylinderThroughTerrainCollide(&pt, tw, tc);
         return tw->trace.startsolid;
     } else if (tw->isPoint) {

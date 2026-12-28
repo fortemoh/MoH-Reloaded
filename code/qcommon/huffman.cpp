@@ -27,16 +27,19 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "q_shared.h"
 #include "qcommon.h"
 
-static int			bloc = 0;
+#if defined(_MSC_VER)
+static __declspec(thread) int bloc = 0;
+#else
+static thread_local int bloc = 0;
+#endif
 
 void	Huff_putBit( int bit, byte *fout, int *offset) {
-	bloc = *offset;
-	if ((bloc&7) == 0) {
-		fout[(bloc>>3)] = 0;
+	int b = *offset;
+	if ((b&7) == 0) {
+		fout[(b>>3)] = 0;
 	}
-	fout[(bloc>>3)] |= bit << (bloc&7);
-	bloc++;
-	*offset = bloc;
+	fout[(b>>3)] |= bit << (b&7);
+	*offset = b + 1;
 }
 
 /* Write the low n bits of value at bit b, lowest bit first, up to a byte at
@@ -62,8 +65,7 @@ static inline int put_bits(unsigned int value, int n, byte *fout, int b) {
 }
 
 void	Huff_putBits( unsigned int value, int n, byte *fout, int *offset) {
-	bloc = put_bits(value, n, fout, *offset);
-	*offset = bloc;
+	*offset = put_bits(value, n, fout, *offset);
 }
 
 int		Huff_getBloc(void)
@@ -77,11 +79,25 @@ void	Huff_setBloc(int _bloc)
 }
 
 int		Huff_getBit( byte *fin, int *offset) {
-	int t;
-	bloc = *offset;
-	t = (fin[(bloc>>3)] >> (bloc&7)) & 0x1;
-	bloc++;
-	*offset = bloc;
+	int b = *offset;
+	int t = (fin[(b>>3)] >> (b&7)) & 0x1;
+	*offset = b + 1;
+	return t;
+}
+
+static inline void add_bit_offset(char bit, byte *fout, int *pbloc) {
+	int b = *pbloc;
+	if ((b&7) == 0) {
+		fout[(b>>3)] = 0;
+	}
+	fout[(b>>3)] |= bit << (b&7);
+	*pbloc = b + 1;
+}
+
+static inline int get_bit_offset(byte *fin, int *pbloc) {
+	int b = *pbloc;
+	int t = (fin[(b>>3)] >> (b&7)) & 0x1;
+	*pbloc = b + 1;
 	return t;
 }
 
@@ -307,19 +323,19 @@ int Huff_Receive (node_t *node, int *ch, byte *fin) {
 
 /* Get a symbol */
 void Huff_offsetReceive (node_t *node, int *ch, byte *fin, int *offset, int maxoffset) {
-	if ( *offset < 0 || maxoffset < 0 ) {
+	int b = *offset;
+	if ( b < 0 || maxoffset < 0 ) {
 		*ch = 0;
 		*offset = ( maxoffset >= 0 ) ? maxoffset + 1 : 0;
 		return;
 	}
-	bloc = *offset;
 	while (node && node->symbol == INTERNAL_NODE) {
-		if (bloc >= maxoffset) {
+		if (b >= maxoffset) {
 			*ch = 0;
 			*offset = maxoffset + 1;
 			return;
 		}
-		if (get_bit(fin)) {
+		if (get_bit_offset(fin, &b)) {
 			node = node->right;
 		} else {
 			node = node->left;
@@ -331,25 +347,30 @@ void Huff_offsetReceive (node_t *node, int *ch, byte *fin, int *offset, int maxo
 //		Com_Error(ERR_DROP, "Illegal tree!");
 	}
 	*ch = node->symbol;
-	*offset = bloc;
+	*offset = b;
+}
+
+/* Send the prefix code for this node */
+static void send_offset(node_t *node, node_t *child, byte *fout, int *pbloc, int maxoffset) {
+	if (node->parent) {
+		send_offset(node->parent, node, fout, pbloc, maxoffset);
+	}
+	if (child) {
+		if (*pbloc >= maxoffset) {
+			*pbloc = maxoffset + 1;
+			return;
+		}
+		if (node->right == child) {
+			add_bit_offset(1, fout, pbloc);
+		} else {
+			add_bit_offset(0, fout, pbloc);
+		}
+	}
 }
 
 /* Send the prefix code for this node */
 static void send(node_t *node, node_t *child, byte *fout, int maxoffset) {
-	if (node->parent) {
-		send(node->parent, node, fout, maxoffset);
-	}
-	if (child) {
-		if (bloc >= maxoffset) {
-			bloc = maxoffset + 1;
-			return;
-		}
-		if (node->right == child) {
-			add_bit(1, fout);
-		} else {
-			add_bit(0, fout);
-		}
-	}
+	send_offset(node, child, fout, &bloc, maxoffset);
 }
 
 /* Send a symbol */
@@ -367,13 +388,13 @@ void Huff_transmit (huff_t *huff, int ch, byte *fout, int maxoffset) {
 }
 
 void Huff_offsetTransmit (huff_t *huff, int ch, byte *fout, int *offset, int maxoffset) {
-	if ( *offset < 0 || maxoffset < 0 ) {
+	int b = *offset;
+	if ( b < 0 || maxoffset < 0 ) {
 		*offset = ( maxoffset >= 0 ) ? maxoffset + 1 : 0;
 		return;
 	}
-	bloc = *offset;
-	send(huff->loc[ch], NULL, fout, maxoffset);
-	*offset = bloc;
+	send_offset(huff->loc[ch], NULL, fout, &b, maxoffset);
+	*offset = b;
 }
 
 void Huff_BuildCodeTable (const huff_t *huff, huffCodeTable_t *table) {

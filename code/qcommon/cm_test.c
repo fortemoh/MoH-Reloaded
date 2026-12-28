@@ -48,7 +48,9 @@ int CM_PointLeafnum_r( const vec3_t p, int num ) {
 			num = node->children[0];
 	}
 
-	c_pointcontents++;		// optimize counter
+	if ( !CM_IsParallelActive() ) {
+		c_pointcontents++;		// optimize counter
+	}
 
 	return -1 - num;
 }
@@ -93,6 +95,8 @@ void CM_StoreBrushes( leafList_t *ll, int nodenum ) {
 	int			brushnum;
 	cLeaf_t		*leaf;
 	cbrush_t	*b;
+	cmThreadState_t *ts = CM_GetThreadState();
+	const unsigned int cc = ts->checkcount;
 
 	leafnum = -1 - nodenum;
 
@@ -100,11 +104,11 @@ void CM_StoreBrushes( leafList_t *ll, int nodenum ) {
 
 	for ( k = 0 ; k < leaf->numLeafBrushes ; k++ ) {
 		brushnum = cm.leafbrushes[leaf->firstLeafBrush+k];
-		b = &cm.brushes[brushnum];
-		if ( b->checkcount == cm.checkcount ) {
+		if ( ts->brushCheck[brushnum] == cc ) {
 			continue;	// already checked this brush in another leaf
 		}
-		b->checkcount = cm.checkcount;
+		ts->brushCheck[brushnum] = cc;
+		b = &cm.brushes[brushnum];
 		for ( i = 0 ; i < 3 ; i++ ) {
 			if ( b->bounds[0][i] >= ll->bounds[1][i] || b->bounds[1][i] <= ll->bounds[0][i] ) {
 				break;
@@ -171,8 +175,6 @@ CM_BoxLeafnums
 int	CM_BoxLeafnums( const vec3_t mins, const vec3_t maxs, int *list, int listsize, int *lastLeaf) {
 	leafList_t	ll;
 
-	cm.checkcount++;
-
 	VectorCopy( mins, ll.bounds[0] );
 	VectorCopy( maxs, ll.bounds[1] );
 	ll.count = 0;
@@ -196,7 +198,7 @@ CM_BoxBrushes
 int CM_BoxBrushes( const vec3_t mins, const vec3_t maxs, cbrush_t **list, int listsize ) {
 	leafList_t	ll;
 
-	cm.checkcount++;
+	CM_NextCheckCount( CM_GetThreadState() );
 
 	VectorCopy( mins, ll.bounds[0] );
 	VectorCopy( maxs, ll.bounds[1] );
@@ -248,6 +250,20 @@ int CM_PointContents( const vec3_t p, clipHandle_t model ) {
 
 	if ( model ) {
 		clipm = CM_ClipHandleToModel( model );
+		if ( model == BOX_MODEL_HANDLE ) {
+			cmThreadState_t *ts = CM_GetThreadState();
+			b = &ts->box_brush;
+			if ( !CM_BoundsIntersectPoint( b->bounds[0], b->bounds[1], p ) ) {
+				return 0;
+			}
+			for ( i = 0 ; i < b->numsides ; i++ ) {
+				d = DotProduct( p, b->sides[i].plane->normal );
+				if ( d > b->sides[i].plane->dist ) {
+					return 0;
+				}
+			}
+			return b->contents;
+		}
 		if ( clipm->brushBoundsValid && !CM_BoundsIntersectPoint( clipm->mins, clipm->maxs, p ) ) {
 			return 0;
 		}
@@ -301,6 +317,9 @@ int CM_PointBrushNum( const vec3_t p, clipHandle_t model ) {
 	}
 
 	if( model ) {
+		if ( model == BOX_MODEL_HANDLE ) {
+			return cm.numBrushes;
+		}
 		clipm = CM_ClipHandleToModel( model );
 		leaf = &clipm->leaf;
 	} else {
@@ -517,7 +536,10 @@ CM_AreasConnected
 
 ====================
 */
-qboolean	CM_AreasConnected( int area1, int area2 ) {
+qboolean	CM_AreasConnectedSafe( int area1, int area2, qboolean *outInvalid ) {
+	if ( outInvalid ) {
+		*outInvalid = qfalse;
+	}
 #ifndef BSPC
 	if ( cm_noAreas->integer ) {
 		return qtrue;
@@ -528,14 +550,27 @@ qboolean	CM_AreasConnected( int area1, int area2 ) {
 		return qfalse;
 	}
 
-	if (area1 >= cm.numAreas || area2 >= cm.numAreas) {
-		Com_Error (ERR_DROP, "area >= cm.numAreas");
+	if ( area1 >= cm.numAreas || area2 >= cm.numAreas ) {
+		if ( outInvalid ) {
+			*outInvalid = qtrue;
+		}
+		return qfalse;
 	}
 
-	if (cm.areas[area1].floodnum == cm.areas[area2].floodnum) {
+	if ( cm.areas[area1].floodnum == cm.areas[area2].floodnum ) {
 		return qtrue;
 	}
 	return qfalse;
+}
+
+qboolean	CM_AreasConnected( int area1, int area2 ) {
+	qboolean invalid = qfalse;
+	qboolean connected = CM_AreasConnectedSafe( area1, area2, &invalid );
+
+	if ( invalid ) {
+		Com_Error( ERR_DROP, "area >= cm.numAreas" );
+	}
+	return connected;
 }
 
 

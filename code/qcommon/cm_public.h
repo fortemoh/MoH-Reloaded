@@ -40,6 +40,7 @@ byte		*CM_VisibilityPointer( void );
 void		CM_PrintBSPFileSizes( void );
 
 int			CM_NumClusters (void);
+int			CM_NumAreas (void);
 int			CM_NumInlineModels( void );
 char		*CM_EntityString( void );
 const char	*CM_MapTime( void );
@@ -62,6 +63,11 @@ void		CM_TransformedBoxTrace( trace_t *results, const vec3_t start, const vec3_t
 						  const vec3_t mins, const vec3_t maxs,
 						  clipHandle_t model, int brushmask,
 						  const vec3_t origin, const vec3_t angles, int cylinder );
+void		CM_SetParallelActive( qboolean active );
+qboolean	CM_IsParallelActive( void );
+qboolean	CM_PrepareParallelWorkers( int numWorkers );
+void		CM_BindParallelWorker( int slot );
+void		CM_ShutdownParallelWorkers( void );
 
 byte		*CM_ClusterPVS (int cluster);
 
@@ -81,6 +87,7 @@ void		CM_WritePortalState( fileHandle_t f );
 void		CM_ReadPortalState( fileHandle_t f );
 int			CM_AreaForPoint( vec3_t vPos );
 qboolean	CM_AreasConnected( int area1, int area2 );
+qboolean	CM_AreasConnectedSafe( int area1, int area2, qboolean *outInvalid );
 
 int			CM_WriteAreaBits( byte *buffer, int area );
 

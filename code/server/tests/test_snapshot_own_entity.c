@@ -32,9 +32,12 @@ int CM_PointLeafnum( const vec3_t p ) { return 0; }
 int CM_LeafArea( int leaf ) { return 0; }
 int CM_LeafCluster( int leaf ) { return 0; }
 int CM_NumClusters( void ) { return 1; }
+int CM_NumAreas( void ) { return 1; }
+int CM_NumInlineModels( void ) { return 1; }
 int CM_BoxLeafnums( const vec3_t mins, const vec3_t maxs, int *list, int size, int *last ) { return 0; }
 byte *CM_ClusterPVS( int cluster ) { return pvs; }
 qboolean CM_AreasConnected( int a, int b ) { return qtrue; }
+qboolean CM_AreasConnectedSafe( int a, int b, qboolean *outInvalid ) { (void)a; (void)b; if ( outInvalid ) *outInvalid = qfalse; return qtrue; }
 int CM_WriteAreaBits( byte *buffer, int area ) { return 0; }
 uint32_t CPT_DenormalizePlayerStateFlags( uint32_t flags ) { return flags; }
 int CPT_DenormalizeViewModelAnim( int anim ) { return anim; }
@@ -44,6 +47,14 @@ void CM_BoxTrace( trace_t *r, const vec3_t a, const vec3_t b, const vec3_t c, co
 	r->fraction = b[0] > 26 ? 1.0f : 0.5f;
 }
 void CM_TransformedBoxTrace( trace_t *r, const vec3_t a, const vec3_t b, const vec3_t c, const vec3_t d, clipHandle_t m, int k, const vec3_t o, const vec3_t g, int y ) {}
+void CM_SetParallelActive( qboolean active ) { (void)active; }
+qboolean CM_IsParallelActive( void ) { return qfalse; }
+qboolean CM_PrepareParallelWorkers( int numWorkers ) { (void)numWorkers; return qtrue; }
+void CM_BindParallelWorker( int slot ) { (void)slot; }
+void CM_ShutdownParallelWorkers( void ) {}
+void MSG_SetParallelWrite( qboolean active ) { (void)active; }
+void MSG_ClearParallelError( void ) {}
+qboolean MSG_TakeParallelError( int *outCode, char *outMsg, size_t outSize ) { (void)outCode; (void)outMsg; (void)outSize; return qfalse; }
 int SV_AreaEntities( const vec3_t mins, const vec3_t maxs, int *list, int max ) { return 0; }
 clipHandle_t SV_ClipHandleForEntity( const gentity_t *ent ) { return 0; }
 void SV_ClientSound( client_t *c, vec3_t *org, int ent, int channel, int sound, float volume, float mindist, float pitch, float maxdist, qboolean streamed ) {}

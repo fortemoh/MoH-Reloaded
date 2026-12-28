@@ -29,8 +29,6 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 //#define CAPSULE_DEBUG
 
-sphere_t sphere;
-
 /*
 ===============================================================================
 
@@ -173,7 +171,7 @@ void CM_TestBoxInBrush( traceWork_t *tw, cbrush_t *brush ) {
 		return;
 	}
 
-   if ( sphere.use ) {
+   if ( tw->sphere.use ) {
 		// the first six planes are the axial planes, so we only
 		// need to test the remainder
 		for ( i = 6 ; i < brush->numsides ; i++ ) {
@@ -181,14 +179,14 @@ void CM_TestBoxInBrush( traceWork_t *tw, cbrush_t *brush ) {
 			plane = side->plane;
 
 			// find the closest point on the capsule to the plane
-			t = DotProduct( plane->normal, sphere.offset );
+			t = DotProduct( plane->normal, tw->sphere.offset );
 			if( t < 0 )
 			{
 				t = -t;
 			}
 
 			// adjust the plane distance apropriately for radius
-			dist = t + plane->dist + sphere.radius;
+			dist = t + plane->dist + tw->sphere.radius;
 
 			d1 = DotProduct( tw->start, plane->normal ) - dist;
 			// if completely in front of face, no intersection
@@ -234,19 +232,30 @@ void CM_TestInLeaf( traceWork_t *tw, cLeaf_t *leaf ) {
 	cbrush_t	*b;
 	cPatch_t	*patch;
 	cTerrain_t	*terrain;
+	cmThreadState_t *ts = tw->ts;
+	const unsigned int cc = tw->checkcount;
+
+	if ( leaf == &ts->box_model.leaf ) {
+		b = &ts->box_brush;
+		if ( b->contents & tw->contents ) {
+			CM_TestBoxInBrush( tw, b );
+		}
+		return;
+	}
 
 	// test box position against all brushes in the leaf
-	if ( leaf->numCompactBrushes >= 0 ) {
+	if ( leaf->numCompactBrushes > 0 ) {
 		const cLeafBrushCompact_t *lb = cm.compactLeafBrushes + leaf->firstCompactBrush;
 		for (k=0 ; k<leaf->numCompactBrushes ; k++, lb++) {
 			if ( !(lb->contents & tw->contents)) {
 				continue;
 			}
-			b = &cm.brushes[lb->brushIdx];
-			if (b->checkcount == cm.checkcount) {
+			brushnum = lb->brushIdx;
+			if (ts->brushCheck[brushnum] == cc) {
 				continue;	// already checked this brush in another leaf
 			}
-			b->checkcount = cm.checkcount;
+			ts->brushCheck[brushnum] = cc;
+			b = &cm.brushes[brushnum];
 
 			// Changed in Reloaded: a shot is tested against a static model's clip cut down to the model (cm_staticmodels.cpp)
 			if ( b->shotSlices && CM_IsShot( tw->contents ) ) {
@@ -259,24 +268,6 @@ void CM_TestInLeaf( traceWork_t *tw, cLeaf_t *leaf ) {
 			} else {
 				CM_TestBoxInBrush( tw, b );
 			}
-			if ( tw->trace.allsolid ) {
-				return;
-			}
-		}
-	} else {
-		for (k=0 ; k<leaf->numLeafBrushes ; k++) {
-			brushnum = cm.leafbrushes[leaf->firstLeafBrush+k];
-			b = &cm.brushes[brushnum];
-			if (b->checkcount == cm.checkcount) {
-				continue;	// already checked this brush in another leaf
-			}
-			b->checkcount = cm.checkcount;
-
-			if ( !(b->contents & tw->contents)) {
-				continue;
-			}
-
-			CM_TestBoxInBrush( tw, b );
 			if ( tw->trace.allsolid ) {
 				return;
 			}
@@ -295,11 +286,11 @@ void CM_TestInLeaf( traceWork_t *tw, cLeaf_t *leaf ) {
 				if ( !(lp->contents & tw->contents)) {
 					continue;
 				}
-				patch = lp->patch;
-				if ( patch->checkcount == cm.checkcount ) {
+				if ( ts->patchCheck[lp->surfIdx] == cc ) {
 					continue;	// already checked this patch in another leaf
 				}
-				patch->checkcount = cm.checkcount;
+				ts->patchCheck[lp->surfIdx] = cc;
+				patch = lp->patch;
 
 				if( CM_PositionTestInPatchCollide( tw, patch->pc ) ) {
 					tw->trace.fraction = 0;
@@ -311,14 +302,16 @@ void CM_TestInLeaf( traceWork_t *tw, cLeaf_t *leaf ) {
 	}
 
 	for( k = 0; k < leaf->numLeafTerrains; k++ ) {
+		int tIdx;
 		terrain = cm.leafterrains[ leaf->firstLeafTerrain + k ];
 		if( !terrain ) {
 			continue;
 		}
-		if( terrain->checkcount == cm.checkcount ) {
+		tIdx = (int)(terrain - cm.terrain);
+		if( ts->terrainCheck[tIdx] == cc ) {
 			continue;
 		}
-		terrain->checkcount = cm.checkcount;
+		ts->terrainCheck[tIdx] = cc;
 
 		if( CM_PositionTestInTerrainCollide( tw, &terrain->tc ) ) {
 			tw->trace.fraction = 0;
@@ -345,8 +338,8 @@ void CM_TestCapsuleInCapsule( traceWork_t *tw, clipHandle_t model ) {
 
 	CM_ModelBounds(model, mins, maxs);
 
-	VectorAdd(tw->start, sphere.offset, top);
-	VectorSubtract(tw->start, sphere.offset, bottom);
+	VectorAdd(tw->start, tw->sphere.offset, top);
+	VectorSubtract(tw->start, tw->sphere.offset, bottom);
 	for ( i = 0 ; i < 3 ; i++ ) {
 		offset[i] = ( mins[i] + maxs[i] ) * 0.5;
 		symetricSize[0][i] = mins[i] - offset[i];
@@ -357,7 +350,7 @@ void CM_TestCapsuleInCapsule( traceWork_t *tw, clipHandle_t model ) {
 	radius = ( halfwidth > halfheight ) ? halfheight : halfwidth;
 	offs = halfheight - radius;
 
-	r = Square(sphere.radius + radius);
+	r = Square(tw->sphere.radius + radius);
 	// check if any of the spheres overlap
 	VectorCopy(offset, p1);
 	p1[2] += offs;
@@ -423,9 +416,9 @@ void CM_TestBoundingBoxInCapsule( traceWork_t *tw, clipHandle_t model ) {
 	}
 
 	// replace the bounding box with the capsule
-	sphere.use = qtrue;
-	sphere.radius = ( size[1][0] > size[1][2] ) ? size[1][2]: size[1][0];
-	VectorSet( sphere.offset, 0, 0, size[1][2] - sphere.radius );
+	tw->sphere.use = qtrue;
+	tw->sphere.radius = ( size[1][0] > size[1][2] ) ? size[1][2]: size[1][0];
+	VectorSet( tw->sphere.offset, 0, 0, size[1][2] - tw->sphere.radius );
 
 	// replace the capsule with the bounding box
 	h = CM_TempBoxModel(tw->size[0], tw->size[1], qfalse);
@@ -461,12 +454,9 @@ void CM_PositionTest( traceWork_t *tw ) {
 	ll.lastLeaf = 0;
 	ll.overflowed = qfalse;
 
-	cm.checkcount++;
-
 	CM_BoxLeafnums_r( &ll, 0 );
 
-
-	cm.checkcount++;
+	tw->checkcount = CM_NextCheckCount( tw->ts );
 
 	// test the contents of the leafs
 	for (i=0 ; i < ll.count ; i++) {
@@ -495,7 +485,9 @@ CM_TraceThroughPatch
 void CM_TraceThroughPatch( traceWork_t *tw, cPatch_t *patch ) {
 	float		oldFrac;
 
-	c_patch_traces++;
+	if ( !CM_IsParallelActive() ) {
+		c_patch_traces++;
+	}
 
 	oldFrac = tw->trace.fraction;
 
@@ -552,22 +544,24 @@ void CM_TraceThroughBrush( traceWork_t *tw, cbrush_t *brush ) {
 	leaveFrac = 1.0;
 	clipplane = NULL;
 
-	c_brush_traces++;
+	if ( !CM_IsParallelActive() ) {
+		c_brush_traces++;
+	}
 
 	getout = qfalse;
 	startout = qfalse;
 
 	leadside = NULL;
 	if( !( brush->contents & CONTENTS_FENCE ) || !tw->isPoint ) {
-		if( sphere.use ) {
+		if( tw->sphere.use ) {
 			int startSide = 0;
 			if ( brush->axialFirst6 ) {
 				// Fast-path first 6 axial sides (-X, +X, -Y, +Y, -Z, +Z) directly from brush->bounds.
 				// Match scalar associativity (fabsf(offset) - bound) + radius for 0-ULP parity.
-				const float off0 = fabsf( sphere.offset[0] );
-				const float off1 = fabsf( sphere.offset[1] );
-				const float off2 = fabsf( sphere.offset[2] );
-				const float rad  = sphere.radius;
+				const float off0 = fabsf( tw->sphere.offset[0] );
+				const float off1 = fabsf( tw->sphere.offset[1] );
+				const float off2 = fabsf( tw->sphere.offset[2] );
+				const float rad  = tw->sphere.radius;
 				const float axD1[6] = {
 					-tw->start[0] - ( ( off0 - brush->bounds[0][0] ) + rad ),
 					 tw->start[0] - ( ( off0 + brush->bounds[1][0] ) + rad ),
@@ -631,14 +625,14 @@ void CM_TraceThroughBrush( traceWork_t *tw, cbrush_t *brush ) {
 				plane = side->plane;
 
 				// find the closest point on the capsule to the plane
-				t = DotProduct( plane->normal, sphere.offset );
+				t = DotProduct( plane->normal, tw->sphere.offset );
 				if( t < 0 )
 				{
 					t = -t;
 				}
 
 				// adjust the plane distance apropriately for radius
-				dist = t + plane->dist + sphere.radius;
+				dist = t + plane->dist + tw->sphere.radius;
 
 				d1 = DotProduct( tw->start, plane->normal ) - dist;
 				d2 = DotProduct( tw->end, plane->normal ) - dist;
@@ -948,64 +942,51 @@ void CM_TraceToLeaf( traceWork_t *tw, cLeaf_t *leaf ) {
 	cbrush_t *b;
 	cPatch_t *patch;
 	cTerrain_t *terrain;
-	const qboolean box = !sphere.use;	// CM_TraceMissesBounds: not a capsule
+	cmThreadState_t *ts = tw->ts;
+	const unsigned int cc = tw->checkcount;
+	const qboolean box = !tw->sphere.use;	// CM_TraceMissesBounds: not a capsule
 	// a capsule that stays inside its box can skip brushes and patches too: one no wider
 	// than the box (radius within the box's y) and not tilted in the frame of
 	// a pitched or rolled bmodel
-	const qboolean inBox = box || ( sphere.radius + fabs( sphere.offset[ 0 ] ) <= tw->size[ 1 ][ 0 ]
-		&& sphere.radius + fabs( sphere.offset[ 1 ] ) <= tw->size[ 1 ][ 1 ] );
+	const qboolean inBox = box || ( tw->sphere.radius + fabs( tw->sphere.offset[ 0 ] ) <= tw->size[ 1 ][ 0 ]
+		&& tw->sphere.radius + fabs( tw->sphere.offset[ 1 ] ) <= tw->size[ 1 ][ 1 ] );
+
+	if ( leaf == &ts->box_model.leaf ) {
+		b = &ts->box_brush;
+		if ( ( b->contents & tw->contents ) && !( inBox && CM_TraceMissesBounds( tw, b->bounds[ 0 ], b->bounds[ 1 ] ) ) ) {
+			CM_TraceThroughBrush( tw, b );
+		}
+		return;
+	}
 
 	// test box position against all brushes in the leaf
-	if ( leaf->numCompactBrushes >= 0 ) {
+	if ( leaf->numCompactBrushes > 0 ) {
 		const int n = leaf->numCompactBrushes;
-		if ( n > 0 ) {
-			const cLeafBrushCompact_t *lb = cm.compactLeafBrushes + leaf->firstCompactBrush;
-			for ( k = 0; k < n; k++, lb++ ) {
-				if ( !( lb->contents & tw->contents ) ) {
-					continue;
-				}
-				if ( inBox && CM_TraceMissesBounds( tw, lb->mins, lb->maxs ) ) {
-					continue;
-				}
-				b = &cm.brushes[ lb->brushIdx ];
-				if ( b->checkcount == cm.checkcount ) {
-					continue;	// already checked this brush in another leaf
-				}
-				b->checkcount = cm.checkcount;
-
-				// Changed in Reloaded: a shot is tested against a static model's clip cut down to the model (cm_staticmodels.cpp)
-				if( b->shotSlices && CM_IsShot( tw->contents ) ) {
-					cshotslicebrush_t	slice;
-
-					slice.slice = -1;
-					while( CM_NextShotSlice( tw, b, &slice ) && tw->trace.fraction ) {
-						CM_TraceThroughBrush( tw, &slice.brush );
-					}
-				} else {
-					CM_TraceThroughBrush( tw, b );
-				}
-				if( !tw->trace.fraction ) {
-					return;
-				}
+		const cLeafBrushCompact_t *lb = cm.compactLeafBrushes + leaf->firstCompactBrush;
+		for ( k = 0; k < n; k++, lb++ ) {
+			if ( !( lb->contents & tw->contents ) ) {
+				continue;
 			}
-		}
-	} else {
-		for( k = 0; k<leaf->numLeafBrushes; k++ ) {
-			b = &cm.brushes[ cm.leafbrushes[ leaf->firstLeafBrush + k ] ];
-			if( b->checkcount == cm.checkcount ) {
+			if ( inBox && CM_TraceMissesBounds( tw, lb->mins, lb->maxs ) ) {
+				continue;
+			}
+			if ( ts->brushCheck[ lb->brushIdx ] == cc ) {
 				continue;	// already checked this brush in another leaf
 			}
-			b->checkcount = cm.checkcount;
+			ts->brushCheck[ lb->brushIdx ] = cc;
+			b = &cm.brushes[ lb->brushIdx ];
 
-			if( !( b->contents & tw->contents ) ) {
-				continue;
+			// Changed in Reloaded: a shot is tested against a static model's clip cut down to the model (cm_staticmodels.cpp)
+			if( b->shotSlices && CM_IsShot( tw->contents ) ) {
+				cshotslicebrush_t	slice;
+
+				slice.slice = -1;
+				while( CM_NextShotSlice( tw, b, &slice ) && tw->trace.fraction ) {
+					CM_TraceThroughBrush( tw, &slice.brush );
+				}
+			} else {
+				CM_TraceThroughBrush( tw, b );
 			}
-
-			if( inBox && CM_TraceMissesBounds( tw, b->bounds[ 0 ], b->bounds[ 1 ] ) ) {
-				continue;
-			}
-
-			CM_TraceThroughBrush( tw, b );
 			if( !tw->trace.fraction ) {
 				return;
 			}
@@ -1028,11 +1009,11 @@ void CM_TraceToLeaf( traceWork_t *tw, cLeaf_t *leaf ) {
 				if ( inBox && CM_TraceMissesBounds( tw, lp->mins, lp->maxs ) ) {
 					continue;
 				}
-				patch = lp->patch;
-				if ( patch->checkcount == cm.checkcount ) {
+				if ( ts->patchCheck[ lp->surfIdx ] == cc ) {
 					continue;
 				}
-				patch->checkcount = cm.checkcount;
+				ts->patchCheck[ lp->surfIdx ] = cc;
+				patch = lp->patch;
 
 				CM_TraceThroughPatch( tw, patch );
 				if ( !tw->trace.fraction ) {
@@ -1044,14 +1025,16 @@ void CM_TraceToLeaf( traceWork_t *tw, cLeaf_t *leaf ) {
 
 	// test against all terrains
 	for( k = 0; k < leaf->numLeafTerrains; k++ ) {
+		int tIdx;
 		terrain = cm.leafterrains[ leaf->firstLeafTerrain + k ];
 		if( !terrain ) {
 			continue;
 		}
-		if( terrain->checkcount == cm.checkcount ) {
+		tIdx = (int)(terrain - cm.terrain);
+		if( ts->terrainCheck[ tIdx ] == cc ) {
 			continue;
 		}
-		terrain->checkcount = cm.checkcount;
+		ts->terrainCheck[ tIdx ] = cc;
 
 		CM_TraceThroughTerrain( tw, terrain );
 		if( !tw->trace.fraction ) {
@@ -1277,10 +1260,10 @@ void CM_TraceCapsuleThroughCapsule( traceWork_t *tw, clipHandle_t model ) {
 		return;
 	}
 	// top origin and bottom origin of each sphere at start and end of trace
-	VectorAdd(tw->start, sphere.offset, starttop);
-	VectorSubtract(tw->start, sphere.offset, startbottom);
-	VectorAdd(tw->end, sphere.offset, endtop);
-	VectorSubtract(tw->end, sphere.offset, endbottom);
+	VectorAdd(tw->start, tw->sphere.offset, starttop);
+	VectorSubtract(tw->start, tw->sphere.offset, startbottom);
+	VectorAdd(tw->end, tw->sphere.offset, endtop);
+	VectorSubtract(tw->end, tw->sphere.offset, endbottom);
 
 	// calculate top and bottom of the capsule spheres to collide with
 	for ( i = 0 ; i < 3 ; i++ ) {
@@ -1297,7 +1280,7 @@ void CM_TraceCapsuleThroughCapsule( traceWork_t *tw, clipHandle_t model ) {
 	VectorCopy(offset, bottom);
 	bottom[2] -= offs;
 	// expand radius of spheres
-	radius += sphere.radius;
+	radius += tw->sphere.radius;
 	// if there is horizontal movement
 	if ( tw->start[0] != tw->end[0] || tw->start[1] != tw->end[1] ) {
 		// height of the expanded cylinder is the height of both cylinders minus the radius of both spheres
@@ -1339,9 +1322,9 @@ void CM_TraceBoundingBoxThroughCapsule( traceWork_t *tw, clipHandle_t model ) {
 	}
 
 	// replace the bounding box with the capsule
-	sphere.use = qtrue;
-	sphere.radius = ( size[1][0] > size[1][2] ) ? size[1][2]: size[1][0];
-	VectorSet( sphere.offset, 0, 0, size[1][2] - sphere.radius );
+	tw->sphere.use = qtrue;
+	tw->sphere.radius = ( size[1][0] > size[1][2] ) ? size[1][2]: size[1][0];
+	VectorSet( tw->sphere.offset, 0, 0, size[1][2] - tw->sphere.radius );
 
 	// replace the capsule with the bounding box
 	h = CM_TempBoxModel(tw->size[0], tw->size[1], qfalse);
@@ -1472,14 +1455,15 @@ void CM_TraceThroughTree( traceWork_t *tw, int num, float p1f, float p2f, vec3_t
 // trace for a distant inline model. Symmetry keeps recentering exact.
 // A tilted capsule can extend beyond the nominal box.
 static qboolean CM_MissesInlineBounds( const cmodel_t *model, const vec3_t start, const vec3_t end,
-									 const vec3_t mins, const vec3_t maxs, int cylinder ) {
+									 const vec3_t mins, const vec3_t maxs, int cylinder, const sphere_t *sp ) {
 	const float margin = SURFACE_CLIP_EPSILON + 1.0f;
+	const qboolean useSphere = sp && sp->use;
 	if ( !model->brushBoundsValid || mins[0] != -maxs[0] || mins[1] != -maxs[1]
-		|| ( cylinder && !sphere.use ) ) {
+		|| ( cylinder && !useSphere ) ) {
 		return qfalse;
 	}
-	if ( sphere.use && !( sphere.radius + fabs( sphere.offset[0] ) <= maxs[0]
-						&& sphere.radius + fabs( sphere.offset[1] ) <= maxs[1] ) ) {
+	if ( useSphere && !( sp->radius + fabs( sp->offset[0] ) <= maxs[0]
+						&& sp->radius + fabs( sp->offset[1] ) <= maxs[1] ) ) {
 		return qfalse;
 	}
 	for ( int i = 0; i < 2; ++i ) {
@@ -1493,36 +1477,42 @@ static qboolean CM_MissesInlineBounds( const cmodel_t *model, const vec3_t start
 
 /*
 ==================
-CM_BoxTrace
+CM_BoxTrace_Sphere
 ==================
 */
-void CM_BoxTrace( trace_t *results, const vec3_t start, const vec3_t end,
+static void CM_BoxTrace_Sphere( trace_t *results, const vec3_t start, const vec3_t end,
 						  const vec3_t mins, const vec3_t maxs,
-						  clipHandle_t model, int brushmask, int cylinder ) {
+						  clipHandle_t model, int brushmask, int cylinder, const sphere_t *inSphere ) {
 	int			i;
 	traceWork_t	tw;
 	vec3_t		offset;
 	cmodel_t	*cmod;
+	cmThreadState_t *ts;
 
 	cmod = CM_ClipHandleToModel( model );
+	ts = CM_GetThreadState();
 
-	cm.checkcount++;		// for multi-check avoidance
+	if ( !CM_IsParallelActive() ) {
+		c_traces++;				// for statistics, may be zeroed
+	}
 
-	c_traces++;				// for statistics, may be zeroed
-
-	if ( model && CM_MissesInlineBounds( cmod, start, end, mins, maxs, cylinder ) ) {
+	if ( model && CM_MissesInlineBounds( cmod, start, end, mins, maxs, cylinder, inSphere ) ) {
 		trace_t miss;
 		Com_Memset( &miss, 0, sizeof( miss ) );
 		miss.fraction = 1;
 		miss.location = -1;
 		VectorCopy( end, miss.endpos );
 		*results = miss;
-		sphere.use = qfalse;
 		return;
 	}
 
 	// fill in a default trace
 	Com_Memset( &tw, 0, sizeof( tw ) );
+	tw.ts = ts;
+	tw.checkcount = CM_NextCheckCount( ts );
+	if ( inSphere ) {
+		tw.sphere = *inSphere;
+	}
 	tw.trace.fraction = 1;	// assume it goes the entire distance until shown otherwise
 
 	// set basic parms
@@ -1543,11 +1533,11 @@ void CM_BoxTrace( trace_t *results, const vec3_t start, const vec3_t end,
 	tw.height = tw.size[ 1 ][ 2 ];
 	tw.radius = tw.size[ 1 ][ 0 ];
 
-	if( cylinder && !sphere.use )
+	if( cylinder && !tw.sphere.use )
 	{
-		sphere.use = qtrue;
-		sphere.radius = ( tw.size[ 1 ][ 0 ] > tw.size[ 1 ][ 2 ] ) ? tw.size[ 1 ][ 2 ] : tw.size[ 1 ][ 0 ];
-		VectorSet( sphere.offset, 0, 0, tw.size[ 1 ][ 2 ] - sphere.radius );
+		tw.sphere.use = qtrue;
+		tw.sphere.radius = ( tw.size[ 1 ][ 0 ] > tw.size[ 1 ][ 2 ] ) ? tw.size[ 1 ][ 2 ] : tw.size[ 1 ][ 0 ];
+		VectorSet( tw.sphere.offset, 0, 0, tw.size[ 1 ][ 2 ] - tw.sphere.radius );
 	}
 	tw.maxOffset = tw.size[ 1 ][ 0 ] + tw.size[ 1 ][ 1 ] + tw.size[ 1 ][ 2 ];
 
@@ -1650,7 +1640,17 @@ void CM_BoxTrace( trace_t *results, const vec3_t start, const vec3_t end,
 		tw.trace.fraction == 1.0 ||
 		VectorLengthSquared( tw.trace.plane.normal ) > 0.9999 );
 	*results = tw.trace;
-	sphere.use = qfalse;
+}
+
+/*
+==================
+CM_BoxTrace
+==================
+*/
+void CM_BoxTrace( trace_t *results, const vec3_t start, const vec3_t end,
+						  const vec3_t mins, const vec3_t maxs,
+						  clipHandle_t model, int brushmask, int cylinder ) {
+	CM_BoxTrace_Sphere( results, start, end, mins, maxs, model, brushmask, cylinder, NULL );
 }
 
 /*
@@ -1700,12 +1700,14 @@ void CM_TransformedBoxTrace( trace_t *results, const vec3_t start, const vec3_t 
 		rotated = qfalse;
 	}
 
+	sphere_t	localSphere;
+
 	halfwidth = symetricSize[ 1 ][ 0 ];
 	halfheight = symetricSize[ 1 ][ 2 ];
 
-	sphere.use = cylinder;
-	sphere.radius = ( halfwidth > halfheight ) ? halfheight : halfwidth;
-	t = halfheight - sphere.radius;
+	localSphere.use = cylinder;
+	localSphere.radius = ( halfwidth > halfheight ) ? halfheight : halfwidth;
+	t = halfheight - localSphere.radius;
 
 	if( rotated ) {
 		AngleVectorsLeft( angles, forward, left, up );
@@ -1720,18 +1722,16 @@ void CM_TransformedBoxTrace( trace_t *results, const vec3_t start, const vec3_t 
 		end_l[ 1 ] = DotProduct( temp, left );
 		end_l[ 2 ] = DotProduct( temp, up );
 
-		sphere.offset[ 0 ] = forward[ 2 ] * t;
-		sphere.offset[ 1 ] = left[ 2 ] * t;
-		sphere.offset[ 2 ] = up[ 2 ] * t;
+		localSphere.offset[ 0 ] = forward[ 2 ] * t;
+		localSphere.offset[ 1 ] = left[ 2 ] * t;
+		localSphere.offset[ 2 ] = up[ 2 ] * t;
 	}
 	else {
-		VectorSet( sphere.offset, 0, 0, t );
+		VectorSet( localSphere.offset, 0, 0, t );
 	}
 
 	// sweep the box through the model
-	CM_BoxTrace( &trace, start_l, end_l, symetricSize[0], symetricSize[1], model, brushmask, cylinder );
-
-	sphere.use = qfalse;
+	CM_BoxTrace_Sphere( &trace, start_l, end_l, symetricSize[0], symetricSize[1], model, brushmask, cylinder, &localSphere );
 
 	// if the bmodel was rotated and there was a collision
 	if ( rotated && trace.fraction != 1.0 ) {
@@ -1808,13 +1808,15 @@ qboolean CM_SightTraceThroughBrush( traceWork_t *tw, cbrush_t *brush )
 	enterFrac = -1.0;
 	leaveFrac = 1.0;
 
-	c_brush_traces++;
+	if ( !CM_IsParallelActive() ) {
+		c_brush_traces++;
+	}
 
 	startout = qfalse;
 
 	leadside = NULL;
 	if( !( brush->contents & CONTENTS_FENCE ) || !tw->isPoint ) {
-		if( sphere.use ) {
+		if( tw->sphere.use ) {
 			//
 			// compare the trace against all planes of the brush
 			// find the latest time the trace crosses a plane towards the interior
@@ -1825,14 +1827,14 @@ qboolean CM_SightTraceThroughBrush( traceWork_t *tw, cbrush_t *brush )
 				plane = side->plane;
 
 				// find the closest point on the capsule to the plane
-				t = DotProduct( plane->normal, sphere.offset );
+				t = DotProduct( plane->normal, tw->sphere.offset );
 				if( t < 0 )
 				{
 					t = -t;
 				}
 
 				// adjust the plane distance apropriately for radius
-				dist = t + plane->dist + sphere.radius;
+				dist = t + plane->dist + tw->sphere.radius;
 
 				d1 = DotProduct( tw->start, plane->normal ) - dist;
 				d2 = DotProduct( tw->end, plane->normal ) - dist;
@@ -2032,19 +2034,29 @@ qboolean CM_SightTraceToLeaf( traceWork_t *tw, cLeaf_t *leaf ) {
 	cbrush_t *b;
 	cPatch_t *patch;
 	cTerrain_t *terrain;
+	cmThreadState_t *ts = tw->ts;
+	const unsigned int cc = tw->checkcount;
+
+	if ( leaf == &ts->box_model.leaf ) {
+		b = &ts->box_brush;
+		if ( b->contents & tw->contents ) {
+			return CM_SightTraceThroughBrush( tw, b );
+		}
+		return qtrue;
+	}
 
 	// test box position against all brushes in the leaf
-	if ( leaf->numCompactBrushes >= 0 ) {
+	if ( leaf->numCompactBrushes > 0 ) {
 		const cLeafBrushCompact_t *lb = cm.compactLeafBrushes + leaf->firstCompactBrush;
 		for( k = 0; k < leaf->numCompactBrushes; k++, lb++ ) {
 			if( !( lb->contents & tw->contents ) ) {
 				continue;
 			}
-			b = &cm.brushes[ lb->brushIdx ];
-			if( b->checkcount == cm.checkcount ) {
+			if( ts->brushCheck[ lb->brushIdx ] == cc ) {
 				continue;	// already checked this brush in another leaf
 			}
-			b->checkcount = cm.checkcount;
+			ts->brushCheck[ lb->brushIdx ] = cc;
+			b = &cm.brushes[ lb->brushIdx ];
 
 			// Changed in Reloaded: a shot is tested against a static model's clip cut down to the model (cm_staticmodels.cpp)
 			if( b->shotSlices && CM_IsShot( tw->contents ) ) {
@@ -2057,22 +2069,6 @@ qboolean CM_SightTraceToLeaf( traceWork_t *tw, cLeaf_t *leaf ) {
 					}
 				}
 			} else if( !CM_SightTraceThroughBrush( tw, b ) ) {
-				return qfalse;
-			}
-		}
-	} else {
-		for( k = 0; k<leaf->numLeafBrushes; k++ ) {
-			b = &cm.brushes[ cm.leafbrushes[ leaf->firstLeafBrush + k ] ];
-			if( b->checkcount == cm.checkcount ) {
-				continue;	// already checked this brush in another leaf
-			}
-			b->checkcount = cm.checkcount;
-
-			if( !( b->contents & tw->contents ) ) {
-				continue;
-			}
-
-			if( !CM_SightTraceThroughBrush( tw, b ) ) {
 				return qfalse;
 			}
 		}
@@ -2090,11 +2086,11 @@ qboolean CM_SightTraceToLeaf( traceWork_t *tw, cLeaf_t *leaf ) {
 				if( !( lp->contents & tw->contents ) ) {
 					continue;
 				}
-				patch = lp->patch;
-				if( patch->checkcount == cm.checkcount ) {
+				if( ts->patchCheck[ lp->surfIdx ] == cc ) {
 					continue;	// already checked this patch in another leaf
 				}
-				patch->checkcount = cm.checkcount;
+				ts->patchCheck[ lp->surfIdx ] = cc;
+				patch = lp->patch;
 
 				if( !CM_SightTraceThroughPatch( tw, patch ) ) {
 					return qfalse;
@@ -2105,14 +2101,16 @@ qboolean CM_SightTraceToLeaf( traceWork_t *tw, cLeaf_t *leaf ) {
 
 	// test against all terrains
 	for( k = 0; k < leaf->numLeafTerrains; k++ ) {
+		int tIdx;
 		terrain = cm.leafterrains[ leaf->firstLeafTerrain + k ];
 		if( !terrain ) {
 			continue;
 		}
-		if( terrain->checkcount == cm.checkcount ) {
+		tIdx = (int)(terrain - cm.terrain);
+		if( ts->terrainCheck[ tIdx ] == cc ) {
 			continue;
 		}
-		terrain->checkcount = cm.checkcount;
+		ts->terrainCheck[ tIdx ] = cc;
 
 		if( !CM_SightTraceThroughTerrain( tw, terrain ) ) {
 			return qfalse;
@@ -2240,19 +2238,21 @@ qboolean CM_SightTraceThroughTree( traceWork_t *tw, int num, float p1f, float p2
 CM_BoxSightTrace
 ==================
 */
-qboolean CM_BoxSightTrace( const vec3_t start, const vec3_t end, const vec3_t mins, const vec3_t maxs, clipHandle_t model, int brushmask, qboolean cylinder )
+static qboolean CM_BoxSightTrace_Sphere( const vec3_t start, const vec3_t end, const vec3_t mins, const vec3_t maxs, clipHandle_t model, int brushmask, qboolean cylinder, const sphere_t *inSphere )
 {
 	int			i;
 	traceWork_t	tw;
 	vec3_t		offset;
 	cmodel_t	*cmod;
 	qboolean	bPassed;
+	cmThreadState_t *ts;
 
 	cmod = CM_ClipHandleToModel( model );
+	ts = CM_GetThreadState();
 
-	cm.checkcount++;		// for multi-check avoidance
-
-	c_traces++;				// for statistics, may be zeroed
+	if ( !CM_IsParallelActive() ) {
+		c_traces++;				// for statistics, may be zeroed
+	}
 
 	if( !cm.numNodes ) {
 		return qfalse;
@@ -2260,6 +2260,11 @@ qboolean CM_BoxSightTrace( const vec3_t start, const vec3_t end, const vec3_t mi
 
 	// fill in a default trace
 	Com_Memset( &tw, 0, sizeof( tw ) );
+	tw.ts = ts;
+	tw.checkcount = CM_NextCheckCount( ts );
+	if ( inSphere ) {
+		tw.sphere = *inSphere;
+	}
 	tw.trace.fraction = 1;	// assume it goes the entire distance until shown otherwise
 
 	// set basic parms
@@ -2279,11 +2284,11 @@ qboolean CM_BoxSightTrace( const vec3_t start, const vec3_t end, const vec3_t mi
 	tw.height = tw.size[ 1 ][ 2 ];
 	tw.radius = tw.size[ 1 ][ 0 ];
 
-	if( cylinder && !sphere.use )
+	if( cylinder && !tw.sphere.use )
 	{
-		sphere.use = qtrue;
-		sphere.radius = ( tw.size[ 1 ][ 0 ] > tw.size[ 1 ][ 2 ] ) ? tw.size[ 1 ][ 2 ] : tw.size[ 1 ][ 0 ];
-		VectorSet( sphere.offset, 0, 0, tw.size[ 1 ][ 2 ] - sphere.radius );
+		tw.sphere.use = qtrue;
+		tw.sphere.radius = ( tw.size[ 1 ][ 0 ] > tw.size[ 1 ][ 2 ] ) ? tw.size[ 1 ][ 2 ] : tw.size[ 1 ][ 0 ];
+		VectorSet( tw.sphere.offset, 0, 0, tw.size[ 1 ][ 2 ] - tw.sphere.radius );
 	}
 	tw.maxOffset = tw.size[ 1 ][ 0 ] + tw.size[ 1 ][ 1 ] + tw.size[ 1 ][ 2 ];
 
@@ -2372,9 +2377,12 @@ qboolean CM_BoxSightTrace( const vec3_t start, const vec3_t end, const vec3_t mi
 		}
 	}
 
-	sphere.use = qfalse;
-
 	return bPassed;
+}
+
+qboolean CM_BoxSightTrace( const vec3_t start, const vec3_t end, const vec3_t mins, const vec3_t maxs, clipHandle_t model, int brushmask, qboolean cylinder )
+{
+	return CM_BoxSightTrace_Sphere( start, end, mins, maxs, model, brushmask, cylinder, NULL );
 }
 
 /*
@@ -2418,12 +2426,14 @@ qboolean CM_TransformedBoxSightTrace( const vec3_t start, const vec3_t end, cons
 		rotated = qfalse;
 	}
 
+	sphere_t	localSphere;
+
 	halfwidth = symetricSize[ 1 ][ 0 ];
 	halfheight = symetricSize[ 1 ][ 2 ];
 
-	sphere.use = cylinder;
-	sphere.radius = ( halfwidth > halfheight ) ? halfheight : halfwidth;
-	t = halfheight - sphere.radius;
+	localSphere.use = cylinder;
+	localSphere.radius = ( halfwidth > halfheight ) ? halfheight : halfwidth;
+	t = halfheight - localSphere.radius;
 
 	if( rotated ) {
 		AngleVectorsLeft( angles, forward, left, up );
@@ -2438,14 +2448,14 @@ qboolean CM_TransformedBoxSightTrace( const vec3_t start, const vec3_t end, cons
 		end_l[ 1 ] = DotProduct( temp, left );
 		end_l[ 2 ] = DotProduct( temp, up );
 
-		sphere.offset[ 0 ] = forward[ 2 ] * t;
-		sphere.offset[ 1 ] = left[ 2 ] * t;
-		sphere.offset[ 2 ] = up[ 2 ] * t;
+		localSphere.offset[ 0 ] = forward[ 2 ] * t;
+		localSphere.offset[ 1 ] = left[ 2 ] * t;
+		localSphere.offset[ 2 ] = up[ 2 ] * t;
 	}
 	else {
-		VectorSet( sphere.offset, 0, 0, t );
+		VectorSet( localSphere.offset, 0, 0, t );
 	}
 
 	// sweep the box through the model
-	return CM_BoxSightTrace( start_l, end_l, symetricSize[ 0 ], symetricSize[ 1 ], model, brushmask, cylinder );
+	return CM_BoxSightTrace_Sphere( start_l, end_l, symetricSize[ 0 ], symetricSize[ 1 ], model, brushmask, cylinder, &localSphere );
 }

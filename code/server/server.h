@@ -342,7 +342,6 @@ typedef struct {
 #ifndef DEDICATED
 	soundsystemsavegame_t	soundSystem;
 #endif
-	qboolean	needNonTickSend;
 	int			nonpvs_sound_active_count;
 	// Added in 2.0
 } serverStatic_t;
@@ -398,6 +397,8 @@ extern	cvar_t	*sv_drawentities;
 extern	cvar_t	*sv_deeptracedebug;
 extern	cvar_t	*sv_netoptimize;
 extern	cvar_t	*sv_netoptimize_vistime;
+extern	cvar_t	*sv_parallelSnapshots;
+extern	cvar_t	*sv_parallelSnapshotsThreads;
 extern	cvar_t	*sv_fatpvs;
 extern	cvar_t	*g_netoptimize;
 extern	cvar_t	*sv_chatter;
@@ -649,6 +650,7 @@ void SV_WriteCGMToClient (client_t *client, msg_t *msg);
 void SV_DiscardCGMessages( int clientNum );
 void SV_InitAllCGMessages ();
 void SV_SnapshotListReset( void );
+void SV_ShutdownParallelSnapshots( void );
 
 //
 // sv_snd.c

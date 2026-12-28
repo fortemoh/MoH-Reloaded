@@ -389,7 +389,9 @@ static void SV_AreaEntities_r( worldSector_t *node, areaParms_t *ap ) {
 				}
 
 				if( ap->count == ap->maxcount ) {
-					Com_Printf( "SV_AreaEntities: MAXCOUNT\n" );
+					if( !CM_IsParallelActive() ) {
+						Com_Printf( "SV_AreaEntities: MAXCOUNT\n" );
+					}
 					return;
 				}
 

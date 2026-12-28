@@ -25,6 +25,24 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../qcommon/bg_compat.h"
 #include "sv_farplane.h"
 
+#ifdef __APPLE__
+#include <dispatch/dispatch.h>
+#include <stdatomic.h>
+
+#if defined(__cplusplus)
+#define SV_TLS thread_local
+#elif defined(_MSC_VER)
+#define SV_TLS __declspec(thread)
+#else
+#define SV_TLS _Thread_local
+#endif
+#endif
+
+cvar_t	*sv_parallelSnapshots;
+cvar_t	*sv_parallelSnapshotsThreads;
+
+#define MAX_SNAP_WORKERS	8
+
 #define	CULL_IN		0		// completely unclipped
 #define	CULL_CLIP	1		// clipped by one or more planes
 #define	CULL_OUT	2		// completely outside the clipping planes
@@ -80,21 +98,76 @@ typedef struct {
 	snapshotDeltaKey_t	states;
 } deltaCacheEntry_t;
 
-static deltaCacheEntry_t	deltaCache[DELTA_CACHE_ENTRIES];
-static int					deltaCacheCount;
-static unsigned				deltaCacheStamp = 1;	// never 0, so zeroed heads never match
-static int					deltaCacheHead[MAX_GENTITIES];
-static unsigned				deltaCacheHeadStamp[MAX_GENTITIES];
-static byte					deltaCacheArena[DELTA_CACHE_ARENA];
-static int					deltaCacheArenaUsed;
+typedef struct {
+	unsigned			frameGen;
+	unsigned			stamp;
+	int					count;
+	int					arenaUsed;
+	deltaCacheEntry_t	entries[DELTA_CACHE_ENTRIES];
+	int					head[MAX_GENTITIES];
+	unsigned			headStamp[MAX_GENTITIES];
+	byte				arena[DELTA_CACHE_ARENA];
+} svDeltaCache_t;
+
+static svDeltaCache_t		sv_mainDeltaCache;
+static unsigned				sv_deltaFrameGen = 1;
+#ifdef __APPLE__
+static qboolean				sv_parallelDeltaActive = qfalse;
+static svDeltaCache_t		*sv_workerDeltaCaches[MAX_SNAP_WORKERS];
+static SV_TLS int			sv_workerSlot = -1;
+#endif
+
+static svDeltaCache_t *SV_GetDeltaCache( void ) {
+	svDeltaCache_t *dc;
+	const unsigned gen = sv_deltaFrameGen;
+
+#ifdef __APPLE__
+	if ( sv_parallelDeltaActive ) {
+		int slot = sv_workerSlot;
+		if ( slot < 0 || slot >= MAX_SNAP_WORKERS ) {
+			return NULL;
+		}
+		dc = sv_workerDeltaCaches[slot];
+		if ( !dc ) {
+			dc = (svDeltaCache_t *)calloc( 1, sizeof( *dc ) );
+			sv_workerDeltaCaches[slot] = dc;
+			if ( !dc ) {
+				return NULL;
+			}
+		}
+	} else
+#endif
+	{
+		dc = &sv_mainDeltaCache;
+	}
+
+	if ( dc->frameGen != gen ) {
+		if ( ++dc->stamp == 0 ) {
+			Com_Memset( dc->headStamp, 0, sizeof( dc->headStamp ) );
+			dc->stamp = 1;
+		}
+		dc->count = 0;
+		dc->arenaUsed = 0;
+		dc->frameGen = gen;
+	}
+	return dc;
+}
 
 static void SV_DeltaCacheNewFrame( void ) {
-	if ( ++deltaCacheStamp == 0 ) {
-		Com_Memset( deltaCacheHeadStamp, 0, sizeof( deltaCacheHeadStamp ) );
-		deltaCacheStamp = 1;
+	if ( ++sv_deltaFrameGen == 0 ) {
+		sv_deltaFrameGen = 1;
+		sv_mainDeltaCache.frameGen = 0;
+#ifdef __APPLE__
+		{
+			int i;
+			for ( i = 0; i < MAX_SNAP_WORKERS; i++ ) {
+				if ( sv_workerDeltaCaches[i] ) {
+					sv_workerDeltaCaches[i]->frameGen = 0;
+				}
+			}
+		}
+#endif
 	}
-	deltaCacheCount = 0;
-	deltaCacheArenaUsed = 0;
 }
 
 static qboolean SV_DeltaHasRoom( const msg_t *msg, int nbits ) {
@@ -118,9 +191,10 @@ static void SV_AppendDeltaBits( msg_t *msg, const byte *src, int nbits ) {
 }
 
 static void SV_WriteDeltaEntityShared( msg_t *msg, entityState_t *from, entityState_t *to, qboolean force, int oldestSlot ) {
-	static byte			scratchBuf[DELTA_SCRATCH_SIZE];
+	byte				scratchBuf[DELTA_SCRATCH_SIZE];
 	msg_t				scratch;
 	deltaCacheEntry_t	*entry;
+	svDeltaCache_t		*dc;
 	int					num, i, bytes;
 
 	if ( !from || !to || msg->oob || msg->overflowed ) {
@@ -137,15 +211,21 @@ static void SV_WriteDeltaEntityShared( msg_t *msg, entityState_t *from, entitySt
 		return;
 	}
 
-	if ( deltaCacheHeadStamp[num] == deltaCacheStamp ) {
-		for ( i = deltaCacheHead[num]; i >= 0; i = entry->next ) {
-			entry = &deltaCache[i];
+	dc = SV_GetDeltaCache();
+	if ( !dc ) {
+		MSG_WriteDeltaEntity( msg, from, to, force, sv.frameTime );
+		return;
+	}
+
+	if ( dc->headStamp[num] == dc->stamp ) {
+		for ( i = dc->head[num]; i >= 0; i = entry->next ) {
+			entry = &dc->entries[i];
 			if ( entry->force == force && entry->frameTime == sv.frameTime && entry->protocol == com_protocol->integer
 				&& SV_DeltaStatesMatch( &entry->states, svs.nextSnapshotEntities - svs.numSnapshotEntities, from, to ) ) {
 				if ( !SV_DeltaHasRoom( msg, entry->nbits ) ) {
 					break;
 				}
-				SV_AppendDeltaBits( msg, deltaCacheArena + entry->ofs, entry->nbits );
+				SV_AppendDeltaBits( msg, dc->arena + entry->ofs, entry->nbits );
 				return;
 			}
 		}
@@ -161,26 +241,26 @@ static void SV_WriteDeltaEntityShared( msg_t *msg, entityState_t *from, entitySt
 	SV_AppendDeltaBits( msg, scratchBuf, scratch.bit );
 
 	bytes = ( scratch.bit + 7 ) >> 3;
-	if ( deltaCacheCount < DELTA_CACHE_ENTRIES && deltaCacheArenaUsed + bytes <= DELTA_CACHE_ARENA ) {
-		entry = &deltaCache[deltaCacheCount];
+	if ( dc->count < DELTA_CACHE_ENTRIES && dc->arenaUsed + bytes <= DELTA_CACHE_ARENA ) {
+		entry = &dc->entries[dc->count];
 		entry->force = force;
 		entry->frameTime = sv.frameTime;
 		entry->protocol = com_protocol->integer;
-		entry->ofs = deltaCacheArenaUsed;
+		entry->ofs = dc->arenaUsed;
 		entry->nbits = scratch.bit;
 		entry->states.oldestSlot = oldestSlot;
 		entry->states.from = from;
 		entry->states.to = to;
-		Com_Memcpy( deltaCacheArena + deltaCacheArenaUsed, scratchBuf, bytes );
-		deltaCacheArenaUsed += bytes;
+		Com_Memcpy( dc->arena + dc->arenaUsed, scratchBuf, bytes );
+		dc->arenaUsed += bytes;
 
-		if ( deltaCacheHeadStamp[num] != deltaCacheStamp ) {
-			deltaCacheHeadStamp[num] = deltaCacheStamp;
-			deltaCacheHead[num] = -1;
+		if ( dc->headStamp[num] != dc->stamp ) {
+			dc->headStamp[num] = dc->stamp;
+			dc->head[num] = -1;
 		}
-		entry->next = deltaCacheHead[num];
-		deltaCacheHead[num] = deltaCacheCount;
-		deltaCacheCount++;
+		entry->next = dc->head[num];
+		dc->head[num] = dc->count;
+		dc->count++;
 	}
 }
 
@@ -266,7 +346,11 @@ static void SV_EmitPacketEntities( clientSnapshot_t *from, clientSnapshot_t *to,
 SV_WriteSnapshotToClient
 ==================
 */
-static void SV_WriteSnapshotToClient( client_t *client, msg_t *msg ) {
+#define SNAP_DPRINTF_OUTDATED_PKT	1
+#define SNAP_DPRINTF_OUTDATED_ENTS	2
+#define SNAP_DPRINTF_AREA_BYTES		4
+
+static void SV_WriteSnapshotToClientEx( client_t *client, msg_t *msg, int *outDprintfFlags ) {
 	clientSnapshot_t	*frame, *oldframe;
 	int					lastframe;
 	int					i;
@@ -283,7 +367,11 @@ static void SV_WriteSnapshotToClient( client_t *client, msg_t *msg ) {
 	} else if ( client->netchan.outgoingSequence - client->deltaMessage 
 		>= SNAPSHOT_DELTA_LIMIT ) {
 		// client hasn't gotten a good message through in a long time
-		Com_DPrintf ("%s: Delta request from out of date packet.\n", client->name);
+		if ( outDprintfFlags ) {
+			*outDprintfFlags |= SNAP_DPRINTF_OUTDATED_PKT;
+		} else {
+			Com_DPrintf ("%s: Delta request from out of date packet.\n", client->name);
+		}
 		oldframe = NULL;
 		lastframe = 0;
 	} else {
@@ -293,7 +381,11 @@ static void SV_WriteSnapshotToClient( client_t *client, msg_t *msg ) {
 
 		// the snapshot's entities may still have rolled off the buffer, though
 		if ( oldframe->first_entity <= svs.nextSnapshotEntities - svs.numSnapshotEntities ) {
-			Com_DPrintf ("%s: Delta request from out of date entities.\n", client->name);
+			if ( outDprintfFlags ) {
+				*outDprintfFlags |= SNAP_DPRINTF_OUTDATED_ENTS;
+			} else {
+				Com_DPrintf ("%s: Delta request from out of date entities.\n", client->name);
+			}
 			oldframe = NULL;
 			lastframe = 0;
 		} else if ( !SV_ClientHasEntityHistory( client, lastframe, frame->num_entities ) ) {
@@ -344,7 +436,11 @@ static void SV_WriteSnapshotToClient( client_t *client, msg_t *msg ) {
 
 	// send over the areabits
 	if ( frame->areabytes > 255 ) {
-		Com_DPrintf( "WARNING: area bytes exceeds 255!  Bad!  Bad!" ); // 2015 actually had humour
+		if ( outDprintfFlags ) {
+			*outDprintfFlags |= SNAP_DPRINTF_AREA_BYTES;
+		} else {
+			Com_DPrintf( "WARNING: area bytes exceeds 255!  Bad!  Bad!" ); // 2015 actually had humour
+		}
 		MSG_WriteByte( msg, 0 );
 	} else {
 		MSG_WriteByte (msg, frame->areabytes);
@@ -427,6 +523,25 @@ typedef struct {
 	int		snapshotEntities[MAX_SNAPSHOT_ENTITIES];	
 } snapshotEntityNumbers_t;
 
+#define SNAP_RF_SHADOW_PLANE	1
+#define SNAP_RF_WRAP_FRAMES		2
+#define SNAP_RF_SKYENTITY		4
+
+typedef struct {
+	byte		seen[MAX_GENTITIES];
+	byte		rfBits[MAX_GENTITIES];
+	byte		fatpvs[MAX_MAP_LEAFS / 8];
+	qboolean	hasError;
+	int			errorCode;
+	char		errorMsg[128];
+} svSnapBuildCtx_t;
+
+static int QDECL SV_QsortEntityNumbersSafe( const void *a, const void *b ) {
+	int ea = *(const int *)a;
+	int eb = *(const int *)b;
+	return ( ea > eb ) - ( ea < eb );
+}
+
 /*
 =======================
 SV_QsortEntityNumbers
@@ -458,14 +573,26 @@ client's own entity, which is added first. Anything else, including a
 duplicate (which the qsort comparator reports), goes through qsort.
 =======================
 */
-static void SV_SortSnapshotEntities( snapshotEntityNumbers_t *eNums ) {
+static void SV_SortSnapshotEntitiesCtx( snapshotEntityNumbers_t *eNums, svSnapBuildCtx_t *ctx ) {
 	int		*list = eNums->snapshotEntities;
 	int		count = eNums->numSnapshotEntities;
 	int		i, first, pos;
 
 	for ( i = 2; i < count; i++ ) {
 		if ( list[i - 1] >= list[i] ) {
-			qsort( list, count, sizeof( list[0] ), SV_QsortEntityNumbers );
+			if ( ctx ) {
+				qsort( list, count, sizeof( list[0] ), SV_QsortEntityNumbersSafe );
+				for ( i = 1; i < count; i++ ) {
+					if ( list[i] == list[i - 1] ) {
+						ctx->hasError = qtrue;
+						ctx->errorCode = ERR_DROP;
+						snprintf( ctx->errorMsg, sizeof( ctx->errorMsg ), "%s", "SV_QsortEntityStates: duplicated entity" );
+						return;
+					}
+				}
+			} else {
+				qsort( list, count, sizeof( list[0] ), SV_QsortEntityNumbers );
+			}
 			return;
 		}
 	}
@@ -478,7 +605,13 @@ static void SV_SortSnapshotEntities( snapshotEntityNumbers_t *eNums ) {
 	for ( pos = 1; pos < count && list[pos] < first; pos++ ) {
 	}
 	if ( pos < count && list[pos] == first ) {
-		qsort( list, count, sizeof( list[0] ), SV_QsortEntityNumbers );
+		if ( ctx ) {
+			ctx->hasError = qtrue;
+			ctx->errorCode = ERR_DROP;
+			snprintf( ctx->errorMsg, sizeof( ctx->errorMsg ), "%s", "SV_QsortEntityStates: duplicated entity" );
+		} else {
+			qsort( list, count, sizeof( list[0] ), SV_QsortEntityNumbers );
+		}
 		return;
 	}
 
@@ -518,7 +651,7 @@ SV_ClipMoveToBSPEntities
 
 ====================
 */
-static qboolean SV_ClipMoveToBSPEntities(const vec3_t start, const vec3_t end, int mask) {
+static qboolean SV_ClipMoveToBSPEntities(const vec3_t start, const vec3_t end, int mask, svSnapBuildCtx_t *ctx) {
 	int				i, num;
 	int				touchlist[MAX_GENTITIES];
 	gentity_t		*touch;
@@ -554,6 +687,14 @@ static qboolean SV_ClipMoveToBSPEntities(const vec3_t start, const vec3_t end, i
 		}
 
 		// might intersect, so do an exact clip
+		if (ctx && touch->r.bmodel && touch->solid != SOLID_BBOX) {
+			if (touch->s.modelindex < 0 || touch->s.modelindex >= CM_NumInlineModels()) {
+				ctx->hasError = qtrue;
+				ctx->errorCode = ERR_DROP;
+				snprintf(ctx->errorMsg, sizeof(ctx->errorMsg), "%s", "CM_InlineModel: bad number");
+				return qfalse;
+			}
+		}
 		clipHandle = SV_ClipHandleForEntity(touch);
 
 		CM_TransformedBoxTrace(&trace, start, end,
@@ -573,7 +714,7 @@ static qboolean SV_ClipMoveToBSPEntities(const vec3_t start, const vec3_t end, i
 SV_WorldTrace
 ===============
 */
-qboolean SV_WorldTrace(const vec3_t start, const vec3_t end, int mask)
+static qboolean SV_WorldTraceCtx(const vec3_t start, const vec3_t end, int mask, svSnapBuildCtx_t *ctx)
 {
 	trace_t trace = { 0 };
 
@@ -584,7 +725,12 @@ qboolean SV_WorldTrace(const vec3_t start, const vec3_t end, int mask)
 	}
 
 	// Also test against brush models
-	return SV_ClipMoveToBSPEntities(start, end, mask);
+	return SV_ClipMoveToBSPEntities(start, end, mask, ctx);
+}
+
+qboolean SV_WorldTrace(const vec3_t start, const vec3_t end, int mask)
+{
+	return SV_WorldTraceCtx(start, end, mask, NULL);
 }
 
 /*
@@ -592,7 +738,7 @@ qboolean SV_WorldTrace(const vec3_t start, const vec3_t end, int mask)
 SV_ClientIsVisibleTrace
 ===============
 */
-qboolean SV_ClientIsVisibleTrace(const vec3_t fromOrigin, const vec3_t toOrigin, float height, float dot) {
+static qboolean SV_ClientIsVisibleTraceCtx(const vec3_t fromOrigin, const vec3_t toOrigin, float height, float dot, svSnapBuildCtx_t *ctx) {
 	vec3_t dir;
 	vec3_t end;
 
@@ -601,8 +747,11 @@ qboolean SV_ClientIsVisibleTrace(const vec3_t fromOrigin, const vec3_t toOrigin,
     //VectorMA(toOrigin, -height, dir, end);
 	VectorCopy(toOrigin, end);
 
-	if (SV_WorldTrace(fromOrigin, end, (CONTENTS_SLIME | CONTENTS_LAVA | CONTENTS_SOLID))) {
+	if (SV_WorldTraceCtx(fromOrigin, end, (CONTENTS_SLIME | CONTENTS_LAVA | CONTENTS_SOLID), ctx)) {
 		return qtrue;
+	}
+	if (ctx && ctx->hasError) {
+		return qfalse;
 	}
 
 	if (dot < 0) {
@@ -610,7 +759,11 @@ qboolean SV_ClientIsVisibleTrace(const vec3_t fromOrigin, const vec3_t toOrigin,
     }
 
 	end[2] -= height;
-	return SV_WorldTrace(fromOrigin, end, (CONTENTS_SLIME | CONTENTS_LAVA | CONTENTS_SOLID));
+	return SV_WorldTraceCtx(fromOrigin, end, (CONTENTS_SLIME | CONTENTS_LAVA | CONTENTS_SOLID), ctx);
+}
+
+qboolean SV_ClientIsVisibleTrace(const vec3_t fromOrigin, const vec3_t toOrigin, float height, float dot) {
+	return SV_ClientIsVisibleTraceCtx(fromOrigin, toOrigin, height, dot, NULL);
 }
 
 /*
@@ -618,7 +771,7 @@ qboolean SV_ClientIsVisibleTrace(const vec3_t fromOrigin, const vec3_t toOrigin,
 SV_ClientIsVisible
 ===============
 */
-qboolean SV_ClientIsVisible(int toNum, int fromNum, int distCheck, const vec3_t forward, const vec3_t right) {
+static qboolean SV_ClientIsVisibleCtx(int toNum, int fromNum, int distCheck, const vec3_t forward, const vec3_t right, svSnapBuildCtx_t *ctx) {
 	client_t* fromClient;
 	playerState_t *fromPs, *toPs;
 	vec3_t dir;
@@ -671,9 +824,12 @@ qboolean SV_ClientIsVisible(int toNum, int fromNum, int distCheck, const vec3_t 
 	VectorNormalize(dir);
 
 	dot = DotProduct(forward, dir);
-	if (SV_ClientIsVisibleTrace(fromOrigin, toOrigin, toPs->viewheight / 2, dot)) {
+	if (SV_ClientIsVisibleTraceCtx(fromOrigin, toOrigin, toPs->viewheight / 2, dot, ctx)) {
 		fromClient->lastVisCheckTime[toNum] = svs.time + sv_netoptimize_vistime->integer;
 		return qtrue;
+	}
+	if (ctx && ctx->hasError) {
+		return qfalse;
 	}
 
 	speed = VectorLength(toPs->velocity);
@@ -687,7 +843,7 @@ qboolean SV_ClientIsVisible(int toNum, int fromNum, int distCheck, const vec3_t 
 	VectorMA(fromOrigin, sv.frameTime * 3, fromPs->velocity, fromOrigin);
 	VectorMA(toOrigin, sv.frameTime * 3, toPs->velocity, toOrigin);
 
-	if (SV_ClientIsVisibleTrace(fromOrigin, toOrigin, toPs->viewheight / 2, dot)) {
+	if (SV_ClientIsVisibleTraceCtx(fromOrigin, toOrigin, toPs->viewheight / 2, dot, ctx)) {
         fromClient->lastVisCheckTime[toNum] = svs.time + sv_netoptimize_vistime->integer;
         return qtrue;
 	}
@@ -696,12 +852,56 @@ qboolean SV_ClientIsVisible(int toNum, int fromNum, int distCheck, const vec3_t 
 	return qfalse;
 }
 
+qboolean SV_ClientIsVisible(int toNum, int fromNum, int distCheck, const vec3_t forward, const vec3_t right) {
+	return SV_ClientIsVisibleCtx(toNum, fromNum, distCheck, forward, right, NULL);
+}
+
+static svEntity_t *SV_SvEntityForGentityCtx( gentity_t *gEnt, svSnapBuildCtx_t *ctx ) {
+	if ( ctx ) {
+		if ( !gEnt || (unsigned)gEnt->s.number >= MAX_GENTITIES ) {
+			ctx->hasError = qtrue;
+			ctx->errorCode = ERR_DROP;
+			snprintf( ctx->errorMsg, sizeof( ctx->errorMsg ), "%s", "SV_SvEntityForGentity: bad gEnt" );
+			return NULL;
+		}
+		return &sv.svEntities[ gEnt->s.number ];
+	}
+	return SV_SvEntityForGentity( gEnt );
+}
+
 /*
 ===============
 SV_AddEntToSnapshot
 ===============
 */
-static void SV_AddEntToSnapshot( svEntity_t *svEnt, gentity_t *gEnt, snapshotEntityNumbers_t *eNums, svEntity_t* portalEnt, qboolean portalsky) {
+static void SV_AddEntToSnapshot( svEntity_t *svEnt, gentity_t *gEnt, snapshotEntityNumbers_t *eNums, svEntity_t* portalEnt, qboolean portalsky, svSnapBuildCtx_t *ctx) {
+	if ( ctx ) {
+		int num = gEnt->s.number;
+		if ( (unsigned)num >= MAX_GENTITIES ) {
+			ctx->hasError = qtrue;
+			ctx->errorCode = ERR_FATAL;
+			snprintf( ctx->errorMsg, sizeof( ctx->errorMsg ), "Invalid snapshot entity number %i", num );
+			return;
+		}
+		if ( ctx->seen[num] ) {
+			ctx->rfBits[num] = (byte)( ( ctx->rfBits[num] & ~( SNAP_RF_SHADOW_PLANE | SNAP_RF_WRAP_FRAMES ) ) | SNAP_RF_WRAP_FRAMES );
+			return;
+		}
+		ctx->seen[num] = 1;
+		if ( eNums->numSnapshotEntities == MAX_SNAPSHOT_ENTITIES ) {
+			return;
+		}
+		if ( portalEnt ) {
+			ctx->rfBits[num] = SNAP_RF_SHADOW_PLANE;
+		} else if ( portalsky ) {
+			ctx->rfBits[num] = SNAP_RF_SKYENTITY;
+		} else {
+			ctx->rfBits[num] = 0;
+		}
+		eNums->snapshotEntities[ eNums->numSnapshotEntities++ ] = num;
+		return;
+	}
+
 	// if we have already added this entity to this snapshot, don't add again
 	if ( svEnt->snapshotCounter == sv.snapshotCounter ) {
 		gEnt->s.renderfx &= ~(RF_SHADOW_PLANE | RF_WRAP_FRAMES);
@@ -789,14 +989,15 @@ Added in Reloaded
 */
 #define MAX_FATPVS_LEAFS 128
 
-static byte *SV_FatPVS(const vec3_t origin, int cluster, byte *pvs) {
-	static byte	fatpvs[MAX_MAP_LEAFS / 8];
+static byte *SV_FatPVS(const vec3_t origin, int cluster, byte *pvs, byte *fatpvsBuf) {
+	static byte	staticFatpvs[MAX_MAP_LEAFS / 8];
+	byte		*fatpvs = fatpvsBuf ? fatpvsBuf : staticFatpvs;
 	vec3_t		mins, maxs;
 	int			leafs[MAX_FATPVS_LEAFS], clusters[MAX_FATPVS_LEAFS];
 	int			numLeafs, numClusters, lastLeaf, bytes, i, j;
 
 	bytes = (CM_NumClusters() + 7) >> 3;
-	if (sv_fatpvs->value <= 0 || cluster < 0 || bytes > (int)sizeof(fatpvs)) {
+	if (sv_fatpvs->value <= 0 || cluster < 0 || bytes > (int)sizeof(staticFatpvs)) {
 		return pvs;
 	}
 
@@ -856,12 +1057,20 @@ static qboolean	snapshotListActive;		// inside SV_SendClientMessages
 static qboolean	snapshotListBuilt;
 static int		snapshotListCount;
 static int		snapshotList[MAX_GENTITIES];
+#ifdef __APPLE__
+static snapshotValue_t *sv_commitCachedVal[MAX_GENTITIES];
+static unsigned         sv_commitCachedStamp[MAX_GENTITIES];
+static unsigned         sv_commitStamp = 1;
+#endif
 
 // Called when a pass may have been cut short (an error drop longjmps out of
 // SV_SendClientMessages) so later snapshots never walk a stale list.
 void SV_SnapshotListReset( void ) {
 	snapshotListActive = qfalse;
 	snapshotListBuilt = qfalse;
+#ifdef __APPLE__
+	Com_Memset( sv_commitCachedStamp, 0, sizeof( sv_commitCachedStamp ) );
+#endif
 }
 
 static void SV_BuildSnapshotEntityList( void ) {
@@ -882,10 +1091,12 @@ static void SV_BuildSnapshotEntityList( void ) {
 		}
 
 		if ( ent->s.parent != ENTITYNUM_NONE ) {
-			gentity_t *parentEnt = SV_GentityNum( ent->s.parent );
+			if ( ent->s.parent >= 0 && ent->s.parent < MAX_GENTITIES ) {
+				gentity_t *parentEnt = SV_GentityNum( ent->s.parent );
 
-			if ( parentEnt && parentEnt->r.svFlags & SVF_NOCLIENT ) {
-				continue;
+				if ( parentEnt && parentEnt->r.svFlags & SVF_NOCLIENT ) {
+					continue;
+				}
 			}
 		} else if ( !( ent->s.renderfx & RF_SKYORIGIN )
 			&& !( ent->r.svFlags & ( SVF_BROADCAST | SVF_SENDONCE ) )
@@ -898,7 +1109,7 @@ static void SV_BuildSnapshotEntityList( void ) {
 	snapshotListBuilt = qtrue;
 }
 
-static void SV_AddEntitiesVisibleFromPoint(const vec3_t origin, clientSnapshot_t* frame, snapshotEntityNumbers_t* eNums, svEntity_t* portalEnt, qboolean portalsky, client_t* client, const vec3_t angles ) {
+static void SV_AddEntitiesVisibleFromPoint(const vec3_t origin, clientSnapshot_t* frame, snapshotEntityNumbers_t* eNums, svEntity_t* portalEnt, qboolean portalsky, client_t* client, const vec3_t angles, svSnapBuildCtx_t *ctx ) {
 	int		e, i;
 	int		k, count;
 	const int	*list;
@@ -944,7 +1155,7 @@ static void SV_AddEntitiesVisibleFromPoint(const vec3_t origin, clientSnapshot_t
 	//  The client's own eye sees from a fat PVS (SV_FatPVS); not the views
 	//  through portals or the sky portal, which this calls itself for
 	if (!portalEnt && !portalsky) {
-		clientpvs = SV_FatPVS(origin, clientcluster, clientpvs);
+		clientpvs = SV_FatPVS(origin, clientcluster, clientpvs, ctx ? ctx->fatpvs : NULL);
 	}
 
 	AngleVectors(angles, forward, right, NULL);
@@ -1009,6 +1220,15 @@ static void SV_AddEntitiesVisibleFromPoint(const vec3_t origin, clientSnapshot_t
 
 		parentEnt = NULL;
 		if (ent->s.parent != ENTITYNUM_NONE) {
+			if (ent->s.parent < 0 || ent->s.parent >= MAX_GENTITIES) {
+				if ( ctx ) {
+					ctx->hasError = qtrue;
+					ctx->errorCode = ERR_DROP;
+					snprintf( ctx->errorMsg, sizeof( ctx->errorMsg ), "SV_AddEntitiesVisibleFromPoint: bad parent entity %i", ent->s.parent );
+					return;
+				}
+				Com_Error( ERR_DROP, "SV_AddEntitiesVisibleFromPoint: bad parent entity %i", ent->s.parent );
+			}
 			parentEnt = SV_GentityNum(ent->s.parent);
 			// parents that will not send to clients will be skipped
 			if (parentEnt && parentEnt->r.svFlags & SVF_NOCLIENT) {
@@ -1016,7 +1236,10 @@ static void SV_AddEntitiesVisibleFromPoint(const vec3_t origin, clientSnapshot_t
 			}
 		}
 
-		svEnt = SV_SvEntityForGentity( ent );
+		svEnt = SV_SvEntityForGentityCtx( ent, ctx );
+		if ( ctx && ctx->hasError ) {
+			return;
+		}
 
 		//
 		// Changed in OPM
@@ -1033,10 +1256,19 @@ static void SV_AddEntitiesVisibleFromPoint(const vec3_t origin, clientSnapshot_t
 		if (ent->s.renderfx & RF_SKYORIGIN) {
 			if (sv.skyportal && !portalsky && !portalEnt) {
 				if (skyorigin) {
+					if ( ctx ) {
+						ctx->hasError = qtrue;
+						ctx->errorCode = ERR_DROP;
+						snprintf( ctx->errorMsg, sizeof( ctx->errorMsg ), "%s", "SV_AddEntitiesVisibleFromPoint: duplicate sky origin" );
+						return;
+					}
 					Com_Error(ERR_DROP, "SV_AddEntitiesVisibleFromPoint: duplicate sky origin");
 				}
 				skyorigin = ent;
-				SV_AddEntToSnapshot(svEnt, ent, eNums, NULL, qfalse);
+				SV_AddEntToSnapshot(svEnt, ent, eNums, NULL, qfalse, ctx);
+				if ( ctx && ctx->hasError ) {
+					return;
+				}
 			}
 			continue;
 		}
@@ -1044,14 +1276,26 @@ static void SV_AddEntitiesVisibleFromPoint(const vec3_t origin, clientSnapshot_t
 		// broadcast entities are always sent
 		// or broadcast entities that are sent once
 		if ( (ent->r.svFlags & SVF_BROADCAST) || (ent->r.svFlags & SVF_SENDONCE)  ) {
-			SV_AddEntToSnapshot( svEnt, ent, eNums, portalEnt, portalsky);
+			SV_AddEntToSnapshot( svEnt, ent, eNums, portalEnt, portalsky, ctx);
+			if ( ctx && ctx->hasError ) {
+				return;
+			}
 			continue;
 		}
 
 		if (parentEnt) {
-			svEntity_t* parentSvEnt = SV_SvEntityForGentity(parentEnt);
-			if (parentSvEnt->snapshotCounter == sv.snapshotCounter) {
-				SV_AddEntToSnapshot(svEnt, ent, eNums, portalEnt, portalsky);
+			svEntity_t* parentSvEnt = SV_SvEntityForGentityCtx( parentEnt, ctx );
+			if ( ctx && ctx->hasError ) {
+				return;
+			}
+			qboolean parentSeen = ctx
+				? ( (unsigned)parentEnt->s.number < MAX_GENTITIES && ctx->seen[parentEnt->s.number] )
+				: ( parentSvEnt->snapshotCounter == sv.snapshotCounter );
+			if (parentSeen) {
+				SV_AddEntToSnapshot(svEnt, ent, eNums, portalEnt, portalsky, ctx);
+				if ( ctx && ctx->hasError ) {
+					return;
+				}
 				continue;
 			} else if (g_gametype->integer != GT_SINGLE_PLAYER && ent->s.parent < svs.iNumClients) {
 				SV_AddNonPVSSound(client, ent);
@@ -1070,13 +1314,37 @@ static void SV_AddEntitiesVisibleFromPoint(const vec3_t origin, clientSnapshot_t
 
 		if ((ent->s.loopSound && ent->s.loopSoundMinDist == LEVEL_WIDE_MIN_DIST) || ent->s.renderfx & RF_ALWAYSDRAW) {
             // loopsound entities should be sent regardless
-			SV_AddEntToSnapshot(svEnt, ent, eNums, portalEnt, portalsky);
+			SV_AddEntToSnapshot(svEnt, ent, eNums, portalEnt, portalsky, ctx);
+			if ( ctx && ctx->hasError ) {
+				return;
+			}
             continue;
 		}
 
 		// ignore if not touching a PV leaf
 		// check area
-		if ( !CM_AreasConnected( clientarea, svCheckEnt->areanum ) ) {
+		if ( ctx ) {
+			qboolean invalidArea = qfalse;
+			qboolean connected = CM_AreasConnectedSafe( clientarea, svCheckEnt->areanum, &invalidArea );
+			if ( invalidArea ) {
+				ctx->hasError = qtrue;
+				ctx->errorCode = ERR_DROP;
+				snprintf( ctx->errorMsg, sizeof( ctx->errorMsg ), "%s", "area >= cm.numAreas" );
+				return;
+			}
+			if ( !connected ) {
+				connected = CM_AreasConnectedSafe( clientarea, svCheckEnt->areanum2, &invalidArea );
+				if ( invalidArea ) {
+					ctx->hasError = qtrue;
+					ctx->errorCode = ERR_DROP;
+					snprintf( ctx->errorMsg, sizeof( ctx->errorMsg ), "%s", "area >= cm.numAreas" );
+					return;
+				}
+				if ( !connected ) {
+					continue;		// blocked by a door
+				}
+			}
+		} else if ( !CM_AreasConnected( clientarea, svCheckEnt->areanum ) ) {
 			// doors can legally straddle two areas, so
 			// we may need to check another one
 			if ( !CM_AreasConnected( clientarea, svCheckEnt->areanum2 ) ) {
@@ -1147,30 +1415,43 @@ static void SV_AddEntitiesVisibleFromPoint(const vec3_t origin, clientSnapshot_t
 			}
 		}
 
-		if (svEnt->snapshotCounter == sv.snapshotCounter) {
-			ent->s.renderfx &= ~(RF_WRAP_FRAMES | RF_SHADOW_PLANE);
-			ent->s.renderfx |= RF_WRAP_FRAMES;
+		if ( ctx ? ( (unsigned)ent->s.number < MAX_GENTITIES && ctx->seen[ent->s.number] ) : (svEnt->snapshotCounter == sv.snapshotCounter) ) {
+			if ( ctx ) {
+				ctx->rfBits[ent->s.number] = (byte)( ( ctx->rfBits[ent->s.number] & ~( SNAP_RF_WRAP_FRAMES | SNAP_RF_SHADOW_PLANE ) ) | SNAP_RF_WRAP_FRAMES );
+			} else {
+				ent->s.renderfx &= ~(RF_WRAP_FRAMES | RF_SHADOW_PLANE);
+				ent->s.renderfx |= RF_WRAP_FRAMES;
+			}
 			continue;
 		}
 
 		if (g_gametype->integer != GT_SINGLE_PLAYER && ent->s.number < svs.iNumClients) {
-			if (!SV_ClientIsVisible(ent->s.number, client - svs.clients, check, forward, right)) {
+			if (!SV_ClientIsVisibleCtx(ent->s.number, client - svs.clients, check, forward, right, ctx)) {
+				if ( ctx && ctx->hasError ) {
+					return;
+				}
 				SV_AddNonPVSSound(client, ent);
 				continue;
 			}
 		}
 
 		// add it
-		SV_AddEntToSnapshot( svEnt, ent, eNums, portalEnt, portalsky);
+		SV_AddEntToSnapshot( svEnt, ent, eNums, portalEnt, portalsky, ctx);
+		if ( ctx && ctx->hasError ) {
+			return;
+		}
 
 		// if its a portal entity, add everything visible from its camera position
 		if ( ent->r.svFlags & SVF_PORTAL && svEnt != portalEnt ) {
-			SV_AddEntitiesVisibleFromPoint( ent->s.origin2, frame, eNums, svEnt, qfalse, client, angles  );
+			SV_AddEntitiesVisibleFromPoint( ent->s.origin2, frame, eNums, svEnt, qfalse, client, angles, ctx );
+			if ( ctx && ctx->hasError ) {
+				return;
+			}
 		}
 	}
 
 	if (!portalsky && skyorigin && !portalEnt) {
-		SV_AddEntitiesVisibleFromPoint(skyorigin->s.origin, frame, eNums, NULL, qtrue, client, angles);
+		SV_AddEntitiesVisibleFromPoint(skyorigin->s.origin, frame, eNums, NULL, qtrue, client, angles, ctx);
 	}
 }
 
@@ -1388,145 +1669,143 @@ currently doesn't.
 For viewing through other player's eyes, clent can be something other than client->gentity
 =============
 */
-static void SV_BuildClientSnapshot( client_t *client ) {
-	vec3_t						org;
-	vec3_t						ang;
-	clientSnapshot_t			*frame;
-	snapshotEntityNumbers_t		entityNumbers;
-	int							i;
-	gentity_t					*ent;
-	svEntity_t					*svEnt;
-	gentity_t					*clent;
-	int							viewEntNum;
-	playerState_t				*ps;
-
-	// bump the counter used to prevent double adding
-	sv.snapshotCounter++;
-
-	// this is the frame we are creating
-	frame = &client->frames[ client->netchan.outgoingSequence & PACKET_MASK ];
+static qboolean SV_BuildClientSnapshotCore( client_t *client, clientSnapshot_t *frame, snapshotEntityNumbers_t *entityNumbers, svSnapBuildCtx_t *ctx ) {
+	vec3_t			org, ang;
+	gentity_t		*clent, *ent;
+	svEntity_t		*svEnt;
+	int				viewEntNum, i;
+	playerState_t	*ps;
 
 	// clear everything in this snapshot
-	entityNumbers.numSnapshotEntities = 0;
+	entityNumbers->numSnapshotEntities = 0;
 	Com_Memset( frame->areabits, 0, sizeof( frame->areabits ) );
-
-  // https://zerowing.idsoftware.com/bugzilla/show_bug.cgi?id=62
+	// https://zerowing.idsoftware.com/bugzilla/show_bug.cgi?id=62
 	frame->num_entities = 0;
-	
+
 	clent = client->gentity;
 	if ( !clent || client->state == CS_ZOMBIE ) {
-		return;
+		return qfalse;
+	}
+
+	if ( ctx ) {
+		Com_Memset( ctx->seen, 0, sizeof( ctx->seen ) );
+	} else {
+		sv.snapshotCounter++;
 	}
 
 	// grab the current playerState_t
 	ps = SV_GameClientNum( client - svs.clients );
 	frame->ps = *ps;
-	if ( (clent->r.svFlags & SVF_NEWESTMOVE) && clent->client && clent->client->newestMove.commandTime ) {
+	if ( ( clent->r.svFlags & SVF_NEWESTMOVE ) && clent->client && clent->client->newestMove.commandTime ) {
 		PlayerMove_Report( &frame->ps, &clent->client->newestMove );
 	}
-    frame->ps.net_pm_flags = CPT_DenormalizePlayerStateFlags(ps->pm_flags);
-    frame->ps.iNetViewModelAnim = CPT_DenormalizeViewModelAnim(ps->iViewModelAnim);
+	frame->ps.net_pm_flags = CPT_DenormalizePlayerStateFlags( ps->pm_flags );
+	frame->ps.iNetViewModelAnim = CPT_DenormalizeViewModelAnim( ps->iViewModelAnim );
 
-	// Added in Reloaded
-	//  First-person spectating: the game asks for this snapshot to be seen
-	//  through another client's eyes. Presenting that client's number in the
-	//  playerstate is enough for any cgame (including stock ones) to draw that
-	//  client's entity as its own first-person model, the same way follow mode
-	//  works in Quake III. Single-client visibility below is resolved for that
-	//  client too, so the followed body is hidden and their view-only entities are sent.
+	// Added in Reloaded: first-person spectating through another client's eyes.
 	viewEntNum = client - svs.clients;
-	if (clent->r.svFlags & SVF_VIEWCLIENT) {
+	if ( clent->r.svFlags & SVF_VIEWCLIENT ) {
 		int viewClient = clent->r.viewClient;
 
 		// bots have no server client, they use game client slots after sv_maxclients,
 		// so check the game entity rather than svs.clients
-		if (viewClient >= 0 && viewClient < MAX_CLIENTS && viewClient != viewEntNum) {
-			gentity_t *viewEnt = SV_GentityNum(viewClient);
+		if ( viewClient >= 0 && viewClient < MAX_CLIENTS && viewClient != viewEntNum ) {
+			gentity_t *viewEnt = SV_GentityNum( viewClient );
 
-			if (viewEnt->inuse && viewEnt->s.eType == ET_PLAYER) {
+			if ( viewEnt->inuse && viewEnt->s.eType == ET_PLAYER ) {
 				frame->ps.clientNum = viewClient;
 				viewEntNum = viewClient;
 			}
 		}
 	}
 
-	//SV_SvEntityForGentity
-	// never send client's own entity, because it can
-	// be regenerated from the playerstate
-	//
-	// Changed in Reloaded
-	//  Keyed on the number SV_AddEntToSnapshot lists the entity by, or it can
-	//  be listed twice ("SV_QsortEntityStates: duplicated entity"). Neither
-	//  ps.clientNum nor the slot is always that number: ps.clientNum is 0
-	//  when a client reconnects into its slot (G_ClientConnect clears it)
-	//  while its old player is still linked, and s.number is 0, player 0's,
-	//  until a client enters the world in a slot nobody used on this map.
-	//
-	svEnt = SV_SvEntityForGentity( SV_GentityNum( viewEntNum ) );
-	
-	// su44: that's not done in MoHAA
-	//svEnt->snapshotCounter = sv.snapshotCounter;
+	svEnt = SV_SvEntityForGentityCtx( SV_GentityNum( viewEntNum ), ctx );
+	if ( ctx && ctx->hasError ) {
+		return qfalse;
+	}
 
 	// find the client's viewpoint
-	if (ps->pm_flags & PMF_CAMERA_VIEW)
-	{
-		VectorCopy(ps->camera_origin, org);
-		VectorCopy(ps->camera_angles, ang);
-	}
-	else
-	{
-		VectorCopy(ps->vEyePos, org);
-		VectorCopy(ps->viewangles, ang);
+	if ( ps->pm_flags & PMF_CAMERA_VIEW ) {
+		VectorCopy( ps->camera_origin, org );
+		VectorCopy( ps->camera_angles, ang );
+	} else {
+		VectorCopy( ps->vEyePos, org );
+		VectorCopy( ps->viewangles, ang );
 	}
 
-	// Added in Reloaded
-	//  When the client whose entity is drawn as the first-person model changes,
-	//  the old one goes back to its world model and the new one switches to its
-	//  first-person model, each keeping the animations of the model it had. The
-	//  cgame runs the exit commands of those animations against the other model,
-	//  which the original engine doesn't bound-check: the stock client crashes.
-	//  The cgame only does that while an entity's usageIndex stays the same, so
-	//  both get a new one in this client's snapshots (see the copy below), the
-	//  same as when a player's model changes.
-	if (viewEntNum != client->lastViewEntNum) {
-		if (client->lastViewEntNum >= 0 && client->lastViewEntNum < MAX_CLIENTS) {
+	// Added in Reloaded: rotate usageIndex salt on first-person view switch.
+	if ( viewEntNum != client->lastViewEntNum ) {
+		if ( client->lastViewEntNum >= 0 && client->lastViewEntNum < MAX_CLIENTS ) {
 			client->viewUsageSalt[client->lastViewEntNum] = client->viewUsageSalt[client->lastViewEntNum] % 65534 + 1;
 		}
 		client->viewUsageSalt[viewEntNum] = client->viewUsageSalt[viewEntNum] % 65534 + 1;
 		client->lastViewEntNum = viewEntNum;
 	}
 
-	SV_AddEntToSnapshot(svEnt, SV_GentityNum(viewEntNum), &entityNumbers, NULL, qfalse);
+	SV_AddEntToSnapshot( svEnt, SV_GentityNum( viewEntNum ), entityNumbers, NULL, qfalse, ctx );
+	if ( ctx && ctx->hasError ) {
+		return qfalse;
+	}
 
 	// add all the entities directly visible to the eye, which
 	// may include portal entities that merge other viewpoints
-	SV_AddEntitiesVisibleFromPoint( org, frame, &entityNumbers, NULL, qfalse, client, ang );
+	SV_AddEntitiesVisibleFromPoint( org, frame, entityNumbers, NULL, qfalse, client, ang, ctx );
+	if ( ctx && ctx->hasError ) {
+		return qfalse;
+	}
 
 	// if there were portals visible, there may be out of order entities
 	// in the list which will need to be resorted for the delta compression
 	// to work correctly.  This also catches the error condition
 	// of an entity being included twice.
-	SV_SortSnapshotEntities( &entityNumbers );
+	SV_SortSnapshotEntitiesCtx( entityNumbers, ctx );
+	if ( ctx && ctx->hasError ) {
+		return qfalse;
+	}
 
 	// now that all viewpoint's areabits have been OR'd together, invert
 	// all of them to make it a mask vector, which is what the renderer wants
-	for ( i = 0 ; i < MAX_MAP_AREA_BYTES/4 ; i++ ) {
+	for ( i = 0; i < MAX_MAP_AREA_BYTES / 4; i++ ) {
 		((int *)frame->areabits)[i] = ((int *)frame->areabits)[i] ^ -1;
 	}
 
-	
+	for ( i = 0; i < entityNumbers->numSnapshotEntities; i++ ) {
+		ent = SV_GentityNum( entityNumbers->snapshotEntities[i] );
+		if ( (unsigned)ent->s.number >= MAX_GENTITIES ) {
+			if ( ctx ) {
+				ctx->hasError = qtrue;
+				ctx->errorCode = ERR_FATAL;
+				snprintf( ctx->errorMsg, sizeof( ctx->errorMsg ), "Invalid snapshot entity number %i", ent->s.number );
+				return qfalse;
+			}
+			Com_Error( ERR_FATAL, "Invalid snapshot entity number %i", ent->s.number );
+		}
+		if ( ent->client && ent->s.number < svs.iNumClients ) {
+			assert( ent->s.number < MAX_CLIENTS );
+			client->lastRadarTime[ent->s.number] = svs.time;
+		}
+	}
+
+	return qtrue;
+}
+
+static void SV_BuildClientSnapshot( client_t *client ) {
+	clientSnapshot_t			*frame;
+	snapshotEntityNumbers_t		entityNumbers;
+	int							i;
+	gentity_t					*ent;
+
+	// this is the frame we are creating
+	frame = &client->frames[ client->netchan.outgoingSequence & PACKET_MASK ];
+	if ( !SV_BuildClientSnapshotCore( client, frame, &entityNumbers, NULL ) ) {
+		return;
+	}
+
 	// copy the entity states out
 	frame->num_entities = 0;
 	frame->first_entity = svs.nextSnapshotEntities;
 	for ( i = 0 ; i < entityNumbers.numSnapshotEntities ; i++ ) {
 		ent = SV_GentityNum(entityNumbers.snapshotEntities[i]);
-		if ( (unsigned)ent->s.number >= MAX_GENTITIES ) {
-			Com_Error( ERR_FATAL, "Invalid snapshot entity number %i", ent->s.number );
-		}
-		if (ent->client && ent->s.number < svs.iNumClients) {
-			assert(ent->s.number < MAX_CLIENTS);
-			client->lastRadarTime[ent->s.number] = svs.time;
-		}
 
 		// Added in Reloaded
 		//  a usageIndex of this client's own after a first-person view change (see above),
@@ -1618,6 +1897,46 @@ void SV_SendMessageToClient(msg_t *msg, client_t *client)
 	SV_Netchan_Transmit(client, msg);
 }
 
+static qboolean SV_EncodeClientSnapshotBody( client_t *client, msg_t *msg, byte *buf, size_t bufSize, int *outDprintfFlags, qboolean includeVoip ) {
+	MSG_Init( msg, buf, bufSize );
+	msg->allowoverflow = qtrue;
+
+	// NOTE, MRE: all server->client messages now acknowledge
+	// let the client know which reliable clientCommands we have received
+	MSG_WriteLong( msg, client->lastClientCommand );
+
+	if ( g_gametype->integer <= GT_SINGLE_PLAYER
+		|| client->serverIdAcknowledge == sv.serverId
+		|| client->serverIdAcknowledge == sv.restartedServerId ) {
+		// (re)send any reliable server commands
+		SV_UpdateServerCommandsToClient( client, msg );
+
+		// send over all the relevant entityState_t and the playerState_t
+		SV_WriteSnapshotToClientEx( client, msg, outDprintfFlags );
+
+		// clear the sounds on the client, preventing them to be sent each packet
+		SV_ClearSounds( client );
+
+		// clear center print, preventing it to be sent each packet
+		client->stringToPrint[0] = 0;
+
+		// su44: write any pending MoHAA cg messages
+		SV_WriteCGMToClient( client, msg );
+
+#ifdef USE_VOIP
+		if ( includeVoip ) {
+			SV_WriteVoipToClient( client, msg );
+		}
+#else
+		(void)includeVoip;
+#endif
+		return qtrue;
+	}
+
+	// Fixed in 2.0: don't send snapshots until the player has acknowledged the server id.
+	MSG_WriteSVC( msg, svc_nop );
+	return qfalse;
+}
 
 /*
 =======================
@@ -1645,39 +1964,7 @@ void SV_SendClientSnapshot( client_t *client ) {
 		return;
 	}
 
-    MSG_Init(&msg, msg_buf, sizeof(msg_buf));
-    msg.allowoverflow = qtrue;
-
-    // NOTE, MRE: all server->client messages now acknowledge
-    // let the client know which reliable clientCommands we have received
-    MSG_WriteLong(&msg, client->lastClientCommand);
-
-	if (g_gametype->integer <= GT_SINGLE_PLAYER || client->serverIdAcknowledge == sv.serverId || client->serverIdAcknowledge == sv.restartedServerId) {
-		// (re)send any reliable server commands
-		SV_UpdateServerCommandsToClient( client, &msg );
-
-		// send over all the relevant entityState_t
-		// and the playerState_t
-		SV_WriteSnapshotToClient( client, &msg );
-
-		// clear the sounds on the client, preventing them to be sent each at packet
-		SV_ClearSounds( client );
-
-		// clear center print, preventing it to be sent at each packet
-		client->stringToPrint[ 0 ] = 0;
-
-		// su44: write any pending MoHAA cg messages
-		SV_WriteCGMToClient( client, &msg );
-
-#ifdef USE_VOIP
-		SV_WriteVoipToClient(client, &msg);
-#endif
-	} else {
-		// Fixed in 2.0
-		//  Don't send snapshots until the player has acknowledged the server id (which happens when the client enters the world).
-		//  This also prevent sending CG messages while the client connects, as the cgame module is loaded when parsing the gamestate
-		MSG_WriteSVC(&msg, svc_nop);
-	}
+	SV_EncodeClientSnapshotBody( client, &msg, msg_buf, sizeof( msg_buf ), NULL, qtrue );
 
 	// check for overflow
 	if ( msg.overflowed ) {
@@ -1688,37 +1975,210 @@ void SV_SendClientSnapshot( client_t *client ) {
 	SV_SendMessageToClient( &msg, client );
 }
 
-/*
-=======================
-SV_SendClientMessages
-=======================
-*/
-void SV_SendClientMessages(void)
-{
-	int				i;
-	int				rate;
-	client_t		*c;
-	qboolean		needNonTick = qfalse;
+#ifdef __APPLE__
+typedef struct {
+	qboolean				valid;
+	qboolean				isMonster;
+	qboolean				ackSnapshot;
+	qboolean				hasEncodeError;
+	int						encodeErrorCode;
+	char					encodeErrorMsg[128];
+	int						dprintfFlags;
+	snapshotEntityNumbers_t	entityNumbers;
+	svSnapBuildCtx_t		ctx;
+	msg_t					msg;
+	byte					msgBuf[MAX_MSGLEN];
+} __attribute__((aligned(128))) svSnapParallelWork_t;
 
-	SV_DeltaCacheNewFrame();
-	snapshotListActive = qtrue;
-	snapshotListBuilt = qfalse;
+static svSnapParallelWork_t *sv_snapWork = NULL;
 
-	// send a message to each connected client
-	for(i=0; i < sv_maxclients->integer; i++)
-	{
+void SV_ShutdownParallelSnapshots( void ) {
+	int i;
+	if ( sv_snapWork ) {
+		free( sv_snapWork );
+		sv_snapWork = NULL;
+	}
+	for ( i = 0; i < MAX_SNAP_WORKERS; i++ ) {
+		if ( sv_workerDeltaCaches[i] ) {
+			free( sv_workerDeltaCaches[i] );
+			sv_workerDeltaCaches[i] = NULL;
+		}
+	}
+	CM_ShutdownParallelWorkers();
+	Com_Memset( sv_commitCachedStamp, 0, sizeof( sv_commitCachedStamp ) );
+}
+
+static void SV_BuildClientSnapshot_Parallel( client_t *client, svSnapParallelWork_t *work ) {
+	clientSnapshot_t *frame = &client->frames[ client->netchan.outgoingSequence & PACKET_MASK ];
+	gentity_t *clent = client->gentity;
+
+	work->valid = qfalse;
+	work->isMonster = ( clent && ( clent->r.svFlags & SVF_MONSTER ) ) ? qtrue : qfalse;
+	work->ackSnapshot = qfalse;
+	work->hasEncodeError = qfalse;
+	work->encodeErrorCode = 0;
+	work->encodeErrorMsg[0] = 0;
+	work->dprintfFlags = 0;
+	work->ctx.hasError = qfalse;
+	work->ctx.errorCode = 0;
+	work->ctx.errorMsg[0] = 0;
+
+	if ( !SV_BuildClientSnapshotCore( client, frame, &work->entityNumbers, &work->ctx ) ) {
+		return;
+	}
+
+	SV_UpdateRadar( client );
+	frame->ps.radarInfo = client->radarInfo;
+	work->valid = qtrue;
+}
+
+static inline void SV_StoreSnapshotEntityCached( snapshotStore_t *store, int slot, snapshotValue_t *cached ) {
+	snapshotValue_t *old = store->slots[slot];
+	if ( old == cached ) {
+		return;
+	}
+	if ( old && --old->refs == 0 ) {
+		snapshotValue_t **latest = &store->latest[old->state.number];
+		if ( *latest == old ) {
+			*latest = NULL;
+		}
+		old->nextFree = store->freeList;
+		store->freeList = old;
+	}
+	cached->refs++;
+	store->slots[slot] = cached;
+}
+
+static void SV_CommitClientSnapshot_Seq( client_t *client, svSnapParallelWork_t *work ) {
+	clientSnapshot_t	*frame;
+	gentity_t			*ent;
+	int					i;
+	const int			netTime = svs.time - svs.startTime;
+
+	if ( work->ctx.hasError ) {
+		Com_Error( work->ctx.errorCode, "%s", work->ctx.errorMsg );
+	}
+	if ( !work->valid ) {
+		return;
+	}
+
+	frame = &client->frames[ client->netchan.outgoingSequence & PACKET_MASK ];
+	frame->num_entities = 0;
+	frame->first_entity = svs.nextSnapshotEntities;
+
+	for ( i = 0; i < work->entityNumbers.numSnapshotEntities; i++ ) {
+		int num = work->entityNumbers.snapshotEntities[i];
+		byte rf = work->ctx.rfBits[num];
+		int ringSlot = svs.nextSnapshotEntities % svs.numSnapshotEntities;
+
+		ent = SV_GentityNum( num );
+		ent->r.lastNetTime = netTime;
+
+		if ( rf == 0 && !( num < MAX_CLIENTS && client->viewUsageSalt[num] && ent->s.usageIndex > 0 ) ) {
+			if ( sv_commitCachedStamp[num] == sv_commitStamp
+				&& sv_commitCachedVal[num]
+				&& svs.snapshotEntities.latest[num] == sv_commitCachedVal[num] ) {
+				SV_StoreSnapshotEntityCached( &svs.snapshotEntities, ringSlot, sv_commitCachedVal[num] );
+			} else {
+				ent->s.renderfx &= ~( RF_SHADOW_PLANE | RF_WRAP_FRAMES | RF_SKYENTITY );
+				SV_StoreSnapshotEntity( &svs.snapshotEntities, ringSlot, &ent->s );
+				sv_commitCachedVal[num] = svs.snapshotEntities.slots[ringSlot];
+				sv_commitCachedStamp[num] = sv_commitStamp;
+			}
+		} else {
+			ent->s.renderfx = ( ent->s.renderfx & ~( RF_SHADOW_PLANE | RF_WRAP_FRAMES | RF_SKYENTITY ) )
+				| ( ( rf & SNAP_RF_SHADOW_PLANE ) ? RF_SHADOW_PLANE : 0 )
+				| ( ( rf & SNAP_RF_WRAP_FRAMES ) ? RF_WRAP_FRAMES : 0 )
+				| ( ( rf & SNAP_RF_SKYENTITY ) ? RF_SKYENTITY : 0 );
+			sv_commitCachedStamp[num] = 0;
+
+			if ( ent->s.number < MAX_CLIENTS && client->viewUsageSalt[ent->s.number] && ent->s.usageIndex > 0 ) {
+				entityState_t salted;
+
+				memcpy( &salted, &ent->s, sizeof( salted ) );
+				salted.usageIndex = ( salted.usageIndex - 1 + client->viewUsageSalt[ent->s.number] ) % 65535 + 1;
+				SV_StoreSnapshotEntity( &svs.snapshotEntities, ringSlot, &salted );
+			} else {
+				SV_StoreSnapshotEntity( &svs.snapshotEntities, ringSlot, &ent->s );
+			}
+		}
+		svs.nextSnapshotEntities++;
+		if ( svs.nextSnapshotEntities >= 0x7FFFFFFE ) {
+			Com_Error( ERR_FATAL, "svs.nextSnapshotEntities wrapped" );
+		}
+		frame->num_entities++;
+	}
+}
+
+static void SV_EncodeClientSnapshot_Parallel( client_t *client, svSnapParallelWork_t *work ) {
+	if ( work->isMonster ) {
+		return;
+	}
+	MSG_ClearParallelError();
+	work->ackSnapshot = SV_EncodeClientSnapshotBody( client, &work->msg, work->msgBuf, sizeof( work->msgBuf ), &work->dprintfFlags, qfalse );
+	if ( MSG_TakeParallelError( &work->encodeErrorCode, work->encodeErrorMsg, sizeof( work->encodeErrorMsg ) ) ) {
+		work->hasEncodeError = qtrue;
+	}
+}
+
+static qboolean SV_ParallelBatchWouldEvictDelta( const int *activeIdx, int nActive ) {
+	int64_t batchEnd = svs.nextSnapshotEntities;
+	int64_t simNext = svs.nextSnapshotEntities;
+	int i;
+
+	for ( i = 0; i < nActive; i++ ) {
+		if ( sv_snapWork[i].ctx.hasError ) {
+			return qtrue;	// preserve exact serial commit/error point on main thread
+		}
+		if ( sv_snapWork[i].valid ) {
+			batchEnd += sv_snapWork[i].entityNumbers.numSnapshotEntities;
+		}
+	}
+
+	for ( i = 0; i < nActive; i++ ) {
+		const client_t *c = &svs.clients[activeIdx[i]];
+		if ( sv_snapWork[i].valid ) {
+			simNext += sv_snapWork[i].entityNumbers.numSnapshotEntities;
+		}
+		if ( sv_snapWork[i].isMonster || c->deltaMessage <= 0 || c->state != CS_ACTIVE ) {
+			continue;
+		}
+		if ( c->netchan.outgoingSequence - c->deltaMessage >= SNAPSHOT_DELTA_LIMIT ) {
+			continue;
+		}
+		{
+			const clientSnapshot_t *oldframe = &c->frames[ c->deltaMessage & PACKET_MASK ];
+			const int64_t serialCutoff = simNext - svs.numSnapshotEntities;
+			const int64_t batchCutoff = batchEnd - svs.numSnapshotEntities;
+			if ( (int64_t)oldframe->first_entity > serialCutoff
+				&& (int64_t)oldframe->first_entity <= batchCutoff ) {
+				return qtrue;
+			}
+		}
+	}
+
+	return qfalse;
+}
+#else
+void SV_ShutdownParallelSnapshots( void ) {}
+#endif
+
+static void SV_SendClientMessages_Serial( void ) {
+	int			i;
+	int			rate;
+	client_t	*c;
+
+	// send a message to each connected client (exact stock eligibility and rate timing)
+	for ( i = 0; i < sv_maxclients->integer; i++ ) {
 		c = &svs.clients[i];
-		
-		if(!c->state)
+
+		if ( !c->state )
 			continue;		// not connected
 
-		if(c->state < CS_ACTIVE)
-			needNonTick = qtrue;
-
-		if(svs.time - c->lastSnapshotTime < c->snapshotMsec * com_timescale->value)
+		if ( svs.time - c->lastSnapshotTime < c->snapshotMsec * com_timescale->value )
 			continue;		// It's not time yet
 
-		if (!SV_IsValidSnapshotClient(c, &svs)) {
+		if ( !SV_IsValidSnapshotClient( c, &svs ) ) {
 			// Don't fill the effects buffer with old events during an outage.
 			// Keep reliable commands and queued packets for normal delivery.
 			if ( svs.time - c->lastPacketTime >= SNAPSHOT_SILENCE_MSEC ) {
@@ -1727,37 +2187,253 @@ void SV_SendClientMessages(void)
 			continue;
 		}
 
-		if(*c->downloadName)
+		if ( *c->downloadName )
 			continue;		// Client is downloading, don't send snapshots
 
-		if (SV_Netchan_HasPending(c))
-		{
+		if ( SV_Netchan_HasPending( c ) ) {
 			c->rateDelayed = qtrue;
-			needNonTick = qtrue;
 			continue;		// Drop this snapshot if the packet queue is still full or delta compression will break
 		}
 
-		rate = SV_RateMsec(c);
+		rate = SV_RateMsec( c );
 
-		if(!(c->netchan.remoteAddress.type == NA_LOOPBACK ||
-		     (sv_lanForceRate->integer && Sys_IsLANAddress(c->netchan.remoteAddress))))
-		{
-			// rate control for clients not on LAN 
-			if(rate > 0)
-			{
+		if ( !( c->netchan.remoteAddress.type == NA_LOOPBACK ||
+		        ( sv_lanForceRate->integer && Sys_IsLANAddress( c->netchan.remoteAddress ) ) ) ) {
+			// rate control for clients not on LAN
+			if ( rate > 0 ) {
 				// Not enough time since last packet passed through the line
 				c->rateDelayed = qtrue;
-				needNonTick = qtrue;
 				continue;
 			}
 		}
 
 		// generate and send a new message
-		SV_SendClientSnapshot(c);
+		SV_SendClientSnapshot( c );
 		c->lastSnapshotTime = svs.time;
 		c->rateDelayed = qfalse;
-    }
+	}
+}
 
-	svs.needNonTickSend = needNonTick;
+/*
+=======================
+SV_SendClientMessages
+=======================
+*/
+void SV_SendClientMessages(void)
+{
+	SV_DeltaCacheNewFrame();
+	snapshotListActive = qtrue;
+	snapshotListBuilt = qfalse;
+
+#ifdef __APPLE__
+	{
+		const int mode = sv_parallelSnapshots ? sv_parallelSnapshots->integer : 0;
+		const qboolean allowParallel = ( mode >= 2 ) || ( mode == 1 && com_dedicated && com_dedicated->integer );
+		const int minParallel = ( sv_netoptimize && sv_netoptimize->integer >= NETO_ALWAYS
+			&& g_netoptimize && g_netoptimize->integer ) ? 4 : 8;
+		int nWorkers = sv_parallelSnapshotsThreads ? sv_parallelSnapshotsThreads->integer : 4;
+
+		if ( nWorkers < 1 ) {
+			nWorkers = 1;
+		} else if ( nWorkers > MAX_SNAP_WORKERS ) {
+			nWorkers = MAX_SNAP_WORKERS;
+		}
+
+		if ( allowParallel && nWorkers >= 2 && sv.state == SS_GAME ) {
+			int i;
+			int eligibleNonBot = 0;
+
+			// Side-effect-free pre-check so serial mode never alters rate evaluation timing.
+			for ( i = 0; i < sv_maxclients->integer; i++ ) {
+				const client_t *c = &svs.clients[i];
+				if ( !c->state ) {
+					continue;
+				}
+				if ( svs.time - c->lastSnapshotTime < c->snapshotMsec * com_timescale->value ) {
+					continue;
+				}
+				if ( !SV_IsValidSnapshotClient( c, &svs ) || *c->downloadName || SV_Netchan_HasPending( c ) ) {
+					continue;
+				}
+				if ( !( c->netchan.remoteAddress.type == NA_LOOPBACK ||
+				        ( sv_lanForceRate->integer && Sys_IsLANAddress( c->netchan.remoteAddress ) ) ) ) {
+					if ( SV_RateMsec( c ) > 0 ) {
+						continue;
+					}
+				}
+				if ( c->netchan.remoteAddress.type != NA_BOT
+					&& !( c->gentity && ( c->gentity->r.svFlags & SVF_MONSTER ) ) ) {
+					eligibleNonBot++;
+				}
+			}
+
+			if ( eligibleNonBot >= minParallel ) {
+				int activeIdx[MAX_CLIENTS];
+				int nActive = 0;
+				qboolean hasLiveClient = qfalse;
+
+				if ( !sv_snapWork ) {
+					void *mem = NULL;
+					if ( posix_memalign( &mem, 128, MAX_CLIENTS * sizeof( svSnapParallelWork_t ) ) == 0 ) {
+						sv_snapWork = (svSnapParallelWork_t *)mem;
+						Com_Memset( sv_snapWork, 0, MAX_CLIENTS * sizeof( svSnapParallelWork_t ) );
+					}
+				}
+
+				if ( sv_snapWork && CM_PrepareParallelWorkers( nWorkers ) ) {
+					for ( i = 0; i < sv_maxclients->integer; i++ ) {
+						client_t *c = &svs.clients[i];
+						if ( !c->state ) {
+							continue;
+						}
+						if ( svs.time - c->lastSnapshotTime < c->snapshotMsec * com_timescale->value ) {
+							continue;
+						}
+						if ( !SV_IsValidSnapshotClient( c, &svs ) ) {
+							if ( svs.time - c->lastPacketTime >= SNAPSHOT_SILENCE_MSEC ) {
+								SV_DiscardCGMessages( i );
+							}
+							continue;
+						}
+						if ( *c->downloadName ) {
+							continue;
+						}
+						if ( SV_Netchan_HasPending( c ) ) {
+							c->rateDelayed = qtrue;
+							continue;
+						}
+						if ( !( c->netchan.remoteAddress.type == NA_LOOPBACK ||
+						        ( sv_lanForceRate->integer && Sys_IsLANAddress( c->netchan.remoteAddress ) ) ) ) {
+							if ( SV_RateMsec( c ) > 0 ) {
+								c->rateDelayed = qtrue;
+								continue;
+							}
+						}
+						if ( nActive < MAX_CLIENTS ) {
+							activeIdx[nActive++] = i;
+							if ( c->gentity && c->state != CS_ZOMBIE ) {
+								hasLiveClient = qtrue;
+							}
+						}
+					}
+
+					if ( nActive > 0 ) {
+						const int *activePtr = activeIdx;
+						int useWorkers = nWorkers > nActive ? nActive : nWorkers;
+						dispatch_queue_t q = dispatch_get_global_queue( QOS_CLASS_USER_INTERACTIVE, 0 );
+
+						// Hoist shared entity pre-pass once on main thread (only when a live client will use it)
+						if ( hasLiveClient ) {
+							SV_BuildSnapshotEntityList();
+						}
+
+						// Phase 1: Parallel snapshot visibility, PVS/FatPVS, anti-wallhack traces, sort & radar
+						CM_SetParallelActive( qtrue );
+						{
+							__block _Atomic int nextSlot = 0;
+							dispatch_apply( (size_t)useWorkers, q, ^(size_t workerIdx) {
+								CM_BindParallelWorker( (int)workerIdx );
+								for ( ;; ) {
+									int slot = atomic_fetch_add_explicit( &nextSlot, 1, memory_order_relaxed );
+									if ( slot >= nActive ) {
+										break;
+									}
+									SV_BuildClientSnapshot_Parallel( &svs.clients[activePtr[slot]], &sv_snapWork[slot] );
+								}
+								CM_BindParallelWorker( -1 );
+							} );
+						}
+						CM_SetParallelActive( qfalse );
+
+						if ( ++sv_commitStamp == 0 ) {
+							Com_Memset( sv_commitCachedStamp, 0, sizeof( sv_commitCachedStamp ) );
+							sv_commitStamp = 1;
+						}
+
+						if ( SV_ParallelBatchWouldEvictDelta( activeIdx, nActive ) ) {
+							// Preserve bit-exact serial delta selection & error ordering: commit and encode
+							// each client before advancing svs.nextSnapshotEntities for later clients.
+							for ( i = 0; i < nActive; i++ ) {
+								client_t *c = &svs.clients[activeIdx[i]];
+								SV_CommitClientSnapshot_Seq( c, &sv_snapWork[i] );
+								if ( !sv_snapWork[i].isMonster ) {
+									SV_EncodeClientSnapshotBody( c, &sv_snapWork[i].msg, sv_snapWork[i].msgBuf, sizeof( sv_snapWork[i].msgBuf ), NULL, qtrue );
+									if ( sv_snapWork[i].msg.overflowed ) {
+										Com_Printf( "WARNING: msg overflowed for %s\n", c->name );
+										MSG_Clear( &sv_snapWork[i].msg );
+									}
+									SV_SendMessageToClient( &sv_snapWork[i].msg, c );
+								}
+								c->lastSnapshotTime = svs.time;
+								c->rateDelayed = qfalse;
+							}
+						} else {
+							// Sequential Bridge: Commit entity states into deduplicating ring in exact client order
+							for ( i = 0; i < nActive; i++ ) {
+								SV_CommitClientSnapshot_Seq( &svs.clients[activePtr[i]], &sv_snapWork[i] );
+							}
+
+							// Phase 2: Parallel delta compression + Huffman packet encoding into per-client buffers
+							sv_parallelDeltaActive = qtrue;
+							MSG_SetParallelWrite( qtrue );
+							{
+								__block _Atomic int nextSlot = 0;
+								dispatch_apply( (size_t)useWorkers, q, ^(size_t workerIdx) {
+									sv_workerSlot = (int)workerIdx;
+									for ( ;; ) {
+										int slot = atomic_fetch_add_explicit( &nextSlot, 1, memory_order_relaxed );
+										if ( slot >= nActive ) {
+											break;
+										}
+										SV_EncodeClientSnapshot_Parallel( &svs.clients[activePtr[slot]], &sv_snapWork[slot] );
+									}
+									sv_workerSlot = -1;
+								} );
+							}
+							MSG_SetParallelWrite( qfalse );
+							sv_parallelDeltaActive = qfalse;
+
+							// Phase 3: Sequential deferred error/DPrintf + UDP send + stats in exact client order
+							for ( i = 0; i < nActive; i++ ) {
+								client_t *c = &svs.clients[activeIdx[i]];
+								if ( sv_snapWork[i].hasEncodeError ) {
+									Com_Error( sv_snapWork[i].encodeErrorCode, "%s", sv_snapWork[i].encodeErrorMsg );
+								}
+								if ( sv_snapWork[i].dprintfFlags & SNAP_DPRINTF_OUTDATED_PKT ) {
+									Com_DPrintf( "%s: Delta request from out of date packet.\n", c->name );
+								}
+								if ( sv_snapWork[i].dprintfFlags & SNAP_DPRINTF_OUTDATED_ENTS ) {
+									Com_DPrintf( "%s: Delta request from out of date entities.\n", c->name );
+								}
+								if ( sv_snapWork[i].dprintfFlags & SNAP_DPRINTF_AREA_BYTES ) {
+									Com_DPrintf( "WARNING: area bytes exceeds 255!  Bad!  Bad!" );
+								}
+								if ( !sv_snapWork[i].isMonster ) {
+#ifdef USE_VOIP
+									if ( sv_snapWork[i].ackSnapshot ) {
+										SV_WriteVoipToClient( c, &sv_snapWork[i].msg );
+									}
+#endif
+									if ( sv_snapWork[i].msg.overflowed ) {
+										Com_Printf( "WARNING: msg overflowed for %s\n", c->name );
+										MSG_Clear( &sv_snapWork[i].msg );
+									}
+									SV_SendMessageToClient( &sv_snapWork[i].msg, c );
+								}
+								c->lastSnapshotTime = svs.time;
+								c->rateDelayed = qfalse;
+							}
+						}
+					}
+
+					snapshotListActive = qfalse;
+					return;
+				}
+			}
+		}
+	}
+#endif
+
+	SV_SendClientMessages_Serial();
 	snapshotListActive = qfalse;
 }

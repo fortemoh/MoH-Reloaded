@@ -214,6 +214,16 @@ then buffer them and make sure they get sent in correct order
 void SV_Netchan_Transmit( client_t *client, msg_t *msg)
 {
 	MSG_WriteByte( msg, svc_EOF );
+	if ( msg->overflowed ) {
+		Com_Printf( "WARNING: msg overflowed for %s\n", client->name );
+		MSG_Clear( msg );
+		MSG_WriteByte( msg, svc_EOF );
+	}
+	// Clear trailing unwritten byte when bitstream ends on an exact byte boundary:
+	// MSG_WriteBits sets cursize = (bit >> 3) + 1 without writing data[cursize - 1].
+	if ( !msg->oob && ( msg->bit & 7 ) == 0 && msg->cursize > 0 && msg->cursize <= msg->maxsize ) {
+		msg->data[msg->cursize - 1] = 0;
+	}
 
 	if (SV_Netchan_HasPending(client))
 	{

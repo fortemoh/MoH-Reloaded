@@ -1258,8 +1258,10 @@ void SV_Init (void)
 	sv_mapChecksum = Cvar_Get ("sv_mapChecksum", "", CVAR_ROM | (com_target_game->integer > TG_MOH ? CVAR_SERVERINFO : 0));
 	sv_drawentities = Cvar_Get( "sv_drawentities", "1", 0 );
 	sv_deeptracedebug = Cvar_Get( "sv_deeptracedebug", "0", 0 );
-    sv_netoptimize = Cvar_Get("sv_netoptimize", "0", 0);
+	sv_netoptimize = Cvar_Get("sv_netoptimize", "0", 0);
 	sv_netoptimize_vistime = Cvar_Get("sv_netoptimize_vistime", "200", 0);
+	sv_parallelSnapshots = Cvar_Get("sv_parallelSnapshots", "0", 0);
+	sv_parallelSnapshotsThreads = Cvar_Get("sv_parallelSnapshotsThreads", "4", 0);
 	// Added in Reloaded: see SV_FatPVS
 	sv_fatpvs = Cvar_Get("sv_fatpvs", "32", CVAR_ARCHIVE);
 	Cvar_CheckRange(sv_fatpvs, 0, 64, qfalse);
@@ -1342,6 +1344,7 @@ before Sys_Quit or SyScriptError
 */
 void SV_Shutdown( const char *finalmsg ) {
 	SV_SnapshotListReset();
+	SV_ShutdownParallelSnapshots();
 
 	if ( !com_sv_running || !com_sv_running->integer ) {
 		return;

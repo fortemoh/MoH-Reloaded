@@ -21,11 +21,70 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 */
 #include "q_shared.h"
 #include "qcommon.h"
+#include <atomic>
+#include <mutex>
+#include <stdarg.h>
 
 static huff_t msgHuff;
 static huffCodeTable_t msgHuffCodes;
 
 qboolean msgInit = qfalse;
+static std::once_flag msgHuffOnce;
+static std::atomic<bool> msgParallelWrite{false};
+
+typedef struct {
+	bool	active;
+	int		code;
+	char	msg[128];
+} msgParallelError_t;
+
+static thread_local msgParallelError_t msgParallelError;
+
+void MSG_SetParallelWrite( qboolean active ) {
+	msgParallelWrite.store( active != qfalse, std::memory_order_release );
+}
+
+void MSG_ClearParallelError( void ) {
+	msgParallelError.active = false;
+	msgParallelError.code = 0;
+	msgParallelError.msg[0] = '\0';
+}
+
+qboolean MSG_TakeParallelError( int *outCode, char *outMsg, size_t outSize ) {
+	if ( !msgParallelError.active ) {
+		return qfalse;
+	}
+	if ( outCode ) {
+		*outCode = msgParallelError.code;
+	}
+	if ( outMsg && outSize > 0 ) {
+		Q_strncpyz( outMsg, msgParallelError.msg, outSize );
+	}
+	msgParallelError.active = false;
+	return qtrue;
+}
+
+static void MSG_ParallelOrError( msg_t *msg, int code, const char *fmt, ... ) {
+	char	buf[128];
+	va_list	ap;
+
+	va_start( ap, fmt );
+	Q_vsnprintf( buf, sizeof( buf ), fmt, ap );
+	va_end( ap );
+
+	if ( msgParallelWrite.load( std::memory_order_relaxed ) ) {
+		if ( !msgParallelError.active ) {
+			msgParallelError.active = true;
+			msgParallelError.code = code;
+			Q_strncpyz( msgParallelError.msg, buf, sizeof( msgParallelError.msg ) );
+		}
+		if ( msg ) {
+			msg->overflowed = qtrue;
+		}
+		return;
+	}
+	Com_Error( code, "%s", buf );
+}
 
 int oldsize = 0;
 
@@ -113,18 +172,14 @@ Handles byte ordering and avoids alignment errors
 void MSG_initHuffman( void );
 
 void MSG_Init( msg_t *buf, byte *data, size_t length ) {
-	if (!msgInit) {
-		MSG_initHuffman();
-	}
+	MSG_initHuffman();
 	Com_Memset (buf, 0, sizeof(*buf));
 	buf->data = data;
 	buf->maxsize = length;
 }
 
 void MSG_InitOOB( msg_t *buf, byte *data, size_t length ) {
-	if (!msgInit) {
-		MSG_initHuffman();
-	}
+	MSG_initHuffman();
 	Com_Memset (buf, 0, sizeof(*buf));
 	buf->data = data;
 	buf->maxsize = length;
@@ -242,32 +297,15 @@ int MSG_ReadNegateValue(int value, int bits)
 void MSG_WriteBits( msg_t *msg, int value, int bits ) {
 	int	i;
 
-	oldsize += bits;
-
 	if ( msg->overflowed ) {
 		return;
 	}
 
 	if ( bits == 0 || bits < -31 || bits > 32 ) {
-		Com_Error( ERR_DROP, "MSG_WriteBits: bad bits %i", bits );
+		MSG_ParallelOrError( msg, ERR_DROP, "MSG_WriteBits: bad bits %i", bits );
+		return;
 	}
 
-	// check for overflows
-	if ( bits != 32 ) {
-		if ( bits > 0 ) {
-			if ( value < 0 || (unsigned int)value > ( ( 1u << bits ) - 1u ) ) {
-				overflows++;
-			}
-		} else {
-			int	r;
-
-			r = (int)( 1u << ( -bits - 1 ) );
-
-			if ( value > r - 1 || value < -r ) {
-				overflows++;
-			}
-		}
-	}
 	if ( bits < 0 ) {
 		bits = -bits;
 		value = MSG_WriteNegateValue(value, bits);
@@ -297,7 +335,8 @@ void MSG_WriteBits( msg_t *msg, int value, int bits ) {
 			msg->bit += 32;
 		}
 		else {
-			Com_Error(ERR_DROP, "can't write %d bits", bits);
+			MSG_ParallelOrError( msg, ERR_DROP, "can't write %d bits", bits );
+			return;
 		}
 	} else {
 		value &= (0xffffffff>>(32-bits));
@@ -425,8 +464,10 @@ int MSG_ReadBits( msg_t *msg, int bits ) {
 
 void MSG_WriteChar( msg_t *sb, int c ) {
 #ifdef PARANOID
-	if (c < -128 || c > 127)
-		Com_Error (ERR_FATAL, "MSG_WriteChar: range error");
+	if (c < -128 || c > 127) {
+		MSG_ParallelOrError (sb, ERR_FATAL, "MSG_WriteChar: range error");
+		return;
+	}
 #endif
 
 	MSG_WriteBits( sb, c, 8 );
@@ -434,8 +475,10 @@ void MSG_WriteChar( msg_t *sb, int c ) {
 
 void MSG_WriteByte( msg_t *sb, int c ) {
 #ifdef PARANOID
-	if (c < 0 || c > 255)
-		Com_Error (ERR_FATAL, "MSG_WriteByte: range error");
+	if (c < 0 || c > 255) {
+		MSG_ParallelOrError (sb, ERR_FATAL, "MSG_WriteByte: range error");
+		return;
+	}
 #endif
 
 	MSG_WriteBits( sb, c, 8 );
@@ -450,8 +493,10 @@ void MSG_WriteData( msg_t *buf, const void *data, size_t length ) {
 
 void MSG_WriteShort( msg_t *sb, int c ) {
 #ifdef PARANOID
-	if (c < ((short)0x8000) || c > (short)0x7fff)
-		Com_Error (ERR_FATAL, "MSG_WriteShort: range error");
+	if (c < ((short)0x8000) || c > (short)0x7fff) {
+		MSG_ParallelOrError (sb, ERR_FATAL, "MSG_WriteShort: range error");
+		return;
+	}
 #endif
 
 	MSG_WriteBits( sb, c, 16 );
@@ -485,7 +530,9 @@ void MSG_WriteString( msg_t *sb, const char *s ) {
 
 		l = strlen( s );
 		if ( l >= MAX_STRING_CHARS ) {
-			Com_Printf("MSG_WriteString: MAX_STRING_CHARS");
+			if ( !msgParallelWrite.load( std::memory_order_relaxed ) ) {
+				Com_Printf("MSG_WriteString: MAX_STRING_CHARS");
+			}
 			MSG_WriteByte(sb, 0);
 			return;
 		}
@@ -507,7 +554,9 @@ void MSG_WriteBigString( msg_t *sb, const char *s ) {
 
 		l = strlen( s );
 		if ( l >= BIG_INFO_STRING ) {
-			Com_Printf("MSG_WriteString: BIG_INFO_STRING");
+			if ( !msgParallelWrite.load( std::memory_order_relaxed ) ) {
+				Com_Printf("MSG_WriteString: BIG_INFO_STRING");
+			}
 			MSG_WriteByte(sb, 0);
 			return;
 		}
@@ -536,7 +585,9 @@ void MSG_WriteScrambledString_ver_15(msg_t* sb, const char* s) {
 #if NET_MESSAGE_PROFILING
 			strstats[0]++;
 #endif
-			Com_Printf("MSG_WriteString: MAX_STRING_CHARS");
+			if ( !msgParallelWrite.load( std::memory_order_relaxed ) ) {
+				Com_Printf("MSG_WriteString: MAX_STRING_CHARS");
+			}
 			MSG_WriteByte(sb, StrCharToNetByte[0]);
 			return;
 		}
@@ -569,7 +620,9 @@ void MSG_WriteScrambledBigString_ver_15(msg_t* sb, const char* s) {
 #if NET_MESSAGE_PROFILING
 			strstats[0]++;
 #endif
-			Com_Printf("MSG_WriteString: BIG_INFO_STRING");
+			if ( !msgParallelWrite.load( std::memory_order_relaxed ) ) {
+				Com_Printf("MSG_WriteString: BIG_INFO_STRING");
+			}
 			MSG_WriteByte(sb, StrCharToNetByte[0]);
 			return;
 		}
@@ -1104,7 +1157,6 @@ void MSG_WriteDeltaUsercmdKey( msg_t *msg, int key, usercmd_t *from, usercmd_t *
 	{
 		// no change
 		MSG_WriteBits(msg, 0, 1);
-		oldsize += 7;
 		return;
 	}
 
@@ -1164,7 +1216,6 @@ void MSG_WriteDeltaEyeInfo(msg_t* msg, usereyes_t* from, usereyes_t* to) {
 	}
 	else {
 		MSG_WriteBits(msg, 0, 1);
-		oldsize += 7;
 	}
 }
 
@@ -2039,7 +2090,6 @@ void MSG_WriteRegular_ver_15(msg_t* sb, int bits, int size, const void* toF)
 
 		if (fullFloat == 0.0f) {
 			MSG_WriteBits(sb, 0, 1);
-			oldsize += FLOAT_INT_BITS;
 		}
 		else {
 			MSG_WriteBits(sb, 1, 1);
@@ -2170,7 +2220,6 @@ void MSG_WriteRegular_ver_6(msg_t* sb, int bits, int size, const void* toF)
 
 		if (fullFloat == 0.0f) {
 			MSG_WriteBits(sb, 0, 1);
-			oldsize += FLOAT_INT_BITS;
 		}
 		else {
 			MSG_WriteBits(sb, 1, 1);
@@ -2343,7 +2392,8 @@ void MSG_WriteDeltaEntity( msg_t *msg, struct entityState_s *from, struct entity
 	}
 
 	if ( to->number < 0 || to->number >= MAX_GENTITIES ) {
-		Com_Error (ERR_FATAL, "MSG_WriteDeltaEntity: Bad entity number: %i", to->number );
+		MSG_ParallelOrError (msg, ERR_FATAL, "MSG_WriteDeltaEntity: Bad entity number: %i", to->number );
+		return;
 	}
 
     // Byte-identical states give no field delta in either protocol
@@ -2393,8 +2443,6 @@ void MSG_WriteDeltaEntity( msg_t *msg, struct entityState_s *from, struct entity
 
 	MSG_WriteByte( msg, lc );	// # of changes
 
-	oldsize += numFields;
-
 	for ( i = 0, field = entityStateFields ; i < lc ; i++, field++ ) {
 		fromF = (byte *)from + field->offset;
 		toF = (byte *)to + field->offset;
@@ -2442,8 +2490,8 @@ void MSG_WriteDeltaEntity( msg_t *msg, struct entityState_s *from, struct entity
 				MSG_WritePackedSimple(msg, *(int*)toF, field->bits);
 				break;
 			default:
-				Com_Error( ERR_DROP, "MSG_WriteDeltaEntity: unrecognized entity field type %i for field %i\n", field->bits, i );
-				break;
+				MSG_ParallelOrError( msg, ERR_DROP, "MSG_WriteDeltaEntity: unrecognized entity field type %i for field %i\n", field->bits, i );
+				return;
 		}
 	}
 }
@@ -3738,8 +3786,6 @@ void MSG_WriteDeltaPlayerstate(msg_t *msg, struct playerState_s *from, struct pl
 
 	MSG_WriteByte( msg, lc );	// # of changes
 
-	oldsize += numFields - lc;
-
 	for ( i = 0, field = playerStateFields ; i < lc ; i++, field++ ) {
 		fromF = (int *)( (byte *)from + field->offset );
 		toF = (int *)( (byte *)to + field->offset );
@@ -3827,7 +3873,6 @@ void MSG_WriteDeltaPlayerstate(msg_t *msg, struct playerState_s *from, struct pl
 
 	if (!statsbits && !activeitemsbits && !ammobits && !ammo_amountbits && !max_ammo_amountbits) {
 		MSG_WriteBits( msg, 0, 1 );	// no change
-		oldsize += 5;
 		return;
 	}
 	MSG_WriteBits( msg, 1, 1 );	// changed
@@ -4336,27 +4381,29 @@ int msg_hData[256] = {
 #include "msg_huff_table.h"
 
 void MSG_initHuffman( void ) {
-	int i;
+	std::call_once( msgHuffOnce, []() {
+		int i;
 
-	static_assert(HUFF_PREFIX_BITS == 11, "msg_huff_table.h requires HUFF_PREFIX_BITS == 11");
-	msgInit = qtrue;
+		static_assert(HUFF_PREFIX_BITS == 11, "msg_huff_table.h requires HUFF_PREFIX_BITS == 11");
 
-	// Hydrate the exact static msgHuff tree (513 nodes) and 11-bit lookup table
-	// directly from compile-time constants instead of running 1,053,340 Huff_addRef updates.
-	Com_Memset(&msgHuff, 0, sizeof(msgHuff));
-	msgHuff.blocNode = MSG_HUFF_NODE_COUNT;
-	for (i = 0; i < MSG_HUFF_NODE_COUNT; i++) {
-		node_t *n = &msgHuff.nodeList[i];
-		const msgHuffNodeDesc_t *d = &msgHuffNodes[i];
-		n->left   = (d->left   >= 0) ? &msgHuff.nodeList[d->left]   : NULL;
-		n->right  = (d->right  >= 0) ? &msgHuff.nodeList[d->right]  : NULL;
-		n->parent = (d->parent >= 0) ? &msgHuff.nodeList[d->parent] : NULL;
-		n->symbol = d->symbol;
-	}
-	msgHuff.tree = &msgHuff.nodeList[MSG_HUFF_ROOT_IDX];
-	for (i = 0; i < HMAX; i++) {
-		msgHuff.loc[i] = (msgHuffLocIdx[i] >= 0) ? &msgHuff.nodeList[msgHuffLocIdx[i]] : NULL;
-	}
-	msgHuff.loc[NYT] = &msgHuff.nodeList[0];
-	msgHuffCodes = msgHuffCodesStatic;
+		// Hydrate the exact static msgHuff tree (513 nodes) and 11-bit lookup table
+		// directly from compile-time constants instead of running 1,053,340 Huff_addRef updates.
+		Com_Memset(&msgHuff, 0, sizeof(msgHuff));
+		msgHuff.blocNode = MSG_HUFF_NODE_COUNT;
+		for (i = 0; i < MSG_HUFF_NODE_COUNT; i++) {
+			node_t *n = &msgHuff.nodeList[i];
+			const msgHuffNodeDesc_t *d = &msgHuffNodes[i];
+			n->left   = (d->left   >= 0) ? &msgHuff.nodeList[d->left]   : NULL;
+			n->right  = (d->right  >= 0) ? &msgHuff.nodeList[d->right]  : NULL;
+			n->parent = (d->parent >= 0) ? &msgHuff.nodeList[d->parent] : NULL;
+			n->symbol = d->symbol;
+		}
+		msgHuff.tree = &msgHuff.nodeList[MSG_HUFF_ROOT_IDX];
+		for (i = 0; i < HMAX; i++) {
+			msgHuff.loc[i] = (msgHuffLocIdx[i] >= 0) ? &msgHuff.nodeList[msgHuffLocIdx[i]] : NULL;
+		}
+		msgHuff.loc[NYT] = &msgHuff.nodeList[0];
+		msgHuffCodes = msgHuffCodesStatic;
+		msgInit = qtrue;
+	} );
 }

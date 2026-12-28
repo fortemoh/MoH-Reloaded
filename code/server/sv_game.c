@@ -571,10 +571,14 @@ void SV_WriteCGMToClient (client_t *client, msg_t *msg)
 					MSG_WriteBits(msg, *data, bits);
 					data++;
 				} else if(bits <= 16) {
-					MSG_WriteBits(msg, *(short*)data, bits);
+					short v16;
+					memcpy(&v16, data, sizeof(v16));
+					MSG_WriteBits(msg, v16, bits);
 					data+=2;
 				} else if(bits <= 32) {
-					MSG_WriteBits(msg, *(int*)data, bits);
+					int v32;
+					memcpy(&v32, data, sizeof(v32));
+					MSG_WriteBits(msg, v32, bits);
 					data+=4;
 				}
 

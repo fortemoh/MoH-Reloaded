@@ -644,7 +644,7 @@ static qboolean CM_ShotHeights(const traceWork_t *tw, const cbrush_t *b, float *
     float       enter = 0, leave = 1, t0, t1, z0, z1;
     int         i;
 
-    if (sphere.use) {
+    if (tw->sphere.use) {
         *bottom = -WORLD_SIZE;
         *top    = WORLD_SIZE;
         return qtrue;
