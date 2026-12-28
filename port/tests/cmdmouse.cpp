@@ -46,6 +46,8 @@ void Cbuf_AddText(const char *) { assert(false); }
 void Cvar_Set(const char *, const char *) { assert(false); }
 int64_t Sys_Microseconds() { return 1000; }
 signed char ClampChar(int n) { return n < -128 ? -128 : n > 127 ? 127 : n; }
+static const char *keyArgs[] = {"", "184", "1000"}; // a wheel key, and the time of its event
+char *Cmd_Argv(int arg) { return (char *)keyArgs[arg]; }
 void Com_Error(int, const char *, ...) { abort(); }
 int Com_HashKey(char *, int) { return 0; }
 float AngleNormalize180(float) { abort(); }
@@ -160,6 +162,19 @@ int main()
     sample(0, 1);
     assert(viewInputs == 1);
 
+    // A jump on the wheel is pressed and released at one time. The preview shows it, and the commands hold it
+    // for a server's frame.
+    cl.cmdNumber = 1;
+    com_frameTime = 1000;
+    IN_UpDown();
+    IN_UpUp();
+    usercmd_t preview;
+    float phase;
+    assert(CL_GetLiveUserCmd(&preview, &phase) && preview.upmove == 127);
+    for (; com_frameTime < 1100; com_frameTime += 10) {
+        assert(CL_CreateCmd().upmove == (com_frameTime < 1050 ? 127 : 0));
+    }
+
     // A video restart can recapture the window before play or the view resumes.
     in_guimouse = qtrue;
     clc.state = CA_PRIMED;
@@ -204,5 +219,5 @@ int main()
     checkAim(3, 6, 3);
     checkAim(6, 3, 6);
     checkAim(10, 3, 10);
-    puts("mouse commands, click aim, preview, pause, gamestate, view and input ownership passed");
+    puts("mouse commands, wheel jump, click aim, preview, pause, gamestate, view and input ownership passed");
 }

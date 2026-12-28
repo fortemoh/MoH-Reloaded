@@ -59,6 +59,8 @@ static qboolean	cmd_subSend;		// the newest usercmd is an early one or the split
 static qboolean	cmd_eventSeen;		// a starting event since the last usercmd
 static int		cmd_prevNow;		// the server time of the frame before
 static qboolean	cmd_upHeld;			// the jump key held at the last usercmd
+#define JUMP_TAP_MSEC	50			// a stock server's frame: it takes a jump from the last usercmd before each
+static int		cmd_jumpTapTime = -JUMP_TAP_MSEC;	// com_frameTime of the usercmd that took a wheel's jump
 static cvar_t	*cl_nullbinds;		// a pair's two keys never cancel out: the newest press wins (CL_PairKey)
 
 /*
@@ -457,6 +459,11 @@ void CL_AdjustAngles( void ) {
 	cl.viewangles[PITCH] += speed*cl_pitchspeed->value * CL_KeyState (&in_lookdown);
 }
 
+// A wheel notch is a press and a release at one time.
+static qboolean CL_JumpTap( void ) {
+	return in_up.wasPressed && !in_up.active && !in_up.msec;
+}
+
 /*
 ================
 CL_KeyMove
@@ -466,6 +473,7 @@ Sets the usercmd_t based on key states
 */
 template<class Sample>
 static void CL_KeyMove( usercmd_t *cmd, Sample sample ) {
+	const qboolean	jumpTap = CL_JumpTap() || com_frameTime - cmd_jumpTapTime < JUMP_TAP_MSEC;
 	int		movespeed;
 	int		forward, side, up;
 
@@ -483,6 +491,9 @@ static void CL_KeyMove( usercmd_t *cmd, Sample sample ) {
 
 	up += movespeed * sample( &in_up );
 	up -= movespeed * sample( &in_down );
+	if ( jumpTap && !up ) {
+		up = movespeed;
+	}
 
 	forward += movespeed * sample( &in_forward );
 	forward -= movespeed * sample( &in_back );
@@ -767,6 +778,7 @@ CL_ClearButtons
 */
 void CL_ClearButtons( void ) {
 	memset( in_buttons, 0, sizeof( in_buttons ) );
+	in_up.wasPressed = qfalse;
 	// Discard both the open command and the previous smoothing sample.
 	cl.pendingMouse = {};
 	memset( cl.mouseDx, 0, sizeof( cl.mouseDx ) );
@@ -884,7 +896,11 @@ usercmd_t CL_CreateCmd( void ) {
 	CL_CmdButtons( &cmd, true );
 
 	// get basic movement from keyboard
+	if ( CL_JumpTap() ) {
+		cmd_jumpTapTime = com_frameTime;
+	}
 	CL_KeyMove( &cmd, CL_KeyState );
+	in_up.wasPressed = qfalse;
 
 	// get basic movement from mouse
 	if ( !cmd_interval ) {
@@ -1497,7 +1513,7 @@ static int CL_CmdStartEvent( void ) {
 	if ( in_buttons[0].wasPressed || in_buttons[1].wasPressed ) {
 		return 1;
 	}
-	return !cmd_upHeld && ( in_up.active || in_up.msec ) ? 2 : 0;
+	return !cmd_upHeld && ( in_up.active || in_up.msec || in_up.wasPressed ) ? 2 : 0;
 }
 
 /*
