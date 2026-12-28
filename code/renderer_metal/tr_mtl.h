@@ -177,6 +177,7 @@ extern "C" {
 // happens in mbEndFrame, after the frame is committed, and the drawable is taken only there. Drawing and
 // clearing may happen at any point of a frame (the 2D exports draw outside the render-command queue).
 qboolean	mbInit( void *metalLayer );		// CAMetalLayer *; creates the device/queue once, binds the layer
+void		mbSetDisplay( qboolean windowed, qboolean active, unsigned int displayID, double refreshSeconds );	// composited window vs fullscreen, active/visible, display ID, and refresh period (0 if unknown)
 void		mbShutdown( void );					// waits for the GPU, releases the layer and per-window objects
 void		mbSetGamma( const unsigned char red[256], const unsigned char green[256], const unsigned char blue[256] );	// applied in the final pass
 void		mbEndFrame( void );					// final pass into the drawable, present, commit, frame pacing

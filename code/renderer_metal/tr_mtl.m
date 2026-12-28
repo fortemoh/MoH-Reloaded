@@ -120,6 +120,11 @@ static id<MTLSharedEvent>			mb_frameEvent;		// the GPU signals each frame's seri
 
 // drawable acquisition (see the top of the file)
 static qboolean						mb_vsync;
+static qboolean						mb_windowed;		// composited window (qfalse: direct-to-display fullscreen)
+static qboolean						mb_displayActive = qtrue;	// key, visible, unminimized, no modal dialog
+static uint32_t						mb_displayID;		// current CGDirectDisplayID (0 if unknown)
+static uint64_t						mb_refresh;			// mach time: the window's display refresh period (0 in fullscreen or unknown)
+static uint64_t						mb_displayRefresh;	// mach time: current display's refresh period in any mode (0 if unknown)
 static id<CAMetalDrawable>			mb_nextDrawable;	// vsync: acquired at the end of the previous frame
 static pthread_t					mb_acquireThread;	// no vsync: keeps mb_readyDrawable filled
 static qboolean						mb_acquireThreadRunning;
@@ -1316,6 +1321,52 @@ static void MB_WaitFrame( uint64_t serial )
 	MB_WaitSubmission( mb_submitted[slot] );
 	if ( mb_frameEvent.signaledValue < serial ) {
 		mb_frameEvent.signaledValue = serial;
+	}
+}
+
+// Cached Mach timebase for host-tick / nanosecond / millisecond conversions.
+static mach_timebase_info_data_t MB_Timebase( void )
+{
+	static dispatch_once_t once;
+	static mach_timebase_info_data_t tb;
+
+	dispatch_once( &once, ^{
+		mach_timebase_info( &tb );
+	} );
+	return tb;
+}
+
+// The mach time of a duration in seconds (the CACurrentMediaTime clock)
+static uint64_t MB_HostTicks( double seconds )
+{
+	mach_timebase_info_data_t tb = MB_Timebase();
+
+	return seconds > 0.0 ? (uint64_t)( seconds * 1e9 * tb.denom / tb.numer ) : 0;
+}
+
+void mbSetDisplay( qboolean windowed, qboolean active, unsigned int displayID, double refreshSeconds )
+{
+	qboolean nextWindowed = windowed ? qtrue : qfalse;
+	qboolean nextActive = active ? qtrue : qfalse;
+	uint32_t nextDisplayID = (uint32_t)displayID;
+	uint64_t nextDisplay = refreshSeconds > 0.0 && refreshSeconds <= 1.0 ? MB_HostTicks( refreshSeconds ) : 0;
+	uint64_t nextRefresh = nextWindowed ? nextDisplay : 0;
+	qboolean prevWindowed = mb_windowed;
+	uint32_t prevDisplayID = mb_displayID;
+	uint64_t prevDisplay = mb_displayRefresh;
+
+	mb_windowed = nextWindowed;
+	mb_displayActive = nextActive;
+	mb_displayID = nextDisplayID;
+	mb_displayRefresh = nextDisplay;
+	mb_refresh = nextRefresh;
+	if ( prevWindowed != nextWindowed || prevDisplay != nextDisplay || prevDisplayID != nextDisplayID ) {
+		MB_CancelLatePresent();
+		os_unfair_lock_lock( &mb_readyLock );
+		mb_readySince = 0;
+		os_unfair_lock_unlock( &mb_readyLock );
+		mb_frameEnd = mb_frameInterval = mb_viewEnd = 0;
+		memset( mb_hadDrawable, 0, sizeof( mb_hadDrawable ) );
 	}
 }
 

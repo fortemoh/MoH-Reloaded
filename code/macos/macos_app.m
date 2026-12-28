@@ -96,15 +96,20 @@ void MacOS_InitApp( void )
 
 	@autoreleasepool
 	{
-		[NSApplication sharedApplication];
-		[NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
-
 		// the defaults SDL registers: a held key repeats instead of opening the accent popup, no momentum
-		// scrolling, no windows restored at the next start
+		// scrolling, no windows restored at the next start. Registered before [NSApplication sharedApplication]
+		// so AppKit reads them during initialization. The last one is ours (AppKit's switch, for this process
+		// only): AppKit saves the windows' state for that restore all the same, ~20 s after the start and after
+		// changes to the windows, and waits for the window server meanwhile: one frame of 10 to 15 ms in the
+		// middle of play (macOS 27.3)
 		[[NSUserDefaults standardUserDefaults] registerDefaults:@{
 			@"ApplePressAndHoldEnabled": @NO,
 			@"AppleMomentumScrollSupported": @NO,
-			@"ApplePersistenceIgnoreState": @YES }];
+			@"ApplePersistenceIgnoreState": @YES,
+			@"NSPersistentUIShouldDisableAsWorkaround": @YES }];
+
+		[NSApplication sharedApplication];
+		[NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
 
 		MacOS_CreateMenu();
 

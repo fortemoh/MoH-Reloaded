@@ -38,8 +38,9 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 //   (r_fullscreenStretch; docs/METAL_PORT_PLAN.md 3.1 #60, #68). Losing
 //   the focus minimizes the window, as SDL does;
 // - borderless fullscreen, r_fullscreen 1 + r_noborder 1: a native fullscreen Space at the desktop resolution, or
-//   with r_borderlessWindow 1 a borderless window over the screen at the normal level, the dock and menu bar
-//   hidden while the game is in front (no Space animation when switching away or at vid_restart).
+//   with r_borderlessWindow 1 a borderless window over the screen, the dock and menu bar hidden while the game is
+//   in front (no Space animation when switching away or at vid_restart); both at the menu bar's level while the game
+//   is in front, at the normal level behind another application (MTLimp_UpdateLevel).
 // Both fullscreen modes go direct to display (the compositor is bypassed) and have no window shadow: a shadow needs
 // an offscreen pass over the layer, so the layer can't go direct.
 //
@@ -99,7 +100,9 @@ static MacOSWindowDelegate	*mac_windowDelegate;
 static macWindowMode_t		mac_windowMode;
 
 static CGDirectDisplayID	mac_display;			// the window's display
+static qboolean				mac_displayKnown;		// mac_window.screen resolved to mac_display
 static qboolean				mac_exclusiveActive;	// the exclusive window is up (not minimized for a focus loss)
+static qboolean				mac_exitingFullScreen;	// between windowWillExitFullScreen and Did/DidFailExitFullScreen
 static NSRect				mac_gameRect;			// the game's image in the content view, in points (MacOS_GameRect)
 static NSMutableArray<MacOSCoverWindow *>	*mac_covers;	// r_blackOutDisplays: one per other display, kept for reuse
 static qboolean				mac_inDialog;			// between MacOS_DialogBegin and MacOS_DialogEnd: no covers
@@ -117,6 +120,8 @@ static cvar_t *r_fullscreenStretch; // exclusive fullscreen at another size than
 static void MTLimp_EnterExclusive( void );
 static void MTLimp_LeaveExclusive( qboolean minimize );
 static void MTLimp_UpdateCovers( void );
+static void MTLimp_UpdateDisplay( NSScreen *screen );
+static void MTLimp_UpdateLevel( void );
 static void MTLimp_HideCovers( void );
 
 @implementation MacOSWindow
@@ -343,6 +348,8 @@ static void MTLimp_HideCovers( void );
 {
 	if( mac_windowMode == MAC_EXCLUSIVE )
 		MTLimp_EnterExclusive();
+	MTLimp_UpdateDisplay( mac_window.screen );
+	MTLimp_UpdateLevel();
 	MTLimp_UpdateCovers();
 }
 
@@ -350,11 +357,14 @@ static void MTLimp_HideCovers( void );
 {
 	if( mac_windowMode == MAC_EXCLUSIVE )
 		MTLimp_LeaveExclusive( qtrue );
+	MTLimp_UpdateDisplay( mac_window.screen );
+	MTLimp_UpdateLevel();
 	MTLimp_UpdateCovers();
 }
 
 - (void)windowDidMiniaturize:(NSNotification *)notification
 {
+	MTLimp_UpdateDisplay( mac_window.screen );
 	MTLimp_UpdateCovers();
 }
 
@@ -362,22 +372,41 @@ static void MTLimp_HideCovers( void );
 {
 	if( mac_windowMode == MAC_EXCLUSIVE )
 		MTLimp_EnterExclusive();
+	MTLimp_UpdateDisplay( mac_window.screen );
+	MTLimp_UpdateLevel();
 	MTLimp_UpdateCovers();
 }
 
 // the Space: covered once it is entered, uncovered when it starts to close
 - (void)windowDidEnterFullScreen:(NSNotification *)notification
 {
+	mac_exitingFullScreen = qfalse;
+	MTLimp_UpdateDisplay( mac_window.screen );
+	MTLimp_UpdateLevel();
 	MTLimp_UpdateCovers();
 }
 
 - (void)windowWillExitFullScreen:(NSNotification *)notification
 {
+	mac_exitingFullScreen = qtrue;
 	MTLimp_HideCovers();
+	MTLimp_UpdateLevel();
+	MTLimp_UpdateDisplay( mac_window.screen );
 }
 
 - (void)windowDidExitFullScreen:(NSNotification *)notification
 {
+	mac_exitingFullScreen = qfalse;
+	MTLimp_UpdateDisplay( mac_window.screen );
+	MTLimp_UpdateLevel();
+	MTLimp_UpdateCovers();
+}
+
+- (void)windowDidFailToExitFullScreen:(NSWindow *)window
+{
+	mac_exitingFullScreen = qfalse;
+	MTLimp_UpdateDisplay( mac_window.screen );
+	MTLimp_UpdateLevel();
 	MTLimp_UpdateCovers();
 }
 
@@ -396,6 +425,13 @@ static void MTLimp_HideCovers( void );
 {
 	// the drawable keeps its size until the vid_restart that the input side queues (macos_input.m)
 	mac_layer.contentsScale = mac_window.backingScaleFactor;
+	MTLimp_UpdateDisplay( mac_window.screen );
+	MTLimp_UpdateCovers();
+}
+
+- (void)windowDidChangeOcclusionState:(NSNotification *)notification
+{
+	MTLimp_UpdateDisplay( mac_window.screen );
 }
 
 // the application became active again (Cmd+Tab, the Dock): bring the window back, as SDL does
@@ -405,9 +441,17 @@ static void MTLimp_HideCovers( void );
 		[mac_window deminiaturize:nil];
 }
 
-// displays added, removed or rearranged, or a mode changed: the covers follow
+// displays added, removed or rearranged, or a mode changed: the display, covers and presents follow
 - (void)applicationDidChangeScreenParameters:(NSNotification *)notification
 {
+	MTLimp_UpdateDisplay( mac_window.screen );
+	MTLimp_UpdateCovers();
+}
+
+// moved to another display
+- (void)windowDidChangeScreen:(NSNotification *)notification
+{
+	MTLimp_UpdateDisplay( mac_window.screen );
 	MTLimp_UpdateCovers();
 }
 
@@ -564,6 +608,7 @@ static void MTLimp_EnterExclusive( void )
 	mac_window.level = CGShieldingWindowLevel();
 	NSApp.presentationOptions = NSApplicationPresentationHideDock | NSApplicationPresentationHideMenuBar;
 	[mac_window makeKeyAndOrderFront:nil];
+	MTLimp_UpdateDisplay( mac_window.screen );
 	MTLimp_UpdateCovers();
 }
 
@@ -591,44 +636,115 @@ static void MTLimp_LeaveExclusive( qboolean minimize )
 
 /*
 ===============
+MTLimp_IsFullScreen
+
+Effective fullscreen state shared by display reporting, window level, and display covers:
+exclusive, borderless desktop fullscreen, or a window in a fullscreen Space (not mid-exit).
+===============
+*/
+static qboolean MTLimp_IsFullScreen( void )
+{
+	if( mac_window == nil )
+		return qfalse;
+	if( mac_windowMode == MAC_EXCLUSIVE || mac_windowMode == MAC_DESKTOPWINDOW )
+		return qtrue;
+	return !mac_exitingFullScreen && ( mac_window.styleMask & NSWindowStyleMaskFullScreen ) ? qtrue : qfalse;
+}
+
+/*
+===============
+MTLimp_UpdateDisplay
+
+Tracks the window's display ID (so r_blackOutDisplays never covers the game's own screen after a Space or window
+moves between monitors) and reports composited-window state, display ID, and refresh interval to the Metal backend.
+===============
+*/
+static void MTLimp_UpdateDisplay( NSScreen *screen )
+{
+	NSNumber *number = nil;
+
+	if( mac_window == nil )
+		return;
+
+	if( screen != nil )
+		number = screen.deviceDescription[ @"NSScreenNumber" ];
+	if( number )
+	{
+		mac_display = [number unsignedIntValue];
+		mac_displayKnown = qtrue;
+	}
+	else
+	{
+		mac_displayKnown = qfalse;
+	}
+	mbSetDisplay( !MTLimp_IsFullScreen(),
+		mac_window.visible && mac_window.keyWindow && !mac_window.miniaturized && !mac_inDialog
+			&& ( mac_window.occlusionState & NSWindowOcclusionStateVisible ) ? qtrue : qfalse,
+		mac_displayKnown ? (unsigned int)mac_display : 0,
+		screen != nil ? screen.minimumRefreshInterval : 0.0 );
+}
+
+/*
+===============
+MTLimp_UpdateLevel
+
+Borderless fullscreen (the Space, the borderless window) is at the menu bar's level while the game is in front. At the
+normal level the Dock's and Notification Centre's windows are above it, clear and as large as the main display: the
+window server then combined them with every frame, preventing direct-to-display scanout (macOS 27.3). Notifications
+stay under the game meanwhile, as in exclusive fullscreen. Behind another application, while leaving a Space, or with
+a dialog open: the normal level, so those are above it.
+===============
+*/
+static void MTLimp_UpdateLevel( void )
+{
+	NSInteger level;
+
+	if( mac_window == nil || mac_windowMode == MAC_EXCLUSIVE )
+		return;
+
+	if( MTLimp_IsFullScreen() )
+		level = mac_window.keyWindow && !mac_inDialog ? NSMainMenuWindowLevel : NSNormalWindowLevel;
+	else
+		level = NSNormalWindowLevel;
+
+	if( mac_window.level != level )
+		mac_window.level = level;
+}
+
+/*
+===============
 MTLimp_WantCovers
 
 r_blackOutDisplays: the other displays are covered while the game is in fullscreen in front: exclusive fullscreen up
-(not left for a focus loss or a dialog), the borderless window or the Space with the keyboard and not minimized. The
-Space only when each display has its own Spaces ("Displays have separate Spaces"): otherwise the Space blanks the
-other displays itself. Never a plain window: there the other displays are what the player wants to see.
+(not left for a focus loss or a dialog), the borderless window or a fullscreen Space with the keyboard and not
+minimized. A Space only when each display has its own Spaces ("Displays have separate Spaces"): otherwise the Space
+blanks the other displays itself. Never a plain window or when the game window's display is unknown.
 ===============
 */
 static qboolean MTLimp_WantCovers( void )
 {
-	if( !r_blackOutDisplays || !r_blackOutDisplays->integer || mac_window == nil || mac_inDialog )
+	if( !r_blackOutDisplays || !r_blackOutDisplays->integer || mac_window == nil || mac_inDialog || !mac_displayKnown )
 		return qfalse;
 	if( !mac_window.keyWindow || mac_window.miniaturized )
 		return qfalse;
-
-	switch( mac_windowMode )
-	{
-	case MAC_EXCLUSIVE:
+	if( mac_windowMode == MAC_EXCLUSIVE )
 		return mac_exclusiveActive;
-	case MAC_DESKTOPWINDOW:
+	if( mac_windowMode == MAC_DESKTOPWINDOW )
 		return qtrue;
-	case MAC_SPACE:
-		if( !( mac_window.styleMask & NSWindowStyleMaskFullScreen ) )
-			return qfalse;
-		if( !NSScreen.screensHaveSeparateSpaces )
+	if( !MTLimp_IsFullScreen() )
+		return qfalse;
+
+	if( !NSScreen.screensHaveSeparateSpaces )
+	{
+		if( !mac_spaceLogged )
 		{
-			if( !mac_spaceLogged )
-			{
-				ri.Printf( PRINT_ALL, "r_blackOutDisplays: the Space blanks the other displays itself (the displays "
-					"share their Spaces)\n" );
-				mac_spaceLogged = qtrue;
-			}
-			return qfalse;
+			ri.Printf( PRINT_ALL, "r_blackOutDisplays: the Space blanks the other displays itself (the displays "
+				"share their Spaces)\n" );
+			mac_spaceLogged = qtrue;
 		}
-		return qtrue;
-	default:
 		return qfalse;
 	}
+	return qtrue;
 }
 
 /*
@@ -706,7 +822,22 @@ static void MTLimp_UpdateCovers( void )
 		if( !mac_covers )
 			mac_covers = [NSMutableArray array];
 
+		qboolean gameDisplayFound = qfalse;
+
 		numDisplays = MTLimp_GetDisplays( displays, ARRAY_LEN( displays ) );
+		for( i = 0; i < numDisplays; i++ )
+		{
+			if( displays[ i ] == mac_display )
+			{
+				gameDisplayFound = qtrue;
+				break;
+			}
+		}
+		if( !gameDisplayFound )
+		{
+			MTLimp_HideCovers();
+			return;
+		}
 		for( i = 0; i < numDisplays; i++ )
 		{
 			MacOSCoverWindow *cover;
@@ -793,6 +924,8 @@ static void MTLimp_DestroyWindow( void )
 	}
 
 	mac_exclusiveActive = qfalse;
+	mac_exitingFullScreen = qfalse;
+	mac_displayKnown = qfalse;
 	mac_gameRect = NSZeroRect;
 	mac_windowMode = MAC_WINDOWED;
 }
@@ -1217,8 +1350,10 @@ static int MTLimp_SetMode(int mode, qboolean fullscreen, qboolean noborder)
 		// resizable windows get the green button's fullscreen Space, as SDL's do
 		mac_window.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
 	}
-	if( mac_windowMode != MAC_WINDOWED )
+	if( mac_windowMode != MAC_WINDOWED || !( style & NSWindowStyleMaskTitled ) )
 	{
+		// also around a borderless window: macOS works the shadow out again for every image there (half the images,
+		// twice the input delay; one with a title bar isn't affected)
 		mac_window.hasShadow = NO;
 	}
 	if( mac_windowMode == MAC_EXCLUSIVE )
@@ -1265,6 +1400,7 @@ static int MTLimp_SetMode(int mode, qboolean fullscreen, qboolean noborder)
 	mac_layer.presentsWithTransaction = NO;
 	mac_layer.drawableSize = CGSizeMake( glConfig.vidWidth, glConfig.vidHeight );
 	MTLimp_SetGameRect( screenWidth, screenHeight, scale );
+	MTLimp_UpdateDisplay( screen );
 
 	if( !mbInit( (__bridge void *)mac_layer ) )
 	{
@@ -1288,6 +1424,7 @@ static int MTLimp_SetMode(int mode, qboolean fullscreen, qboolean noborder)
 	[mac_window makeKeyAndOrderFront:nil];
 	if( mac_windowMode == MAC_SPACE )
 		[mac_window toggleFullScreen:nil];
+	MTLimp_UpdateDisplay( mac_window.screen );
 
 	// With a titled window, AppKit can first query window order while saving
 	// application state, blocking the input pump for ~10 ms. Do it at setup.
@@ -1512,9 +1649,11 @@ void MacOS_DialogBegin( void )
 		MacOS_ReleaseMouse();
 		mac_inDialog = qtrue;
 		MTLimp_HideCovers();
+		MTLimp_UpdateLevel();
 
 		if( mac_windowMode == MAC_EXCLUSIVE )
 			MTLimp_LeaveExclusive( qfalse );
+		MTLimp_UpdateDisplay( mac_window.screen );
 	}
 }
 
@@ -1532,11 +1671,17 @@ void MacOS_DialogEnd( void )
 	mac_inDialog = qfalse;
 
 	if( mac_window == nil || mac_window.miniaturized || !NSApp.active )
+	{
+		MTLimp_UpdateDisplay( mac_window.screen );
 		return;
+	}
 
 	@autoreleasepool
 	{
 		[mac_window makeKeyAndOrderFront:nil];
+		MTLimp_UpdateDisplay( mac_window.screen );
+		MTLimp_UpdateLevel();
+		MTLimp_UpdateCovers();
 	}
 }
 
