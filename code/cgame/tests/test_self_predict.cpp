@@ -104,6 +104,45 @@ static float g_waterZ      = 0.0f; // > 0: water for z <= g_waterZ
 static int   g_floorEnt    = 0; // the floor is this brush entity, 0 = the world
 static float g_floorSpeed  = 0.0f;
 static float g_floorTurn   = 0.0f;
+static float g_stairY      = 0.0f; // the floor ends here with a stair down
+static float g_ledgeY      = 0.0f; // and the stair with a ledge
+
+// solid under top, up to an edge on the right
+static void LedgeTrace(
+    trace_t *r, const vec3_t s, const vec3_t mins, const vec3_t maxs, const vec3_t e, float top, float edge
+)
+{
+    const float d       = 0.125f;
+    const float from[2] = {s[2] + mins[2] - top, edge - (s[1] + maxs[1])};
+    const float to[2]   = {e[2] + mins[2] - top, edge - (e[1] + maxs[1])};
+    float       enter   = -1.0f;
+    float       leave   = 1.0f;
+    int         side    = 0;
+    for (int i = 0; i < 2; i++) {
+        if (from[i] > 0.0f && (to[i] >= d || to[i] >= from[i])) {
+            return;
+        }
+        if (from[i] > to[i] && from[i] > 0.0f) {
+            const float t = std::max(0.0f, (from[i] - d) / (from[i] - to[i]));
+            if (t > enter) {
+                enter = t;
+                side  = i;
+            }
+        } else if (to[i] > 0.0f) {
+            leave = std::min(leave, (from[i] + d) / (from[i] - to[i]));
+        }
+    }
+    if (enter < 0.0f || enter >= leave || enter >= r->fraction) {
+        return;
+    }
+    r->fraction = enter;
+    for (int i = 0; i < 3; i++) {
+        r->endpos[i] = s[i] + enter * (e[i] - s[i]);
+    }
+    VectorSet(r->plane.normal, 0.0f, side ? -1.0f : 0.0f, side ? 0.0f : 1.0f);
+    r->entityNum = ENTITYNUM_WORLD;
+    r->contents  = CONTENTS_SOLID;
+}
 
 static void FloorTrace(trace_t *r, const vec3_t s, const vec3_t mins, const vec3_t e, int entityNum)
 {
@@ -177,7 +216,10 @@ static void BoxTrace(
         }
     }
 
-    if (!g_floorEnt) {
+    if (g_stairY != 0.0f) {
+        LedgeTrace(r, s, mins, maxs, e, 0.0f, g_stairY);
+        LedgeTrace(r, s, mins, maxs, e, -16.0f, g_ledgeY);
+    } else if (!g_floorEnt) {
         FloorTrace(r, s, mins, e, ENTITYNUM_WORLD);
     }
 }
@@ -557,6 +599,7 @@ static World Simulate(
             if (g_uneven && sv.velocity[2] == velocityZ && sv.viewheight == viewheight) {
                 PlayerMove_Report(&sn.ps, &newest);
             }
+            VectorClear(sn.ps.falldir); // not in a snapshot
             for (int i = 0; i < 3; i++) {
                 sn.ps.origin[i]   = truncf(sn.ps.origin[i] * 16.0f) / 16.0f;
                 sn.ps.velocity[i] = truncf(sn.ps.velocity[i] * 8.0f) / 8.0f;
@@ -735,6 +778,14 @@ static Input ActFirstRun(int t, int t0)
     Input i;
     i.r   = 1.0f;
     i.run = t >= t0;
+    return i;
+}
+
+// stops on the ledge, and walks back from it
+static Input ActLedge(int t, int t0)
+{
+    Input i;
+    i.r = t < t0 - 300 ? 1.0f : (t < t0 + 150 ? 0.0f : -1.0f);
     return i;
 }
 
@@ -1072,6 +1123,23 @@ int main()
         VectorCopy(cg.predicted_player_state.origin, cg.refdef.vieworg);
         CG_OffsetFirstPersonView(&gun, qfalse);
         CHECK(fabs(cg.refdef.vieworg[1] - 250.0f) < 0.05f);
+    }
+
+    // the feet past a ledge, after a stair: the server slides us off it, and lets us walk back
+    for (int ping : {60, 150}) {
+        for (int phase : {0, 15, 32, 45}) {
+            g_stairY         = -100.0f;
+            g_ledgeY         = -1e6f;
+            const World flat = Simulate(ActLedge, 2400, ping, phase, false, 10, 100, false, false);
+            g_ledgeY         = flat.shots[239].y + 5.0f; // where they stop
+            for (bool card15 : {false, true}) {
+                const World   w     = Simulate(ActLedge, 2400, ping, phase, card15, 10, 100, false, false);
+                const Metrics ledge = Measure(w, 2400);
+                CHECK(ledge.fade < 0.01 && ledge.beside < 0.5);
+                CHECK(ledge.cached > 0.9 && ledge.eyes == MeasureReplayed(w, 2400).eyes);
+            }
+            g_stairY = g_ledgeY = 0.0f;
+        }
     }
 
     // 6. Corrections on a floor that is an entity: still, sliding and turning
