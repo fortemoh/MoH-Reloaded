@@ -690,17 +690,15 @@ void NavigationBSP::LoadSurfaces(bspMap_c& inBspMap, const Container<cshader_t>&
 {
     const dsurface_t *in;
     const drawVert_t *dv;
-    const int        *indexes;
     navSurface_t     *surface;
     int               count;
     int               i;
     int               numVerts;
-    gameLump_c        surfs, verts, indexLump;
+    gameLump_c        surfs, verts;
 
     // Gather vertices from meshes and surfaces
-    surfs     = inBspMap.LoadLump(LUMP_SURFACES);
-    verts     = inBspMap.LoadLump(LUMP_DRAWVERTS);
-    indexLump = inBspMap.LoadLump(LUMP_DRAWINDEXES);
+    surfs = inBspMap.LoadLump(LUMP_SURFACES);
+    verts = inBspMap.LoadLump(LUMP_DRAWVERTS);
 
     if (surfs.length % sizeof(*in)) {
         throw ScriptException("LoadMap: funny lump size in %s", inBspMap.mapname);
@@ -710,11 +708,6 @@ void NavigationBSP::LoadSurfaces(bspMap_c& inBspMap, const Container<cshader_t>&
 
     dv = (const drawVert_t *)verts.buffer;
     if (verts.length % sizeof(*dv)) {
-        throw ScriptException("LoadMap: funny lump size in %s", inBspMap.mapname);
-    }
-
-    indexes = (const int *)indexLump.buffer;
-    if (indexLump.length % sizeof(*indexes)) {
         throw ScriptException("LoadMap: funny lump size in %s", inBspMap.mapname);
     }
 

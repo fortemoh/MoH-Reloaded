@@ -106,6 +106,11 @@ public:
     const navMap_t& GetNavigationData() const;
 
     /**
+     * @brief Ensure BSP debug geometry is loaded (lazy load after cache hit).
+     */
+    void EnsureNavigationData();
+
+    /**
      * @brief Update the navigation map
      * 
      */
@@ -149,6 +154,10 @@ private:
 
     void BuildWorldMesh(RecastBuildContext& buildContext, const navMap_t& navigationMap);
     void BuildMeshesForEntities(RecastBuildContext& buildContext, const navMap_t& navigationMap);
+
+    bool ComputeCacheKey(const char *mapname, unsigned int& outBspChecksum, uint64_t& outKeyHash) const;
+    bool LoadFromCache(const char *cachePath, unsigned int bspChecksum, uint64_t keyHash);
+    void SaveToCache(const char *cachePath, unsigned int bspChecksum, uint64_t keyHash) const;
 
 private:
     dtNavMesh      *navMeshDt;

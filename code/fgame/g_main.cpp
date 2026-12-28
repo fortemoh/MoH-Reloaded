@@ -964,8 +964,9 @@ void G_RegisterSounds(void)
     if (g_target_game >= TG_MOHTA) {
         gi.GlobalAlias_Clear();
     } else if (!dedicated->integer) {
-        // In 1.11 and below, the entire ubersound folder is parsed
-        // only in dedicated mode
+        // In 1.11 and below, ubersound scripts are parsed on the client in listen mode,
+        // but player voice aliases must still be pre-loaded so pain/death sounds do not stall mid-fight.
+        G_LoadPlayerVoiceSounds();
         return;
     }
 

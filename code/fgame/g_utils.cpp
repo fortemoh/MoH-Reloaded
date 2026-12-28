@@ -1389,6 +1389,7 @@ void G_ArchiveEdict(Archiver& arc, gentity_t *edict)
 
     if (arc.Loading()) {
         gi.linkentity(edict);
+        G_NavObstacle_NotifyChanged(edict - g_entities);
     }
 
     arc.ArchiveInteger(&edict->r.lastNetTime);

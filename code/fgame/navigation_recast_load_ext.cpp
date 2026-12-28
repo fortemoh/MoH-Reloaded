@@ -28,12 +28,17 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "g_local.h"
 #include "navigation_recast_load_ext.h"
+#include <cmath>
 #include "navigation_recast_config.h"
 #include "navigation_recast_config_ext.h"
 #include "navigation_recast_helpers.h"
 #include "Recast.h"
 #include "entity.h"
 #include "misc.h"
+
+#include <algorithm>
+#include <cmath>
+#include <vector>
 
 CLASS_DECLARATION(Class, INavigationMapExtension, NULL) {
     {NULL, NULL}
@@ -207,11 +212,9 @@ void NavigationMapExtension_JumpFall::Handle(Container<offMeshNavigationPoint>& 
         walkableVert[i] = false;
         vertreg[i]      = 0;
         verttype[i]     = 0;
-
-        GetPolyMeshVertPosition(polyMesh, i, vertpos[i]);
-        FixupPoint(vertpos[i]);
     }
 
+    // Mark walkable vertices and regions FIRST so non-walkable vertices skip FixupPoint traces.
     for (i = 0; i < polyMesh->npolys; i++) {
         const unsigned short *poly = &polyMesh->polys[i * polyMesh->nvp * 2];
 
@@ -230,40 +233,128 @@ void NavigationMapExtension_JumpFall::Handle(Container<offMeshNavigationPoint>& 
         }
     }
 
+    // Compute positions and build an exact 257-unit 2D spatial hash grid for walkable vertices.
+    // AreVertsValid requires dx^2 + dy^2 <= 256^2, so every valid partner lies in the 3x3 cells around (cx, cy).
+    constexpr float invCellSize = 1.0f / 257.0f;
+    int             walkableCount = 0;
     for (i = 0; i < polyMesh->nverts; i++) {
         if (!walkableVert[i]) {
             continue;
         }
+        GetPolyMeshVertPosition(polyMesh, i, vertpos[i]);
+        FixupPoint(vertpos[i]);
+        walkableCount++;
+    }
 
-        for (j = i + 1; j < polyMesh->nverts; j++) {
-            if (!walkableVert[j]) {
-                continue;
-            }
+    int hashSize = 1024;
+    while (hashSize < walkableCount * 2) {
+        hashSize <<= 1;
+    }
+    const unsigned int hashMask = (unsigned int)(hashSize - 1);
 
-            if (vertreg[j] == vertreg[i]) {
-                continue;
-            }
+    auto cellHash = [hashMask](int cx, int cy) -> unsigned int {
+        return (((unsigned int)cx * 73856093u) ^ ((unsigned int)cy * 19349663u)) & hashMask;
+    };
 
-            if (!AreVertsValid(vertpos[i], vertpos[j])) {
-                continue;
-            }
-            pos1 = vertpos[i];
-            pos2 = vertpos[j];
+    std::vector<int> cellHead(hashSize, -1);
+    std::vector<int> vertNext(polyMesh->nverts, -1);
+    std::vector<int> vertCellX(polyMesh->nverts, 0);
+    std::vector<int> vertCellY(polyMesh->nverts, 0);
 
-            offMeshNavigationPoint point;
+    // Insert in reverse order so linked-list heads visit lower indices first.
+    auto safeCell = [invCellSize](float coord) -> int {
+        if (!std::isfinite(coord)) {
+            return 0;
+        }
+        float scaled = floorf(coord * invCellSize);
+        if (scaled < -1.0e6f) {
+            return -1000000;
+        }
+        if (scaled > 1.0e6f) {
+            return 1000000;
+        }
+        return (int)scaled;
+    };
+    for (i = polyMesh->nverts - 1; i >= 0; i--) {
+        if (!walkableVert[i]) {
+            continue;
+        }
+        int          cx = safeCell(vertpos[i][0]);
+        int          cy = safeCell(vertpos[i][1]);
+        unsigned int b  = cellHash(cx, cy);
+        vertCellX[i]    = cx;
+        vertCellY[i]    = cy;
+        vertNext[i]     = cellHead[b];
+        cellHead[b]     = i;
+    }
 
-            if (AddPoint(points, CanConnectStraightPoint(polyMesh, pos1, pos2))) {
-                verttype[i] = verttype[j] = 1;
-                continue;
+    // Gather all valid (i, j) candidate pairs ONCE in exact ascending (i, j) order (bit-identical to O(V^2)).
+    struct VertPair {
+        int i;
+        int j;
+    };
+    std::vector<VertPair> validPairs;
+    validPairs.reserve((size_t)walkableCount * 8);
+    std::vector<int> neighbors;
+    neighbors.reserve(64);
+
+    for (i = 0; i < polyMesh->nverts; i++) {
+        if (!walkableVert[i]) {
+            continue;
+        }
+        const int cx = vertCellX[i];
+        const int cy = vertCellY[i];
+        neighbors.clear();
+
+        for (int dy = -1; dy <= 1; dy++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                const int    nx = cx + dx;
+                const int    ny = cy + dy;
+                unsigned int b  = cellHash(nx, ny);
+                for (int cand = cellHead[b]; cand != -1; cand = vertNext[cand]) {
+                    if (cand <= i) {
+                        continue;
+                    }
+                    if (vertCellX[cand] != nx || vertCellY[cand] != ny) {
+                        continue;
+                    }
+                    if (vertreg[cand] == vertreg[i]) {
+                        continue;
+                    }
+                    if (!AreVertsValid(vertpos[i], vertpos[cand])) {
+                        continue;
+                    }
+                    neighbors.push_back(cand);
+                }
             }
-            if (AddPoint(points, CanConnectJumpPoint(polyMesh, pos1, pos2))) {
-                verttype[i] = verttype[j] = 2;
-                continue;
-            }
-            if (AddPoint(points, CanConnectFallPoint(polyMesh, pos1, pos2))) {
-                verttype[i] = verttype[j] = 3;
-                continue;
-            }
+        }
+
+        if (neighbors.size() > 1) {
+            std::sort(neighbors.begin(), neighbors.end());
+        }
+        for (int cand : neighbors) {
+            validPairs.push_back({i, cand});
+        }
+    }
+
+    // Pass 1: straight, jump, and fall links
+    for (const VertPair& vp : validPairs) {
+        i    = vp.i;
+        j    = vp.j;
+        pos1 = vertpos[i];
+        pos2 = vertpos[j];
+
+        if (AddPoint(points, CanConnectStraightPoint(polyMesh, pos1, pos2))) {
+            verttype[i] = verttype[j] = 1;
+            continue;
+        }
+        if (AddPoint(points, CanConnectJumpPoint(polyMesh, pos1, pos2))) {
+            verttype[i] = verttype[j] = 2;
+            continue;
+        }
+        if (AddPoint(points, CanConnectFallPoint(polyMesh, pos1, pos2))) {
+            verttype[i] = verttype[j] = 3;
+            continue;
         }
     }
 
@@ -273,36 +364,19 @@ void NavigationMapExtension_JumpFall::Handle(Container<offMeshNavigationPoint>& 
     //  that would allow the bot to get around the obstacle or exit an area
     //
 
-    for (i = 0; i < polyMesh->nverts; i++) {
-        if (!walkableVert[i]) {
+    for (const VertPair& vp : validPairs) {
+        i = vp.i;
+        j = vp.j;
+        if (verttype[i] && verttype[j]) {
             continue;
         }
 
-        for (j = i + 1; j < polyMesh->nverts; j++) {
-            if (!walkableVert[j]) {
-                continue;
-            }
+        pos1 = vertpos[i];
+        pos2 = vertpos[j];
 
-            if (vertreg[j] == vertreg[i]) {
-                continue;
-            }
-
-            if (verttype[i] && verttype[j]) {
-                continue;
-            }
-
-            if (!AreVertsValid(vertpos[i], vertpos[j])) {
-                continue;
-            }
-            pos1 = vertpos[i];
-            pos2 = vertpos[j];
-
-            offMeshNavigationPoint point;
-
-            if (AddPoint(points, CanConnectJumpOverLedgePoint(polyMesh, pos1, pos2))) {
-                verttype[i] = verttype[j] = 4;
-                continue;
-            }
+        if (AddPoint(points, CanConnectJumpOverLedgePoint(polyMesh, pos1, pos2))) {
+            verttype[i] = verttype[j] = 4;
+            continue;
         }
     }
 
@@ -581,26 +655,19 @@ NavigationMapExtension_JumpFall::CanConnectJumpPoint(const rcPolyMesh *polyMesh,
         }
     }
 
+    // Hoist loop-invariant ceiling trace above end once for all 4 jump offsets.
+    Vector highestPoint = end;
+    highestPoint.z      = start.z + NavigationMapExtensionConfiguration::agentJumpHeight;
+    trace               = G_Trace(end, mins, maxs, highestPoint, NULL, MASK_PLAYERSOLID, qfalse, "CanConnectJumpPoint");
+    const float highestZ = trace.endpos[2];
+
     for (i = 0; i < 4; i++) {
         Vector target;
-        Vector highestPoint;
-
-        //          ┌ get the highest point
-        //          ↓
-        //          h
-        //          │
-        // ──────┐ ┌x
-        //       └─┘
-        //
-        highestPoint   = end;
-        highestPoint.z = start.z + NavigationMapExtensionConfiguration::agentJumpHeight;
-
-        trace = G_Trace(end, mins, maxs, highestPoint, NULL, MASK_PLAYERSOLID, qfalse, "CanConnectJumpPoint");
 
         target = start;
         target += wallForward * (i * 4);
         target += right * (i * 4);
-        target.z = trace.endpos[2];
+        target.z = highestZ;
 
         //  Make sure the player can jump at this point
         //
@@ -707,6 +774,12 @@ offMeshNavigationPoint NavigationMapExtension_JumpFall::CanConnectJumpOverLedgeP
     dir.z  = 0;
     length = dir.normalize();
 
+    // Since startInAir.z <= start.z + agentJumpHeight and dist == length,
+    // any pair with length > (start.z + agentJumpHeight - end.z) is guaranteed to fail dist > fallheight.
+    if (length > (start.z + NavigationMapExtensionConfiguration::agentJumpHeight - end.z) + 0.01f) {
+        return {};
+    }
+
     // Check for this situation:
     //
     // straight path
@@ -742,6 +815,13 @@ offMeshNavigationPoint NavigationMapExtension_JumpFall::CanConnectJumpOverLedgeP
 
     jumpHeight = trace.endpos[2] - start[2];
     startInAir = trace.endpos;
+
+    {
+        const float actualFallHeight = startInAir.z - end.z;
+        if (actualFallHeight > 600.0f || length > actualFallHeight + 0.01f) {
+            return {};
+        }
+    }
 
     for (i = 0; i < STEPSIZE; i += STEPSIZE / 2.0) {
         startStep = start + Vector(0, 0, i);

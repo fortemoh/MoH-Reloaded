@@ -1337,7 +1337,7 @@ void Vehicle::VehicleStart(Event *ev)
 
     // become solid
     setSolidType(SOLID_BBOX);
-    edict->r.contents = CONTENTS_BBOX;
+    setContents(CONTENTS_BBOX);
 
     last = this;
 

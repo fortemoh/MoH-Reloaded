@@ -318,10 +318,11 @@ void NavigationMapDebug::DebugDraw()
         break;
     case 2:
         {
+            navigationMap.EnsureNavigationData();
             const float maxDistSquared = Square(ai_showroutes_distance->integer);
             gentity_t  *edict;
 
-            DrawModel(ent->origin, worldMap, maxDistSquared);
+            DrawModel(ent->origin, navigationMap.GetNavigationData().GetWorldMap(), maxDistSquared);
 
             for (edict = active_edicts.next; edict != &active_edicts; edict = edict->next) {
                 if (!edict->entity || edict->entity == world) {

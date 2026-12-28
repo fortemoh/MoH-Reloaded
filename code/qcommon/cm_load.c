@@ -22,6 +22,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // cmodel.c -- model loading
 
 #include "cm_local.h"
+#include "cm_patch.h"
 #include "../client/client.h"
 
 #ifdef BSPC
@@ -79,6 +80,8 @@ static unsigned int g_iNumSideEquations;
 
 void	CM_InitBoxHull (void);
 void	CM_FloodAreaConnections (void);
+static void CM_ValidateLeafReferences( void );
+static void CM_BuildTraceCaches( void );
 
 
 /*
@@ -180,50 +183,54 @@ void CMod_LoadSubmodels( gamelump_t *l ) {
 		out->brushBoundsValid = qtrue;
 		// make a "leaf" just to hold the model's brushes and surfaces
 		out->leaf.numLeafBrushes = LittleLong( in->numBrushes );
-		if ( out->leaf.numLeafBrushes < 0 || out->leaf.numLeafBrushes > cm.numBrushes || out->leaf.numLeafBrushes > INT_MAX / 4 ) {
-			Com_Error( ERR_DROP, "CMod_LoadSubmodels: bad numBrushes %i", out->leaf.numLeafBrushes );
-		}
-		if( out->leaf.numLeafBrushes )
 		{
-			indexes = Hunk_Alloc( out->leaf.numLeafBrushes * 4, h_dontcare);
-			out->leaf.firstLeafBrush = indexes - cm.leafbrushes;
-			for( j = 0; j < out->leaf.numLeafBrushes; j++ ) {
-				indexes[ j ] = LittleLong( in->firstBrush ) + j;
-				if ( (unsigned)indexes[j] >= (unsigned)cm.numBrushes ) {
-					out->brushBoundsValid = qfalse;
-					continue;
+			int firstBrush = LittleLong( in->firstBrush );
+			if ( out->leaf.numLeafBrushes < 0 || out->leaf.numLeafBrushes > cm.numBrushes || out->leaf.numLeafBrushes > INT_MAX / 4
+				|| ( out->leaf.numLeafBrushes > 0 && ( firstBrush < 0 || firstBrush > cm.numBrushes - out->leaf.numLeafBrushes ) ) ) {
+				Com_Error( ERR_DROP, "CMod_LoadSubmodels: bad brushes %i+%i (max %i)", firstBrush, out->leaf.numLeafBrushes, cm.numBrushes );
+			}
+			if( out->leaf.numLeafBrushes )
+			{
+				indexes = Hunk_Alloc( out->leaf.numLeafBrushes * 4, h_dontcare);
+				out->leaf.firstLeafBrush = indexes - cm.leafbrushes;
+				for( j = 0; j < out->leaf.numLeafBrushes; j++ ) {
+					indexes[ j ] = firstBrush + j;
+					const cbrush_t *brush = &cm.brushes[indexes[j]];
+					for ( int k = 0; k < 3; ++k ) {
+						if ( !( brush->bounds[0][k] >= out->mins[k] && brush->bounds[1][k] <= out->maxs[k] ) ) {
+							out->brushBoundsValid = qfalse;
+						}
+					}
 				}
-				const cbrush_t *brush = &cm.brushes[indexes[j]];
-				for ( int k = 0; k < 3; ++k ) {
-					if ( !( brush->bounds[0][k] >= out->mins[k] && brush->bounds[1][k] <= out->maxs[k] ) ) {
+			}
+			else
+			{
+				out->leaf.firstLeafBrush = -1;
+			}
+		}
+
+		out->leaf.numLeafSurfaces = LittleLong( in->numSurfaces );
+		{
+			int firstSurface = LittleLong( in->firstSurface );
+			if ( out->leaf.numLeafSurfaces < 0 || out->leaf.numLeafSurfaces > cm.numSurfaces || out->leaf.numLeafSurfaces > INT_MAX / 4
+				|| ( out->leaf.numLeafSurfaces > 0 && ( firstSurface < 0 || firstSurface > cm.numSurfaces - out->leaf.numLeafSurfaces ) ) ) {
+				Com_Error( ERR_DROP, "CMod_LoadSubmodels: bad surfaces %i+%i (max %i)", firstSurface, out->leaf.numLeafSurfaces, cm.numSurfaces );
+			}
+			if( out->leaf.numLeafSurfaces )
+			{
+				indexes = Hunk_Alloc( out->leaf.numLeafSurfaces * 4, h_dontcare);
+				out->leaf.firstLeafSurface = indexes - cm.leafsurfaces;
+				for( j = 0; j < out->leaf.numLeafSurfaces; j++ ) {
+					indexes[ j ] = firstSurface + j;
+					if ( cm.surfaces[indexes[j]] ) {
 						out->brushBoundsValid = qfalse;
 					}
 				}
 			}
-		}
-		else
-		{
-			out->leaf.firstLeafBrush = -1;
-		}
-
-		out->leaf.numLeafSurfaces = LittleLong( in->numSurfaces );
-		if ( out->leaf.numLeafSurfaces < 0 || out->leaf.numLeafSurfaces > cm.numSurfaces || out->leaf.numLeafSurfaces > INT_MAX / 4 ) {
-			Com_Error( ERR_DROP, "CMod_LoadSubmodels: bad numSurfaces %i", out->leaf.numLeafSurfaces );
-		}
-		if( out->leaf.numLeafSurfaces )
-		{
-			indexes = Hunk_Alloc( out->leaf.numLeafSurfaces * 4, h_dontcare);
-			out->leaf.firstLeafSurface = indexes - cm.leafsurfaces;
-			for( j = 0; j < out->leaf.numLeafSurfaces; j++ ) {
-				indexes[ j ] = LittleLong( in->firstSurface ) + j;
-				if ( (unsigned)indexes[j] >= (unsigned)cm.numSurfaces || cm.surfaces[indexes[j]] ) {
-					out->brushBoundsValid = qfalse;
-				}
+			else
+			{
+				out->leaf.firstLeafSurface = -1;
 			}
-		}
-		else
-		{
-			out->leaf.numLeafSurfaces = -1;
 		}
 	}
 }
@@ -375,9 +382,9 @@ void CMod_LoadLeafs( gamelump_t *l )
 		out->firstLeafTerrain = LittleLong( in->firstTerraPatch );
 		out->numLeafTerrains = LittleLong( in->numTerraPatches );
 
-		if ( out->cluster >= 0x100000 )
+		if ( out->cluster < -1 || out->cluster >= 0x100000 )
 			Com_Error( ERR_DROP, "CMod_LoadLeafs: bad cluster %i", out->cluster );
-		if ( out->area >= 4096 )
+		if ( out->area < -1 || out->area >= MAX_MAP_AREAS )
 			Com_Error( ERR_DROP, "CMod_LoadLeafs: bad area %i", out->area );
 
 		if( out->cluster >= cm.numClusters )
@@ -423,9 +430,9 @@ void CMod_LoadLeafsOld( gamelump_t *l )
 		out->firstLeafSurface = LittleLong( in->firstLeafSurface );
 		out->numLeafSurfaces = LittleLong( in->numLeafSurfaces );
 
-		if ( out->cluster >= 0x100000 )
+		if ( out->cluster < -1 || out->cluster >= 0x100000 )
 			Com_Error( ERR_DROP, "CMod_LoadLeafsOld: bad cluster %i", out->cluster );
-		if ( out->area >= 4096 )
+		if ( out->area < -1 || out->area >= MAX_MAP_AREAS )
 			Com_Error( ERR_DROP, "CMod_LoadLeafsOld: bad area %i", out->area );
 
 		if( out->cluster >= cm.numClusters )
@@ -639,13 +646,19 @@ CMod_LoadVisibility
 #define	VIS_HEADER	8
 void CMod_LoadVisibility( gamelump_t *l ) {
 	int		len;
+	int		leafClusters;
+	size_t	minClusterBytes;
 	byte	*buf;
 
+	leafClusters = cm.numClusters;
     len = l->length;
 	if ( !len ) {
 		cm.clusterBytes = ( cm.numClusters + 31 ) & ~31;
-		cm.visibility = Hunk_Alloc( cm.clusterBytes, h_dontcare);
-		Com_Memset( cm.visibility, 255, cm.clusterBytes );
+		if ( cm.clusterBytes < ( ( cm.numClusters + 7 ) >> 3 ) ) {
+			cm.clusterBytes = ( cm.numClusters + 7 ) >> 3;
+		}
+		cm.visibility = Hunk_Alloc( cm.clusterBytes > 0 ? cm.clusterBytes : 1, h_dontcare);
+		Com_Memset( cm.visibility, 255, cm.clusterBytes > 0 ? cm.clusterBytes : 1 );
 		return;
 	}
 	if ( len < VIS_HEADER ) {
@@ -657,9 +670,12 @@ void CMod_LoadVisibility( gamelump_t *l ) {
 	cm.visibility = Hunk_Alloc( len, h_dontcare);
 	cm.numClusters = LittleLong( ( ( int * )buf )[ 0 ] );
 	cm.clusterBytes = LittleLong( ( ( int * )buf )[ 1 ] );
-	if ( cm.numClusters < 0 || cm.clusterBytes < 0 ||
-		(cm.clusterBytes > 0 && (size_t)cm.numClusters > (size_t)(len - VIS_HEADER) / (size_t)cm.clusterBytes) ) {
-		Com_Error( ERR_DROP, "CMod_LoadVisibility: bad visibility header (%i x %i, len %i)", cm.numClusters, cm.clusterBytes, len );
+	minClusterBytes = ( cm.numClusters > 0 ) ? ( ( (size_t)cm.numClusters + 7u ) >> 3 ) : 0u;
+	if ( cm.numClusters < 0 || cm.numClusters > 0x100000 || cm.numClusters < leafClusters
+		|| cm.clusterBytes < 0 || (size_t)cm.clusterBytes < minClusterBytes
+		|| ( cm.clusterBytes > 0 && (size_t)cm.numClusters > (size_t)( len - VIS_HEADER ) / (size_t)cm.clusterBytes ) ) {
+		Com_Error( ERR_DROP, "CMod_LoadVisibility: bad visibility header (%i x %i, leafClusters %i, len %i)",
+			cm.numClusters, cm.clusterBytes, leafClusters, len );
 	}
 	Com_Memcpy( cm.visibility, buf + VIS_HEADER, len - VIS_HEADER );
 }
@@ -1116,6 +1132,8 @@ void CM_LoadMap( const char *name, qboolean clientload, int *checksum ) {
 	CMod_LoadTerrainIndexes( &lump );
 	_R( 46 );
 	CM_FreeLump( &lump );
+	// Validate all leaf spans and brush/surface/terrain indices before static-model processing or caching.
+	CM_ValidateLeafReferences();
 	// Added in Reloaded
 	CM_LoadLump( h, Q_GetLumpByVersion( &header, LUMP_STATICMODELDEF ), &lump, 0 );
 	CMod_LoadStaticModels( &lump );
@@ -1124,6 +1142,7 @@ void CM_LoadMap( const char *name, qboolean clientload, int *checksum ) {
 	FS_FCloseFile( h );
 	_R( 48 );
 	CM_InitBoxHull();
+	CM_BuildTraceCaches();
 	_R( 49 );
 	CM_FloodAreaConnections();
 	_R( 50 );
@@ -1134,6 +1153,197 @@ void CM_LoadMap( const char *name, qboolean clientload, int *checksum ) {
 	}
 
 	_R( 51 );
+}
+
+static void CM_ValidateLeafReferences( void ) {
+	int i, k;
+
+	for ( i = 0; i < cm.numLeafs; i++ ) {
+		cLeaf_t *leaf = &cm.leafs[i];
+
+		if ( leaf->numLeafBrushes < 0 || ( leaf->numLeafBrushes > 0
+			&& ( leaf->firstLeafBrush < 0 || leaf->firstLeafBrush > cm.numLeafBrushes
+				|| leaf->numLeafBrushes > cm.numLeafBrushes - leaf->firstLeafBrush ) ) ) {
+			Com_Error( ERR_DROP, "CM_ValidateLeafReferences: leaf %i bad brush span %lld+%i (max %i)",
+				i, (long long)leaf->firstLeafBrush, leaf->numLeafBrushes, cm.numLeafBrushes );
+		}
+		for ( k = 0; k < leaf->numLeafBrushes; k++ ) {
+			int bi = cm.leafbrushes[ leaf->firstLeafBrush + k ];
+			if ( (unsigned)bi >= (unsigned)cm.numBrushes ) {
+				Com_Error( ERR_DROP, "CM_ValidateLeafReferences: leaf %i bad brush index %i (max %i)",
+					i, bi, cm.numBrushes );
+			}
+		}
+
+		if ( leaf->numLeafSurfaces < 0 || ( leaf->numLeafSurfaces > 0
+			&& ( leaf->firstLeafSurface < 0 || leaf->firstLeafSurface > cm.numLeafSurfaces
+				|| leaf->numLeafSurfaces > cm.numLeafSurfaces - leaf->firstLeafSurface ) ) ) {
+			Com_Error( ERR_DROP, "CM_ValidateLeafReferences: leaf %i bad surface span %lld+%i (max %i)",
+				i, (long long)leaf->firstLeafSurface, leaf->numLeafSurfaces, cm.numLeafSurfaces );
+		}
+		for ( k = 0; k < leaf->numLeafSurfaces; k++ ) {
+			int si = cm.leafsurfaces[ leaf->firstLeafSurface + k ];
+			if ( (unsigned)si >= (unsigned)cm.numSurfaces ) {
+				Com_Error( ERR_DROP, "CM_ValidateLeafReferences: leaf %i bad surface index %i (max %i)",
+					i, si, cm.numSurfaces );
+			}
+		}
+
+		if ( leaf->numLeafTerrains < 0 || ( leaf->numLeafTerrains > 0
+			&& ( leaf->firstLeafTerrain < 0 || leaf->firstLeafTerrain > cm.numLeafTerrains
+				|| leaf->numLeafTerrains > cm.numLeafTerrains - leaf->firstLeafTerrain ) ) ) {
+			Com_Error( ERR_DROP, "CM_ValidateLeafReferences: leaf %i bad terrain span %i+%i (max %i)",
+				i, leaf->firstLeafTerrain, leaf->numLeafTerrains, cm.numLeafTerrains );
+		}
+	}
+}
+
+/*
+==================
+CM_BuildTraceCaches
+
+Precompute per-brush axial-first-6 fast-path flags and flat per-leaf
+compact brush/patch AABB slices so leaf trace paths share one validated
+representation and avoid pointer chasing during culling.
+==================
+*/
+#define CM_MAX_COMPACT_CACHE_BYTES (64u * 1024u * 1024u)
+
+static void CM_BuildTraceCaches( void ) {
+	const size_t maxCompactBrushes = CM_MAX_COMPACT_CACHE_BYTES / sizeof( cLeafBrushCompact_t );
+	const size_t maxCompactPatches = CM_MAX_COMPACT_CACHE_BYTES / sizeof( cLeafPatchCompact_t );
+	size_t totalB = 0, totalP = 0;
+	int i, k;
+
+	for ( i = 0; i < cm.numBrushes; i++ ) {
+		cbrush_t *b = &cm.brushes[i];
+		b->axialFirst6 = qfalse;
+		if ( b->numsides >= 6 ) {
+			const cplane_t *p0 = b->sides[0].plane, *p1 = b->sides[1].plane;
+			const cplane_t *p2 = b->sides[2].plane, *p3 = b->sides[3].plane;
+			const cplane_t *p4 = b->sides[4].plane, *p5 = b->sides[5].plane;
+			if ( p0->normal[0] == -1.0f && p0->normal[1] == 0.0f && p0->normal[2] == 0.0f &&
+				 p0->signbits == 1 && p0->dist == -b->bounds[0][0] &&
+				 p1->normal[0] ==  1.0f && p1->normal[1] == 0.0f && p1->normal[2] == 0.0f &&
+				 p1->signbits == 0 && p1->dist ==  b->bounds[1][0] &&
+				 p2->normal[0] ==  0.0f && p2->normal[1] == -1.0f && p2->normal[2] == 0.0f &&
+				 p2->signbits == 2 && p2->dist == -b->bounds[0][1] &&
+				 p3->normal[0] ==  0.0f && p3->normal[1] ==  1.0f && p3->normal[2] == 0.0f &&
+				 p3->signbits == 0 && p3->dist ==  b->bounds[1][1] &&
+				 p4->normal[0] ==  0.0f && p4->normal[1] ==  0.0f && p4->normal[2] == -1.0f &&
+				 p4->signbits == 4 && p4->dist == -b->bounds[0][2] &&
+				 p5->normal[0] ==  0.0f && p5->normal[1] ==  0.0f && p5->normal[2] ==  1.0f &&
+				 p5->signbits == 0 && p5->dist ==  b->bounds[1][2] ) {
+				b->axialFirst6 = qtrue;
+			}
+		}
+	}
+	if ( box_brush ) {
+		box_brush->axialFirst6 = qfalse;
+	}
+
+	for ( i = 0; i < cm.numLeafs; i++ ) {
+		cLeaf_t *leaf = &cm.leafs[i];
+		if ( (size_t)leaf->numLeafBrushes > maxCompactBrushes - totalB ) {
+			Com_Error( ERR_DROP, "CM_BuildTraceCaches: compact brush cache exceeds limit" );
+		}
+		totalB += (size_t)leaf->numLeafBrushes;
+		for ( k = 0; k < leaf->numLeafSurfaces; k++ ) {
+			int si = cm.leafsurfaces[ leaf->firstLeafSurface + k ];
+			if ( cm.surfaces[si] && cm.surfaces[si]->pc ) {
+				if ( totalP >= maxCompactPatches ) {
+					Com_Error( ERR_DROP, "CM_BuildTraceCaches: compact patch cache exceeds limit" );
+				}
+				totalP++;
+			}
+		}
+	}
+	for ( i = 0; i < cm.numSubModels; i++ ) {
+		cLeaf_t *leaf = &cm.cmodels[i].leaf;
+		if ( (size_t)leaf->numLeafBrushes > maxCompactBrushes - totalB ) {
+			Com_Error( ERR_DROP, "CM_BuildTraceCaches: compact brush cache exceeds limit" );
+		}
+		totalB += (size_t)leaf->numLeafBrushes;
+		for ( k = 0; k < leaf->numLeafSurfaces; k++ ) {
+			int si = cm.leafsurfaces[ leaf->firstLeafSurface + k ];
+			if ( cm.surfaces[si] && cm.surfaces[si]->pc ) {
+				if ( totalP >= maxCompactPatches ) {
+					Com_Error( ERR_DROP, "CM_BuildTraceCaches: compact patch cache exceeds limit" );
+				}
+				totalP++;
+			}
+		}
+	}
+
+	cm.compactLeafBrushes = totalB ? Hunk_Alloc( (int)( totalB * sizeof( cLeafBrushCompact_t ) ), h_dontcare ) : NULL;
+	cm.compactLeafPatches = totalP ? Hunk_Alloc( (int)( totalP * sizeof( cLeafPatchCompact_t ) ), h_dontcare ) : NULL;
+	cm.numCompactLeafBrushes = 0;
+	cm.numCompactLeafPatches = 0;
+
+	for ( i = 0; i < cm.numLeafs; i++ ) {
+		cLeaf_t *leaf = &cm.leafs[i];
+		leaf->firstCompactBrush = cm.numCompactLeafBrushes;
+		for ( k = 0; k < leaf->numLeafBrushes; k++ ) {
+			int bi = cm.leafbrushes[ leaf->firstLeafBrush + k ];
+			const cbrush_t *b = &cm.brushes[bi];
+			cLeafBrushCompact_t *dst = &cm.compactLeafBrushes[cm.numCompactLeafBrushes++];
+			VectorCopy( b->bounds[0], dst->mins );
+			VectorCopy( b->bounds[1], dst->maxs );
+			dst->contents = b->contents;
+			dst->brushIdx = bi;
+		}
+		leaf->numCompactBrushes = cm.numCompactLeafBrushes - leaf->firstCompactBrush;
+
+		leaf->firstCompactPatch = cm.numCompactLeafPatches;
+		for ( k = 0; k < leaf->numLeafSurfaces; k++ ) {
+			int si = cm.leafsurfaces[ leaf->firstLeafSurface + k ];
+			cPatch_t *patch = cm.surfaces[si];
+			if ( !patch || !patch->pc ) {
+				continue;
+			}
+			cLeafPatchCompact_t *dst = &cm.compactLeafPatches[cm.numCompactLeafPatches++];
+			VectorCopy( patch->pc->bounds[0], dst->mins );
+			VectorCopy( patch->pc->bounds[1], dst->maxs );
+			dst->contents = patch->contents;
+			dst->surfIdx = si;
+			dst->patch = patch;
+		}
+		leaf->numCompactPatches = cm.numCompactLeafPatches - leaf->firstCompactPatch;
+	}
+
+	for ( i = 0; i < cm.numSubModels; i++ ) {
+		cLeaf_t *leaf = &cm.cmodels[i].leaf;
+		leaf->firstCompactBrush = cm.numCompactLeafBrushes;
+		for ( k = 0; k < leaf->numLeafBrushes; k++ ) {
+			int bi = cm.leafbrushes[ leaf->firstLeafBrush + k ];
+			const cbrush_t *b = &cm.brushes[bi];
+			cLeafBrushCompact_t *dst = &cm.compactLeafBrushes[cm.numCompactLeafBrushes++];
+			VectorCopy( b->bounds[0], dst->mins );
+			VectorCopy( b->bounds[1], dst->maxs );
+			dst->contents = b->contents;
+			dst->brushIdx = bi;
+		}
+		leaf->numCompactBrushes = cm.numCompactLeafBrushes - leaf->firstCompactBrush;
+
+		leaf->firstCompactPatch = cm.numCompactLeafPatches;
+		for ( k = 0; k < leaf->numLeafSurfaces; k++ ) {
+			int si = cm.leafsurfaces[ leaf->firstLeafSurface + k ];
+			cPatch_t *patch = cm.surfaces[si];
+			if ( !patch || !patch->pc ) {
+				continue;
+			}
+			cLeafPatchCompact_t *dst = &cm.compactLeafPatches[cm.numCompactLeafPatches++];
+			VectorCopy( patch->pc->bounds[0], dst->mins );
+			VectorCopy( patch->pc->bounds[1], dst->maxs );
+			dst->contents = patch->contents;
+			dst->surfIdx = si;
+			dst->patch = patch;
+		}
+		leaf->numCompactPatches = cm.numCompactLeafPatches - leaf->firstCompactPatch;
+	}
+
+	box_model.leaf.numCompactBrushes = -1;
+	box_model.leaf.numCompactPatches = -1;
 }
 
 /*

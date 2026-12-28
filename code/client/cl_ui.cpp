@@ -2376,6 +2376,8 @@ void CL_EndRegistration(void)
 
     S_EndRegistration();
     re.EndRegistration();
+    // Free transient uncompressed BSP cache now that server CM/Nav and client renderer have loaded the map.
+    FS_ReleaseBspCache(qfalse);
 
     if (!Sys_LowPhysicalMemory()) {
         Com_TouchMemory();

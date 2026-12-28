@@ -308,8 +308,11 @@ NavigationObstacleEntities::NavigationObstacleEntities()
     int i;
 
     for (i = 0; i < ARRAY_LEN(flag); i++) {
-        flag[i] = 0;
+        flag[i]  = 0;
+        dirty[i] = 0;
     }
+    numDirty        = 0;
+    initializedScan = false;
 }
 
 NavigationObstacleMap::NavigationObstacleMap()
@@ -340,6 +343,35 @@ void NavigationObstacleMap::Init()
     tiles.Init();
 }
 
+void NavigationObstacleMap::NotifyEntityChanged(int entnum)
+{
+    if (!ents || !ents->initializedScan) {
+        return;
+    }
+
+    if (entnum < 0 || entnum >= MAX_GENTITIES || entnum == ENTITYNUM_WORLD) {
+        return;
+    }
+
+    // Fast-reject sentients (players/bots move every tick and are never navmesh obstacles).
+    if (!ents->IsActive(entnum)) {
+        gentity_t *ent = &g_entities[entnum];
+        if (ent->inuse && ent->entity && ent->entity->IsSubclassOfSentient()) {
+            return;
+        }
+    }
+
+    if (!ents->dirty[entnum]) {
+        ents->dirty[entnum]              = 1;
+        ents->dirtyList[ents->numDirty++] = (uint16_t)entnum;
+    }
+}
+
+void G_NavObstacle_NotifyChanged(int entnum)
+{
+    navigationObstacleMap.NotifyEntityChanged(entnum);
+}
+
 void NavigationObstacleMap::Update()
 {
     gentity_t *ent;
@@ -349,12 +381,29 @@ void NavigationObstacleMap::Update()
         return;
     }
 
-    for (i = 0; i < MAX_GENTITIES; i++) {
-        ent = &g_entities[i];
+    if (!ents->initializedScan) {
+        ents->initializedScan = true;
+        ents->numDirty        = 0;
 
-        if (i == ENTITYNUM_WORLD) {
-            continue;
+        for (ent = active_edicts.next; ent != &active_edicts; ent = ent->next) {
+            i = (int)(ent - g_entities);
+            if (i == ENTITYNUM_WORLD || i < 0 || i >= MAX_GENTITIES) {
+                continue;
+            }
+            if (IsValidEntity(ent)) {
+                EntityAdded(ent);
+            }
         }
+        return;
+    }
+
+    const int count = ents->numDirty;
+    ents->numDirty  = 0;
+
+    for (int idx = 0; idx < count; idx++) {
+        i              = ents->dirtyList[idx];
+        ents->dirty[i] = 0;
+        ent            = &g_entities[i];
 
         if (IsValidEntity(ent)) {
             if (!ents->IsActive(i)) {
@@ -374,25 +423,19 @@ bool NavigationObstacleMap::IsValidEntity(gentity_t *ent) const
         return false;
     }
 
-    if (!IsSpecialEntity(ent)) {
-        if (ent->s.solid == SOLID_NOT || ent->s.solid == SOLID_TRIGGER) {
-            return false;
-        }
-
-        // Same contents as player's clipmask
-        if (!(ent->r.contents & MASK_PLAYERSOLID)) {
-            return false;
-        }
-    }
-
-    // Ignore other sentients
+    // Fast-reject sentients and doors BEFORE virtual Trigger/minefield checks.
     if (ent->entity->IsSubclassOfSentient()) {
         return false;
     }
 
-    // Ignore doors as they can be interacted
     if (ent->entity->IsSubclassOfDoor()) {
         return false;
+    }
+
+    if (ent->s.solid == SOLID_NOT || ent->s.solid == SOLID_TRIGGER || !(ent->r.contents & MASK_PLAYERSOLID)) {
+        if (!IsSpecialEntity(ent)) {
+            return false;
+        }
     }
 
     return true;

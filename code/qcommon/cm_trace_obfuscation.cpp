@@ -327,18 +327,20 @@ float CM_ObfuscationTraceToLeaf(traceWork_t *tw, cLeaf_t *leaf)
 
     total = 0;
     // test box position against all brushes in the leaf
-    for (k = 0; k < leaf->numLeafBrushes; k++) {
-        b = &cm.brushes[cm.leafbrushes[leaf->firstLeafBrush + k]];
-        if (b->checkcount == cm.checkcount) {
-            continue; // already checked this brush in another leaf
-        }
-        b->checkcount = cm.checkcount;
+    if (leaf->numCompactBrushes > 0) {
+        const cLeafBrushCompact_t *lb = cm.compactLeafBrushes + leaf->firstCompactBrush;
+        for (k = 0; k < leaf->numCompactBrushes; k++, lb++) {
+            if (!(lb->contents & CONTENTS_DONOTENTER)) {
+                continue;
+            }
+            b = &cm.brushes[lb->brushIdx];
+            if (b->checkcount == cm.checkcount) {
+                continue; // already checked this brush in another leaf
+            }
+            b->checkcount = cm.checkcount;
 
-        if (!(b->contents & CONTENTS_DONOTENTER)) {
-            continue;
+            total += CM_ObfuscationTraceThroughBrush(tw, b);
         }
-
-        total += CM_ObfuscationTraceThroughBrush(tw, b);
     }
 
     return total;

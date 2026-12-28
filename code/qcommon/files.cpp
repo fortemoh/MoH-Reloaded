@@ -240,6 +240,7 @@ typedef struct {
     char		path[MAX_OSPATH];		// c:\quake3
     char		fullpath[MAX_OSPATH];		// c:\quake3\baseq3
 	char		gamedir[MAX_OSPATH];	// baseq3
+	int			caseSensitive;			// 0 = case-insensitive FS (cached at mount)
 } directory_t;
 
 typedef struct searchpath_s {
@@ -295,10 +296,44 @@ typedef struct {
 	int			zipFilePos;
 	int			zipFileLen;
 	qboolean	zipFile;
+	const byte	*memData;
+	long		memLen;
+	long		memPos;
 	char		name[MAX_ZPATH];
 } fileHandleData_t;
 
+typedef struct {
+	char			qpath[MAX_ZPATH];
+	unsigned int	pakChecksum;
+	unsigned long	pakPos;
+	long			len;
+	byte			*data;
+	int				refCount;
+} fsBspCache_t;
+
+static fsBspCache_t fs_bspCache;
+
+static void FS_ClearBspCache( void ) {
+	if ( fs_bspCache.data && fs_bspCache.refCount == 0 ) {
+		free( fs_bspCache.data );
+		Com_Memset( &fs_bspCache, 0, sizeof( fs_bspCache ) );
+	}
+}
+
 static fileHandleData_t	fsh[MAX_FILE_HANDLES];
+
+void FS_ReleaseBspCache( qboolean forceCloseHandles ) {
+	if ( forceCloseHandles ) {
+		int i;
+		for ( i = 1; i < MAX_FILE_HANDLES; i++ ) {
+			if ( fsh[i].memData ) {
+				Com_Memset( &fsh[i], 0, sizeof( fsh[i] ) );
+			}
+		}
+		fs_bspCache.refCount = 0;
+	}
+	FS_ClearBspCache();
+}
 
 // TTimo - https://zerowing.idsoftware.com/bugzilla/show_bug.cgi?id=540
 // whether we did a reorder on the current search path when joining the server
@@ -435,7 +470,7 @@ static fileHandle_t	FS_HandleForFile(void) {
 	int		i;
 
 	for ( i = 1 ; i < MAX_FILE_HANDLES ; i++ ) {
-		if ( fsh[i].handleFiles.file.o == NULL ) {
+		if ( fsh[i].handleFiles.file.o == NULL && fsh[i].memData == NULL ) {
 			return i;
 		}
 	}
@@ -495,6 +530,10 @@ size of the file.
 long FS_filelength(fileHandle_t f)
 {
 	FILE	*h;
+
+	if ( f > 0 && f < MAX_FILE_HANDLES && fsh[f].memData ) {
+		return fsh[f].memLen;
+	}
 
 	h = FS_FileForHandle(f);
 	
@@ -666,6 +705,42 @@ void FS_CorrectCase( char *path ) {
 		*ptr++ = '/';
 
 	} while( !getOut );
+}
+
+static char *FS_BuildOSPathRaw( const char *base, const char *game, const char *qpath ) {
+	char	temp[MAX_OSPATH];
+	static char ospath[2][MAX_OSPATH];
+	static int toggle;
+
+	toggle ^= 1;
+
+	if( !game || !game[ 0 ] ) {
+		game = fs_gamedir;
+	}
+
+	Com_sprintf( temp, sizeof( temp ), "/%s/%s", game, qpath );
+	FS_ReplaceSeparators( temp );
+	Com_sprintf( ospath[toggle], sizeof( ospath[0] ), "%s%s", base, temp );
+
+	return ospath[ toggle ];
+}
+
+static int FS_DirIsCaseSensitive( const char *fullpath, const char *basepath ) {
+#ifdef _WIN32
+	(void)fullpath;
+	(void)basepath;
+	return 0;
+#elif defined(_PC_CASE_SENSITIVE)
+	long cs = pathconf( fullpath, _PC_CASE_SENSITIVE );
+	if ( cs < 0 && basepath && basepath[0] ) {
+		cs = pathconf( basepath, _PC_CASE_SENSITIVE );
+	}
+	return ( cs == 0 ) ? 0 : 1;
+#else
+	(void)fullpath;
+	(void)basepath;
+	return 1;
+#endif
 }
 
 /*
@@ -1053,6 +1128,14 @@ on files returned by FS_FOpenFile...
 void FS_FCloseFile( fileHandle_t f ) {
 	if ( !fs_searchpaths ) {
 		Com_Error( ERR_FATAL, "Filesystem call made without initialization" );
+	}
+
+	if (f > 0 && f < MAX_FILE_HANDLES && fsh[f].memData) {
+		if (fs_bspCache.refCount > 0) {
+			fs_bspCache.refCount--;
+		}
+		Com_Memset( &fsh[f], 0, sizeof( fsh[f] ) );
+		return;
 	}
 
 	if (fsh[f].zipFile == qtrue) {
@@ -1444,7 +1527,9 @@ long FS_FOpenFileReadDir(const char *filename, searchpath_t *search, fileHandle_
 		{
 			dir = search->dir;
 
-			netpath = FS_BuildOSPath(dir->path, dir->gamedir, filename);
+			netpath = dir->caseSensitive
+				? FS_BuildOSPath(dir->path, dir->gamedir, filename)
+				: FS_BuildOSPathRaw(dir->path, dir->gamedir, filename);
 			filep = Sys_FOpen(netpath, "rb");
 
 			if(filep)
@@ -1517,6 +1602,66 @@ long FS_FOpenFileReadDir(const char *filename, searchpath_t *search, fileHandle_
 					if(strstr(filename, "ui.qvm"))
 						pak->referenced |= FS_UI_REF;
 
+					// Single-read shared memory cache for .bsp files inside PK3s:
+					// eliminates 10-12x zlib re-inflation across CM_LoadMap, NavigationBSP, and RE_LoadWorldMap.
+					if (FS_IsExt(filename, ".bsp", len) && pakFile->len > 0 && pakFile->len <= 128u * 1024u * 1024u)
+					{
+						qboolean hit = (fs_bspCache.data != NULL
+							&& fs_bspCache.len == (long)pakFile->len
+							&& fs_bspCache.pakChecksum == pak->checksum
+							&& fs_bspCache.pakPos == pakFile->pos
+							&& !FS_FilenameCompare(fs_bspCache.qpath, filename));
+
+						if (!hit && fs_bspCache.refCount == 0)
+						{
+							unzFile zf = uniqueFILE ? unzOpen(pak->pakFilename) : pak->handle;
+							if (zf != NULL)
+							{
+								if (unzSetOffset(zf, pakFile->pos) == UNZ_OK && unzOpenCurrentFile(zf) == UNZ_OK)
+								{
+									byte *buf = (byte *)malloc(pakFile->len);
+									int got = -1;
+									int closeErr;
+									if (buf != NULL)
+									{
+										got = unzReadCurrentFile(zf, buf, (unsigned int)pakFile->len);
+									}
+									closeErr = unzCloseCurrentFile(zf);
+									if (buf != NULL && got == (int)pakFile->len && closeErr == UNZ_OK)
+									{
+										if (fs_bspCache.data) {
+											free(fs_bspCache.data);
+										}
+										Q_strncpyz(fs_bspCache.qpath, filename, sizeof(fs_bspCache.qpath));
+										fs_bspCache.pakChecksum = pak->checksum;
+										fs_bspCache.pakPos = pakFile->pos;
+										fs_bspCache.len = (long)pakFile->len;
+										fs_bspCache.data = buf;
+										hit = qtrue;
+									}
+									else
+									{
+										free(buf);
+									}
+								}
+								if (uniqueFILE) {
+									unzClose(zf);
+								}
+							}
+						}
+
+						if (hit)
+						{
+							Q_strncpyz(fsh[*file].name, filename, sizeof(fsh[*file].name));
+							fsh[*file].zipFile = qfalse;
+							fsh[*file].memData = fs_bspCache.data;
+							fsh[*file].memLen = fs_bspCache.len;
+							fsh[*file].memPos = 0;
+							fs_bspCache.refCount++;
+							return pakFile->len;
+						}
+					}
+
 					if(uniqueFILE)
 					{
 						// open a new file on the pakfile
@@ -1583,7 +1728,9 @@ long FS_FOpenFileReadDir(const char *filename, searchpath_t *search, fileHandle_
 
 		dir = search->dir;
 
-		netpath = FS_BuildOSPath(dir->path, dir->gamedir, filename);
+		netpath = dir->caseSensitive
+			? FS_BuildOSPath(dir->path, dir->gamedir, filename)
+			: FS_BuildOSPathRaw(dir->path, dir->gamedir, filename);
 		filep = Sys_FOpen(netpath, "rb");
 
 		if (filep == NULL)
@@ -1689,6 +1836,16 @@ size_t FS_Read( void *buffer, size_t len, fileHandle_t f ) {
 
 	buf = (byte *)buffer;
 	fs_readCount += len;
+
+	if (f > 0 && f < MAX_FILE_HANDLES && fsh[f].memData) {
+		long avail = fsh[f].memLen - fsh[f].memPos;
+		size_t toCopy = (avail > 0) ? ((len < (size_t)avail) ? len : (size_t)avail) : 0;
+		if (toCopy > 0) {
+			Com_Memcpy(buffer, fsh[f].memData + fsh[f].memPos, toCopy);
+			fsh[f].memPos += (long)toCopy;
+		}
+		return toCopy;
+	}
 
 	if (fsh[f].zipFile == qfalse) {
 		remaining = len;
@@ -1797,6 +1954,35 @@ int FS_Seek( fileHandle_t f, long offset, int origin ) {
 		return -1;
 	}
 
+	if (f > 0 && f < MAX_FILE_HANDLES && fsh[f].memData) {
+		long newPos;
+		switch (origin) {
+			case FS_SEEK_SET:
+				if (offset < 0 || offset > fsh[f].memLen) {
+					return -1;
+				}
+				newPos = offset;
+				break;
+			case FS_SEEK_CUR:
+				if (offset < -fsh[f].memPos || offset > fsh[f].memLen - fsh[f].memPos) {
+					return -1;
+				}
+				newPos = fsh[f].memPos + offset;
+				break;
+			case FS_SEEK_END:
+				if (offset > 0 || offset < -fsh[f].memLen) {
+					return -1;
+				}
+				newPos = fsh[f].memLen + offset;
+				break;
+			default:
+				Com_Error( ERR_FATAL, "Bad origin in FS_Seek" );
+				return -1;
+		}
+		fsh[f].memPos = newPos;
+		return 0;
+	}
+
 	if (fsh[f].zipFile == qtrue) {
 		//FIXME: this is really, really crappy
 		//(but better than what was here before)
@@ -1839,8 +2025,12 @@ int FS_Seek( fileHandle_t f, long offset, int origin ) {
 				if ( remainder == currentPosition ) {
 					return offset;
 				}
-				unzSetOffset(fsh[f].handleFiles.file.z, fsh[f].zipFilePos);
-				unzOpenCurrentFile(fsh[f].handleFiles.file.z);
+				if ( remainder > currentPosition ) {
+					remainder -= currentPosition;
+				} else {
+					unzSetOffset(fsh[f].handleFiles.file.z, fsh[f].zipFilePos);
+					unzOpenCurrentFile(fsh[f].handleFiles.file.z);
+				}
 				//fallthrough
 
 			case FS_SEEK_END:
@@ -2237,32 +2427,42 @@ static pack_t *FS_LoadZipFile( const char *zipfile, const char *basename )
 	uf = unzOpen(zipfile);
 	err = unzGetGlobalInfo (uf,&gi);
 
-	if (err != UNZ_OK)
+	if (err != UNZ_OK || gi.number_entry > 0x100000u) {
+		if (uf != NULL) {
+			unzClose(uf);
+		}
 		return NULL;
-
-	fs_packFiles += gi.number_entry;
+	}
 
 	len = 0;
-	unzGoToFirstFile(uf);
-	for (i = 0; i < gi.number_entry; i++)
+	if (gi.number_entry > 0 && unzGoToFirstFile(uf) != UNZ_OK) {
+		unzClose(uf);
+		return NULL;
+	}
+	for (uLong entryIdx = 0; entryIdx < gi.number_entry; entryIdx++)
 	{
 		err = unzGetCurrentFileInfo(uf, &file_info, filename_inzip, sizeof(filename_inzip), NULL, 0, NULL, 0);
-		if (err != UNZ_OK) {
-			break;
+		if (err != UNZ_OK || file_info.size_filename >= sizeof(filename_inzip)) {
+			unzClose(uf);
+			return NULL;
 		}
 		len += strlen(filename_inzip) + 1;
-		unzGoToNextFile(uf);
+		if (entryIdx + 1 < gi.number_entry && unzGoToNextFile(uf) != UNZ_OK) {
+			unzClose(uf);
+			return NULL;
+		}
 	}
 
 	buildBuffer = (fileInPack_t*)Z_Malloc( (gi.number_entry * sizeof( fileInPack_t )) + len );
 	namePtr = ((char *) buildBuffer) + gi.number_entry * sizeof( fileInPack_t );
+	char *nameEnd = namePtr + len;
 	fs_headerLongs = (int*)Z_Malloc( ( gi.number_entry + 1 ) * sizeof(int) );
 	fs_headerLongs[ fs_numHeaderLongs++ ] = LittleLong( fs_checksumFeed );
 
 	// get the hash table size from the number of files in the zip
 	// because lots of custom pk3 files have less than 32 or 64 files
 	for (i = 1; i <= MAX_FILEHASH_SIZE; i <<= 1) {
-		if (i > gi.number_entry) {
+		if ((uLong)i > gi.number_entry) {
 			break;
 		}
 	}
@@ -2283,31 +2483,56 @@ static pack_t *FS_LoadZipFile( const char *zipfile, const char *basename )
 	}
 
 	pack->handle = uf;
-	pack->numfiles = gi.number_entry;
-	unzGoToFirstFile(uf);
+	pack->numfiles = (int)gi.number_entry;
+	if (gi.number_entry > 0 && unzGoToFirstFile(uf) != UNZ_OK) {
+		Z_Free(fs_headerLongs);
+		Z_Free(pack);
+		Z_Free(buildBuffer);
+		unzClose(uf);
+		return NULL;
+	}
 
-	for (i = 0; i < gi.number_entry; i++)
+	for (uLong entryIdx = 0; entryIdx < gi.number_entry; entryIdx++)
 	{
+		size_t nameLen;
 		err = unzGetCurrentFileInfo(uf, &file_info, filename_inzip, sizeof(filename_inzip), NULL, 0, NULL, 0);
-		if (err != UNZ_OK) {
-			break;
+		if (err != UNZ_OK || file_info.size_filename >= sizeof(filename_inzip)) {
+			Z_Free(fs_headerLongs);
+			Z_Free(pack);
+			Z_Free(buildBuffer);
+			unzClose(uf);
+			return NULL;
 		}
 		if (file_info.uncompressed_size > 0) {
 			fs_headerLongs[fs_numHeaderLongs++] = LittleLong(file_info.crc);
 		}
 		Q_strlwr( filename_inzip );
+		nameLen = strlen(filename_inzip);
+		if (nameLen + 1 > (size_t)(nameEnd - namePtr)) {
+			Z_Free(fs_headerLongs);
+			Z_Free(pack);
+			Z_Free(buildBuffer);
+			unzClose(uf);
+			return NULL;
+		}
 		hash = FS_HashFileName(filename_inzip, pack->hashSize);
-		buildBuffer[i].name = namePtr;
-		strcpy( buildBuffer[i].name, filename_inzip );
-		namePtr += strlen(filename_inzip) + 1;
+		buildBuffer[entryIdx].name = namePtr;
+		memcpy( buildBuffer[entryIdx].name, filename_inzip, nameLen + 1 );
+		namePtr += nameLen + 1;
 		// store the file position in the zip
-		//unzGetCurrentFileInfoPosition(uf, &buildBuffer[i].pos);
-		buildBuffer[i].pos = unzGetOffset(uf);
-		buildBuffer[i].len = file_info.uncompressed_size;
+		//unzGetCurrentFileInfoPosition(uf, &buildBuffer[entryIdx].pos);
+		buildBuffer[entryIdx].pos = unzGetOffset(uf);
+		buildBuffer[entryIdx].len = file_info.uncompressed_size;
 		//
-		buildBuffer[i].next = pack->hashTable[hash];
-		pack->hashTable[hash] = &buildBuffer[i];
-		unzGoToNextFile(uf);
+		buildBuffer[entryIdx].next = pack->hashTable[hash];
+		pack->hashTable[hash] = &buildBuffer[entryIdx];
+		if (entryIdx + 1 < gi.number_entry && unzGoToNextFile(uf) != UNZ_OK) {
+			Z_Free(fs_headerLongs);
+			Z_Free(pack);
+			Z_Free(buildBuffer);
+			unzClose(uf);
+			return NULL;
+		}
 	}
 
 	pack->checksum = Com_BlockChecksum( &fs_headerLongs[ 1 ], 4 * ( fs_numHeaderLongs - 1 ) );
@@ -3071,7 +3296,7 @@ void FS_Path_f( void ) {
 
 	Com_Printf( "\n" );
 	for( i = 1; i < MAX_FILE_HANDLES; i++ ) {
-		if( fsh[ i ].handleFiles.file.o ) {
+		if( fsh[ i ].handleFiles.file.o || fsh[ i ].memData ) {
 			Com_Printf( "handle %i: %s\n", i, fsh[ i ].name );
 		}
 	}
@@ -3334,6 +3559,7 @@ void FS_AddGameDirectory(const char *path, const char *dir) {
 			Q_strncpyz(search->dir->path, curpath, sizeof(search->dir->path));	// c:\quake3\baseq3
 			Q_strncpyz(search->dir->fullpath, pakfile, sizeof(search->dir->fullpath));	// c:\quake3\baseq3\mypak.pk3dir
 			Q_strncpyz(search->dir->gamedir, pakdirs[pakdirsi], sizeof(search->dir->gamedir)); // mypak.pk3dir
+			search->dir->caseSensitive = FS_DirIsCaseSensitive(search->dir->fullpath, search->dir->path);
 
 			search->next = fs_searchpaths;
 			fs_searchpaths = search;
@@ -3355,6 +3581,7 @@ void FS_AddGameDirectory(const char *path, const char *dir) {
 	Q_strncpyz(search->dir->path, path, sizeof(search->dir->path));
 	Q_strncpyz(search->dir->fullpath, curpath, sizeof(search->dir->fullpath));
 	Q_strncpyz(search->dir->gamedir, dir, sizeof(search->dir->gamedir));
+	search->dir->caseSensitive = FS_DirIsCaseSensitive(search->dir->fullpath, search->dir->path);
 
 	search->next = fs_searchpaths;
 	fs_searchpaths = search;
@@ -3569,10 +3796,11 @@ void FS_Shutdown( qboolean closemfp ) {
 	int	i;
 
 	for(i = 0; i < MAX_FILE_HANDLES; i++) {
-		if (fsh[i].fileSize) {
+		if (fsh[i].fileSize || fsh[i].memData) {
 			FS_FCloseFile(i);
 		}
 	}
+	FS_ClearBspCache();
 
 	// free everything
 	for ( p = fs_searchpaths ; p ; p = next ) {
@@ -4379,6 +4607,9 @@ int		FS_FOpenFileByMode( const char *qpath, fileHandle_t *f, fsMode_t mode ) {
 
 int		FS_FTell( fileHandle_t f ) {
 	int pos;
+	if (f > 0 && f < MAX_FILE_HANDLES && fsh[f].memData) {
+		return (int)fsh[f].memPos;
+	}
 	if (fsh[f].zipFile == qtrue) {
 		pos = unztell(fsh[f].handleFiles.file.z);
 	} else {
@@ -4388,6 +4619,9 @@ int		FS_FTell( fileHandle_t f ) {
 }
 
 void	FS_Flush( fileHandle_t f ) {
+	if ( f <= 0 || f >= MAX_FILE_HANDLES || fsh[f].memData || !fsh[f].handleFiles.file.o ) {
+		return;
+	}
 	fflush(fsh[f].handleFiles.file.o);
 }
 

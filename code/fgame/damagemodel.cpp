@@ -288,7 +288,7 @@ void DamageModel::SpawnOrientedBoundingBox(Event *ev)
     boundingBoxEnt = new Entity();
     boundingBoxEnt->edict->r.svFlags |= SVF_SENDPVS;
     boundingBoxEnt->edict->s.eFlags |= EF_LINKANGLES;
-    boundingBoxEnt->edict->r.contents = CONTENTS_SOLID;
+    boundingBoxEnt->setContents(CONTENTS_SOLID);
     boundingBoxEnt->setSolidType(SOLID_BBOX);
 
     boundingBoxEnt->angles   = angles;

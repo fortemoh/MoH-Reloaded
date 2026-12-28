@@ -56,6 +56,7 @@ typedef struct AliasListNode_s {
     int      streamed;
     qboolean forcesubtitle;
     char    *subtitle;
+    struct AliasListNode_s *hash_next;
 } AliasListNode_t;
 
 typedef struct AliasList_s {
@@ -64,6 +65,8 @@ typedef struct AliasList_s {
     int               num_in_list;
     AliasListNode_t **sorted_list;
     AliasListNode_t  *data_list;
+    AliasListNode_t **hash_table;
+    int               hash_size;
 } AliasList_t;
 
 #if defined(APP_MODULE)

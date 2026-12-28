@@ -70,8 +70,8 @@ private:
     Vector CalculateRelativeWishDirection(const Vector& dir) const;
     void   CheckAttractiveNodes();
     void   CheckEndPos(Entity *entity);
-    void   CheckJump(usercmd_t& botcmd);
-    void   CheckJumpOverEdge(usercmd_t& botcmd);
+    bool   CheckJump(usercmd_t& botcmd, trace_t *outForwardTrace);
+    void   CheckJumpOverEdge(usercmd_t& botcmd, const trace_t *forwardTrace);
     void   NewMove();
     Vector FixDeltaFromCollision(const Vector& delta);
     void   CalculateBestFrontAvoidance(
@@ -184,6 +184,10 @@ private:
     Vector            m_vLastDeathPos;
     SafePtr<Sentient> m_pEnemy;
     int               m_iEnemyEyesTag;
+    int               m_iLastSightFrame;
+    SafePtr<Sentient> m_pLastSightEnemy;
+    int               m_iInteractTraceFrame;
+    trace_t           m_interactTrace;
 
     // Input
     usercmd_t  m_botCmd;
@@ -211,6 +215,7 @@ private:
 
     void CheckUse(void);
     bool CheckWindows(void);
+    void RunInteractTrace(void);
     void CheckValidWeapon(void);
 
     void State_DefaultBegin(void);

@@ -798,13 +798,16 @@ void SV_Trace( trace_t *results, const vec3_t start, const vec3_t mins, const ve
 	// we can limit it to the part of the move not
 	// already clipped off by the world, which can be
 	// a significant savings for line of sight and shot traces
-	for ( i=0 ; i<3 ; i++ ) {
-		if ( end[i] > start[i] ) {
-			clip.boxmins[i] = clip.start[i] + clip.mins[i] - 1;
-			clip.boxmaxs[i] = clip.end[i] + clip.maxs[i] + 1;
-		} else {
-			clip.boxmins[i] = clip.end[i] + clip.mins[i] - 1;
-			clip.boxmaxs[i] = clip.start[i] + clip.maxs[i] + 1;
+	{
+		const float *sweepEnd = ( clip.trace.fraction < 1.0f ) ? clip.trace.endpos : end;
+		for ( i=0 ; i<3 ; i++ ) {
+			if ( sweepEnd[i] > start[i] ) {
+				clip.boxmins[i] = clip.start[i] + clip.mins[i] - 1;
+				clip.boxmaxs[i] = sweepEnd[i] + clip.maxs[i] + 1;
+			} else {
+				clip.boxmins[i] = sweepEnd[i] + clip.mins[i] - 1;
+				clip.boxmaxs[i] = clip.start[i] + clip.maxs[i] + 1;
+			}
 		}
 	}
 

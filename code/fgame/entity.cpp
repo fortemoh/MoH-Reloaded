@@ -1805,6 +1805,8 @@ Entity::~Entity()
     int                 num;
     int                 i;
 
+    G_NavObstacle_NotifyChanged(entnum);
+
     // unbind any entities that are bound to me
     // can't unbind within this loop, so make an array
     // and unbind them outside of it.
@@ -2283,6 +2285,8 @@ void Entity::link(void)
     if (edict->s.parent != ENTITYNUM_NONE) {
         edict->r.areanum = g_entities[edict->s.parent].r.areanum;
     }
+
+    G_NavObstacle_NotifyChanged(entnum);
 }
 
 void Entity::addOrigin(Vector add)
@@ -4875,7 +4879,7 @@ void Entity::DuckableGlueEvent(Event *ev)
 
 void Entity::MakeClayPidgeon(Event *ev)
 {
-    edict->r.contents = CONTENTS_CLAYPIDGEON;
+    setContents(CONTENTS_CLAYPIDGEON);
     setSolidType(SOLID_BBOX);
 }
 
@@ -6303,7 +6307,7 @@ void Entity::GetLocalYawFromVector(Event *ev)
 
 void Entity::EventShootableOnly(Event *ev)
 {
-    edict->r.contents |= CONTENTS_SHOOTONLY | CONTENTS_WEAPONCLIP;
+    setContents(getContents() | CONTENTS_SHOOTONLY | CONTENTS_WEAPONCLIP);
 }
 
 void Entity::SetShaderTime(Event *ev)

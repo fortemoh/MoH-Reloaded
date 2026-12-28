@@ -1698,6 +1698,7 @@ void SV_SendClientMessages(void)
 	int				i;
 	int				rate;
 	client_t		*c;
+	qboolean		needNonTick = qfalse;
 
 	SV_DeltaCacheNewFrame();
 	snapshotListActive = qtrue;
@@ -1710,6 +1711,9 @@ void SV_SendClientMessages(void)
 		
 		if(!c->state)
 			continue;		// not connected
+
+		if(c->state < CS_ACTIVE)
+			needNonTick = qtrue;
 
 		if(svs.time - c->lastSnapshotTime < c->snapshotMsec * com_timescale->value)
 			continue;		// It's not time yet
@@ -1729,6 +1733,7 @@ void SV_SendClientMessages(void)
 		if (SV_Netchan_HasPending(c))
 		{
 			c->rateDelayed = qtrue;
+			needNonTick = qtrue;
 			continue;		// Drop this snapshot if the packet queue is still full or delta compression will break
 		}
 
@@ -1742,6 +1747,7 @@ void SV_SendClientMessages(void)
 			{
 				// Not enough time since last packet passed through the line
 				c->rateDelayed = qtrue;
+				needNonTick = qtrue;
 				continue;
 			}
 		}
@@ -1752,5 +1758,6 @@ void SV_SendClientMessages(void)
 		c->rateDelayed = qfalse;
     }
 
+	svs.needNonTickSend = needNonTick;
 	snapshotListActive = qfalse;
 }

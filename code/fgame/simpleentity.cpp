@@ -367,6 +367,10 @@ void SimpleEntity::SetTargetName(str targetname)
     this->targetname = targetname;
 
     world->AddTargetEntity(this);
+
+    if (IsSubclassOfEntity()) {
+        G_NavObstacle_NotifyChanged(static_cast<Entity *>(this)->entnum);
+    }
 }
 
 void SimpleEntity::SetTargetname(Event *ev)

@@ -789,14 +789,20 @@ inline int Entity::getMoveType(void)
     return movetype;
 }
 
+void G_NavObstacle_NotifyChanged(int entnum);
+
 inline void Entity::unlink(void)
 {
     gi.unlinkentity(edict);
+    G_NavObstacle_NotifyChanged(entnum);
 }
 
 inline void Entity::setContents(int type)
 {
-    edict->r.contents = type;
+    if (edict->r.contents != type) {
+        edict->r.contents = type;
+        G_NavObstacle_NotifyChanged(entnum);
+    }
 }
 
 inline int Entity::getContents(void)

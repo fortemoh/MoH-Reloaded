@@ -1152,26 +1152,31 @@ void SV_Frame( int msec ) {
 		SV_SendServerCommand( NULL, "svlag" );
 	}
 
-	// update ping based on the all received frames
-	SV_CalcPings();
+	qboolean ranTick = ( sv.timeResidual >= frameMsec ) ? qtrue : qfalse;
+	static int lastGamespyTime = 0;
 
-	// run the game simulation in chunks
-	while ( sv.timeResidual >= frameMsec ) {
-		sv.timeResidual -= frameMsec;
-		svs.time += frameMsec;
+	if ( ranTick ) {
+		// update ping based on the all received frames
+		SV_CalcPings();
 
-		if( sv.state == SS_GAME )
-		{
-			const char *err;
+		// run the game simulation in chunks
+		while ( sv.timeResidual >= frameMsec ) {
+			sv.timeResidual -= frameMsec;
+			svs.time += frameMsec;
 
-			// let everything in the world think and move
-			ge->RunFrame( svs.time, frameMsec );
-
-			err = ge->errorMessage;
-			if( err )
+			if( sv.state == SS_GAME )
 			{
-				ge->errorMessage = NULL;
-				Com_Error(ERR_DROP, "%s", err);
+				const char *err;
+
+				// let everything in the world think and move
+				ge->RunFrame( svs.time, frameMsec );
+
+				err = ge->errorMessage;
+				if( err )
+				{
+					ge->errorMessage = NULL;
+					Com_Error(ERR_DROP, "%s", err);
+				}
 			}
 		}
 	}
@@ -1180,21 +1185,33 @@ void SV_Frame( int msec ) {
 		time_game = Sys_Milliseconds () - startTime;
 	}
 
-	// check timeouts
-	SV_CheckTimeouts();
+	if ( ranTick ) {
+		// check timeouts
+		SV_CheckTimeouts();
+	}
 
-	// send messages back to the clients
-	SV_SendClientMessages();
+	// send messages back to the clients (skip non-tick frames when no client is rate-delayed/connecting)
+	if ( ranTick || svs.needNonTickSend ) {
+		SV_SendClientMessages();
+	}
 
-	// send a heartbeat to the master if needed
-	SV_MasterHeartbeat();
+	if ( ranTick ) {
+		// send a heartbeat to the master if needed
+		SV_MasterHeartbeat();
 
-	// process all gamespy queries
-	SV_ProcessGamespyQueries();
+		// Added in OPM
+		//  Handle non-pvs sounds
+		SV_HandleNonPVSSound();
+	}
 
-	// Added in OPM
-	//  Handle non-pvs sounds
-	SV_HandleNonPVSSound();
+	// process all gamespy queries (throttled to <=20 Hz on non-tick listen-server frames)
+	{
+		int nowMs = Sys_Milliseconds();
+		if ( ranTick || (unsigned)( nowMs - lastGamespyTime ) >= 50u ) {
+			lastGamespyTime = nowMs;
+			SV_ProcessGamespyQueries();
+		}
+	}
 
 	svs.lastTime = svs.time;
 }
@@ -1359,6 +1376,11 @@ not computing a server frame or sending client snapshots.
 Return the time in msec until we expect to be called next
 ====================
 */
+
+qboolean SV_HasQueuedPackets(void)
+{
+	return (svs.pendingFragments || svs.pendingDownloads) ? qtrue : qfalse;
+}
 
 int SV_SendQueuedPackets(void)
 {

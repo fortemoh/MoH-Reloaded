@@ -34,6 +34,9 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "windows.h"
 #include "g_bot.h"
 
+#include <algorithm>
+#include <vector>
+
 // We assume that we have limited access to the server-side
 // and that most logic come from the playerstate_s structure
 
@@ -69,6 +72,8 @@ BotController::BotController()
     m_iCuriousTime        = 0;
     m_iAttackTime         = 0;
     m_iEnemyEyesTag       = -1;
+    m_iLastSightFrame     = -1;
+    m_iInteractTraceFrame = -1;
     m_iContinuousFireTime = 0;
     m_iLastSeenTime       = 0;
     m_iLastUnseenTime     = 0;
@@ -180,25 +185,34 @@ void BotController::UpdateBotStates(void)
     CheckValidWeapon();
 }
 
+void BotController::RunInteractTrace(void)
+{
+    if (m_iInteractTraceFrame == level.framenum) {
+        return;
+    }
+
+    Vector dir;
+    controlledEnt->angles.AngleVectorsLeft(&dir);
+
+    const Vector start = controlledEnt->origin + Vector(0, 0, controlledEnt->viewheight);
+    const Vector end   = start + dir * 64;
+
+    m_interactTrace = G_Trace(
+        start, vec_zero, vec_zero, end, controlledEnt, MASK_USABLE | MASK_LADDER, false, "BotController::CheckUse"
+    );
+    m_iInteractTraceFrame = level.framenum;
+}
+
 void BotController::CheckUse(void)
 {
-    Vector  dir;
-    Vector  start;
-    Vector  end;
     trace_t trace;
 
     if (controlledEnt->GetLadder()) {
         return;
     }
 
-    controlledEnt->angles.AngleVectorsLeft(&dir);
-
-    start = controlledEnt->origin + Vector(0, 0, controlledEnt->viewheight);
-    end   = controlledEnt->origin + Vector(0, 0, controlledEnt->viewheight) + dir * 64;
-
-    trace = G_Trace(
-        start, vec_zero, vec_zero, end, controlledEnt, MASK_USABLE | MASK_LADDER, false, "BotController::CheckUse"
-    );
+    RunInteractTrace();
+    trace = m_interactTrace;
 
     if (!trace.ent || trace.ent->entity == world) {
         m_botCmd.buttons &= ~BUTTON_USE;
@@ -221,39 +235,32 @@ void BotController::CheckUse(void)
     // Toggle the use button
     //
     m_botCmd.buttons ^= BUTTON_USE;
-
-#if 0
-    Vector  forward;
-    Vector  start, end;
-
-    AngleVectors(controlledEnt->GetViewAngles(), forward, NULL, NULL);
-
-    start = (controlledEnt->m_vViewPos - forward * 12.0f);
-    end   = (controlledEnt->m_vViewPos + forward * 128.0f);
-
-    trace = G_Trace(start, vec_zero, vec_zero, end, controlledEnt, MASK_LADDER, qfalse, "checkladder");
-    if (trace.ent->entity && trace.ent->entity->isSubclassOf(FuncLadder)) {
-        return;
-    }
-
-    m_botCmd.buttons ^= BUTTON_USE;
-#endif
 }
 
 bool BotController::CheckWindows(void)
 {
-    trace_t trace;
-    Vector  start, end;
-    Vector  dir;
+    RunInteractTrace();
+    trace_t trace = m_interactTrace;
 
-    controlledEnt->angles.AngleVectorsLeft(&dir);
-    start = controlledEnt->origin + Vector(0, 0, controlledEnt->viewheight);
-    end   = controlledEnt->origin + Vector(0, 0, controlledEnt->viewheight) + dir * 64;
+    if (trace.fraction == 1 || !trace.ent) {
+        return false;
+    }
 
-    trace = G_Trace(start, vec_zero, vec_zero, end, controlledEnt, MASK_PLAYERSOLID, false, "BotController::CheckUse");
+    if (trace.ent->entity->isSubclassOf(WindowObject)) {
+        return true;
+    }
 
-    if (trace.fraction != 1 && trace.ent) {
-        if (trace.ent->entity->isSubclassOf(WindowObject)) {
+    // MASK_USABLE|MASK_LADDER equals MASK_PLAYERSOLID|CONTENTS_LADDER; retry if the
+    // shared trace hit a ladder brush/entity (including FuncLadder BSP brushes whose
+    // shader contents carry CONTENTS_SOLID while edict->r.contents is CONTENTS_LADDER).
+    if (!(trace.contents & MASK_PLAYERSOLID)
+        || (trace.ent != &g_entities[ENTITYNUM_WORLD] && !(trace.ent->r.contents & MASK_PLAYERSOLID))) {
+        Vector dir;
+        controlledEnt->angles.AngleVectorsLeft(&dir);
+        const Vector start = controlledEnt->origin + Vector(0, 0, controlledEnt->viewheight);
+        const Vector end   = start + dir * 64;
+        trace = G_Trace(start, vec_zero, vec_zero, end, controlledEnt, MASK_PLAYERSOLID, false, "BotController::CheckUse");
+        if (trace.fraction != 1 && trace.ent && trace.ent->entity->isSubclassOf(WindowObject)) {
             return true;
         }
     }
@@ -275,6 +282,8 @@ void BotController::CheckValidWeapon()
 
 void BotController::SendCommand(const char *text)
 {
+    char         stackBuf[256];
+    char        *heapBuf = NULL;
     char        *buffer;
     char        *data;
     size_t       len;
@@ -282,26 +291,39 @@ void BotController::SendCommand(const char *text)
 
     len = strlen(text) + 1;
 
-    buffer = (char *)gi.Malloc(len);
-    data   = buffer;
+    if (len <= sizeof(stackBuf)) {
+        buffer = stackBuf;
+    } else {
+        heapBuf = (char *)gi.Malloc(len);
+        buffer  = heapBuf;
+    }
+    data = buffer;
     Q_strncpyz(data, text, len);
 
     const char *com_token = COM_Parse(&data);
 
     if (!com_token) {
+        if (heapBuf) {
+            gi.Free(heapBuf);
+        }
         return;
     }
 
     controlledEnt->m_lastcommand = com_token;
 
     if (!Event::GetEvent(com_token)) {
+        if (heapBuf) {
+            gi.Free(heapBuf);
+        }
         return;
     }
 
     ev = ConsoleEvent(com_token);
 
     if (!(ev.GetEventFlags(ev.eventnum) & EV_CONSOLE)) {
-        gi.Free(buffer);
+        if (heapBuf) {
+            gi.Free(heapBuf);
+        }
         return;
     }
 
@@ -317,7 +339,9 @@ void BotController::SendCommand(const char *text)
         ev.AddString(com_token);
     }
 
-    gi.Free(buffer);
+    if (heapBuf) {
+        gi.Free(heapBuf);
+    }
 
     try {
         controlledEnt->ProcessEvent(ev);
@@ -690,30 +714,6 @@ void BotController::InitState_Attack(botfunc_t *func)
     func->ThinkState     = &BotController::State_Attack;
 }
 
-static Vector bot_origin;
-
-static int sentients_compare(const void *elem1, const void *elem2)
-{
-    Entity *e1, *e2;
-    float   delta[3];
-    float   d1, d2;
-
-    e1 = *(Entity **)elem1;
-    e2 = *(Entity **)elem2;
-
-    VectorSubtract(bot_origin, e1->origin, delta);
-    d1 = VectorLengthSquared(delta);
-
-    VectorSubtract(bot_origin, e2->origin, delta);
-    d2 = VectorLengthSquared(delta);
-
-    if (d2 <= d1) {
-        return d1 > d2;
-    } else {
-        return -1;
-    }
-}
-
 bool BotController::IsValidEnemy(Sentient *sent) const
 {
     if (sent == controlledEnt) {
@@ -752,37 +752,116 @@ bool BotController::IsValidEnemy(Sentient *sent) const
 
 bool BotController::CheckCondition_Attack(void)
 {
-    Container<Sentient *> sents       = SentientList;
-    float                 maxDistance = 0;
+    const float   maxDistance = Q_min(world->m_fAIVisionDistance, world->farplane_distance * 0.828);
+    const float   maxDistSq   = maxDistance > 0.0f ? Square(maxDistance) : 0.0f;
+    const float   cosHalfFov  = (float)cos(DEG2RAD(40.f));
+    const Vector& myOrigin    = controlledEnt->origin;
+    const Vector& myCent      = controlledEnt->centroid;
+    const int     numSents    = SentientList.NumObjects();
 
-    bot_origin = controlledEnt->origin;
-    sents.Sort(sentients_compare);
-
-    for (int i = 1; i <= sents.NumObjects(); i++) {
-        Sentient *sent = sents.ObjectAt(i);
-
-        if (!IsValidEnemy(sent)) {
-            continue;
+    // When m_pEnemy is already set, stock checks only the single closest valid enemy
+    // and then immediately returns true (or expires m_iAttackTime if no valid enemy exists).
+    if (m_pEnemy) {
+        Sentient *closest = NULL;
+        float     bestD2  = 0.0f;
+        for (int i = 1; i <= numSents; i++) {
+            Sentient *sent = SentientList.ObjectAt(i);
+            if (!IsValidEnemy(sent)) {
+                continue;
+            }
+            const float d2 = (myOrigin - sent->origin).lengthSquared();
+            if (!closest || d2 < bestD2) {
+                closest = sent;
+                bestD2  = d2;
+            }
         }
 
-        maxDistance = Q_min(world->m_fAIVisionDistance, world->farplane_distance * 0.828);
-
-        if (controlledEnt->CanSee(sent, 80, maxDistance, false)) {
-            if (m_pEnemy != sent) {
-                m_iEnemyEyesTag = -1;
+        if (closest) {
+            if (controlledEnt->CanSee(closest, 80, maxDistance, false)) {
+                if (m_pEnemy != closest) {
+                    m_iEnemyEyesTag = -1;
+                }
+                m_pEnemy          = closest;
+                m_vLastEnemyPos   = m_pEnemy->origin;
+                m_iLastSightFrame = level.framenum;
+                m_pLastSightEnemy = closest;
             }
-
-            if (!m_pEnemy) {
-                m_iLastUnseenTime = level.inttime;
-            }
-
-            m_pEnemy        = sent;
-            m_vLastEnemyPos = m_pEnemy->origin;
-        }
-
-        if (m_pEnemy) {
             m_iAttackTime = level.inttime + 1000;
             return true;
+        }
+    } else {
+        // Stack-allocated candidate filter: pre-filter validity, 2D range, area connectivity,
+        // and FOV BEFORE sorting by 3D distance, matching Entity::CanSee in distance order.
+        // Spills cleanly to a vector if > (MAX_CLIENTS + 64) candidates pass so no visible
+        // enemy is ever dropped regardless of sentient count.
+        struct Cand {
+            Sentient *s;
+            float     distSq;
+        };
+        Cand              stackCands[MAX_CLIENTS + 64];
+        int               nStackCands = 0;
+        std::vector<Cand> dynCands;
+
+        for (int i = 1; i <= numSents; i++) {
+            Sentient *sent = SentientList.ObjectAt(i);
+            if (!IsValidEnemy(sent)) {
+                continue;
+            }
+
+            vec2_t delta2d;
+            VectorSub2D(sent->centroid, myCent, delta2d);
+            if (maxDistance > 0.0f && maxDistSq < VectorLength2DSquared(delta2d)) {
+                continue;
+            }
+
+            if (!controlledEnt->AreasConnected(sent)) {
+                continue;
+            }
+
+            if (!controlledEnt->FovCheck(delta2d, cosHalfFov)) {
+                continue;
+            }
+
+            const float d2 = (myOrigin - sent->origin).lengthSquared();
+            if (!dynCands.empty()) {
+                dynCands.push_back({sent, d2});
+            } else if (nStackCands < (int)ARRAY_LEN(stackCands)) {
+                int k = nStackCands++;
+                while (k > 0 && stackCands[k - 1].distSq > d2) {
+                    stackCands[k] = stackCands[k - 1];
+                    k--;
+                }
+                stackCands[k].s      = sent;
+                stackCands[k].distSq = d2;
+            } else {
+                dynCands.reserve((size_t)numSents);
+                dynCands.assign(stackCands, stackCands + nStackCands);
+                dynCands.push_back({sent, d2});
+            }
+        }
+
+        const Cand *candPtr = stackCands;
+        int         nCands  = nStackCands;
+        if (!dynCands.empty()) {
+            std::sort(dynCands.begin(), dynCands.end(), [](const Cand& a, const Cand& b) {
+                return a.distSq < b.distSq;
+            });
+            candPtr = dynCands.data();
+            nCands  = (int)dynCands.size();
+        }
+
+        for (int i = 0; i < nCands; i++) {
+            Sentient *sent = candPtr[i].s;
+            if (controlledEnt->CanSee(sent, 80, maxDistance, false)) {
+                m_iEnemyEyesTag   = -1;
+                m_iLastUnseenTime = level.inttime;
+                m_pEnemy          = sent;
+                m_vLastEnemyPos   = m_pEnemy->origin;
+                m_iAttackTime     = level.inttime + 1000;
+                m_iLastSightFrame = level.framenum;
+                m_pLastSightEnemy = sent;
+                return true;
+            }
         }
     }
 
@@ -825,8 +904,17 @@ void BotController::State_Attack(void)
 
     m_vOldEnemyPos = m_vLastEnemyPos;
 
-    bCanSee =
-        controlledEnt->CanSee(m_pEnemy, 20, Q_min(world->m_fAIVisionDistance, world->farplane_distance * 0.828), false);
+    // Reuse the G_SightTrace already validated by CheckCondition_Attack on this exact frame;
+    // only check the narrower 20-degree firing cone dot product.
+    if (m_iLastSightFrame == level.framenum && m_pLastSightEnemy == m_pEnemy) {
+        vec2_t delta2d;
+        VectorSub2D(m_pEnemy->centroid, controlledEnt->centroid, delta2d);
+        bCanSee = controlledEnt->FovCheck(delta2d, (float)cos(DEG2RAD(20 / 2.f))) ? true : false;
+    } else {
+        bCanSee = controlledEnt->CanSee(
+            m_pEnemy, 20, Q_min(world->m_fAIVisionDistance, world->farplane_distance * 0.828), false
+        );
+    }
 
     if (bCanSee) {
         if (!pWeap) {

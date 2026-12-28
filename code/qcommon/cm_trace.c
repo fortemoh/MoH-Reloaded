@@ -236,31 +236,50 @@ void CM_TestInLeaf( traceWork_t *tw, cLeaf_t *leaf ) {
 	cTerrain_t	*terrain;
 
 	// test box position against all brushes in the leaf
-	for (k=0 ; k<leaf->numLeafBrushes ; k++) {
-		brushnum = cm.leafbrushes[leaf->firstLeafBrush+k];
-		b = &cm.brushes[brushnum];
-		if (b->checkcount == cm.checkcount) {
-			continue;	// already checked this brush in another leaf
-		}
-		b->checkcount = cm.checkcount;
-
-		if ( !(b->contents & tw->contents)) {
-			continue;
-		}
-
-		// Changed in Reloaded: a shot is tested against a static model's clip cut down to the model (cm_staticmodels.cpp)
-		if ( b->shotSlices && CM_IsShot( tw->contents ) ) {
-			cshotslicebrush_t	slice;
-
-			slice.slice = -1;
-			while ( CM_NextShotSlice( tw, b, &slice ) && !tw->trace.allsolid ) {
-				CM_TestBoxInBrush( tw, &slice.brush );
+	if ( leaf->numCompactBrushes >= 0 ) {
+		const cLeafBrushCompact_t *lb = cm.compactLeafBrushes + leaf->firstCompactBrush;
+		for (k=0 ; k<leaf->numCompactBrushes ; k++, lb++) {
+			if ( !(lb->contents & tw->contents)) {
+				continue;
 			}
-		} else {
-			CM_TestBoxInBrush( tw, b );
+			b = &cm.brushes[lb->brushIdx];
+			if (b->checkcount == cm.checkcount) {
+				continue;	// already checked this brush in another leaf
+			}
+			b->checkcount = cm.checkcount;
+
+			// Changed in Reloaded: a shot is tested against a static model's clip cut down to the model (cm_staticmodels.cpp)
+			if ( b->shotSlices && CM_IsShot( tw->contents ) ) {
+				cshotslicebrush_t	slice;
+
+				slice.slice = -1;
+				while ( CM_NextShotSlice( tw, b, &slice ) && !tw->trace.allsolid ) {
+					CM_TestBoxInBrush( tw, &slice.brush );
+				}
+			} else {
+				CM_TestBoxInBrush( tw, b );
+			}
+			if ( tw->trace.allsolid ) {
+				return;
+			}
 		}
-		if ( tw->trace.allsolid ) {
-			return;
+	} else {
+		for (k=0 ; k<leaf->numLeafBrushes ; k++) {
+			brushnum = cm.leafbrushes[leaf->firstLeafBrush+k];
+			b = &cm.brushes[brushnum];
+			if (b->checkcount == cm.checkcount) {
+				continue;	// already checked this brush in another leaf
+			}
+			b->checkcount = cm.checkcount;
+
+			if ( !(b->contents & tw->contents)) {
+				continue;
+			}
+
+			CM_TestBoxInBrush( tw, b );
+			if ( tw->trace.allsolid ) {
+				return;
+			}
 		}
 	}
 
@@ -270,24 +289,23 @@ void CM_TestInLeaf( traceWork_t *tw, cLeaf_t *leaf ) {
 #else
 	if ( !cm_noCurves->integer ) {
 #endif //BSPC
-		for ( k = 0 ; k < leaf->numLeafSurfaces ; k++ ) {
-			patch = cm.surfaces[ cm.leafsurfaces[ leaf->firstLeafSurface + k ] ];
-			if ( !patch ) {
-				continue;
-			}
-			if ( patch->checkcount == cm.checkcount ) {
-				continue;	// already checked this brush in another leaf
-			}
-			patch->checkcount = cm.checkcount;
+		if ( leaf->numCompactPatches > 0 ) {
+			const cLeafPatchCompact_t *lp = cm.compactLeafPatches + leaf->firstCompactPatch;
+			for ( k = 0 ; k < leaf->numCompactPatches ; k++, lp++ ) {
+				if ( !(lp->contents & tw->contents)) {
+					continue;
+				}
+				patch = lp->patch;
+				if ( patch->checkcount == cm.checkcount ) {
+					continue;	// already checked this patch in another leaf
+				}
+				patch->checkcount = cm.checkcount;
 
-			if ( !(patch->contents & tw->contents)) {
-				continue;
-			}
-
-			if( CM_PositionTestInPatchCollide( tw, patch->pc ) ) {
-				tw->trace.fraction = 0;
-				tw->trace.startsolid = tw->trace.allsolid = qtrue;
-				return;
+				if( CM_PositionTestInPatchCollide( tw, patch->pc ) ) {
+					tw->trace.fraction = 0;
+					tw->trace.startsolid = tw->trace.allsolid = qtrue;
+					return;
+				}
 			}
 		}
 	}
@@ -542,12 +560,73 @@ void CM_TraceThroughBrush( traceWork_t *tw, cbrush_t *brush ) {
 	leadside = NULL;
 	if( !( brush->contents & CONTENTS_FENCE ) || !tw->isPoint ) {
 		if( sphere.use ) {
+			int startSide = 0;
+			if ( brush->axialFirst6 ) {
+				// Fast-path first 6 axial sides (-X, +X, -Y, +Y, -Z, +Z) directly from brush->bounds.
+				// Match scalar associativity (fabsf(offset) - bound) + radius for 0-ULP parity.
+				const float off0 = fabsf( sphere.offset[0] );
+				const float off1 = fabsf( sphere.offset[1] );
+				const float off2 = fabsf( sphere.offset[2] );
+				const float rad  = sphere.radius;
+				const float axD1[6] = {
+					-tw->start[0] - ( ( off0 - brush->bounds[0][0] ) + rad ),
+					 tw->start[0] - ( ( off0 + brush->bounds[1][0] ) + rad ),
+					-tw->start[1] - ( ( off1 - brush->bounds[0][1] ) + rad ),
+					 tw->start[1] - ( ( off1 + brush->bounds[1][1] ) + rad ),
+					-tw->start[2] - ( ( off2 - brush->bounds[0][2] ) + rad ),
+					 tw->start[2] - ( ( off2 + brush->bounds[1][2] ) + rad )
+				};
+				const float axD2[6] = {
+					-tw->end[0] - ( ( off0 - brush->bounds[0][0] ) + rad ),
+					 tw->end[0] - ( ( off0 + brush->bounds[1][0] ) + rad ),
+					-tw->end[1] - ( ( off1 - brush->bounds[0][1] ) + rad ),
+					 tw->end[1] - ( ( off1 + brush->bounds[1][1] ) + rad ),
+					-tw->end[2] - ( ( off2 - brush->bounds[0][2] ) + rad ),
+					 tw->end[2] - ( ( off2 + brush->bounds[1][2] ) + rad )
+				};
+				for ( i = 0; i < 6; i++ ) {
+					d1 = axD1[i];
+					d2 = axD2[i];
+					if ( d1 <= 0 && d2 <= 0 ) {
+						continue;
+					}
+					if ( d2 > 0 ) {
+						getout = qtrue;
+					}
+					if ( d1 > 0 ) {
+						startout = qtrue;
+					}
+					if ( d1 > 0 && ( d2 >= SURFACE_CLIP_EPSILON || d2 >= d1 ) ) {
+						return;
+					}
+					if ( d1 > d2 ) {
+						f = ( d1 - SURFACE_CLIP_EPSILON ) / ( d1 - d2 );
+						if ( f < 0 ) {
+							f = 0;
+						}
+						if ( f > enterFrac ) {
+							enterFrac = f;
+							leadside = brush->sides + i;
+							clipplane = leadside->plane;
+						}
+					} else {
+						f = ( d1 + SURFACE_CLIP_EPSILON ) / ( d1 - d2 );
+						if ( f > 1 ) {
+							f = 1;
+						}
+						if ( f < leaveFrac ) {
+							leaveFrac = f;
+						}
+					}
+				}
+				startSide = 6;
+			}
 			//
-			// compare the trace against all planes of the brush
+			// compare the trace against all remaining planes of the brush
 			// find the latest time the trace crosses a plane towards the interior
 			// and the earliest time the trace crosses a plane towards the exterior
 			//
-			for( i = 0; i < brush->numsides; i++ ) {
+			for( i = startSide; i < brush->numsides; i++ ) {
 				side = brush->sides + i;
 				plane = side->plane;
 
@@ -604,12 +683,69 @@ void CM_TraceThroughBrush( traceWork_t *tw, cbrush_t *brush ) {
 				}
 			}
 		} else {
+			int startSide = 0;
+			if ( brush->axialFirst6 ) {
+				// Fast-path first 6 axial sides for box/point traces.
+				// signbits for -X/+X/-Y/+Y/-Z/+Z are 1,0,2,0,4,0.
+				const float dist0 = -brush->bounds[0][0] + tw->offsets[1][0];
+				const float dist1 =  brush->bounds[1][0] - tw->offsets[0][0];
+				const float dist2 = -brush->bounds[0][1] + tw->offsets[2][1];
+				const float dist3 =  brush->bounds[1][1] - tw->offsets[0][1];
+				const float dist4 = -brush->bounds[0][2] + tw->offsets[4][2];
+				const float dist5 =  brush->bounds[1][2] - tw->offsets[0][2];
+				const float axD1[6] = {
+					-tw->start[0] - dist0, tw->start[0] - dist1,
+					-tw->start[1] - dist2, tw->start[1] - dist3,
+					-tw->start[2] - dist4, tw->start[2] - dist5
+				};
+				const float axD2[6] = {
+					-tw->end[0] - dist0, tw->end[0] - dist1,
+					-tw->end[1] - dist2, tw->end[1] - dist3,
+					-tw->end[2] - dist4, tw->end[2] - dist5
+				};
+				for ( i = 0; i < 6; i++ ) {
+					d1 = axD1[i];
+					d2 = axD2[i];
+					if ( d1 <= 0 && d2 <= 0 ) {
+						continue;
+					}
+					if ( d2 > 0 ) {
+						getout = qtrue;
+					}
+					if ( d1 > 0 ) {
+						startout = qtrue;
+						if ( d2 >= SURFACE_CLIP_EPSILON || d2 >= d1 ) {
+							return;
+						}
+					}
+					if ( d1 > d2 ) {
+						f = ( d1 - SURFACE_CLIP_EPSILON ) / ( d1 - d2 );
+						if ( f < 0 ) {
+							f = 0;
+						}
+						if ( f > enterFrac ) {
+							enterFrac = f;
+							leadside = brush->sides + i;
+							clipplane = leadside->plane;
+						}
+					} else {
+						f = ( d1 + SURFACE_CLIP_EPSILON ) / ( d1 - d2 );
+						if ( f > 1 ) {
+							f = 1;
+						}
+						if ( f < leaveFrac ) {
+							leaveFrac = f;
+						}
+					}
+				}
+				startSide = 6;
+			}
 			//
-			// compare the trace against all planes of the brush
+			// compare the trace against all remaining planes of the brush
 			// find the latest time the trace crosses a plane towards the interior
 			// and the earliest time the trace crosses a plane towards the exterior
 			//
-			for( i = 0; i < brush->numsides; i++ ) {
+			for( i = startSide; i < brush->numsides; i++ ) {
 				side = brush->sides + i;
 				plane = side->plane;
 
@@ -820,34 +956,59 @@ void CM_TraceToLeaf( traceWork_t *tw, cLeaf_t *leaf ) {
 		&& sphere.radius + fabs( sphere.offset[ 1 ] ) <= tw->size[ 1 ][ 1 ] );
 
 	// test box position against all brushes in the leaf
-	for( k = 0; k<leaf->numLeafBrushes; k++ ) {
-		b = &cm.brushes[ cm.leafbrushes[ leaf->firstLeafBrush + k ] ];
-		if( b->checkcount == cm.checkcount ) {
-			continue;	// already checked this brush in another leaf
-		}
-		b->checkcount = cm.checkcount;
+	if ( leaf->numCompactBrushes >= 0 ) {
+		const int n = leaf->numCompactBrushes;
+		if ( n > 0 ) {
+			const cLeafBrushCompact_t *lb = cm.compactLeafBrushes + leaf->firstCompactBrush;
+			for ( k = 0; k < n; k++, lb++ ) {
+				if ( !( lb->contents & tw->contents ) ) {
+					continue;
+				}
+				if ( inBox && CM_TraceMissesBounds( tw, lb->mins, lb->maxs ) ) {
+					continue;
+				}
+				b = &cm.brushes[ lb->brushIdx ];
+				if ( b->checkcount == cm.checkcount ) {
+					continue;	// already checked this brush in another leaf
+				}
+				b->checkcount = cm.checkcount;
 
-		if( !( b->contents & tw->contents ) ) {
-			continue;
-		}
+				// Changed in Reloaded: a shot is tested against a static model's clip cut down to the model (cm_staticmodels.cpp)
+				if( b->shotSlices && CM_IsShot( tw->contents ) ) {
+					cshotslicebrush_t	slice;
 
-		if( inBox && CM_TraceMissesBounds( tw, b->bounds[ 0 ], b->bounds[ 1 ] ) ) {
-			continue;
-		}
-
-		// Changed in Reloaded: a shot is tested against a static model's clip cut down to the model (cm_staticmodels.cpp)
-		if( b->shotSlices && CM_IsShot( tw->contents ) ) {
-			cshotslicebrush_t	slice;
-
-			slice.slice = -1;
-			while( CM_NextShotSlice( tw, b, &slice ) && tw->trace.fraction ) {
-				CM_TraceThroughBrush( tw, &slice.brush );
+					slice.slice = -1;
+					while( CM_NextShotSlice( tw, b, &slice ) && tw->trace.fraction ) {
+						CM_TraceThroughBrush( tw, &slice.brush );
+					}
+				} else {
+					CM_TraceThroughBrush( tw, b );
+				}
+				if( !tw->trace.fraction ) {
+					return;
+				}
 			}
-		} else {
-			CM_TraceThroughBrush( tw, b );
 		}
-		if( !tw->trace.fraction ) {
-			return;
+	} else {
+		for( k = 0; k<leaf->numLeafBrushes; k++ ) {
+			b = &cm.brushes[ cm.leafbrushes[ leaf->firstLeafBrush + k ] ];
+			if( b->checkcount == cm.checkcount ) {
+				continue;	// already checked this brush in another leaf
+			}
+			b->checkcount = cm.checkcount;
+
+			if( !( b->contents & tw->contents ) ) {
+				continue;
+			}
+
+			if( inBox && CM_TraceMissesBounds( tw, b->bounds[ 0 ], b->bounds[ 1 ] ) ) {
+				continue;
+			}
+
+			CM_TraceThroughBrush( tw, b );
+			if( !tw->trace.fraction ) {
+				return;
+			}
 		}
 	}
 
@@ -857,27 +1018,26 @@ void CM_TraceToLeaf( traceWork_t *tw, cLeaf_t *leaf ) {
 #else
 	if( !cm_noCurves->integer ) {
 #endif //BSPC
-		for( k = 0; k < leaf->numLeafSurfaces; k++ ) {
-			patch = cm.surfaces[ cm.leafsurfaces[ leaf->firstLeafSurface + k ] ];
-			if( !patch ) {
-				continue;
-			}
-			if( patch->checkcount == cm.checkcount ) {
-				continue;	// already checked this brush in another leaf
-			}
-			patch->checkcount = cm.checkcount;
+		if ( leaf->numCompactPatches > 0 ) {
+			const int np = leaf->numCompactPatches;
+			const cLeafPatchCompact_t *lp = cm.compactLeafPatches + leaf->firstCompactPatch;
+			for ( k = 0; k < np; k++, lp++ ) {
+				if ( !( lp->contents & tw->contents ) ) {
+					continue;
+				}
+				if ( inBox && CM_TraceMissesBounds( tw, lp->mins, lp->maxs ) ) {
+					continue;
+				}
+				patch = lp->patch;
+				if ( patch->checkcount == cm.checkcount ) {
+					continue;
+				}
+				patch->checkcount = cm.checkcount;
 
-			if( !( patch->contents & tw->contents ) ) {
-				continue;
-			}
-
-			if( inBox && CM_TraceMissesBounds( tw, patch->pc->bounds[ 0 ], patch->pc->bounds[ 1 ] ) ) {
-				continue;
-			}
-
-			CM_TraceThroughPatch( tw, patch );
-			if( !tw->trace.fraction ) {
-				return;
+				CM_TraceThroughPatch( tw, patch );
+				if ( !tw->trace.fraction ) {
+					return;
+				}
 			}
 		}
 	}
@@ -1874,29 +2034,47 @@ qboolean CM_SightTraceToLeaf( traceWork_t *tw, cLeaf_t *leaf ) {
 	cTerrain_t *terrain;
 
 	// test box position against all brushes in the leaf
-	for( k = 0; k<leaf->numLeafBrushes; k++ ) {
-		b = &cm.brushes[ cm.leafbrushes[ leaf->firstLeafBrush + k ] ];
-		if( b->checkcount == cm.checkcount ) {
-			continue;	// already checked this brush in another leaf
-		}
-		b->checkcount = cm.checkcount;
-
-		if( !( b->contents & tw->contents ) ) {
-			continue;
-		}
-
-		// Changed in Reloaded: a shot is tested against a static model's clip cut down to the model (cm_staticmodels.cpp)
-		if( b->shotSlices && CM_IsShot( tw->contents ) ) {
-			cshotslicebrush_t	slice;
-
-			slice.slice = -1;
-			while( CM_NextShotSlice( tw, b, &slice ) ) {
-				if( !CM_SightTraceThroughBrush( tw, &slice.brush ) ) {
-					return qfalse;
-				}
+	if ( leaf->numCompactBrushes >= 0 ) {
+		const cLeafBrushCompact_t *lb = cm.compactLeafBrushes + leaf->firstCompactBrush;
+		for( k = 0; k < leaf->numCompactBrushes; k++, lb++ ) {
+			if( !( lb->contents & tw->contents ) ) {
+				continue;
 			}
-		} else if( !CM_SightTraceThroughBrush( tw, b ) ) {
-			return qfalse;
+			b = &cm.brushes[ lb->brushIdx ];
+			if( b->checkcount == cm.checkcount ) {
+				continue;	// already checked this brush in another leaf
+			}
+			b->checkcount = cm.checkcount;
+
+			// Changed in Reloaded: a shot is tested against a static model's clip cut down to the model (cm_staticmodels.cpp)
+			if( b->shotSlices && CM_IsShot( tw->contents ) ) {
+				cshotslicebrush_t	slice;
+
+				slice.slice = -1;
+				while( CM_NextShotSlice( tw, b, &slice ) ) {
+					if( !CM_SightTraceThroughBrush( tw, &slice.brush ) ) {
+						return qfalse;
+					}
+				}
+			} else if( !CM_SightTraceThroughBrush( tw, b ) ) {
+				return qfalse;
+			}
+		}
+	} else {
+		for( k = 0; k<leaf->numLeafBrushes; k++ ) {
+			b = &cm.brushes[ cm.leafbrushes[ leaf->firstLeafBrush + k ] ];
+			if( b->checkcount == cm.checkcount ) {
+				continue;	// already checked this brush in another leaf
+			}
+			b->checkcount = cm.checkcount;
+
+			if( !( b->contents & tw->contents ) ) {
+				continue;
+			}
+
+			if( !CM_SightTraceThroughBrush( tw, b ) ) {
+				return qfalse;
+			}
 		}
 	}
 
@@ -1906,22 +2084,21 @@ qboolean CM_SightTraceToLeaf( traceWork_t *tw, cLeaf_t *leaf ) {
 #else
 	if( !cm_noCurves->integer ) {
 #endif //BSPC
-		for( k = 0; k < leaf->numLeafSurfaces; k++ ) {
-			patch = cm.surfaces[ cm.leafsurfaces[ leaf->firstLeafSurface + k ] ];
-			if( !patch ) {
-				continue;
-			}
-			if( patch->checkcount == cm.checkcount ) {
-				continue;	// already checked this brush in another leaf
-			}
-			patch->checkcount = cm.checkcount;
+		if ( leaf->numCompactPatches > 0 ) {
+			const cLeafPatchCompact_t *lp = cm.compactLeafPatches + leaf->firstCompactPatch;
+			for( k = 0; k < leaf->numCompactPatches; k++, lp++ ) {
+				if( !( lp->contents & tw->contents ) ) {
+					continue;
+				}
+				patch = lp->patch;
+				if( patch->checkcount == cm.checkcount ) {
+					continue;	// already checked this patch in another leaf
+				}
+				patch->checkcount = cm.checkcount;
 
-			if( !( patch->contents & tw->contents ) ) {
-				continue;
-			}
-
-			if( !CM_SightTraceThroughPatch( tw, patch ) ) {
-				return qfalse;
+				if( !CM_SightTraceThroughPatch( tw, patch ) ) {
+					return qfalse;
+				}
 			}
 		}
 	}

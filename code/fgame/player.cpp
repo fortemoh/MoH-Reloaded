@@ -7668,7 +7668,7 @@ void Player::UpdateStats(void)
 
                     client->ps.stats[STAT_INFOCLIENT_HEALTH] = percent;
                 }
-            } else {
+            } else if (!(edict->r.svFlags & SVF_BOT)) {
                 Vector  vForward;
                 trace_t trace;
 

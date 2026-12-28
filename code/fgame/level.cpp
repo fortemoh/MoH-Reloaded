@@ -1840,6 +1840,7 @@ void Level::FreeEdict(gentity_t *ed)
 
     // unlink from world
     gi.unlinkentity(ed);
+    G_NavObstacle_NotifyChanged(ed - g_entities);
 
     LL_Remove(ed, next, prev);
 

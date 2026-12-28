@@ -246,10 +246,11 @@ void BotMovement::MoveThink(usercmd_t& botcmd)
     botcmd.rightmove   = (signed char)Q_clamp(y, -127, 127);
     botcmd.upmove      = 0;
 
-    CheckJump(botcmd);
+    trace_t forwardTrace;
+    bool    hasForwardTrace = CheckJump(botcmd, &forwardTrace);
 
     if (!m_bJump) {
-        CheckJumpOverEdge(botcmd);
+        CheckJumpOverEdge(botcmd, hasForwardTrace ? &forwardTrace : NULL);
     }
 }
 
@@ -308,7 +309,7 @@ void BotMovement::CheckEndPos(Entity *entity)
     }
 }
 
-void BotMovement::CheckJump(usercmd_t& botcmd)
+bool BotMovement::CheckJump(usercmd_t& botcmd, trace_t *outForwardTrace)
 {
     Vector  start;
     Vector  end;
@@ -323,13 +324,13 @@ void BotMovement::CheckJump(usercmd_t& botcmd)
             // If the bot is not moving, cancel it
             botcmd.upmove = botcmd.upmove ? 0 : 127;
         }
-        return;
+        return false;
     }
 
     if (!controlledEntity->groundentity && !controlledEntity->client->ps.walking) {
         // Falling
         m_bJump = false;
-        return;
+        return false;
     }
 
     dir = m_vCurrentDir;
@@ -354,10 +355,14 @@ void BotMovement::CheckJump(usercmd_t& botcmd)
         "BotController::CheckJump"
     );
 
+    if (outForwardTrace) {
+        *outForwardTrace = trace;
+    }
+
     // No need to jump
     if (!trace.startsolid && trace.fraction > 0.5f) {
         m_bJump = false;
-        return;
+        return true;
     }
 
     start = controlledEntity->origin;
@@ -403,7 +408,7 @@ void BotMovement::CheckJump(usercmd_t& botcmd)
 
     if (trace.plane.normal[2] <= MIN_WALK_NORMAL && trace.fraction < 1) {
         m_bJump = false;
-        return;
+        return true;
     }
 
     if (!m_bJump) {
@@ -418,9 +423,10 @@ void BotMovement::CheckJump(usercmd_t& botcmd)
             botcmd.upmove = 127;
         }
     }
+    return true;
 }
 
-void BotMovement::CheckJumpOverEdge(usercmd_t& botcmd)
+void BotMovement::CheckJumpOverEdge(usercmd_t& botcmd, const trace_t *forwardTrace)
 {
     Vector  start;
     Vector  end;
@@ -434,25 +440,29 @@ void BotMovement::CheckJumpOverEdge(usercmd_t& botcmd)
 
     dir = m_vCurrentDir;
 
-    start = controlledEntity->origin + Vector(0, 0, STEPSIZE);
-    end =
-        controlledEntity->origin + Vector(0, 0, STEPSIZE) + dir * (controlledEntity->maxs.y - controlledEntity->mins.y);
+    if (forwardTrace) {
+        trace = *forwardTrace;
+    } else {
+        start = controlledEntity->origin + Vector(0, 0, STEPSIZE);
+        end   = controlledEntity->origin + Vector(0, 0, STEPSIZE)
+            + dir * (controlledEntity->maxs.y - controlledEntity->mins.y);
 
-    if (ai_debugpath->integer) {
-        G_DebugLine(start, end, 1, 0, 1, 1);
+        if (ai_debugpath->integer) {
+            G_DebugLine(start, end, 1, 0, 1, 1);
+        }
+
+        // Check if the bot needs to jump
+        trace = G_Trace(
+            start,
+            controlledEntity->mins,
+            controlledEntity->maxs,
+            end,
+            controlledEntity,
+            MASK_PLAYERSOLID,
+            false,
+            "BotController::CheckJumpOverEdge"
+        );
     }
-
-    // Check if the bot needs to jump
-    trace = G_Trace(
-        start,
-        controlledEntity->mins,
-        controlledEntity->maxs,
-        end,
-        controlledEntity,
-        MASK_PLAYERSOLID,
-        false,
-        "BotController::CheckJumpOverEdge"
-    );
 
     if (trace.fraction < 1) {
         // Blocked

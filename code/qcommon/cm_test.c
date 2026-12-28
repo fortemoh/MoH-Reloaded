@@ -558,8 +558,15 @@ int CM_WriteAreaBits (byte *buffer, int area)
 	int		i;
 	int		floodnum;
 	int		bytes;
+	int		numAreas = cm.numAreas;
 
-	bytes = (cm.numAreas+7)>>3;
+	if ( numAreas > MAX_MAP_AREAS ) {
+		numAreas = MAX_MAP_AREAS;
+	}
+	bytes = (numAreas+7)>>3;
+	if ( bytes > MAX_MAP_AREA_BYTES ) {
+		bytes = MAX_MAP_AREA_BYTES;
+	}
 
 #ifndef BSPC
 	if (cm_noAreas->integer || area == -1)
@@ -569,12 +576,12 @@ int CM_WriteAreaBits (byte *buffer, int area)
 	{	// for debugging, send everything
 		Com_Memset (buffer, 255, bytes);
 	}
-	else
+	else if ( area >= 0 && area < numAreas )
 	{
 		floodnum = cm.areas[area].floodnum;
-		for (i=0 ; i<cm.numAreas ; i++)
+		for (i=0 ; i<numAreas ; i++)
 		{
-			if (cm.areas[i].floodnum == floodnum || area == -1)
+			if (cm.areas[i].floodnum == floodnum)
 				buffer[i>>3] |= 1<<(i&7);
 		}
 	}

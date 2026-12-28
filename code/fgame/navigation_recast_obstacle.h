@@ -49,10 +49,14 @@ public:
     void          Remove(unsigned int entnum);
 
 public:
-    int     contents[MAX_GENTITIES];
-    Vector  bounds[2][MAX_GENTITIES];
-    byte    flag[MAX_GENTITIES];
-    solid_t solid[MAX_GENTITIES];
+    int      contents[MAX_GENTITIES];
+    Vector   bounds[2][MAX_GENTITIES];
+    byte     flag[MAX_GENTITIES];
+    solid_t  solid[MAX_GENTITIES];
+    byte     dirty[MAX_GENTITIES];
+    uint16_t dirtyList[MAX_GENTITIES];
+    int      numDirty;
+    bool     initializedScan;
 };
 
 /**
@@ -87,6 +91,7 @@ public:
     void Clear();
     void Init();
     void Update();
+    void NotifyEntityChanged(int entnum);
 
 private:
     bool IsValidEntity(gentity_t *ent) const;
@@ -107,3 +112,4 @@ private:
 };
 
 extern NavigationObstacleMap navigationObstacleMap;
+void                         G_NavObstacle_NotifyChanged(int entnum);

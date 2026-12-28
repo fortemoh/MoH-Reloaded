@@ -692,6 +692,7 @@ qboolean FS_Initialized( void );
 
 void	FS_InitFilesystem( void );
 void	FS_Shutdown( qboolean closemfp );
+void	FS_ReleaseBspCache( qboolean forceCloseHandles );
 
 qboolean	FS_ConditionalRestart( int checksumFeed, qboolean disconnect );
 void	FS_Restart( int checksumFeed );
@@ -1241,6 +1242,7 @@ int SV_FrameMsec(void);
 void SV_CheckSaveGame(void);
 qboolean SV_GameCommand(void);
 int SV_SendQueuedPackets(void);
+qboolean SV_HasQueuedPackets(void);
 
 //
 // input interface

@@ -52,7 +52,28 @@ typedef struct {
 	//added for mohaa
 	int			firstLeafTerrain;
 	int			numLeafTerrains;
+
+	// Compacted non-NULL leaf slices with inline bounds (0 diffs, skips ~97.5% NULL leafsurfaces)
+	int			firstCompactBrush;
+	int			numCompactBrushes;
+	int			firstCompactPatch;
+	int			numCompactPatches;
 } cLeaf_t;
+
+typedef struct {
+	vec3_t		mins;
+	vec3_t		maxs;
+	int			contents;
+	int			brushIdx;
+} cLeafBrushCompact_t;
+
+typedef struct {
+	vec3_t			mins;
+	vec3_t			maxs;
+	int				contents;
+	int				surfIdx;
+	struct cmPatch_s *patch;
+} cLeafPatchCompact_t;
 
 typedef struct cfencemask_s {
 	char name[ 64 ];
@@ -99,6 +120,7 @@ typedef struct {
 	int			numsides;
 	cbrushside_t	*sides;
 	int			checkcount;		// to avoid repeated testings
+	qboolean	axialFirst6;	// first 6 sides are exact -X,+X,-Y,+Y,-Z,+Z matching bounds
 
 	// Added in Reloaded: what a shot is tested against instead, if it's a static model's clip, from the bottom up
 	int			numShotSlices;
@@ -119,7 +141,7 @@ typedef struct {
 } cshotslicebrush_t;
 
 
-typedef struct {
+typedef struct cmPatch_s {
 	int			checkcount;				// to avoid repeated testings
 	int			surfaceFlags;
 	int			contents;
@@ -144,7 +166,7 @@ typedef struct {
 } cArea_t;
 
 // IneQuation
-typedef struct {
+typedef struct cPatch_s {
 	int			checkcount;				// to avoid repeated testings
 
 	struct terPatchCollide_s	*tc;
@@ -208,6 +230,11 @@ typedef struct {
 
 	int				floodvalid;
 	int				checkcount;					// incremented on each trace
+
+	cLeafBrushCompact_t *compactLeafBrushes;
+	int                  numCompactLeafBrushes;
+	cLeafPatchCompact_t *compactLeafPatches;
+	int                  numCompactLeafPatches;
 } clipMap_t;
 
 

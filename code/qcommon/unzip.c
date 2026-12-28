@@ -131,6 +131,7 @@ typedef struct
     uLong size_central_dir;     /* size of the central directory  */
     uLong offset_central_dir;   /* offset of start of central directory with
                                    respect to the starting disk number */
+    unsigned char *cd_buf;      /* buffered central directory bytes (lazy loaded) */
 
     unz_file_info cur_file_info; /* public info about the current file in zip*/
     unz_file_info_internal cur_file_info_internal; /* private info about it*/
@@ -147,6 +148,33 @@ typedef struct
 #ifndef NOUNCRYPT
 #include "crypt.h"
 #endif
+
+local uLong unzlocal_le16(const unsigned char *p)
+{
+    return (uLong)p[0] | ((uLong)p[1] << 8);
+}
+
+local uLong unzlocal_le32(const unsigned char *p)
+{
+    return (uLong)p[0] | ((uLong)p[1] << 8) | ((uLong)p[2] << 16) | ((uLong)p[3] << 24);
+}
+
+local void unzlocal_EnsureCentralDirCached(unz_s *s)
+{
+    if (s->cd_buf != NULL || s->size_central_dir == 0 || s->size_central_dir > (32u * 1024u * 1024u))
+        return;
+    if (ZSEEK(s->z_filefunc, s->filestream,
+              s->offset_central_dir + s->byte_before_the_zipfile,
+              ZLIB_FILEFUNC_SEEK_SET) != 0)
+        return;
+    s->cd_buf = (unsigned char *)ALLOC(s->size_central_dir);
+    if (!s->cd_buf)
+        return;
+    if (ZREAD(s->z_filefunc, s->filestream, s->cd_buf, s->size_central_dir) != s->size_central_dir) {
+        TRYFREE(s->cd_buf);
+        s->cd_buf = NULL;
+    }
+}
 
 /* ===========================================================================
      Read a byte from a gz_stream; update next_in and avail_in. Return EOF
@@ -430,43 +458,29 @@ extern unzFile ZEXPORT unzOpen2 (path, pzlib_filefunc_def)
                                       central_pos,ZLIB_FILEFUNC_SEEK_SET)!=0)
         err=UNZ_ERRNO;
 
-    /* the signature, already checked */
-    if (unzlocal_getLong(&us.z_filefunc, us.filestream,&uL)!=UNZ_OK)
-        err=UNZ_ERRNO;
+    if (err==UNZ_OK)
+    {
+        unsigned char eocd[22];
+        if (ZREAD(us.z_filefunc, us.filestream, eocd, sizeof(eocd)) != sizeof(eocd))
+            err=UNZ_ERRNO;
+        else
+        {
+            uL = unzlocal_le32(eocd + 0);
+            (void)uL;
+            number_disk         = unzlocal_le16(eocd + 4);
+            number_disk_with_CD = unzlocal_le16(eocd + 6);
+            us.gi.number_entry  = unzlocal_le16(eocd + 8);
+            number_entry_CD     = unzlocal_le16(eocd + 10);
+            us.size_central_dir = unzlocal_le32(eocd + 12);
+            us.offset_central_dir = unzlocal_le32(eocd + 16);
+            us.gi.size_comment  = unzlocal_le16(eocd + 20);
 
-    /* number of this disk */
-    if (unzlocal_getShort(&us.z_filefunc, us.filestream,&number_disk)!=UNZ_OK)
-        err=UNZ_ERRNO;
-
-    /* number of the disk with the start of the central directory */
-    if (unzlocal_getShort(&us.z_filefunc, us.filestream,&number_disk_with_CD)!=UNZ_OK)
-        err=UNZ_ERRNO;
-
-    /* total number of entries in the central dir on this disk */
-    if (unzlocal_getShort(&us.z_filefunc, us.filestream,&us.gi.number_entry)!=UNZ_OK)
-        err=UNZ_ERRNO;
-
-    /* total number of entries in the central dir */
-    if (unzlocal_getShort(&us.z_filefunc, us.filestream,&number_entry_CD)!=UNZ_OK)
-        err=UNZ_ERRNO;
-
-    if ((number_entry_CD!=us.gi.number_entry) ||
-        (number_disk_with_CD!=0) ||
-        (number_disk!=0))
-        err=UNZ_BADZIPFILE;
-
-    /* size of the central directory */
-    if (unzlocal_getLong(&us.z_filefunc, us.filestream,&us.size_central_dir)!=UNZ_OK)
-        err=UNZ_ERRNO;
-
-    /* offset of start of central directory with respect to the
-          starting disk number */
-    if (unzlocal_getLong(&us.z_filefunc, us.filestream,&us.offset_central_dir)!=UNZ_OK)
-        err=UNZ_ERRNO;
-
-    /* zipfile comment length */
-    if (unzlocal_getShort(&us.z_filefunc, us.filestream,&us.gi.size_comment)!=UNZ_OK)
-        err=UNZ_ERRNO;
+            if ((number_entry_CD!=us.gi.number_entry) ||
+                (number_disk_with_CD!=0) ||
+                (number_disk!=0))
+                err=UNZ_BADZIPFILE;
+        }
+    }
 
     if ((central_pos<us.offset_central_dir+us.size_central_dir) &&
         (err==UNZ_OK))
@@ -481,6 +495,7 @@ extern unzFile ZEXPORT unzOpen2 (path, pzlib_filefunc_def)
     us.byte_before_the_zipfile = central_pos -
                             (us.offset_central_dir+us.size_central_dir);
     us.central_pos = central_pos;
+    us.cd_buf = NULL;
     us.pfile_in_zip_read = NULL;
     us.encrypted = 0;
 
@@ -514,6 +529,8 @@ extern int ZEXPORT unzClose (file)
     if (s->pfile_in_zip_read!=NULL)
         unzCloseCurrentFile(file);
 
+    TRYFREE(s->cd_buf);
+    s->cd_buf = NULL;
     ZCLOSE(s->z_filefunc, s->filestream);
     TRYFREE(s);
     return UNZ_OK;
@@ -601,83 +618,122 @@ local int unzlocal_GetCurrentFileInfoInternal (file,
     if (file==NULL)
         return UNZ_PARAMERROR;
     s=(unz_s*)file;
+    memset(&file_info, 0, sizeof(file_info));
+    memset(&file_info_internal, 0, sizeof(file_info_internal));
+
+    if (s->cd_buf != NULL && s->pos_in_central_dir >= s->offset_central_dir)
+    {
+        uLong rel = s->pos_in_central_dir - s->offset_central_dir;
+        if (rel > s->size_central_dir || s->size_central_dir - rel < SIZECENTRALDIRITEM)
+            return UNZ_BADZIPFILE;
+        const unsigned char *p = s->cd_buf + rel;
+        uMagic = unzlocal_le32(p + 0);
+        if (uMagic != 0x02014b50)
+            return UNZ_BADZIPFILE;
+
+        file_info.version           = unzlocal_le16(p + 4);
+        file_info.version_needed    = unzlocal_le16(p + 6);
+        file_info.flag              = unzlocal_le16(p + 8);
+        file_info.compression_method = unzlocal_le16(p + 10);
+        file_info.dosDate           = unzlocal_le32(p + 12);
+        unzlocal_DosDateToTmuDate(file_info.dosDate, &file_info.tmu_date);
+        file_info.crc               = unzlocal_le32(p + 16);
+        file_info.compressed_size   = unzlocal_le32(p + 20);
+        file_info.uncompressed_size = unzlocal_le32(p + 24);
+        file_info.size_filename     = unzlocal_le16(p + 28);
+        file_info.size_file_extra   = unzlocal_le16(p + 30);
+        file_info.size_file_comment = unzlocal_le16(p + 32);
+        file_info.disk_num_start    = unzlocal_le16(p + 34);
+        file_info.internal_fa       = unzlocal_le16(p + 36);
+        file_info.external_fa       = unzlocal_le32(p + 38);
+        file_info_internal.offset_curfile = unzlocal_le32(p + 42);
+
+        uLong varStart = rel + SIZECENTRALDIRITEM;
+        uLong varLen = file_info.size_filename + file_info.size_file_extra + file_info.size_file_comment;
+        if (varLen > s->size_central_dir - varStart)
+            return UNZ_BADZIPFILE;
+
+        const unsigned char *vp = s->cd_buf + varStart;
+        if (szFileName != NULL && fileNameBufferSize > 0) {
+            uLong uSizeRead = (file_info.size_filename < fileNameBufferSize)
+                ? file_info.size_filename
+                : (fileNameBufferSize - 1);
+            if (uSizeRead > 0)
+                memcpy(szFileName, vp, uSizeRead);
+            szFileName[uSizeRead] = '\0';
+        }
+        vp += file_info.size_filename;
+        if (extraField != NULL) {
+            uLong uSizeRead = (file_info.size_file_extra < extraFieldBufferSize) ? file_info.size_file_extra : extraFieldBufferSize;
+            if (uSizeRead > 0)
+                memcpy(extraField, vp, uSizeRead);
+        }
+        vp += file_info.size_file_extra;
+        if (szComment != NULL && commentBufferSize > 0) {
+            uLong uSizeRead = (file_info.size_file_comment < commentBufferSize)
+                ? file_info.size_file_comment
+                : (commentBufferSize - 1);
+            if (uSizeRead > 0)
+                memcpy(szComment, vp, uSizeRead);
+            szComment[uSizeRead] = '\0';
+        }
+
+        if (pfile_info != NULL)
+            *pfile_info = file_info;
+        if (pfile_info_internal != NULL)
+            *pfile_info_internal = file_info_internal;
+        return UNZ_OK;
+    }
+
     if (ZSEEK(s->z_filefunc, s->filestream,
               s->pos_in_central_dir+s->byte_before_the_zipfile,
               ZLIB_FILEFUNC_SEEK_SET)!=0)
         err=UNZ_ERRNO;
 
-
-    /* we check the magic */
     if (err==UNZ_OK)
     {
-        if (unzlocal_getLong(&s->z_filefunc, s->filestream,&uMagic) != UNZ_OK)
+        unsigned char hdr[SIZECENTRALDIRITEM];
+        if (ZREAD(s->z_filefunc, s->filestream, hdr, SIZECENTRALDIRITEM) != SIZECENTRALDIRITEM)
             err=UNZ_ERRNO;
-        else if (uMagic!=0x02014b50)
-            err=UNZ_BADZIPFILE;
+        else
+        {
+            uMagic = unzlocal_le32(hdr + 0);
+            if (uMagic!=0x02014b50)
+                err=UNZ_BADZIPFILE;
+            file_info.version           = unzlocal_le16(hdr + 4);
+            file_info.version_needed    = unzlocal_le16(hdr + 6);
+            file_info.flag              = unzlocal_le16(hdr + 8);
+            file_info.compression_method = unzlocal_le16(hdr + 10);
+            file_info.dosDate           = unzlocal_le32(hdr + 12);
+            unzlocal_DosDateToTmuDate(file_info.dosDate, &file_info.tmu_date);
+            file_info.crc               = unzlocal_le32(hdr + 16);
+            file_info.compressed_size   = unzlocal_le32(hdr + 20);
+            file_info.uncompressed_size = unzlocal_le32(hdr + 24);
+            file_info.size_filename     = unzlocal_le16(hdr + 28);
+            file_info.size_file_extra   = unzlocal_le16(hdr + 30);
+            file_info.size_file_comment = unzlocal_le16(hdr + 32);
+            file_info.disk_num_start    = unzlocal_le16(hdr + 34);
+            file_info.internal_fa       = unzlocal_le16(hdr + 36);
+            file_info.external_fa       = unzlocal_le32(hdr + 38);
+            file_info_internal.offset_curfile = unzlocal_le32(hdr + 42);
+        }
     }
 
-    if (unzlocal_getShort(&s->z_filefunc, s->filestream,&file_info.version) != UNZ_OK)
-        err=UNZ_ERRNO;
-
-    if (unzlocal_getShort(&s->z_filefunc, s->filestream,&file_info.version_needed) != UNZ_OK)
-        err=UNZ_ERRNO;
-
-    if (unzlocal_getShort(&s->z_filefunc, s->filestream,&file_info.flag) != UNZ_OK)
-        err=UNZ_ERRNO;
-
-    if (unzlocal_getShort(&s->z_filefunc, s->filestream,&file_info.compression_method) != UNZ_OK)
-        err=UNZ_ERRNO;
-
-    if (unzlocal_getLong(&s->z_filefunc, s->filestream,&file_info.dosDate) != UNZ_OK)
-        err=UNZ_ERRNO;
-
-    unzlocal_DosDateToTmuDate(file_info.dosDate,&file_info.tmu_date);
-
-    if (unzlocal_getLong(&s->z_filefunc, s->filestream,&file_info.crc) != UNZ_OK)
-        err=UNZ_ERRNO;
-
-    if (unzlocal_getLong(&s->z_filefunc, s->filestream,&file_info.compressed_size) != UNZ_OK)
-        err=UNZ_ERRNO;
-
-    if (unzlocal_getLong(&s->z_filefunc, s->filestream,&file_info.uncompressed_size) != UNZ_OK)
-        err=UNZ_ERRNO;
-
-    if (unzlocal_getShort(&s->z_filefunc, s->filestream,&file_info.size_filename) != UNZ_OK)
-        err=UNZ_ERRNO;
-
-    if (unzlocal_getShort(&s->z_filefunc, s->filestream,&file_info.size_file_extra) != UNZ_OK)
-        err=UNZ_ERRNO;
-
-    if (unzlocal_getShort(&s->z_filefunc, s->filestream,&file_info.size_file_comment) != UNZ_OK)
-        err=UNZ_ERRNO;
-
-    if (unzlocal_getShort(&s->z_filefunc, s->filestream,&file_info.disk_num_start) != UNZ_OK)
-        err=UNZ_ERRNO;
-
-    if (unzlocal_getShort(&s->z_filefunc, s->filestream,&file_info.internal_fa) != UNZ_OK)
-        err=UNZ_ERRNO;
-
-    if (unzlocal_getLong(&s->z_filefunc, s->filestream,&file_info.external_fa) != UNZ_OK)
-        err=UNZ_ERRNO;
-
-    if (unzlocal_getLong(&s->z_filefunc, s->filestream,&file_info_internal.offset_curfile) != UNZ_OK)
-        err=UNZ_ERRNO;
-
     lSeek+=file_info.size_filename;
-    if ((err==UNZ_OK) && (szFileName!=NULL))
+    if ((err==UNZ_OK) && (szFileName!=NULL) && (fileNameBufferSize>0))
     {
         uLong uSizeRead ;
         if (file_info.size_filename<fileNameBufferSize)
         {
-            *(szFileName+file_info.size_filename)='\0';
             uSizeRead = file_info.size_filename;
         }
         else
-            uSizeRead = fileNameBufferSize;
+            uSizeRead = fileNameBufferSize - 1;
 
-        if ((file_info.size_filename>0) && (fileNameBufferSize>0))
+        if (uSizeRead>0)
             if (ZREAD(s->z_filefunc, s->filestream,szFileName,uSizeRead)!=uSizeRead)
                 err=UNZ_ERRNO;
+        szFileName[uSizeRead]='\0';
         lSeek -= uSizeRead;
     }
 
@@ -803,6 +859,9 @@ extern int ZEXPORT unzGoToNextFile (file)
     if (s->gi.number_entry != 0xffff)    /* 2^16 files overflow hack */
       if (s->num_file+1==s->gi.number_entry)
         return UNZ_END_OF_LIST_OF_FILE;
+
+    /* Cache the entire central directory on the first sequential walk (startup indexing). */
+    unzlocal_EnsureCentralDirCached(s);
 
     s->pos_in_central_dir += SIZECENTRALDIRITEM + s->cur_file_info.size_filename +
             s->cur_file_info.size_file_extra + s->cur_file_info.size_file_comment ;
@@ -985,69 +1044,46 @@ local int unzlocal_CheckCurrentFileCoherencyHeader (s,piSizeVar,
                                 s->byte_before_the_zipfile,ZLIB_FILEFUNC_SEEK_SET)!=0)
         return UNZ_ERRNO;
 
-
-    if (err==UNZ_OK)
     {
-        if (unzlocal_getLong(&s->z_filefunc, s->filestream,&uMagic) != UNZ_OK)
-            err=UNZ_ERRNO;
-        else if (uMagic!=0x04034b50)
-            err=UNZ_BADZIPFILE;
-    }
+        unsigned char lhdr[SIZEZIPLOCALHEADER];
+        if (ZREAD(s->z_filefunc, s->filestream, lhdr, SIZEZIPLOCALHEADER) != SIZEZIPLOCALHEADER)
+            return UNZ_ERRNO;
 
-    if (unzlocal_getShort(&s->z_filefunc, s->filestream,&uData) != UNZ_OK)
-        err=UNZ_ERRNO;
-/*
-    else if ((err==UNZ_OK) && (uData!=s->cur_file_info.wVersion))
-        err=UNZ_BADZIPFILE;
-*/
-    if (unzlocal_getShort(&s->z_filefunc, s->filestream,&uFlags) != UNZ_OK)
-        err=UNZ_ERRNO;
+        uMagic = unzlocal_le32(lhdr + 0);
+        if (uMagic != 0x04034b50)
+            err = UNZ_BADZIPFILE;
 
-    if (unzlocal_getShort(&s->z_filefunc, s->filestream,&uData) != UNZ_OK)
-        err=UNZ_ERRNO;
-    else if ((err==UNZ_OK) && (uData!=s->cur_file_info.compression_method))
-        err=UNZ_BADZIPFILE;
+        uFlags = unzlocal_le16(lhdr + 6);
+        uData  = unzlocal_le16(lhdr + 8);
+        if ((err == UNZ_OK) && (uData != s->cur_file_info.compression_method))
+            err = UNZ_BADZIPFILE;
+        if ((err == UNZ_OK) && (s->cur_file_info.compression_method != 0) &&
+            (s->cur_file_info.compression_method != Z_DEFLATED))
+            err = UNZ_BADZIPFILE;
 
-    if ((err==UNZ_OK) && (s->cur_file_info.compression_method!=0) &&
-                         (s->cur_file_info.compression_method!=Z_DEFLATED))
-        err=UNZ_BADZIPFILE;
+        uData = unzlocal_le32(lhdr + 14); /* crc */
+        if ((err == UNZ_OK) && (uData != s->cur_file_info.crc) && ((uFlags & 8) == 0))
+            err = UNZ_BADZIPFILE;
 
-    if (unzlocal_getLong(&s->z_filefunc, s->filestream,&uData) != UNZ_OK) /* date/time */
-        err=UNZ_ERRNO;
+        uData = unzlocal_le32(lhdr + 18); /* size compr */
+        if ((err == UNZ_OK) && (uData != s->cur_file_info.compressed_size) && ((uFlags & 8) == 0))
+            err = UNZ_BADZIPFILE;
 
-    if (unzlocal_getLong(&s->z_filefunc, s->filestream,&uData) != UNZ_OK) /* crc */
-        err=UNZ_ERRNO;
-    else if ((err==UNZ_OK) && (uData!=s->cur_file_info.crc) &&
-                              ((uFlags & 8)==0))
-        err=UNZ_BADZIPFILE;
+        uData = unzlocal_le32(lhdr + 22); /* size uncompr */
+        if ((err == UNZ_OK) && (uData != s->cur_file_info.uncompressed_size) && ((uFlags & 8) == 0))
+            err = UNZ_BADZIPFILE;
 
-    if (unzlocal_getLong(&s->z_filefunc, s->filestream,&uData) != UNZ_OK) /* size compr */
-        err=UNZ_ERRNO;
-    else if ((err==UNZ_OK) && (uData!=s->cur_file_info.compressed_size) &&
-                              ((uFlags & 8)==0))
-        err=UNZ_BADZIPFILE;
+        size_filename = unzlocal_le16(lhdr + 26);
+        if ((err == UNZ_OK) && (size_filename != s->cur_file_info.size_filename))
+            err = UNZ_BADZIPFILE;
+        *piSizeVar += (uInt)size_filename;
 
-    if (unzlocal_getLong(&s->z_filefunc, s->filestream,&uData) != UNZ_OK) /* size uncompr */
-        err=UNZ_ERRNO;
-    else if ((err==UNZ_OK) && (uData!=s->cur_file_info.uncompressed_size) &&
-                              ((uFlags & 8)==0))
-        err=UNZ_BADZIPFILE;
-
-
-    if (unzlocal_getShort(&s->z_filefunc, s->filestream,&size_filename) != UNZ_OK)
-        err=UNZ_ERRNO;
-    else if ((err==UNZ_OK) && (size_filename!=s->cur_file_info.size_filename))
-        err=UNZ_BADZIPFILE;
-
-    *piSizeVar += (uInt)size_filename;
-
-    if (unzlocal_getShort(&s->z_filefunc, s->filestream,&size_extra_field) != UNZ_OK)
-        err=UNZ_ERRNO;
-    *poffset_local_extrafield= s->cur_file_info_internal.offset_curfile +
+        size_extra_field = unzlocal_le16(lhdr + 28);
+        *poffset_local_extrafield = s->cur_file_info_internal.offset_curfile +
                                     SIZEZIPLOCALHEADER + size_filename;
-    *psize_local_extrafield = (uInt)size_extra_field;
-
-    *piSizeVar += (uInt)size_extra_field;
+        *psize_local_extrafield = (uInt)size_extra_field;
+        *piSizeVar += (uInt)size_extra_field;
+    }
 
     return err;
 }

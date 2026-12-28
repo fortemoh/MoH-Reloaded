@@ -672,6 +672,8 @@ void SV_ClearServer(void) {
 		}
 	}
 	Com_Memset (&sv, 0, sizeof(sv));
+	Com_Memset (svs.nonpvs_sound_cache, 0, sizeof(svs.nonpvs_sound_cache));
+	svs.nonpvs_sound_active_count = 0;
 	SV_FindIndexCacheChanged( -1 );
 	sv.frameTime = 1.0 / sv_fps->value;
 }
@@ -1109,6 +1111,12 @@ void SV_SpawnServer( const char *server, qboolean loadgame, qboolean restart, qb
 	if( g_gametype->integer != GT_SINGLE_PLAYER ) {
 		SV_ServerLoaded();
 	}
+
+	// Dedicated servers have no local client RE_LoadWorldMap coming after SV_SpawnServer,
+	// so release the transient uncompressed BSP cache immediately after map load finishes.
+	if ( com_dedicated && com_dedicated->integer ) {
+		FS_ReleaseBspCache( qfalse );
+	}
 }
 
 /*
@@ -1413,6 +1421,9 @@ int SV_PVSSoundIndex( const char *name, qboolean streamed )
 				}
 
 				svs.nonpvs_sound_cache[i].inUse = qfalse;
+				if (svs.nonpvs_sound_active_count > 0) {
+					svs.nonpvs_sound_active_count--;
+				}
 				SV_SetConfigstring(CS_SOUNDS + i, NULL);
 			}
 		}
@@ -1424,7 +1435,10 @@ int SV_PVSSoundIndex( const char *name, qboolean streamed )
 		i = found;
 	}
 
-	svs.nonpvs_sound_cache[i].inUse = qtrue;
+	if (!svs.nonpvs_sound_cache[i].inUse) {
+		svs.nonpvs_sound_cache[i].inUse = qtrue;
+		svs.nonpvs_sound_active_count++;
+	}
 	svs.nonpvs_sound_cache[i].deleteTime = svs.time + 200;
 
 	return i;
@@ -1447,7 +1461,10 @@ void SV_CacheNonPVSSound(void)
 		for (j = 0; j < ent->r.num_nonpvs_sounds; j++) {
 			npvs = &ent->r.nonpvs_sounds[j];
 			if (npvs->index) {
-				svs.nonpvs_sound_cache[npvs->index].inUse = qtrue;
+				if (!svs.nonpvs_sound_cache[npvs->index].inUse) {
+					svs.nonpvs_sound_cache[npvs->index].inUse = qtrue;
+					svs.nonpvs_sound_active_count++;
+				}
 				svs.nonpvs_sound_cache[npvs->index].deleteTime = svs.time + 200;
 			}
 		}
@@ -1478,6 +1495,9 @@ void SV_CleanupNonPVSSound(void)
 		if (svs.time >= cache->deleteTime) {
 			SV_SetConfigstring(CS_SOUNDS + i, NULL);
 			cache->inUse = qfalse;
+			if (svs.nonpvs_sound_active_count > 0) {
+				svs.nonpvs_sound_active_count--;
+			}
 		}
 	}
 }
@@ -1493,20 +1513,9 @@ void SV_HandleNonPVSSound()
 	int i;
 
 	// Emission is gated by sv_netoptimize; with it off and an empty cache,
-	// skip the entity scan and cleanup walk.
-	if (!sv_netoptimize->integer) {
-		qboolean any = qfalse;
-
-		for (i = 1; i < MAX_SOUNDS; i++) {
-			if (svs.nonpvs_sound_cache[i].inUse) {
-				any = qtrue;
-				break;
-			}
-		}
-
-		if (!any) {
-			return;
-		}
+	// skip the entity scan and cleanup walk in O(1).
+	if (!sv_netoptimize->integer && svs.nonpvs_sound_active_count <= 0) {
+		return;
 	}
 
 	SV_CacheNonPVSSound();

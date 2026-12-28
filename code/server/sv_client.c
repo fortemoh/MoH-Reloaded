@@ -672,6 +672,7 @@ gotnewcl:
 	Com_DPrintf( "Going from CS_FREE to CS_CONNECTED for %s\n", newcl->name );
 
 	newcl->state = CS_CONNECTED;
+	svs.needNonTickSend = qtrue;
 	if (svs.iNumClients > 1) {
 		newcl->lastSnapshotTime = 0;
 		newcl->lastPacketTime = svs.time + 300;

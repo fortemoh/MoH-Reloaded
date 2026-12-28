@@ -342,6 +342,8 @@ typedef struct {
 #ifndef DEDICATED
 	soundsystemsavegame_t	soundSystem;
 #endif
+	qboolean	needNonTickSend;
+	int			nonpvs_sound_active_count;
 	// Added in 2.0
 } serverStatic_t;
 

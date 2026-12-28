@@ -36,10 +36,47 @@ AliasListNode_t *AliasListNode_New()
     AliasListNode_t *node = Z_TagMalloc(sizeof(AliasListNode_t), TAG_TIKI);
 
     memset(node, 0, sizeof(AliasListNode_t));
-    node->weight = 1.0f;
-    node->next   = NULL;
+    node->weight    = 1.0f;
+    node->next      = NULL;
+    node->hash_next = NULL;
 
     return node;
+}
+
+static unsigned int Alias_HashLower(const char *s)
+{
+    unsigned int h = 2166136261u;
+    while (*s) {
+        unsigned char c = (unsigned char)*s++;
+        if (c >= 'A' && c <= 'Z') {
+            c += 'a' - 'A';
+        }
+        h ^= c;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static void Alias_ListRehash(AliasList_t *list, int new_size)
+{
+    AliasListNode_t **new_table = Z_TagMalloc(new_size * sizeof(AliasListNode_t *), TAG_TIKI);
+    AliasListNode_t  *node;
+    unsigned int      mask = (unsigned int)(new_size - 1);
+
+    memset(new_table, 0, new_size * sizeof(AliasListNode_t *));
+
+    for (node = list->data_list; node != NULL; node = node->next) {
+        unsigned int bucket = Alias_HashLower(node->alias_name) & mask;
+        node->hash_next     = new_table[bucket];
+        new_table[bucket]   = node;
+    }
+
+    if (list->hash_table) {
+        Z_Free(list->hash_table);
+    }
+
+    list->hash_table = new_table;
+    list->hash_size  = new_size;
 }
 
 AliasList_t *AliasList_New(const char *name)
@@ -49,6 +86,8 @@ AliasList_t *AliasList_New(const char *name)
     list->num_in_list = 0;
     list->sorted_list = NULL;
     list->data_list   = NULL;
+    list->hash_table  = NULL;
+    list->hash_size   = 0;
     list->dirty       = qfalse;
 
     if (name) {
@@ -69,6 +108,10 @@ void Alias_ListClear(AliasList_t *list)
         Z_Free(list->sorted_list);
     }
 
+    if (list->hash_table) {
+        Z_Free(list->hash_table);
+    }
+
     for (node = list->data_list; node != NULL; node = next) {
         if (node->subtitle) {
             // Added in OPM
@@ -83,6 +126,8 @@ void Alias_ListClear(AliasList_t *list)
     list->dirty       = qfalse;
     list->sorted_list = NULL;
     list->data_list   = NULL;
+    list->hash_table  = NULL;
+    list->hash_size   = 0;
 }
 
 void Alias_ListDelete(AliasList_t *list)
@@ -315,37 +360,62 @@ qboolean Alias_ListAdd(AliasList_t *list, const char *alias, const char *name, c
     AliasListNode_t *ptr = NULL;
     int              i;
     AliasListNode_t *node;
+    char             lower_alias[MAX_ALIAS_NAME_LENGTH];
+    unsigned int     hash;
 
-    if (!list) {
+    if (!list || !alias || !name) {
         return qfalse;
     }
 
-    if (list->dirty) {
-        for (node = list->data_list; node != NULL; node = node->next) {
-            if (!strcmp(node->alias_name, alias)) {
-                Com_DPrintf("DUPLICATE ALIASES: %s and %s\n", node->alias_name, alias);
-                return qtrue;
+    for (i = 0; i < MAX_ALIAS_NAME_LENGTH - 1 && alias[i]; i++) {
+        unsigned char c = (unsigned char)alias[i];
+        lower_alias[i]  = (c >= 'A' && c <= 'Z') ? (char)(c + ('a' - 'A')) : (char)c;
+    }
+    if (alias[i] != '\0') {
+        Com_DPrintf("Alias_ListAdd: alias name too long (%s)\n", alias);
+        return qfalse;
+    }
+    lower_alias[i] = '\0';
+
+    hash = Alias_HashLower(lower_alias);
+
+    if (list->hash_table && list->hash_size > 0) {
+        unsigned int bucket = hash & (unsigned int)(list->hash_size - 1);
+        for (node = list->hash_table[bucket]; node != NULL; node = node->hash_next) {
+            if (!strcmp(node->alias_name, lower_alias)) {
+                if (list->dirty) {
+                    if (!strcmp(node->alias_name, alias)) {
+                        Com_DPrintf("DUPLICATE ALIASES: %s and %s\n", node->alias_name, alias);
+                        return qtrue;
+                    }
+                    continue;
+                }
+                ptr = node;
+                break;
             }
         }
-    } else {
-        ptr = Alias_ListFindNode(list, alias);
     }
 
     if (!ptr) {
         node = AliasListNode_New();
-        strncpy(node->alias_name, alias, sizeof(node->alias_name));
-
-        for (i = 0; i < MAX_ALIASLIST_NAME_LENGTH; i++) {
-            node->alias_name[i] = tolower(node->alias_name[i]);
-        }
-
-        strncpy(node->real_name, name, sizeof(node->real_name));
+        memcpy(node->alias_name, lower_alias, (size_t)i + 1);
+        Q_strncpyz(node->real_name, name, sizeof(node->real_name));
         node->stop_flag = 0;
         Alias_ListAddParms(node, parameters);
         list->dirty = qtrue;
         list->num_in_list++;
         node->next      = list->data_list;
         list->data_list = node;
+
+        if (!list->hash_table) {
+            Alias_ListRehash(list, 64);
+        } else if (list->num_in_list * 4 >= list->hash_size * 3) {
+            Alias_ListRehash(list, list->hash_size * 2);
+        } else {
+            unsigned int bucket     = hash & (unsigned int)(list->hash_size - 1);
+            node->hash_next         = list->hash_table[bucket];
+            list->hash_table[bucket] = node;
+        }
     } else if (strcmp(name, ptr->real_name)) {
         Com_DPrintf("Duplicate Aliases for %s in list %s.\n", alias, name);
     }
@@ -409,38 +479,28 @@ void Alias_ListUpdateDialog(AliasList_t *list, const char *alias)
 
 AliasListNode_t *Alias_ListFindNode(AliasList_t *list, const char *alias)
 {
-    char   convalias[40];
-    int    index;
-    int    l;
-    int    r;
-    int    diff;
-    size_t length;
-    int    __res;
+    char             convalias[MAX_ALIAS_NAME_LENGTH];
+    size_t           index;
+    unsigned int     bucket;
+    AliasListNode_t *node;
 
-    if (list->dirty) {
-        Alias_ListSort(list);
+    if (!list || !alias || !list->hash_table || list->hash_size <= 0) {
+        return NULL;
     }
 
-    length = strlen(alias);
-
-    for (index = 0; index < length; index++) {
-        convalias[index] = tolower(alias[index]);
+    for (index = 0; index < MAX_ALIAS_NAME_LENGTH - 1 && alias[index]; index++) {
+        unsigned char c  = (unsigned char)alias[index];
+        convalias[index] = (c >= 'A' && c <= 'Z') ? (char)(c + ('a' - 'A')) : (char)c;
     }
+    if (alias[index] != '\0') {
+        return NULL;
+    }
+    convalias[index] = 0;
 
-    convalias[length] = 0;
-
-    r = 0;
-    l = list->num_in_list - 1;
-    for (index = l; index >= 0; index--) {
-        __res = (l + r) >> 1;
-        diff  = strcmp(convalias, list->sorted_list[index]->alias_name);
-
-        if (diff == 0) {
-            return list->sorted_list[index];
-        } else if (diff > 0) {
-            r = __res + 1;
-        } else {
-            l = __res - 1;
+    bucket = Alias_HashLower(convalias) & (unsigned int)(list->hash_size - 1);
+    for (node = list->hash_table[bucket]; node != NULL; node = node->hash_next) {
+        if (!strcmp(convalias, node->alias_name)) {
+            return node;
         }
     }
 
