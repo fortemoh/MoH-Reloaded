@@ -958,6 +958,11 @@ static qboolean CL_JumpTap( void ) {
 		&& !UI_MenuActive() && !UI_ConsoleIsOpen();
 }
 
+// The usercmds hold a tap for a stock server's frame: it takes a jump from the
+// last usercmd before each.
+#define JUMP_TAP_MSEC	50
+static int	cmd_jumpTapTime = -JUMP_TAP_MSEC;	// com_frameTime of the usercmds that took it
+
 // the sub-grid (cl_movesubgrid, CL_SubGridStep)
 static struct {
 	int			step;		// to the next usercmd when not the interval: the half to an early one, the rest after it
@@ -1093,11 +1098,17 @@ void CL_CreateNewCommands( void ) {
 
 	// Sample before CL_KeyState clears the durations. An active press
 	// with no elapsed time yet can still become a tap in this millisecond.
-	const qboolean tap = CL_JumpTap();
+	if ( CL_JumpTap() ) {
+		cmd_jumpTapTime = com_frameTime;
+	}
 	if ( !upNow || in_up.msec ) {
 		in_up.wasPressed = qfalse;
 	}
 	cmd = CL_CreateCmd ();
+	// Never override an opposing joystick axis.
+	if ( !cmd.upmove && com_frameTime - cmd_jumpTapTime < JUMP_TAP_MSEC ) {
+		cmd.upmove = 1;
+	}
 	for ( i = 0; i < count; i++ ) {
 		if ( i ) {
 			// the weapon command goes into a set number of usercmds
@@ -1110,11 +1121,6 @@ void CL_CreateNewCommands( void ) {
 		cmd.serverTime = cmdTime + i * interval;
 		cl.cmdNumber++;
 		cl.cmds[cl.cmdNumber & CMD_MASK] = cmd;
-		// Never replicate a synthetic edge into the catch-up copies or
-		// override an opposing joystick axis.
-		if ( i == 0 && tap && !cmd.upmove ) {
-			cl.cmds[cl.cmdNumber & CMD_MASK].upmove = 1;
-		}
 	}
 
 	// the sub-grid: after an early usercmd the rest of the step, back to the
@@ -1264,7 +1270,7 @@ void CL_GetLiveUserCmd( usercmd_t *ucmd ) {
 	}
 
 	CL_JoystickMove( ucmd );
-	if ( !ucmd->upmove && CL_JumpTap() ) {
+	if ( !ucmd->upmove && ( CL_JumpTap() || com_frameTime - cmd_jumpTapTime < JUMP_TAP_MSEC ) ) {
 		ucmd->upmove = 1;
 	}
 
