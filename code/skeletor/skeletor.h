@@ -38,6 +38,31 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define MAX_SKEL_BLEND_MOVEMENT_FRAMES 32
 #define MAX_SKEL_BLEND_ACTION_FRAMES   32
 #define MAX_SKEL_BLEND_FRAMES          (MAX_SKEL_BLEND_MOVEMENT_FRAMES + MAX_SKEL_BLEND_ACTION_FRAMES)
+#define SKEL_ANIM_MAP_CACHE_SIZE       32
+
+typedef struct skelFlatBone_s {
+    unsigned char type;
+    short int     origIdx;
+    short int     parentTopo;
+    short int     ref0Topo;
+    short int     ref1Topo;
+    short int     wristOrig;
+    short int     quatSlot;
+    short int     posSlot;
+    float         basePos[4];
+    float         upperLen;
+    float         lowerLen;
+    float         bendRatio;
+    float         bendMax;
+    float         spinRatio;
+    float         weight;
+} skelFlatBone_t;
+
+typedef struct skelAnimMapSlot_s {
+    const skelAnimDataGameHeader_t *anim;
+    unsigned int                    generation;
+    short int                      *localCh;
+} skelAnimMapSlot_t;
 
 typedef struct skelAnimFrame_s {
     float    radius;
@@ -107,6 +132,19 @@ private:
     class skelBone_Base     *m_rightFoot;
     skelChannelList_c        m_morphTargetList;
     class skelBone_Base    **m_bone;
+    skelFlatBone_t          *m_flatBones;
+    short int               *m_origToTopo;
+    int                      m_numFlatBones;
+    bool                     m_flatValid;
+    mutable bool             m_flatDirty;
+    mutable uint64_t         m_flatEvalMask[2];
+    mutable SkelMat4        *m_flatCachedBones;
+    int                     *m_rotGlobalCh;
+    int                     *m_posGlobalCh;
+    const float            **m_flatControllers;
+    int                      m_numFlatControllers;
+    mutable skelAnimMapSlot_t m_animMapCache[SKEL_ANIM_MAP_CACHE_SIZE];
+    mutable short int       *m_animMapPool;
 
 public:
     skeletor_c(dtiki_t *tiki);
@@ -122,6 +160,7 @@ public:
     void                             PrintBoneList();
     void                             LoadMorphTargetNames(skelHeaderGame_t *modelHeader);
     void                             GetFrame(skelAnimFrame_t *newFrame);
+    void                             GetBoneCache(skelBoneCache_t *bones, int numBones) const;
     int                              GetMorphWeightFrame(int *data);
     SkelMat4&                        GetBoneFrame(int boneIndex) const;
     void                             GetFrameBounds(SkelVec3 *, SkelVec3 *);
@@ -137,8 +176,11 @@ public:
     static class ChannelNameTable *ChannelNames();
 
 private:
-    void      Init();
-    SkelMat4 *BoneTransformation(int, int *, float (*)[4]);
+    void             Init();
+    void             BuildFlatSkeleton();
+    const short int *GetAnimChannelMap(const skelAnimDataGameHeader_t *anim, unsigned int& usedMask) const;
+    void             EvaluateFlatPose(skelBoneCache_t *outCache = NULL, const uint64_t *onlyMask = NULL) const;
+    SkelMat4        *BoneTransformation(int, int *, float (*)[4]);
 };
 
 #endif

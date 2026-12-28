@@ -68,6 +68,11 @@ typedef struct {
 } skanChannelHdr;
 
 typedef struct {
+    float *base;         // 16B-aligned pointer into pDenseData (const slot or frame 0 of anim slot)
+    size_t strideFloats; // 0 if channel is constant across all frames, else numAnimGroup * 4
+} skanDenseChannel_t;
+
+typedef struct {
     short  nFrameNum;
     vec3_t pos;
     vec3_t rot;
@@ -90,6 +95,10 @@ typedef struct skelAnimDataGameHeader_s {
     skelChannelList_c    channelList;
     SkelVec3             bounds[2];
     skelAnimGameFrame_t *m_frame;
+    void                *pDenseDataRaw;
+    float               *pDenseData;
+    skanDenseChannel_t  *pDenseChannels;
+    unsigned int         animGeneration;
     short int            nTotalChannels;
     skanChannelHdr       ary_channels[1];
 

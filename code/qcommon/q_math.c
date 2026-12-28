@@ -1852,16 +1852,12 @@ void SlerpQuaternion
 )
 {
 #if defined(__aarch64__) || defined(_M_ARM64)
-    // Tier 1 (always-on, bit-exact): NEON fast equality check (handles static/keyframe poses
-    // and negated-hemisphere identical quats without dot product or trig).
+    // Tier 1 (always-on, bit-exact): NEON fast exact-equality check (matches the
+    // stock else-if equality early exit without dot product or trig).
     const float32x4_t vf = vld1q_f32(from);
     const float32x4_t vt = vld1q_f32(to);
     if (vminvq_u32(vceqq_f32(vf, vt)) != 0) {
         vst1q_f32(res, vt);
-        return;
-    }
-    if (vminvq_u32(vceqq_f32(vf, vnegq_f32(vt))) != 0) {
-        vst1q_f32(res, vf);
         return;
     }
 #endif

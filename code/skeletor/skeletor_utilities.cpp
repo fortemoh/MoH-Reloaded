@@ -88,7 +88,7 @@ int skelChannelList_s::GetLocalFromGlobal(int globalChannel) const
         return -1;
     }
 
-    if (globalChannel >= m_numLocalFromGlobal) {
+    if (globalChannel < 0 || globalChannel >= m_numLocalFromGlobal) {
         return -1;
     }
 
@@ -170,15 +170,25 @@ int skelChannelList_s::AddChannel(int newGlobalChannelNum)
     short int iLocalChannel;
 
     if (newGlobalChannelNum == -1) {
+        if (m_numChannels >= MAX_GLOBAL_FROM_LOCAL) {
+            return -1;
+        }
         // Fixed in 2.0
         // Set the global from local to -1
         m_chanGlobalFromLocal[m_numChannels] = -1;
         return m_numChannels++;
     }
 
+    if (newGlobalChannelNum < 0 || !m_chanLocalFromGlobal || newGlobalChannelNum >= m_numLocalFromGlobal) {
+        return -1;
+    }
+
     iLocalChannel = GetLocalFromGlobal(newGlobalChannelNum);
 
     if (iLocalChannel < 0) {
+        if (m_numChannels >= MAX_GLOBAL_FROM_LOCAL) {
+            return -1;
+        }
         iLocalChannel = m_numChannels++;
 
         m_chanGlobalFromLocal[iLocalChannel] = newGlobalChannelNum;

@@ -26,6 +26,10 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #ifdef __cplusplus
 
+#if defined(__aarch64__) || defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
+
 class SkelQuat;
 
 class SkelMat4
@@ -205,6 +209,29 @@ inline void SkelMat4::Difference(const SkelMat4& m1, const SkelMat4& m2)
 
 inline void SkelMat4::Multiply(const SkelMat4& m1, const SkelMat4& m2)
 {
+#if defined(__aarch64__) || defined(__ARM_NEON)
+    // 48B-safe NEON FMA: row 3 loads 2+1 floats (zero OOB reads/writes), self-aliasing safe
+    float32x4_t b0 = vld1q_f32(&m2.val[0][0]);
+    float32x4_t b1 = vld1q_f32(&m2.val[1][0]);
+    float32x4_t b2 = vld1q_f32(&m2.val[2][0]);
+    float32x4_t b3 = vcombine_f32(vld1_f32(&m2.val[3][0]), vld1_dup_f32(&m2.val[3][2]));
+
+    float32x4_t a0 = vld1q_f32(&m1.val[0][0]);
+    float32x4_t a1 = vld1q_f32(&m1.val[1][0]);
+    float32x4_t a2 = vld1q_f32(&m1.val[2][0]);
+    float32x4_t a3 = vcombine_f32(vld1_f32(&m1.val[3][0]), vld1_dup_f32(&m1.val[3][2]));
+
+    float32x4_t r0 = vfmaq_laneq_f32(vfmaq_laneq_f32(vmulq_laneq_f32(b0, a0, 0), b1, a0, 1), b2, a0, 2);
+    float32x4_t r1 = vfmaq_laneq_f32(vfmaq_laneq_f32(vmulq_laneq_f32(b0, a1, 0), b1, a1, 1), b2, a1, 2);
+    float32x4_t r2 = vfmaq_laneq_f32(vfmaq_laneq_f32(vmulq_laneq_f32(b0, a2, 0), b1, a2, 1), b2, a2, 2);
+    float32x4_t r3 = vaddq_f32(vfmaq_laneq_f32(vfmaq_laneq_f32(vmulq_laneq_f32(b0, a3, 0), b1, a3, 1), b2, a3, 2), b3);
+
+    vst1q_f32(&val[0][0], r0);
+    vst1q_f32(&val[1][0], r1);
+    vst1q_f32(&val[2][0], r2);
+    vst1_f32(&val[3][0], vget_low_f32(r3));
+    val[3][2] = vgetq_lane_f32(r3, 2);
+#else
     val[0][0] = m1[0][0] * m2[0][0] + m1[0][1] * m2[1][0] + m1[0][2] * m2[2][0];
     val[1][0] = m1[1][0] * m2[0][0] + m1[1][1] * m2[1][0] + m1[1][2] * m2[2][0];
     val[2][0] = m1[2][0] * m2[0][0] + m1[2][1] * m2[1][0] + m1[2][2] * m2[2][0];
@@ -219,6 +246,7 @@ inline void SkelMat4::Multiply(const SkelMat4& m1, const SkelMat4& m2)
     val[1][2] = m1[1][0] * m2[0][2] + m1[1][1] * m2[1][2] + m1[1][2] * m2[2][2];
     val[2][2] = m1[2][0] * m2[0][2] + m1[2][1] * m2[1][2] + m1[2][2] * m2[2][2];
     val[3][2] = m1[3][0] * m2[0][2] + m1[3][1] * m2[1][2] + m1[3][2] * m2[2][2] + m2[3][2];
+#endif
 }
 
 inline void SkelMat4::InvertAxis(int a)
@@ -312,6 +340,25 @@ inline void SkelMat4::Inverse(void)
 
 inline void SkelMat4::RotateBy(const SkelMat3& m)
 {
+#if defined(__aarch64__) || defined(__ARM_NEON)
+    float32x4_t m0 = vld1q_f32(&m.val[0][0]);
+    float32x4_t m1 = vld1q_f32(&m.val[1][0]);
+    float32x4_t m2 = vcombine_f32(vld1_f32(&m.val[2][0]), vld1_dup_f32(&m.val[2][2]));
+
+    float32x4_t a0 = vld1q_f32(&val[0][0]);
+    float32x4_t a1 = vld1q_f32(&val[1][0]);
+    float32x4_t a2 = vld1q_f32(&val[2][0]);
+
+    float32x4_t r0 = vfmaq_laneq_f32(vfmaq_laneq_f32(vmulq_laneq_f32(m0, a0, 0), m1, a0, 1), m2, a0, 2);
+    float32x4_t r1 = vfmaq_laneq_f32(vfmaq_laneq_f32(vmulq_laneq_f32(m0, a1, 0), m1, a1, 1), m2, a1, 2);
+    float32x4_t r2 = vfmaq_laneq_f32(vfmaq_laneq_f32(vmulq_laneq_f32(m0, a2, 0), m1, a2, 1), m2, a2, 2);
+
+    float save30 = val[3][0];
+    vst1q_f32(&val[0][0], r0);
+    vst1q_f32(&val[1][0], r1);
+    vst1q_f32(&val[2][0], r2);
+    val[3][0] = save30;
+#else
     SkelMat4 temp = *this;
 
     val[0][0] = temp[0][0] * m[0][0] + temp[0][1] * m[1][0] + temp[0][2] * m[2][0];
@@ -325,6 +372,7 @@ inline void SkelMat4::RotateBy(const SkelMat3& m)
     val[2][0] = temp[2][0] * m[0][0] + temp[2][1] * m[1][0] + temp[2][2] * m[2][0];
     val[2][1] = temp[2][0] * m[0][1] + temp[2][1] * m[1][1] + temp[2][2] * m[2][1];
     val[2][2] = temp[2][0] * m[0][2] + temp[2][1] * m[1][2] + temp[2][2] * m[2][2];
+#endif
 }
 
 inline void SkelMat4::RotateByInverse(const SkelMat3& m)

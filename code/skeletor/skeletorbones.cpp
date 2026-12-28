@@ -165,11 +165,17 @@ void SkeletorLoadBonesFromBuffer(skelChannelList_c *boneList, skelHeaderGame_t *
 
 float *DecodeRLEPosValue(skanChannelHdr *channelFrames, int desiredFrameNum)
 {
-    skanGameFrame *foundFrame = channelFrames->ary_frames;
+    static float   zeroPos[3] = {0.0f, 0.0f, 0.0f};
+    skanGameFrame *foundFrame;
     size_t         frameSize;
     int            i;
 
-    frameSize = (sizeof(skanGameFrame) - sizeof(skanGameFrame::pChannelData) + sizeof(vec3_t));
+    if (!channelFrames || !channelFrames->ary_frames || channelFrames->nFramesInChannel <= 0) {
+        return zeroPos;
+    }
+
+    foundFrame = channelFrames->ary_frames;
+    frameSize  = (sizeof(skanGameFrame) - sizeof(skanGameFrame::pChannelData) + sizeof(vec3_t));
 
     for (i = 0; i < channelFrames->nFramesInChannel; i++) {
         if (foundFrame->nFrameNum >= desiredFrameNum) {
@@ -179,8 +185,17 @@ float *DecodeRLEPosValue(skanChannelHdr *channelFrames, int desiredFrameNum)
         foundFrame = (skanGameFrame *)((byte *)foundFrame + frameSize);
     }
 
-    if (foundFrame->nFrameNum > desiredFrameNum) {
-        foundFrame = (skanGameFrame *)((byte *)channelFrames->ary_frames + foundFrame->nPrevFrameIndex * frameSize);
+    if (i >= channelFrames->nFramesInChannel) {
+        foundFrame = (skanGameFrame *)((byte *)channelFrames->ary_frames
+                                       + (size_t)(channelFrames->nFramesInChannel - 1) * frameSize);
+    } else if (foundFrame->nFrameNum > desiredFrameNum) {
+        int prev = foundFrame->nPrevFrameIndex;
+        if (prev < 0) {
+            prev = 0;
+        } else if (prev >= channelFrames->nFramesInChannel) {
+            prev = channelFrames->nFramesInChannel - 1;
+        }
+        foundFrame = (skanGameFrame *)((byte *)channelFrames->ary_frames + (size_t)prev * frameSize);
     }
 
     return foundFrame->pChannelData;
@@ -188,11 +203,17 @@ float *DecodeRLEPosValue(skanChannelHdr *channelFrames, int desiredFrameNum)
 
 float *DecodeRLERotValue(skanChannelHdr *channelFrames, int desiredFrameNum)
 {
-    skanGameFrame *foundFrame = channelFrames->ary_frames;
+    static float   identRot[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    skanGameFrame *foundFrame;
     size_t         frameSize;
     int            i;
 
-    frameSize = (sizeof(skanGameFrame) - sizeof(skanGameFrame::pChannelData) + sizeof(vec4_t));
+    if (!channelFrames || !channelFrames->ary_frames || channelFrames->nFramesInChannel <= 0) {
+        return identRot;
+    }
+
+    foundFrame = channelFrames->ary_frames;
+    frameSize  = (sizeof(skanGameFrame) - sizeof(skanGameFrame::pChannelData) + sizeof(vec4_t));
 
     for (i = 0; i < channelFrames->nFramesInChannel; i++) {
         if (foundFrame->nFrameNum >= desiredFrameNum) {
@@ -202,33 +223,188 @@ float *DecodeRLERotValue(skanChannelHdr *channelFrames, int desiredFrameNum)
         foundFrame = (skanGameFrame *)((byte *)foundFrame + frameSize);
     }
 
-    if (foundFrame->nFrameNum > desiredFrameNum) {
-        foundFrame = (skanGameFrame *)((byte *)channelFrames->ary_frames + foundFrame->nPrevFrameIndex * frameSize);
+    if (i >= channelFrames->nFramesInChannel) {
+        foundFrame = (skanGameFrame *)((byte *)channelFrames->ary_frames
+                                       + (size_t)(channelFrames->nFramesInChannel - 1) * frameSize);
+    } else if (foundFrame->nFrameNum > desiredFrameNum) {
+        int prev = foundFrame->nPrevFrameIndex;
+        if (prev < 0) {
+            prev = 0;
+        } else if (prev >= channelFrames->nFramesInChannel) {
+            prev = channelFrames->nFramesInChannel - 1;
+        }
+        foundFrame = (skanGameFrame *)((byte *)channelFrames->ary_frames + (size_t)prev * frameSize);
     }
 
     return foundFrame->pChannelData;
 }
 
+static inline const float *GetDenseOrRLERot(
+    const skelAnimDataGameHeader_t *animData, int localChannelNum, int frame
+)
+{
+    if (animData->pDenseChannels && (unsigned int)localChannelNum < (unsigned int)animData->nTotalChannels) {
+        const skanDenseChannel_t& dc = animData->pDenseChannels[localChannelNum];
+        if (dc.base) {
+            int f = frame;
+            if (f < 0) {
+                f = 0;
+            } else if (f >= animData->numFrames) {
+                f = animData->numFrames - 1;
+            }
+            return dc.base + (size_t)f * dc.strideFloats;
+        }
+    }
+    return DecodeRLERotValue(
+        const_cast<skanChannelHdr *>(&animData->ary_channels[localChannelNum]), frame
+    );
+}
+
+static inline const float *GetDenseOrRLEPos(
+    const skelAnimDataGameHeader_t *animData, int localChannelNum, int frame
+)
+{
+    if (animData->pDenseChannels && (unsigned int)localChannelNum < (unsigned int)animData->nTotalChannels) {
+        const skanDenseChannel_t& dc = animData->pDenseChannels[localChannelNum];
+        if (dc.base) {
+            int f = frame;
+            if (f < 0) {
+                f = 0;
+            } else if (f >= animData->numFrames) {
+                f = animData->numFrames - 1;
+            }
+            return dc.base + (size_t)f * dc.strideFloats;
+        }
+    }
+    return DecodeRLEPosValue(
+        const_cast<skanChannelHdr *>(&animData->ary_channels[localChannelNum]), frame
+    );
+}
+
+#if defined(__aarch64__) || defined(__ARM_NEON)
+static inline float32x4_t SkelNormQuatNEON(float32x4_t q)
+{
+    float lenSq = vaddvq_f32(vmulq_f32(q, q));
+    if (lenSq > 0.0f) {
+        return vmulq_n_f32(q, 1.0f / sqrtf(lenSq));
+    }
+    return q;
+}
+#endif
+
 SkelQuat skelAnimStoreFrameList_c::GetSlerpValue(int globalChannelNum) const
 {
+#if defined(__aarch64__) || defined(__ARM_NEON)
+    SkelQuat    outQuat;
+    float32x4_t aq          = vdupq_n_f32(0.0f);
+    float       chActW      = 0.0f;
+    int         i;
+
+    if (actionWeight > 0.001) {
+        int          nTotal = 0;
+        const float *firstQ = NULL;
+
+        for (i = 0; i < numActionFrames; i++) {
+            const skanBlendInfo *pFrame = &m_blendInfo[i + MAX_SKEL_BLEND_MOVEMENT_FRAMES];
+            int localChannelNum = pFrame->pAnimationData->channelList.GetLocalFromGlobal(globalChannelNum);
+            if (localChannelNum >= 0) {
+                float w = pFrame->weight;
+                if (w == 0.0f) {
+                    continue;
+                }
+                const float *qp = GetDenseOrRLERot(pFrame->pAnimationData, localChannelNum, pFrame->frame);
+                float32x4_t  q  = vld1q_f32(qp);
+                nTotal++;
+                if (nTotal == 1) {
+                    firstQ = qp;
+                    aq     = vmulq_n_f32(q, w);
+                } else {
+                    float dot = vaddvq_f32(vmulq_f32(q, aq));
+                    float ws  = (dot >= 0.0f) ? w : -w;
+                    aq        = vfmaq_n_f32(aq, q, ws);
+                }
+            }
+        }
+
+        if (nTotal == 1) {
+            aq     = vld1q_f32(firstQ);
+            chActW = actionWeight;
+        } else if (nTotal > 1) {
+            aq     = SkelNormQuatNEON(aq);
+            chActW = actionWeight;
+        }
+    }
+
+    if (chActW >= 0.999) {
+        vst1q_f32(outQuat.val, aq);
+        return outQuat;
+    }
+
+    float32x4_t mq = {0.0f, 0.0f, 0.0f, 1.0f};
+    {
+        int          nTotal = 0;
+        const float *firstQ = NULL;
+
+        for (i = 0; i < numMovementFrames; i++) {
+            const skanBlendInfo *pFrame = &m_blendInfo[i];
+            int localChannelNum = pFrame->pAnimationData->channelList.GetLocalFromGlobal(globalChannelNum);
+            if (localChannelNum >= 0) {
+                float w = pFrame->weight;
+                if (w == 0.0f) {
+                    continue;
+                }
+                const float *qp = GetDenseOrRLERot(pFrame->pAnimationData, localChannelNum, pFrame->frame);
+                float32x4_t  q  = vld1q_f32(qp);
+                nTotal++;
+                if (nTotal == 1) {
+                    firstQ = qp;
+                    mq     = vmulq_n_f32(q, w);
+                } else {
+                    float dot = vaddvq_f32(vmulq_f32(q, mq));
+                    float ws  = (dot >= 0.0f) ? w : -w;
+                    mq        = vfmaq_n_f32(mq, q, ws);
+                }
+            }
+        }
+
+        if (nTotal == 1) {
+            mq = vld1q_f32(firstQ);
+        } else if (nTotal > 1) {
+            mq = SkelNormQuatNEON(mq);
+        }
+    }
+
+    if (chActW < 0.001) {
+        vst1q_f32(outQuat.val, mq);
+        return outQuat;
+    }
+
+    float       t   = 1.0f - chActW;
+    float       dot = vaddvq_f32(vmulq_f32(aq, mq));
+    float       s   = (dot >= 0.0f) ? chActW : -chActW;
+    float32x4_t oq  = SkelNormQuatNEON(vfmaq_n_f32(vmulq_n_f32(mq, t), aq, s));
+    vst1q_f32(outQuat.val, oq);
+    return outQuat;
+#else
     SkelQuat  actionQuat, movementQuat;
     SkelQuat  outQuat;
     float     totalWeight;
-    SkelQuat *pIncomingQuat;
+    const float *pIncomingQuat;
     float     incomingWeight;
     int       localChannelNum;
     float     channelActionWeight;
-    //float movementWeight;
     int                  nTotal;
     int                  i;
     const skanBlendInfo *pFrame;
     float                t;
+    const float         *firstQuat;
 
     actionQuat.Set(0, 0, 0, 0);
     movementQuat.Set(0, 0, 0, 0);
 
     nTotal      = 0;
     totalWeight = 0.0;
+    firstQuat   = NULL;
 
     if (actionWeight > 0.001) {
         for (i = 0; i < numActionFrames; i++) {
@@ -240,45 +416,45 @@ SkelQuat skelAnimStoreFrameList_c::GetSlerpValue(int globalChannelNum) const
                 if (incomingWeight == 0.0) {
                     continue;
                 }
-                pIncomingQuat = (SkelQuat *)DecodeRLERotValue(
-                    &pFrame->pAnimationData->ary_channels[localChannelNum], pFrame->frame
-                );
+                pIncomingQuat = GetDenseOrRLERot(pFrame->pAnimationData, localChannelNum, pFrame->frame);
                 totalWeight += incomingWeight;
                 nTotal++;
+                if (nTotal == 1) {
+                    firstQuat = pIncomingQuat;
+                }
 
-                if (DotProduct4(*pIncomingQuat, actionQuat) >= 0.0) {
-                    actionQuat.x += pIncomingQuat->x * incomingWeight;
-                    actionQuat.y += pIncomingQuat->y * incomingWeight;
-                    actionQuat.z += pIncomingQuat->z * incomingWeight;
-                    actionQuat.w += pIncomingQuat->w * incomingWeight;
+                if (DotProduct4(pIncomingQuat, actionQuat) >= 0.0) {
+                    actionQuat.x += pIncomingQuat[0] * incomingWeight;
+                    actionQuat.y += pIncomingQuat[1] * incomingWeight;
+                    actionQuat.z += pIncomingQuat[2] * incomingWeight;
+                    actionQuat.w += pIncomingQuat[3] * incomingWeight;
                 } else {
-                    actionQuat.x -= pIncomingQuat->x * incomingWeight;
-                    actionQuat.y -= pIncomingQuat->y * incomingWeight;
-                    actionQuat.z -= pIncomingQuat->z * incomingWeight;
-                    actionQuat.w -= pIncomingQuat->w * incomingWeight;
+                    actionQuat.x -= pIncomingQuat[0] * incomingWeight;
+                    actionQuat.y -= pIncomingQuat[1] * incomingWeight;
+                    actionQuat.z -= pIncomingQuat[2] * incomingWeight;
+                    actionQuat.w -= pIncomingQuat[3] * incomingWeight;
                 }
             }
         }
     }
 
-    if (nTotal) {
+    if (nTotal == 1) {
         channelActionWeight = actionWeight;
-        if (nTotal > 1) {
-            t = 1.0 / actionQuat.Length();
-        } else {
-            t = 1.0 / totalWeight;
-        }
-
-        actionQuat.x = actionQuat.x * t;
-        actionQuat.y = actionQuat.y * t;
-        actionQuat.z = actionQuat.z * t;
-        actionQuat.w = actionQuat.w * t;
+        actionQuat.Set(firstQuat[0], firstQuat[1], firstQuat[2], firstQuat[3]);
+    } else if (nTotal > 1) {
+        channelActionWeight = actionWeight;
+        t = 1.0f / sqrtf(actionQuat.LengthSquared());
+        actionQuat.x *= t;
+        actionQuat.y *= t;
+        actionQuat.z *= t;
+        actionQuat.w *= t;
     } else {
         channelActionWeight = 0.0;
     }
 
     nTotal      = 0;
     totalWeight = 0.0;
+    firstQuat   = NULL;
 
     if (channelActionWeight < 0.999) {
         for (i = 0; i < numMovementFrames; i++) {
@@ -290,57 +466,47 @@ SkelQuat skelAnimStoreFrameList_c::GetSlerpValue(int globalChannelNum) const
                 if (incomingWeight == 0.0) {
                     continue;
                 }
-                pIncomingQuat = (SkelQuat *)DecodeRLERotValue(
-                    &pFrame->pAnimationData->ary_channels[localChannelNum], pFrame->frame
-                );
+                pIncomingQuat = GetDenseOrRLERot(pFrame->pAnimationData, localChannelNum, pFrame->frame);
                 totalWeight += incomingWeight;
                 nTotal++;
+                if (nTotal == 1) {
+                    firstQuat = pIncomingQuat;
+                }
 
-                if (DotProduct4(*pIncomingQuat, movementQuat) >= 0.0) {
-                    movementQuat.x += pIncomingQuat->x * incomingWeight;
-                    movementQuat.y += pIncomingQuat->y * incomingWeight;
-                    movementQuat.z += pIncomingQuat->z * incomingWeight;
-                    movementQuat.w += pIncomingQuat->w * incomingWeight;
+                if (DotProduct4(pIncomingQuat, movementQuat) >= 0.0) {
+                    movementQuat.x += pIncomingQuat[0] * incomingWeight;
+                    movementQuat.y += pIncomingQuat[1] * incomingWeight;
+                    movementQuat.z += pIncomingQuat[2] * incomingWeight;
+                    movementQuat.w += pIncomingQuat[3] * incomingWeight;
                 } else {
-                    movementQuat.x -= pIncomingQuat->x * incomingWeight;
-                    movementQuat.y -= pIncomingQuat->y * incomingWeight;
-                    movementQuat.z -= pIncomingQuat->z * incomingWeight;
-                    movementQuat.w -= pIncomingQuat->w * incomingWeight;
+                    movementQuat.x -= pIncomingQuat[0] * incomingWeight;
+                    movementQuat.y -= pIncomingQuat[1] * incomingWeight;
+                    movementQuat.z -= pIncomingQuat[2] * incomingWeight;
+                    movementQuat.w -= pIncomingQuat[3] * incomingWeight;
                 }
             }
         }
     }
 
-    if (nTotal) {
-        if (nTotal > 1) {
-            t = 1.0 / movementQuat.Length();
-        } else {
-            t = 1.0 / totalWeight;
-        }
-
-        movementQuat.x = movementQuat.x * t;
-        movementQuat.y = movementQuat.y * t;
-        movementQuat.z = movementQuat.z * t;
-        movementQuat.w = movementQuat.w * t;
+    if (nTotal == 1) {
+        movementQuat.Set(firstQuat[0], firstQuat[1], firstQuat[2], firstQuat[3]);
+    } else if (nTotal > 1) {
+        t = 1.0f / sqrtf(movementQuat.LengthSquared());
+        movementQuat.x *= t;
+        movementQuat.y *= t;
+        movementQuat.z *= t;
+        movementQuat.w *= t;
     } else {
         movementQuat.w = 1.0;
     }
 
     if (channelActionWeight < 0.001) {
-        outQuat.x = movementQuat.x;
-        outQuat.y = movementQuat.y;
-        outQuat.z = movementQuat.z;
-        outQuat.w = movementQuat.w;
-        return outQuat;
+        return movementQuat;
     } else if (channelActionWeight >= 0.999) {
-        outQuat.x = actionQuat.x;
-        outQuat.y = actionQuat.y;
-        outQuat.z = actionQuat.z;
-        outQuat.w = actionQuat.w;
-        return outQuat;
+        return actionQuat;
     }
 
-    t = 1.0 - channelActionWeight;
+    t = 1.0f - channelActionWeight;
 
     if (DotProduct4(actionQuat, movementQuat) >= 0.0) {
         outQuat.x = movementQuat.x * t + actionQuat.x * channelActionWeight;
@@ -354,19 +520,19 @@ SkelQuat skelAnimStoreFrameList_c::GetSlerpValue(int globalChannelNum) const
         outQuat.w = movementQuat.w * t - actionQuat.w * channelActionWeight;
     }
 
-    t         = 1.0 / outQuat.Length();
-    outQuat.x = outQuat.x * t;
-    outQuat.y = outQuat.y * t;
-    outQuat.z = outQuat.z * t;
-    outQuat.w = outQuat.w * t;
+    t         = 1.0f / sqrtf(outQuat.LengthSquared());
+    outQuat.x *= t;
+    outQuat.y *= t;
+    outQuat.z *= t;
+    outQuat.w *= t;
 
     return outQuat;
+#endif
 }
 
 void skelAnimStoreFrameList_c::GetLerpValue3(int globalChannelNum, SkelVec3 *outVec) const
 {
     float                totalWeight;
-    SkelVec3             incomingVec;
     float                incomingWeight;
     int                  localChannelNum;
     vec3_t               result;
@@ -385,8 +551,8 @@ void skelAnimStoreFrameList_c::GetLerpValue3(int globalChannelNum, SkelVec3 *out
 
             localChannelNum = pFrame->pAnimationData->channelList.GetLocalFromGlobal(globalChannelNum);
             if (localChannelNum >= 0) {
-                incomingWeight = pFrame->weight;
-                incomingVec = DecodeRLEPosValue(&pFrame->pAnimationData->ary_channels[localChannelNum], pFrame->frame);
+                const float *incomingVec = GetDenseOrRLEPos(pFrame->pAnimationData, localChannelNum, pFrame->frame);
+                incomingWeight           = pFrame->weight;
                 totalWeight += incomingWeight;
                 result[0] += incomingVec[0] * incomingWeight;
                 result[1] += incomingVec[1] * incomingWeight;
@@ -396,7 +562,7 @@ void skelAnimStoreFrameList_c::GetLerpValue3(int globalChannelNum, SkelVec3 *out
     }
 
     if (totalWeight != 0.0) {
-        t = 1.0 / totalWeight;
+        t = 1.0f / totalWeight;
         VectorScale(result, t, *outVec);
         channelActionWeight = actionWeight;
     } else {
@@ -416,8 +582,8 @@ void skelAnimStoreFrameList_c::GetLerpValue3(int globalChannelNum, SkelVec3 *out
 
         localChannelNum = pFrame->pAnimationData->channelList.GetLocalFromGlobal(globalChannelNum);
         if (localChannelNum >= 0) {
-            incomingWeight = pFrame->weight;
-            incomingVec    = DecodeRLEPosValue(&pFrame->pAnimationData->ary_channels[localChannelNum], pFrame->frame);
+            const float *incomingVec = GetDenseOrRLEPos(pFrame->pAnimationData, localChannelNum, pFrame->frame);
+            incomingWeight           = pFrame->weight;
             totalWeight += incomingWeight;
             result[0] += incomingVec[0] * incomingWeight;
             result[1] += incomingVec[1] * incomingWeight;
@@ -426,7 +592,7 @@ void skelAnimStoreFrameList_c::GetLerpValue3(int globalChannelNum, SkelVec3 *out
     }
 
     if (totalWeight != 0.0) {
-        t         = 1.0 / totalWeight * (1.0 - channelActionWeight);
+        t         = (1.0f - channelActionWeight) / totalWeight;
         outVec->x = outVec->x * channelActionWeight + result[0] * t;
         outVec->y = outVec->y * channelActionWeight + result[1] * t;
         outVec->z = outVec->z * channelActionWeight + result[2] * t;
@@ -911,7 +1077,6 @@ skelBone_AvRot::skelBone_AvRot()
 SkelMat4& skelBone_AvRot::GetDirtyTransform(const skelAnimStoreFrameList_c *frames)
 {
     SkelQuat temp1, temp2;
-    SkelMat4 temp;
 
     temp1 = m_reference1->GetTransform(frames);
     temp2 = m_reference2->GetTransform(frames);
@@ -919,11 +1084,17 @@ SkelMat4& skelBone_AvRot::GetDirtyTransform(const skelAnimStoreFrameList_c *fram
     // lerp values
     Slerp(temp1, temp2, m_bone2weight, &m_cachedQuat);
 
-    VectorCopy(m_basePos, m_cachedValue[3]);
-
+    // Dead 3x3 multiply removed: m_cachedQuat.GetMat4 overwrites rows 0..2, so only transform m_basePos
     if (m_parent) {
-        temp.Multiply(m_cachedValue, m_parent->GetTransform(frames));
-        m_cachedValue = temp;
+        const SkelMat4& pm = m_parent->GetTransform(frames);
+        m_cachedValue[3][0] =
+            m_basePos[0] * pm[0][0] + m_basePos[1] * pm[1][0] + m_basePos[2] * pm[2][0] + pm[3][0];
+        m_cachedValue[3][1] =
+            m_basePos[0] * pm[0][1] + m_basePos[1] * pm[1][1] + m_basePos[2] * pm[2][1] + pm[3][1];
+        m_cachedValue[3][2] =
+            m_basePos[0] * pm[0][2] + m_basePos[1] * pm[1][2] + m_basePos[2] * pm[2][2] + pm[3][2];
+    } else {
+        VectorCopy(m_basePos, m_cachedValue[3]);
     }
 
     m_cachedQuat.GetMat4(m_cachedValue);
@@ -973,11 +1144,9 @@ SkelMat4& skelBone_HoseRot::GetDirtyTransform(const skelAnimStoreFrameList_c *fr
 SkelMat4& skelBone_HoseRot::GetDirtyTransform(SkelMat4& myParentTM, SkelMat4& targetTM)
 {
     SkelMat4 m;
-    SkelMat4 invParentTM;
-    SkelMat4 temp;
     SkelVec3 rotaxis;
-    SkelVec3 targetup, targetaim;
-    SkelVec3 upaxis, aimaxis;
+    SkelVec3 targetaim;
+    SkelVec3 aimaxis;
     SkelVec3 tmp;
     SkelQuat targetQuat;
     float    l, s, c;
@@ -993,14 +1162,14 @@ SkelMat4& skelBone_HoseRot::GetDirtyTransform(SkelMat4& myParentTM, SkelMat4& ta
     if (s == 0.0) {
         rotaxis.x = 1.0;
     } else if (s != 1.0) {
-        l = 1.0 / sqrt(s);
+        l = 1.0f / sqrtf(s);
         VectorScale(rotaxis, l, rotaxis);
     }
 
     s = DotProduct(aimaxis, targetaim);
     if (s < 1.0) {
         if (s > -0.999) {
-            angle = acos(s);
+            angle = acosf(s);
         } else {
             angle = 6.2831855f;
         }
@@ -1013,39 +1182,15 @@ SkelMat4& skelBone_HoseRot::GetDirtyTransform(SkelMat4& myParentTM, SkelMat4& ta
         vScale = m_bendMax;
     }
 
-    temp[0][0] = myParentTM[0][0];
-    temp[0][1] = myParentTM[1][0];
-    temp[0][2] = myParentTM[2][0];
-    temp[1][0] = myParentTM[0][1];
-    temp[1][1] = myParentTM[1][1];
-    temp[1][2] = myParentTM[2][1];
-    temp[2][0] = myParentTM[0][2];
-    temp[2][1] = myParentTM[1][2];
-    temp[2][2] = myParentTM[2][2];
-    temp[3][0] =
-        -(myParentTM[0][0] * myParentTM[3][0] + myParentTM[0][1] * myParentTM[3][1]
-          + myParentTM[0][2] * myParentTM[3][2]);
-    temp[3][1] =
-        -(myParentTM[1][0] * myParentTM[3][0] + myParentTM[1][1] * myParentTM[3][1]
-          + myParentTM[1][2] * myParentTM[3][2]);
-    temp[3][2] =
-        -(myParentTM[2][0] * myParentTM[3][0] + myParentTM[2][1] * myParentTM[3][1]
-          + myParentTM[2][2] * myParentTM[3][2]);
-
-    m.Multiply(temp, myParentTM);
-
+    // rotaxis_local = rotaxis * transpose(myParentTM_rot) (dead temp[3], m.Multiply, and duplicate cos removed)
     VectorCopy(rotaxis, tmp);
-    rotaxis[0] = tmp[0] * temp[0][0] + tmp[1] * temp[1][0] + tmp[2] * temp[2][0];
-    rotaxis[1] = tmp[0] * temp[0][1] + tmp[1] * temp[1][1] + tmp[2] * temp[2][1];
-    rotaxis[2] = tmp[0] * temp[0][2] + tmp[1] * temp[1][2] + tmp[2] * temp[2][2];
+    rotaxis[0] = tmp[0] * myParentTM[0][0] + tmp[1] * myParentTM[0][1] + tmp[2] * myParentTM[0][2];
+    rotaxis[1] = tmp[0] * myParentTM[1][0] + tmp[1] * myParentTM[1][1] + tmp[2] * myParentTM[1][2];
+    rotaxis[2] = tmp[0] * myParentTM[2][0] + tmp[1] * myParentTM[2][1] + tmp[2] * myParentTM[2][2];
 
-    targetaim.y = cos(vScale * 0.5);
-    targetup.y  = rotaxis.x * targetaim.y;
-    targetup.z  = rotaxis.y * targetaim.y;
-    targetaim.x = rotaxis.z * targetaim.y;
-
-    c = cos(vScale * 0.5);
-    l = sqrt(1.0 - c * c);
+    c = cosf(vScale * 0.5f);
+    s = 1.0f - c * c;
+    l = (s > 0.0f) ? sqrtf(s) : 0.0f;
 
     m_cachedQuat[0] = rotaxis[0] * l;
     m_cachedQuat[1] = rotaxis[1] * l;
@@ -1053,8 +1198,16 @@ SkelMat4& skelBone_HoseRot::GetDirtyTransform(SkelMat4& myParentTM, SkelMat4& ta
     m_cachedQuat[3] = c;
 
     if (m_spinRatio < 1.0) {
-        m.Multiply(targetTM, temp);
-        MatToQuat(m.val, targetQuat.val);
+        float rel[3][3];
+        int   r, col;
+        for (r = 0; r < 3; r++) {
+            for (col = 0; col < 3; col++) {
+                rel[r][col] = targetTM[r][0] * myParentTM[col][0]
+                            + targetTM[r][1] * myParentTM[col][1]
+                            + targetTM[r][2] * myParentTM[col][2];
+            }
+        }
+        MatToQuat(rel, targetQuat.val);
         Slerp(targetQuat, m_cachedQuat, m_spinRatio, &m_cachedQuat);
     }
 

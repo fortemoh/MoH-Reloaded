@@ -912,15 +912,8 @@ void R_AddSkelSurfaces(trRefEntity_t *ent)
         }
     }
 
-    for (i = 0; i < num_tags; i++) {
-        const SkelMat4& bone = skeletor->GetBoneFrame(i);
-        VectorCopy(bone[3], outbones->offset);
-        for (int j = 0; j < 3; j++) {
-            VectorCopy(bone[j], outbones->matrix[j]);
-            outbones->matrix[j][3] = 0;
-        }
-        outbones++;
-    }
+    skeletor->GetBoneCache(outbones, num_tags);
+    outbones += num_tags;
 
     ent->e.bonestart = TIKI_Skel_Bones_Index;
     TIKI_Skel_Bones_Index += num_tags;

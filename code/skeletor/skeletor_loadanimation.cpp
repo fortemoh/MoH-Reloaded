@@ -26,196 +26,275 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "qcommon.h"
 #include "skeletor.h"
 
-qboolean Compress(skelAnimGameFrame_t *current, skelAnimGameFrame_t *last, int channelIndex, int numChannels)
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+
+typedef struct {
+    short int nFrameNum;
+    short int nPrevFrameIndex;
+    float     data[4];
+} skanStageFrame_t;
+
+static constexpr int    SKAN_MAX_STAGE_FRAMES_PER_CH = 1000000;
+static constexpr size_t SKAN_MAX_TOTAL_STAGE_FRAMES  = 16u * 1024u * 1024u;
+
+static inline void EvalStageSample(
+    const skanStageFrame_t *keys, int frameCnt, int f, int& k, bool isPos, float out4[4]
+)
 {
-    float tolerance;
-    float difference;
-    int   i;
+    if (frameCnt <= 0 || !keys) {
+        out4[0] = 0.0f;
+        out4[1] = 0.0f;
+        out4[2] = 0.0f;
+        out4[3] = isPos ? 0.0f : 1.0f;
+        return;
+    }
+    int idx;
+    while (k < frameCnt && keys[k].nFrameNum < f) {
+        k++;
+    }
+    if (k >= frameCnt) {
+        idx = frameCnt - 1;
+    } else if (keys[k].nFrameNum > f) {
+        idx = keys[k].nPrevFrameIndex;
+        if (idx < 0) {
+            idx = 0;
+        } else if (idx >= frameCnt) {
+            idx = frameCnt - 1;
+        }
+    } else {
+        idx = k;
+    }
+    out4[0] = keys[idx].data[0];
+    out4[1] = keys[idx].data[1];
+    out4[2] = keys[idx].data[2];
+    out4[3] = isPos ? 0.0f : keys[idx].data[3];
+}
 
-    // high-end PC don't need to compress...
-    return false;
-
-    for (i = 0; i < numChannels; i++) {
-        tolerance = current->pChannels[channelIndex][i];
-        if (tolerance > -0.000001 && tolerance < 0.000001) {
-            current->pChannels[channelIndex][i] = 0.0f;
+// Check whether a staged channel evaluates identically across all frames (0 heap allocation).
+static bool IsStageChannelConstant(
+    const skanStageFrame_t *keys, int frameCnt, int numFrames, bool isPos, float outFirst[4]
+)
+{
+    int k = 0;
+    EvalStageSample(keys, frameCnt, 0, k, isPos, outFirst);
+    if (frameCnt <= 1 || numFrames <= 1) {
+        return true;
+    }
+    for (int f = 1; f < numFrames; f++) {
+        float cur[4];
+        EvalStageSample(keys, frameCnt, f, k, isPos, cur);
+        if (memcmp(cur, outFirst, sizeof(cur)) != 0) {
+            return false;
         }
     }
-
-    if (last) {
-        for (i = 0; i < numChannels; i++) {
-            difference = last->pChannels[channelIndex][i] - current->pChannels[channelIndex][i];
-            if (difference < -0.001f || difference >= 0.001f) {
-                return false;
-            }
-        }
-    }
-
     return true;
 }
 
-skelAnimDataGameHeader_t *EncodeFrames(
-    skelAnimDataGameHeader_t *enAnim,
-    skelAnimGameFrame_t      *m_frame,
-    qboolean                  bLog,
-    skelChannelList_c        *channelList,
-    ChannelNameTable         *channelNames
+// Stream staged RLE keyframes directly into frame-major dense f32 storage.
+static void ExpandStageChannelStrided(
+    const skanStageFrame_t *keys, int frameCnt, int numFrames, bool isPos, float *dstBase, size_t strideFloats
 )
 {
-    int                  endFrameCap;
-    skanChannelHdr      *pChannel;
-    int                  i, j;
-    int                  frameCnt;
-    skelAnimGameFrame_t *pCurrFrame;
-    skelAnimGameFrame_t *pLastFrame;
-    skanGameFrame       *pFrame;
-    size_t               frameSize;
-    int                  indexLastFrameAdded;
-    channelType_t        channelType;
+    int k = 0;
+    for (int f = 0; f < numFrames; f++) {
+        EvalStageSample(keys, frameCnt, f, k, isPos, dstBase + (size_t)f * strideFloats);
+    }
+}
 
-    pChannel    = enAnim->ary_channels;
-    endFrameCap = enAnim->numFrames - 2;
+// Build 16B-aligned Frame-Major Dense f32 cache for CHANNEL_ROTATION & CHANNEL_POSITION
+// directly from staged RLE frames, and populate ary_frames ONLY for CHANNEL_VALUE (morphs).
+static bool BuildDenseAnimFromStaging(
+    skelAnimDataGameHeader_t *enAnim,
+    const skanStageFrame_t   *stageFrames,
+    const int                *stageOffsets,
+    const int                *stageCounts
+)
+{
+    const int numChannels = enAnim->nTotalChannels;
+    const int numFrames   = enAnim->numFrames;
+    int       i, j;
 
-    for (i = 0; i < enAnim->nTotalChannels; i++, pChannel++) {
-        pLastFrame = NULL;
-        pCurrFrame = m_frame;
+    if (numChannels == 0) {
+        return true;
+    }
+    if (numChannels < 0 || numFrames <= 0 || !stageOffsets || !stageCounts) {
+        return false;
+    }
 
-        channelType = GetBoneChannelType(enAnim->channelList.ChannelName(channelNames, i));
-        switch (channelType) {
+    channelType_t *types   = (channelType_t *)malloc((size_t)numChannels * sizeof(channelType_t));
+    unsigned char *isConst = (unsigned char *)calloc((size_t)numChannels, 1);
+    if (!types || !isConst) {
+        free(isConst);
+        free(types);
+        return false;
+    }
+
+    int    nConstRot = 0, nConstPos = 0, nAnimRot = 0, nAnimPos = 0;
+    size_t extraBytesUsed = 0;
+
+    for (i = 0; i < numChannels; i++) {
+        skanChannelHdr         *pChannel = &enAnim->ary_channels[i];
+        const skanStageFrame_t *keys     = stageFrames ? (stageFrames + stageOffsets[i]) : NULL;
+        const int               frameCnt = stageCounts[i];
+
+        types[i] = GetBoneChannelType(enAnim->channelList.ChannelName(&skeletor_c::m_channelNames, i));
+
+        switch (types[i]) {
         case CHANNEL_ROTATION:
-            frameSize = (sizeof(skanGameFrame) - sizeof(skanGameFrame::pChannelData) + sizeof(vec4_t));
-            frameCnt  = 0;
-            for (j = 0; j < enAnim->numFrames; j++) {
-                if (!Compress(pCurrFrame, pLastFrame, i, 4) || j >= endFrameCap) {
-                    frameCnt++;
-                    pLastFrame = pCurrFrame;
-                }
-
-                pCurrFrame++;
+        case CHANNEL_POSITION: {
+            const bool isPos = (types[i] == CHANNEL_POSITION);
+            float      firstVal[4];
+            const bool c = IsStageChannelConstant(keys, frameCnt, numFrames, isPos, firstVal);
+            isConst[i]   = c ? 1 : 0;
+            if (isPos) {
+                if (c) nConstPos++;
+                else   nAnimPos++;
+            } else {
+                if (c) nConstRot++;
+                else   nAnimRot++;
             }
 
-            pChannel->ary_frames       = (skanGameFrame *)Skel_Alloc(frameSize * frameCnt);
-            pChannel->nFramesInChannel = frameCnt;
-            enAnim->nBytesUsed += frameSize * frameCnt;
-
-            pLastFrame          = NULL;
-            indexLastFrameAdded = 0;
-
-            pCurrFrame = m_frame;
-            pFrame     = pChannel->ary_frames;
-
-            for (j = 0; j < enAnim->numFrames; j++) {
-                if (!Compress(pCurrFrame, pLastFrame, i, 4) || j >= endFrameCap) {
-                    pFrame                  = (skanGameFrame *)((byte *)pChannel->ary_frames + j * frameSize);
-                    pFrame->nFrameNum       = j;
-                    pFrame->nPrevFrameIndex = indexLastFrameAdded;
-
-                    if (j > 0) {
-                        indexLastFrameAdded++;
-                    }
-
-                    pFrame->pChannelData[0] = pCurrFrame->pChannels[i][0];
-                    pFrame->pChannelData[1] = pCurrFrame->pChannels[i][1];
-                    pFrame->pChannelData[2] = pCurrFrame->pChannels[i][2];
-                    pFrame->pChannelData[3] = pCurrFrame->pChannels[i][3];
-
-                    pLastFrame = pCurrFrame;
-                }
-
-                pCurrFrame++;
-            }
+            // Dense cache replaces per-channel RLE arrays for rot/pos
+            pChannel->ary_frames       = NULL;
+            pChannel->nFramesInChannel = 0;
             break;
-        case CHANNEL_POSITION:
-            frameSize = (sizeof(skanGameFrame) - sizeof(skanGameFrame::pChannelData) + sizeof(vec3_t));
-            frameCnt  = 0;
-            for (j = 0; j < enAnim->numFrames; j++) {
-                if (!Compress(pCurrFrame, pLastFrame, i, 3) || j >= endFrameCap) {
-                    frameCnt++;
-                    pLastFrame = pCurrFrame;
-                }
-
-                pCurrFrame++;
-            }
-
-            pChannel->ary_frames       = (skanGameFrame *)Skel_Alloc(frameSize * frameCnt);
-            pChannel->nFramesInChannel = frameCnt;
-            enAnim->nBytesUsed += frameSize * frameCnt;
-
-            pLastFrame          = NULL;
-            indexLastFrameAdded = 0;
-
-            pCurrFrame = m_frame;
-            pFrame     = pChannel->ary_frames;
-
-            for (j = 0; j < enAnim->numFrames; j++) {
-                if (!Compress(pCurrFrame, pLastFrame, i, 1) || j >= endFrameCap) {
-                    pFrame                  = (skanGameFrame *)((byte *)pChannel->ary_frames + j * frameSize);
-                    pFrame->nFrameNum       = j;
-                    pFrame->nPrevFrameIndex = indexLastFrameAdded;
-
-                    if (j > 0) {
-                        indexLastFrameAdded++;
-                    }
-
-                    pFrame->pChannelData[0] = pCurrFrame->pChannels[i][0];
-                    pFrame->pChannelData[1] = pCurrFrame->pChannels[i][1];
-                    pFrame->pChannelData[2] = pCurrFrame->pChannels[i][2];
-
-                    pLastFrame = pCurrFrame;
-                }
-
-                pCurrFrame++;
-            }
-            break;
+        }
         case CHANNEL_NONE:
             pChannel->ary_frames       = NULL;
             pChannel->nFramesInChannel = 0;
             break;
-        case CHANNEL_VALUE:
-        default:
-            frameSize = (sizeof(skanGameFrame) - sizeof(skanGameFrame::pChannelData) + sizeof(float));
-            frameCnt  = 0;
-            for (j = 0; j < enAnim->numFrames; j++) {
-                if (!Compress(pCurrFrame, pLastFrame, i, 1) || j >= endFrameCap) {
-                    frameCnt++;
-                    pLastFrame = pCurrFrame;
-                }
-
-                pCurrFrame++;
+        case CHANNEL_VALUE: {
+            const size_t frameSize = (sizeof(skanGameFrame) - sizeof(skanGameFrame::pChannelData) + sizeof(float));
+            if (frameCnt > SHRT_MAX) {
+                free(isConst);
+                free(types);
+                return false;
             }
-
-            pChannel->ary_frames       = (skanGameFrame *)Skel_Alloc(frameSize * frameCnt);
-            pChannel->nFramesInChannel = frameCnt;
-            enAnim->nBytesUsed += frameSize * frameCnt;
-
-            pLastFrame          = NULL;
-            indexLastFrameAdded = 0;
-
-            pCurrFrame = m_frame;
-            pFrame     = pChannel->ary_frames;
-
-            for (j = 0; j < enAnim->numFrames; j++) {
-                if (!Compress(pCurrFrame, pLastFrame, i, 3) || j >= endFrameCap) {
-                    pFrame                  = (skanGameFrame *)((byte *)pChannel->ary_frames + j * frameSize);
-                    pFrame->nFrameNum       = j;
-                    pFrame->nPrevFrameIndex = indexLastFrameAdded;
-
-                    if (j > 0) {
-                        indexLastFrameAdded++;
+            if (frameCnt > 0 && keys) {
+                const size_t allocBytes    = frameSize * (size_t)frameCnt;
+                pChannel->ary_frames       = (skanGameFrame *)Skel_Alloc(allocBytes);
+                if (!pChannel->ary_frames) {
+                    free(isConst);
+                    free(types);
+                    return false;
+                }
+                pChannel->nFramesInChannel = (short)frameCnt;
+                extraBytesUsed += allocBytes;
+                for (j = 0; j < frameCnt; j++) {
+                    skanGameFrame *pFrame   = (skanGameFrame *)((byte *)pChannel->ary_frames + (size_t)j * frameSize);
+                    int            prevIdx  = keys[j].nPrevFrameIndex;
+                    if (prevIdx < 0) {
+                        prevIdx = 0;
+                    } else if (prevIdx >= frameCnt) {
+                        prevIdx = frameCnt - 1;
                     }
-
-                    pFrame->pChannelData[0] = pCurrFrame->pChannels[i][0];
-
-                    pLastFrame = pCurrFrame;
+                    pFrame->nFrameNum       = keys[j].nFrameNum;
+                    pFrame->nPrevFrameIndex = (short)prevIdx;
+                    pFrame->pChannelData[0] = keys[j].data[0];
                 }
-
-                pCurrFrame++;
+            } else {
+                pChannel->ary_frames       = NULL;
+                pChannel->nFramesInChannel = 0;
             }
+            break;
+        }
+        default:
+            pChannel->ary_frames       = NULL;
+            pChannel->nFramesInChannel = 0;
             break;
         }
     }
 
-    return enAnim;
+    const size_t denseChanBytes = (size_t)numChannels * sizeof(skanDenseChannel_t);
+    const size_t totalFloats =
+        ((size_t)nConstRot + (size_t)nConstPos + (size_t)numFrames * ((size_t)nAnimRot + (size_t)nAnimPos)) * 4;
+    const size_t denseDataBytes = (totalFloats > 0) ? (totalFloats * sizeof(float) + 16) : 0;
+    const size_t maxDenseBytes  = 256u * 1024u * 1024u;
+    if (totalFloats > maxDenseBytes / sizeof(float)
+        || denseChanBytes > maxDenseBytes
+        || extraBytesUsed > maxDenseBytes
+        || denseDataBytes > maxDenseBytes - denseChanBytes
+        || denseChanBytes + denseDataBytes > (size_t)(INT_MAX - enAnim->nBytesUsed)
+        || extraBytesUsed > (size_t)(INT_MAX - enAnim->nBytesUsed) - (denseChanBytes + denseDataBytes)) {
+        free(isConst);
+        free(types);
+        return false;
+    }
+
+    enAnim->pDenseChannels = (skanDenseChannel_t *)Skel_Alloc(denseChanBytes);
+    if (!enAnim->pDenseChannels) {
+        free(isConst);
+        free(types);
+        return false;
+    }
+    memset(enAnim->pDenseChannels, 0, denseChanBytes);
+    extraBytesUsed += denseChanBytes;
+
+    if (totalFloats > 0) {
+        enAnim->pDenseDataRaw = Skel_Alloc(denseDataBytes);
+        if (!enAnim->pDenseDataRaw) {
+            Skel_Free(enAnim->pDenseChannels);
+            enAnim->pDenseChannels = NULL;
+            free(isConst);
+            free(types);
+            return false;
+        }
+        extraBytesUsed += denseDataBytes;
+        enAnim->pDenseData = (float *)(((uintptr_t)enAnim->pDenseDataRaw + 15u) & ~(uintptr_t)15u);
+
+        float *pConstRot = enAnim->pDenseData;
+        float *pConstPos = pConstRot + (size_t)nConstRot * 4;
+        float *pAnimRot  = pConstPos + (size_t)nConstPos * 4;
+        float *pAnimPos  = pAnimRot + (size_t)numFrames * (size_t)nAnimRot * 4;
+
+        const size_t rotStride = (size_t)nAnimRot * 4;
+        const size_t posStride = (size_t)nAnimPos * 4;
+
+        int cr = 0, cp = 0, ar = 0, ap = 0;
+        for (i = 0; i < numChannels; i++) {
+            const skanStageFrame_t *keys     = stageFrames ? (stageFrames + stageOffsets[i]) : NULL;
+            const int               frameCnt = stageCounts[i];
+            if (types[i] == CHANNEL_ROTATION) {
+                if (isConst[i]) {
+                    float *slot = pConstRot + (size_t)cr * 4;
+                    int    k    = 0;
+                    EvalStageSample(keys, frameCnt, 0, k, false, slot);
+                    enAnim->pDenseChannels[i].base         = slot;
+                    enAnim->pDenseChannels[i].strideFloats = 0;
+                    cr++;
+                } else {
+                    float *base = pAnimRot + (size_t)ar * 4;
+                    ExpandStageChannelStrided(keys, frameCnt, numFrames, false, base, rotStride);
+                    enAnim->pDenseChannels[i].base         = base;
+                    enAnim->pDenseChannels[i].strideFloats = rotStride;
+                    ar++;
+                }
+            } else if (types[i] == CHANNEL_POSITION) {
+                if (isConst[i]) {
+                    float *slot = pConstPos + (size_t)cp * 4;
+                    int    k    = 0;
+                    EvalStageSample(keys, frameCnt, 0, k, true, slot);
+                    enAnim->pDenseChannels[i].base         = slot;
+                    enAnim->pDenseChannels[i].strideFloats = 0;
+                    cp++;
+                } else {
+                    float *base = pAnimPos + (size_t)ap * 4;
+                    ExpandStageChannelStrided(keys, frameCnt, numFrames, true, base, posStride);
+                    enAnim->pDenseChannels[i].base         = base;
+                    enAnim->pDenseChannels[i].strideFloats = posStride;
+                    ap++;
+                }
+            }
+        }
+    }
+
+    enAnim->nBytesUsed += (int)extraBytesUsed;
+
+    free(isConst);
+    free(types);
+    return true;
 }
 
 skelAnimDataGameHeader_t *
@@ -237,8 +316,8 @@ skeletor_c::ConvertSkelFileToGame(skelAnimDataFileHeader_t *pHeader, int iBuffLe
         return NULL;
     }
 
-    if (pHeader->numFrames <= 0 || pHeader->numFrames > 65536
-        || pHeader->numChannels < 0 || pHeader->numChannels > 4096) {
+    if (pHeader->numFrames <= 0 || pHeader->numFrames > SHRT_MAX
+        || pHeader->numChannels < 0 || pHeader->numChannels > MAX_GLOBAL_FROM_LOCAL) {
         return NULL;
     }
 
@@ -337,7 +416,50 @@ skeletor_c::ConvertSkelFileToGame(skelAnimDataFileHeader_t *pHeader, int iBuffLe
     }
 
     enAnim->channelList.PackChannels();
-    EncodeFrames(enAnim, pGameFrame, qfalse, &enAnim->channelList, &m_channelNames);
+
+    // Build Frame-Major Dense f32 cache directly from pGameFrame (and RLE for CHANNEL_VALUE)
+    if (enAnim->nTotalChannels > 0 && enAnim->numFrames > 0) {
+        const int         numCh      = enAnim->nTotalChannels;
+        const int         numFr      = enAnim->numFrames;
+        const size_t      totalStage = (size_t)numCh * (size_t)numFr;
+        int              *offsets    = (int *)malloc((size_t)numCh * sizeof(int));
+        int              *counts     = (int *)malloc((size_t)numCh * sizeof(int));
+        skanStageFrame_t *stage      =
+            (totalStage <= SKAN_MAX_TOTAL_STAGE_FRAMES)
+                ? (skanStageFrame_t *)malloc(totalStage * sizeof(skanStageFrame_t))
+                : NULL;
+        bool built = false;
+
+        if (offsets && counts && stage) {
+            for (i = 0; i < numCh; i++) {
+                offsets[i] = i * numFr;
+                counts[i]  = numFr;
+                for (j = 0; j < numFr; j++) {
+                    skanStageFrame_t *sf = &stage[offsets[i] + j];
+                    sf->nFrameNum        = (short)j;
+                    sf->nPrevFrameIndex  = (short)(j > 0 ? j - 1 : 0);
+                    sf->data[0]          = pGameFrame[j].pChannels[i][0];
+                    sf->data[1]          = pGameFrame[j].pChannels[i][1];
+                    sf->data[2]          = pGameFrame[j].pChannels[i][2];
+                    sf->data[3]          = pGameFrame[j].pChannels[i][3];
+                }
+            }
+            built = BuildDenseAnimFromStaging(enAnim, stage, offsets, counts);
+        }
+        free(stage);
+        free(counts);
+        free(offsets);
+        if (!built) {
+            for (i = 0; i < pHeader->numFrames; i++) {
+                if (pGameFrame[i].pChannels) {
+                    delete[] pGameFrame[i].pChannels;
+                }
+            }
+            delete[] pGameFrame;
+            skelAnimDataGameHeader_t::DeallocAnimData(enAnim);
+            return NULL;
+        }
+    }
 
     if (enAnim->channelList.HasChannel(&m_channelNames, "Bip01 pos")
         && enAnim->channelList.HasChannel(&m_channelNames, "Bip01 R Foot pos")
@@ -454,179 +576,117 @@ void skeletor_c::SaveProcessedAnim(
 */
 }
 
-void ReadEncodedFrames(msg_t *msg, skelAnimDataGameHeader_t *enAnim)
+static bool ReadEncodedFramesEx(msg_t *msg, skelAnimDataGameHeader_t *enAnim)
 {
-    skanChannelHdr *pChannel;
-    skanGameFrame  *pFrame;
-    size_t          frameSize;
-    int             frameCnt;
-    int             i, j;
-    channelType_t   channelType;
-    vec4_t          channelData;
+    const int numChannels = enAnim->nTotalChannels;
+    int       i, j;
 
-    for (i = 0; i < enAnim->nTotalChannels; i++) {
-        pChannel = &enAnim->ary_channels[i];
-
-        channelType = GetBoneChannelType(enAnim->channelList.ChannelName(&skeletor_c::m_channelNames, i));
-        frameCnt    = MSG_ReadShort(msg);
-        if (frameCnt < 0 || msg->readcount > msg->cursize) {
-            pChannel->ary_frames       = NULL;
-            pChannel->nFramesInChannel = 0;
-            continue;
-        }
-
-        switch (channelType) {
-        case CHANNEL_ROTATION:
-            frameSize = (sizeof(skanGameFrame) - sizeof(skanGameFrame::pChannelData) + sizeof(vec4_t));
-
-            pFrame                     = (skanGameFrame *)Skel_Alloc(frameSize * frameCnt);
-            pChannel->ary_frames       = pFrame;
-            pChannel->nFramesInChannel = frameCnt;
-
-            for (j = 0; j < frameCnt; j++) {
-                pFrame                  = (skanGameFrame *)((byte *)pChannel->ary_frames + j * frameSize);
-                pFrame->nFrameNum       = MSG_ReadShort(msg);
-                pFrame->nPrevFrameIndex = MSG_ReadShort(msg);
-                MSG_ReadData(msg, channelData, sizeof(vec4_t));
-
-                pFrame->pChannelData[0] = LittleFloat(channelData[0]);
-                pFrame->pChannelData[1] = LittleFloat(channelData[1]);
-                pFrame->pChannelData[2] = LittleFloat(channelData[2]);
-                pFrame->pChannelData[3] = LittleFloat(channelData[3]);
-            }
-            break;
-        case CHANNEL_POSITION:
-            frameSize = (sizeof(skanGameFrame) - sizeof(skanGameFrame::pChannelData) + sizeof(vec3_t));
-
-            pFrame                     = (skanGameFrame *)Skel_Alloc(frameSize * frameCnt);
-            pChannel->ary_frames       = pFrame;
-            pChannel->nFramesInChannel = frameCnt;
-
-            for (j = 0; j < frameCnt; j++) {
-                pFrame                  = (skanGameFrame *)((byte *)pChannel->ary_frames + j * frameSize);
-                pFrame->nFrameNum       = MSG_ReadShort(msg);
-                pFrame->nPrevFrameIndex = MSG_ReadShort(msg);
-                MSG_ReadData(msg, channelData, sizeof(vec4_t));
-
-                pFrame->pChannelData[0] = LittleFloat(channelData[0]);
-                pFrame->pChannelData[1] = LittleFloat(channelData[1]);
-                pFrame->pChannelData[2] = LittleFloat(channelData[2]);
-            }
-            break;
-        case CHANNEL_NONE:
-            pChannel->ary_frames       = NULL;
-            pChannel->nFramesInChannel = 0;
-
-            for (j = 0; j < frameCnt; j++) {
-                MSG_ReadShort(msg);
-                MSG_ReadShort(msg);
-                MSG_ReadData(msg, channelData, sizeof(vec4_t));
-            }
-            break;
-        case CHANNEL_VALUE:
-        default:
-            frameSize = (sizeof(skanGameFrame) - sizeof(skanGameFrame::pChannelData) + sizeof(float));
-
-            pFrame                     = (skanGameFrame *)Skel_Alloc(frameSize * frameCnt);
-            pChannel->ary_frames       = pFrame;
-            pChannel->nFramesInChannel = frameCnt;
-
-            for (j = 0; j < frameCnt; j++) {
-                pFrame                  = (skanGameFrame *)((byte *)pChannel->ary_frames + j * frameSize);
-                pFrame->nFrameNum       = MSG_ReadShort(msg);
-                pFrame->nPrevFrameIndex = MSG_ReadShort(msg);
-                MSG_ReadData(msg, channelData, sizeof(vec4_t));
-
-                pFrame->pChannelData[0] = LittleFloat(channelData[0]);
-            }
-            break;
-        }
+    if (numChannels == 0) {
+        return true;
+    }
+    if (numChannels < 0 || numChannels > MAX_GLOBAL_FROM_LOCAL) {
+        return false;
     }
 
-    enAnim->nBytesUsed = MSG_ReadLong(msg);
-}
+    int   *offsets = (int *)calloc((size_t)numChannels, sizeof(int));
+    int   *counts  = (int *)calloc((size_t)numChannels, sizeof(int));
+    size_t cap     = (size_t)numChannels * (size_t)(enAnim->numFrames > 0 && enAnim->numFrames <= 4096 ? enAnim->numFrames : 8);
+    if (cap == 0) {
+        cap = 64;
+    } else if (cap > SKAN_MAX_TOTAL_STAGE_FRAMES) {
+        cap = SKAN_MAX_TOTAL_STAGE_FRAMES;
+    }
+    size_t            total = 0;
+    skanStageFrame_t *stage = (skanStageFrame_t *)malloc(cap * sizeof(skanStageFrame_t));
+    if (!offsets || !counts || !stage) {
+        free(stage);
+        free(counts);
+        free(offsets);
+        return false;
+    }
 
-void ReadEncodedFramesEx(msg_t *msg, skelAnimDataGameHeader_t *enAnim)
-{
-    skanChannelHdr *pChannel;
-    skanGameFrame  *pFrame;
-    size_t          frameSize;
-    int             frameCnt;
-    int             i, j;
-    const char     *name;
-    channelType_t   type;
+    bool ok = true;
+    for (i = 0; i < numChannels; i++) {
+        const char   *name     = enAnim->channelList.ChannelName(&skeletor_c::m_channelNames, i);
+        channelType_t type     = GetBoneChannelType(name);
+        int           frameCnt = MSG_ReadShort(msg);
+        if (frameCnt < 0 || frameCnt > SKAN_MAX_STAGE_FRAMES_PER_CH || msg->readcount > msg->cursize) {
+            ok = false;
+            break;
+        }
 
-    for (i = 0; i < enAnim->nTotalChannels; i++) {
-        pChannel = &enAnim->ary_channels[i];
+        offsets[i] = (int)total;
+        counts[i]  = (type == CHANNEL_NONE) ? 0 : frameCnt;
 
-        name     = enAnim->channelList.ChannelName(&skeletor_c::m_channelNames, i);
-        type     = GetBoneChannelType(name);
-        frameCnt = MSG_ReadShort(msg);
-        if (frameCnt < 0 || msg->readcount > msg->cursize) {
-            pChannel->ary_frames       = NULL;
-            pChannel->nFramesInChannel = 0;
-            continue;
+        if (type != CHANNEL_NONE && total + (size_t)frameCnt > cap) {
+            if ((size_t)frameCnt > SKAN_MAX_TOTAL_STAGE_FRAMES || total + (size_t)frameCnt > SKAN_MAX_TOTAL_STAGE_FRAMES) {
+                ok = false;
+                break;
+            }
+            size_t newCap = cap;
+            while (total + (size_t)frameCnt > newCap) {
+                newCap = (newCap < SKAN_MAX_TOTAL_STAGE_FRAMES / 2) ? (newCap * 2) : SKAN_MAX_TOTAL_STAGE_FRAMES;
+            }
+            skanStageFrame_t *newStage = (skanStageFrame_t *)realloc(stage, newCap * sizeof(skanStageFrame_t));
+            if (!newStage) {
+                ok = false;
+                break;
+            }
+            stage = newStage;
+            cap   = newCap;
         }
 
         switch (type) {
-        //
-        // 4 channels (Quat)
-        //
         case CHANNEL_ROTATION:
-            frameSize                  = (sizeof(skanGameFrame) - sizeof(skanGameFrame::pChannelData) + sizeof(vec4_t));
-            pFrame                     = (skanGameFrame *)Skel_Alloc(frameSize * frameCnt);
-            pChannel->ary_frames       = pFrame;
-            pChannel->nFramesInChannel = frameCnt;
-
-            for (j = 0; j < pChannel->nFramesInChannel; j++) {
-                pFrame                  = (skanGameFrame *)((byte *)pChannel->ary_frames + j * frameSize);
-                pFrame->nFrameNum       = MSG_ReadShort(msg);
-                pFrame->nPrevFrameIndex = MSG_ReadShort(msg);
-                pFrame->pChannelData[0] = MSG_ReadFloat(msg);
-                pFrame->pChannelData[1] = MSG_ReadFloat(msg);
-                pFrame->pChannelData[2] = MSG_ReadFloat(msg);
-                pFrame->pChannelData[3] = MSG_ReadFloat(msg);
+            for (j = 0; j < frameCnt; j++) {
+                skanStageFrame_t *sf = &stage[total++];
+                sf->nFrameNum        = MSG_ReadShort(msg);
+                sf->nPrevFrameIndex  = MSG_ReadShort(msg);
+                sf->data[0]          = MSG_ReadFloat(msg);
+                sf->data[1]          = MSG_ReadFloat(msg);
+                sf->data[2]          = MSG_ReadFloat(msg);
+                sf->data[3]          = MSG_ReadFloat(msg);
             }
             break;
-        //
-        // 3 channels (Position)
-        //
         case CHANNEL_POSITION:
-            frameSize                  = (sizeof(skanGameFrame) - sizeof(skanGameFrame::pChannelData) + sizeof(vec3_t));
-            pFrame                     = (skanGameFrame *)Skel_Alloc(frameSize * frameCnt);
-            pChannel->ary_frames       = pFrame;
-            pChannel->nFramesInChannel = frameCnt;
-
-            for (j = 0; j < pChannel->nFramesInChannel; j++) {
-                pFrame                  = (skanGameFrame *)((byte *)pChannel->ary_frames + j * frameSize);
-                pFrame->nFrameNum       = MSG_ReadShort(msg);
-                pFrame->nPrevFrameIndex = MSG_ReadShort(msg);
-                pFrame->pChannelData[0] = MSG_ReadFloat(msg);
-                pFrame->pChannelData[1] = MSG_ReadFloat(msg);
-                pFrame->pChannelData[2] = MSG_ReadFloat(msg);
+            for (j = 0; j < frameCnt; j++) {
+                skanStageFrame_t *sf = &stage[total++];
+                sf->nFrameNum        = MSG_ReadShort(msg);
+                sf->nPrevFrameIndex  = MSG_ReadShort(msg);
+                sf->data[0]          = MSG_ReadFloat(msg);
+                sf->data[1]          = MSG_ReadFloat(msg);
+                sf->data[2]          = MSG_ReadFloat(msg);
+                sf->data[3]          = 0.0f;
             }
             break;
-        //
-        // 1 channel (frame)
-        //
         case CHANNEL_VALUE:
-            frameSize            = (sizeof(skanGameFrame) - sizeof(skanGameFrame::pChannelData) + sizeof(float) * 1);
-            pFrame               = (skanGameFrame *)Skel_Alloc(frameSize * frameCnt);
-            pChannel->ary_frames = pFrame;
-            pChannel->nFramesInChannel = frameCnt;
-
-            for (j = 0; j < pChannel->nFramesInChannel; j++) {
-                pFrame                  = (skanGameFrame *)((byte *)pChannel->ary_frames + j * frameSize);
-                pFrame->nFrameNum       = MSG_ReadShort(msg);
-                pFrame->nPrevFrameIndex = MSG_ReadShort(msg);
-                pFrame->pChannelData[0] = MSG_ReadFloat(msg);
+            for (j = 0; j < frameCnt; j++) {
+                skanStageFrame_t *sf = &stage[total++];
+                sf->nFrameNum        = MSG_ReadShort(msg);
+                sf->nPrevFrameIndex  = MSG_ReadShort(msg);
+                sf->data[0]          = MSG_ReadFloat(msg);
+                sf->data[1]          = 0.0f;
+                sf->data[2]          = 0.0f;
+                sf->data[3]          = 0.0f;
             }
             break;
         case CHANNEL_NONE:
-            // Nothing to do
+        default:
+            break;
+        }
+        if (msg->readcount > msg->cursize) {
+            ok = false;
             break;
         }
     }
+
+    if (ok) {
+        ok = BuildDenseAnimFromStaging(enAnim, stage, offsets, counts);
+    }
+    free(stage);
+    free(counts);
+    free(offsets);
+    return ok;
 }
 
 skelAnimDataGameHeader_t *skeletor_c::LoadProcessedAnim(const char *path, void *buffer, int len, const char *name)
@@ -634,7 +694,6 @@ skelAnimDataGameHeader_t *skeletor_c::LoadProcessedAnim(const char *path, void *
     skelAnimDataGameHeader_t *enAnim;
     int                       i, j;
     msg_t                     msg;
-    msg_t                     msgForAnim;
     int                       numChannels;
     skelAnimGameFrame_t      *newFrame;
 
@@ -647,7 +706,7 @@ skelAnimDataGameHeader_t *skeletor_c::LoadProcessedAnim(const char *path, void *
     MSG_BeginReading(&msg);
 
     numChannels = MSG_ReadLong(&msg);
-    if (numChannels < 0 || numChannels > 4096) {
+    if (numChannels < 0 || numChannels > MAX_GLOBAL_FROM_LOCAL) {
         return NULL;
     }
     enAnim                  = skelAnimDataGameHeader_t::AllocRLEChannelData(numChannels);
@@ -658,15 +717,18 @@ skelAnimDataGameHeader_t *skeletor_c::LoadProcessedAnim(const char *path, void *
     enAnim->totalDelta[2]   = MSG_ReadFloat(&msg);
     enAnim->totalAngleDelta = MSG_ReadFloat(&msg);
     enAnim->numFrames       = MSG_ReadLong(&msg);
-    enAnim->nTotalChannels  = MSG_ReadShort(&msg);
-    enAnim->bHasDelta       = MSG_ReadByte(&msg) != 0;
-    enAnim->bHasUpper       = MSG_ReadByte(&msg) != 0;
-    enAnim->bHasMorph       = MSG_ReadByte(&msg) != 0;
+    {
+        int readChannels = MSG_ReadShort(&msg);
+        enAnim->bHasDelta       = MSG_ReadByte(&msg) != 0;
+        enAnim->bHasUpper       = MSG_ReadByte(&msg) != 0;
+        enAnim->bHasMorph       = MSG_ReadByte(&msg) != 0;
 
-    if (enAnim->numFrames <= 0 || enAnim->numFrames > 65536
-        || enAnim->nTotalChannels < 0 || enAnim->nTotalChannels > numChannels) {
-        Skel_Free(enAnim);
-        return NULL;
+        if (enAnim->numFrames <= 0 || enAnim->numFrames > SHRT_MAX
+            || readChannels < 0 || readChannels > numChannels) {
+            skelAnimDataGameHeader_t::DeallocAnimData(enAnim);
+            return NULL;
+        }
+        enAnim->nTotalChannels = (short)readChannels;
     }
 
     newFrame        = (skelAnimGameFrame_t *)Skel_Alloc(enAnim->numFrames * sizeof(skelAnimGameFrame_t));
@@ -696,52 +758,123 @@ skelAnimDataGameHeader_t *skeletor_c::LoadProcessedAnim(const char *path, void *
     enAnim->bounds[1][2] = MSG_ReadFloat(&msg);
 
     {
-        int numFrames2 = MSG_ReadLong(&msg);
-        enAnim->nTotalChannels = MSG_ReadShort(&msg);
-        if (numFrames2 != enAnim->numFrames || enAnim->nTotalChannels < 0 || enAnim->nTotalChannels > numChannels) {
-            Skel_Free(enAnim->m_frame);
-            Skel_Free(enAnim);
+        int numFrames2    = MSG_ReadLong(&msg);
+        int readChannels2 = MSG_ReadShort(&msg);
+        if (numFrames2 != enAnim->numFrames || readChannels2 < 0 || readChannels2 > numChannels) {
+            skelAnimDataGameHeader_t::DeallocAnimData(enAnim);
+            return NULL;
+        }
+        enAnim->nTotalChannels = (short)readChannels2;
+    }
+
+    // Single-pass Huffman decode: read all channel RLE records ONCE into a staging buffer,
+    // then read nBytesUsed + channel names from the same stream, then build the dense cache.
+    {
+        const int         nTotal  = enAnim->nTotalChannels;
+        int              *offsets = (int *)calloc((size_t)(nTotal > 0 ? nTotal : 1), sizeof(int));
+        int              *counts  = (int *)calloc((size_t)(nTotal > 0 ? nTotal : 1), sizeof(int));
+        size_t            cap     = (size_t)(nTotal > 0 ? nTotal : 1) * 8;
+        size_t            total   = 0;
+        skanStageFrame_t *stage   = (skanStageFrame_t *)malloc(cap * sizeof(skanStageFrame_t));
+
+        if (!offsets || !counts || !stage) {
+            free(stage);
+            free(counts);
+            free(offsets);
+            skelAnimDataGameHeader_t::DeallocAnimData(enAnim);
+            return NULL;
+        }
+
+        for (i = 0; i < nTotal; i++) {
+            int    frameCnt = MSG_ReadShort(&msg);
+            vec4_t channelData;
+
+            if (frameCnt < 0 || frameCnt > SKAN_MAX_STAGE_FRAMES_PER_CH
+                || msg.readcount > msg.cursize
+                || (size_t)frameCnt > SKAN_MAX_TOTAL_STAGE_FRAMES
+                || total + (size_t)frameCnt > SKAN_MAX_TOTAL_STAGE_FRAMES) {
+                free(stage);
+                free(counts);
+                free(offsets);
+                skelAnimDataGameHeader_t::DeallocAnimData(enAnim);
+                return NULL;
+            }
+
+            offsets[i] = (int)total;
+            counts[i]  = frameCnt;
+
+            if (total + (size_t)frameCnt > cap) {
+                size_t newCap = cap;
+                while (total + (size_t)frameCnt > newCap) {
+                    newCap = (newCap < SKAN_MAX_TOTAL_STAGE_FRAMES / 2) ? (newCap * 2) : SKAN_MAX_TOTAL_STAGE_FRAMES;
+                }
+                skanStageFrame_t *newStage = (skanStageFrame_t *)realloc(stage, newCap * sizeof(skanStageFrame_t));
+                if (!newStage) {
+                    free(stage);
+                    free(counts);
+                    free(offsets);
+                    skelAnimDataGameHeader_t::DeallocAnimData(enAnim);
+                    return NULL;
+                }
+                stage = newStage;
+                cap   = newCap;
+            }
+
+            for (j = 0; j < frameCnt; j++) {
+                skanStageFrame_t *sf = &stage[total++];
+                sf->nFrameNum        = MSG_ReadShort(&msg);
+                sf->nPrevFrameIndex  = MSG_ReadShort(&msg);
+                MSG_ReadData(&msg, channelData, sizeof(vec4_t));
+                sf->data[0] = LittleFloat(channelData[0]);
+                sf->data[1] = LittleFloat(channelData[1]);
+                sf->data[2] = LittleFloat(channelData[2]);
+                sf->data[3] = LittleFloat(channelData[3]);
+            }
+            if (msg.readcount > msg.cursize) {
+                free(stage);
+                free(counts);
+                free(offsets);
+                skelAnimDataGameHeader_t::DeallocAnimData(enAnim);
+                return NULL;
+            }
+        }
+
+        enAnim->nBytesUsed = MSG_ReadLong(&msg);
+
+        numChannels = MSG_ReadLong(&msg);
+        if (numChannels != nTotal || numChannels > MAX_GLOBAL_FROM_LOCAL || msg.readcount > msg.cursize) {
+            free(stage);
+            free(counts);
+            free(offsets);
+            skelAnimDataGameHeader_t::DeallocAnimData(enAnim);
+            return NULL;
+        }
+        enAnim->channelList.ZeroChannels();
+
+        for (i = 0; i < numChannels; i++) {
+            const char *chanName = MSG_ReadString(&msg);
+            if (msg.readcount > msg.cursize) {
+                free(stage);
+                free(counts);
+                free(offsets);
+                skelAnimDataGameHeader_t::DeallocAnimData(enAnim);
+                return NULL;
+            }
+
+            if (enAnim->channelList.AddChannel(m_channelNames.RegisterChannel(chanName)) != i) {
+                Com_Printf("^~^~^ Animation '%s' has duplicate channel '%s'\n", path, chanName);
+            }
+        }
+
+        const bool built = BuildDenseAnimFromStaging(enAnim, stage, offsets, counts);
+        free(stage);
+        free(counts);
+        free(offsets);
+        if (!built) {
+            skelAnimDataGameHeader_t::DeallocAnimData(enAnim);
             return NULL;
         }
     }
-
-    msgForAnim = msg;
-
-    for (i = 0; i < enAnim->nTotalChannels; i++) {
-        int    frameCnt = MSG_ReadShort(&msgForAnim);
-        vec4_t channelData;
-
-        if (frameCnt < 0 || msgForAnim.readcount > msgForAnim.cursize) {
-            Skel_Free(enAnim->m_frame);
-            Skel_Free(enAnim);
-            return NULL;
-        }
-        for (j = 0; j < frameCnt; j++) {
-            MSG_ReadShort(&msgForAnim);
-            MSG_ReadShort(&msgForAnim);
-            MSG_ReadData(&msgForAnim, channelData, sizeof(vec4_t));
-        }
-    }
-
-    enAnim->nBytesUsed = MSG_ReadLong(&msgForAnim);
-
-    numChannels = MSG_ReadLong(&msgForAnim);
-    if (numChannels < enAnim->nTotalChannels || numChannels > 4096) {
-        Skel_Free(enAnim->m_frame);
-        Skel_Free(enAnim);
-        return NULL;
-    }
-    enAnim->channelList.ZeroChannels();
-
-    for (i = 0; i < numChannels; i++) {
-        const char *name = MSG_ReadString(&msgForAnim);
-
-        if (enAnim->channelList.AddChannel(m_channelNames.RegisterChannel(name)) != i) {
-            Com_Printf("^~^~^ Animation '%s' has duplicate channel '%s'\n", path, name);
-        }
-    }
-
-    ReadEncodedFrames(&msg, enAnim);
     return enAnim;
 }
 
@@ -762,7 +895,7 @@ skelAnimDataGameHeader_t *skeletor_c::LoadProcessedAnimEx(const char *path, void
     MSG_BeginReading(&msg);
 
     numChannels = MSG_ReadShort(&msg);
-    if (numChannels < 0 || numChannels > 4096) {
+    if (numChannels < 0 || numChannels > MAX_GLOBAL_FROM_LOCAL) {
         return NULL;
     }
     enAnim      = skelAnimDataGameHeader_t::AllocRLEChannelData(numChannels);
@@ -778,13 +911,18 @@ skelAnimDataGameHeader_t *skeletor_c::LoadProcessedAnimEx(const char *path, void
     enAnim->bHasUpper       = MSG_ReadByte(&msg) != 0;
     enAnim->bHasMorph       = MSG_ReadByte(&msg) != 0;
 
-    if (enAnim->numFrames <= 0 || enAnim->numFrames > 65536) {
-        Skel_Free(enAnim);
+    if (enAnim->numFrames <= 0 || enAnim->numFrames > SHRT_MAX || msg.readcount > msg.cursize) {
+        skelAnimDataGameHeader_t::DeallocAnimData(enAnim);
         return NULL;
     }
 
     for (i = 0; i < enAnim->nTotalChannels; i++) {
-        enAnim->channelList.AddChannel(m_channelNames.RegisterChannel(MSG_ReadString(&msg)));
+        const char *chanName = MSG_ReadString(&msg);
+        if (msg.readcount > msg.cursize) {
+            skelAnimDataGameHeader_t::DeallocAnimData(enAnim);
+            return NULL;
+        }
+        enAnim->channelList.AddChannel(m_channelNames.RegisterChannel(chanName));
     }
 
     newFrame        = (skelAnimGameFrame_t *)Skel_Alloc(enAnim->numFrames * sizeof(skelAnimGameFrame_t));
@@ -812,7 +950,10 @@ skelAnimDataGameHeader_t *skeletor_c::LoadProcessedAnimEx(const char *path, void
     enAnim->bounds[1][0] = MSG_ReadFloat(&msg);
     enAnim->bounds[1][1] = MSG_ReadFloat(&msg);
     enAnim->bounds[1][2] = MSG_ReadFloat(&msg);
-    ReadEncodedFramesEx(&msg, enAnim);
+    if (!ReadEncodedFramesEx(&msg, enAnim)) {
+        skelAnimDataGameHeader_t::DeallocAnimData(enAnim);
+        return NULL;
+    }
 
     return enAnim;
 }

@@ -64,8 +64,15 @@ dtikianim_t *TIKI_FindTikiAnim(const char *path)
 {
     char filename[1024];
 
+    if (!path || !path[0]) {
+        return NULL;
+    }
+
     if (tikianimcache) {
         dtikianim_t **t;
+
+        Q_strncpyz(filename, path, sizeof(filename));
+        FS_CanonicalFilename(filename);
 
         t = tikianimcache->find(filename);
         if (t) {
