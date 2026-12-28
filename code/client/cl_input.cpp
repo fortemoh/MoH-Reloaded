@@ -38,6 +38,7 @@ static long long	cmd_viewUs;		// Sys_Microseconds at the last view move (the acc
 // click-time aim: the usercmd that carries a click made between usercmds
 // takes the angles of the click's frame, and its packet that frame's eye info
 static int		cmd_aimCmd;			// that usercmd's number; 0: none
+static qboolean	cmd_aimPrimary;		// the click is attack primary's
 static qboolean	cmd_aimAngled;		// the click came before its usercmd's frame: cmd_aimAngles
 static vec3_t	cmd_aimAngles;
 static qboolean	cmd_aimEyePending;	// take the eye info after the click's frame
@@ -1812,9 +1813,13 @@ void CL_SendCmd( void ) {
 		// usercmd the angles of its frame and the packet with that usercmd
 		// the frame's eye info (the server aims with the packet's), so the
 		// shot goes where the view was at the click, not at the usercmd; a
-		// usercmd made in the click's frame has its angles already
-		if ( ( in_buttons[0].wasPressed || in_buttons[1].wasPressed ) && !cmd_aimCmd ) {
+		// usercmd made in the click's frame has its angles already. Attack
+		// primary's click takes it over from attack secondary's: that one
+		// may only zoom
+		if ( cmd_aimCmd ? in_buttons[0].wasPressed && !cmd_aimPrimary
+			: in_buttons[0].wasPressed || in_buttons[1].wasPressed ) {
 			cmd_aimCmd = cl.cmdNumber + 1;
+			cmd_aimPrimary = in_buttons[0].wasPressed;
 			cmd_aimAngled = qfalse;
 			cmd_aimEyePending = qtrue;
 			cmd_aimEyeSet = qfalse;
