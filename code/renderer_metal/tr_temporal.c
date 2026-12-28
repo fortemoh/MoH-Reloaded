@@ -128,11 +128,7 @@ static cvar_t	*r_dofFocus;
 static cvar_t	*r_dofFocusSpeed;
 static cvar_t	*r_dofQuality;
 
-// the motion blur's pairs of samples a pixel at r_motionBlurQuality 0, 1, 2 (the Vulkan renderer's)
-static const int rt_blurPairs[3] = { 4, 6, 8 };
-// the depth of field's samples of each gather at r_dofQuality 0, 1, 2 (the Vulkan renderer's)
-static const int rt_dofSamples[3] = { 16, 32, 48 };
-// its lens (the Vulkan renderer's): r_dofAperture is the far distance's blur when the focus is this far (128 units, about
+// the depth of field's lens (the Vulkan renderer's): r_dofAperture is the far distance's blur when the focus is this far (128 units, about
 // 3 m), at the projection's [5] of the game's default field of view (fov 80 at 4:3; a narrower field, a scope's zoom,
 // blurs more, by its zoom)
 #define RT_DOF_REFERENCE_FOCUS		128.0f
@@ -667,7 +663,7 @@ void RB_TemporalEndScene( void ) {
 		}
 		effects.halfExposure = 0.5f * exposure;		// the blur reaches half of it on each side
 		effects.cameraShare = Com_Clamp( 0.0f, 1.0f, r_motionBlurCamera->value );
-		effects.blurPairs = rt_blurPairs[(int)Com_Clamp( 0, 2, r_motionBlurQuality->integer )];
+		effects.blurQuality = (int)Com_Clamp( 0, 2, r_motionBlurQuality->integer );
 		R_TemporalMultiply( c->prevProjection, c->delta, effects.reproject );
 	}
 
@@ -684,7 +680,7 @@ void RB_TemporalEndScene( void ) {
 		} else {
 			effects.dofStep = 1.0f - expf( -c->frameMsec / ( 1000.0f * r_dofFocusSpeed->value ) );
 		}
-		effects.dofSamples = rt_dofSamples[(int)Com_Clamp( 0, 2, r_dofQuality->integer )];
+		effects.dofQuality = (int)Com_Clamp( 0, 2, r_dofQuality->integer );
 	}
 	if ( effects.motionBlur || effects.dof ) {
 		Com_Memcpy( effects.projection, c->projection, sizeof( effects.projection ) );

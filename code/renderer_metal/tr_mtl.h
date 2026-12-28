@@ -417,7 +417,7 @@ typedef struct {
 	qboolean	motionBlur;
 	float		halfExposure;		// half the exposure, in frames of motion (r_motionBlurShutter, r_motionBlurFps)
 	float		cameraShare;		// r_motionBlurCamera: the share of the camera's motion in the blur
-	int			blurPairs;			// the gather's pairs of samples a pixel (r_motionBlurQuality)
+	int			blurQuality;		// r_motionBlurQuality, 0 to 2: the gather's pairs of samples a pixel
 	float		projection[16];		// the main view's, GL's (without the jitter); with the motion blur or the depth of field
 	float		reproject[16];		// the last frame's projection times the camera's motion: from this frame's eye space
 	float		zFar;				// the main view's far distance; with the motion blur or the depth of field
@@ -426,7 +426,7 @@ typedef struct {
 	float		dofLens;			// a view distance d's blur is dofLens * (1 / F - 1 / d) times the view's height, in pixels
 	float		dofFocus;			// 1 / r_dofFocus; 0: the focus on what is under the crosshair
 	float		dofStep;			// the focus's share of the way to its target this frame (1: at once)
-	int			dofSamples;			// each of its gathers' samples (r_dofQuality)
+	int			dofQuality;			// r_dofQuality, 0 to 2: the samples of each gather
 } mbTemporalEffects_t;
 
 typedef struct {

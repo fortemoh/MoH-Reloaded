@@ -1,9 +1,10 @@
 // tr_mtl_temporal.metal -- the temporal path's effects (r_temporal; tr_temporal.c, mbTemporalEndScene in tr_mtl.m),
 // drawn when the 3D view's scene ends, before the 2D. Ideas from JayRewd's Vulkan renderer (renderervk's
-// taa_resolve.comp, motion_blur.comp, dof.comp and temporal_composite.frag), written for Metal: the scene's targets stay
-// render targets, never shader-written (only the history's, the depth of field's and the motion blur's targets are).
+// taa_resolve.comp, motion_blur.comp, dof.comp and temporal_composite.frag), written for Metal: the scene's targets and the
+// history's stay render targets, never shader-written (only some of the depth of field's and the motion blur's are): the
+// GPU compresses a render target, and at 3840x2160 a full size target it doesn't compress takes twice as long to read.
 //
-// mb_taa_cs (r_taa): a compute pass over the 3D view into the history's target. The scene was drawn with its projection
+// mb_taa_ts (r_taa): a tile kernel over the 3D view into the history's target. The scene was drawn with its projection
 // moved by a different sub-pixel offset each frame (the jitter, tr_temporal.c); each pixel blends this frame's color
 // at its center with the last frame's result where the pixel's surface was then:
 //  - this frame's color at the center: the 3x3 pixels around it, weighted by their samples' distance to the center
@@ -29,8 +30,9 @@
 // Duty", 2014; JayRewd's Vulkan renderer's passes):
 //  - mb_motion_tiles_cs: a threadgroup a tile of K x K pixels (K the longest half blur, a share of the target's
 //    height): each pixel's blur, the motion of the exposure (half of it: the blur reaches as far on each side of the
-//    pixel) in pixels, no longer than K, and apart its length and its view distance (what the gather's samples read:
-//    half the bytes); the longest of the tile. The motion: the pixel's motion vector (the scene's draws write the
+//    pixel) in pixels, no longer than K; of it, its length and its view distance (what the gather's samples read) and
+//    the longest of the tile are kept (the blur itself only with r_motionBlurCamera under 1: else the composite works
+//    it out again from the motion vector). The motion: the pixel's motion vector (the scene's draws write the
 //    whole motion, the camera's and their own), less the camera's part that r_motionBlurCamera leaves out (the
 //    camera's motion from the depth); the view weapon only its own (recoil, bob: its vectors are relative to the
 //    view), its distance scaled far down, so that it is in front of everything and keeps its own order
@@ -57,15 +59,19 @@
 //  - mb_dof_setup_cs (a threadgroup a tile): each half resolution texel's CoC (its nearest pixel's) and color in
 //    near-linear light (its four pixels weighted by how close their CoC is to that one); the tile's largest foreground
 //    CoC and largest CoC
-//  - mb_dof_gather_cs (half resolution): the largest CoC of the 3x3 tiles around the texel's (which reaches every
-//    pixel a blur can cover; kept for the passes after it by the tile's first texel), the background over the texel's own CoC (what is behind doesn't spread over
+//  - mb_dof_neighbor_cs: a thread a tile, the largest of the 3x3 tiles around it, which reaches every pixel a blur can
+//    cover
+//  - mb_dof_gather_fs (half resolution): the background over the texel's own CoC (what is behind doesn't spread over
 //    what is in front), the foreground over the largest around its tile (each sample its share of the disc it spreads
-//    over: its opacity), premultiplied so that the apply pass filters them bilinearly
-//  - mb_dof_apply_cs (full resolution, the tiles a blur reaches, or all with the motion blur): the sharp scene, the
-//    background over it by the pixel's own CoC, the foreground over that by its opacity, both upsampled with a tent;
-//    alpha 1 where the pixel stays as it was (the composite sharpens only those: r_taaSharpen)
-//  - mb_dof_blend_fs: the result over the scene where it changed it, in the tiles a blur reaches (without the motion
-//    blur, which reads the result itself in its composite)
+//    over: its opacity), premultiplied so that the apply draw filters them bilinearly
+//  - MB_DofApply (full resolution, the tiles a blur reaches): the sharp scene, the background over it by the pixel's
+//    own CoC, the foreground over that by its opacity, both upsampled with a tent. mb_dof_apply_fs and
+//    mb_dof_apply_scene_fs draw it over the scene where it changes it, in the pass the frame goes on in; with the
+//    motion blur, whose composite gathers from it, mb_dof_result_fs draws it whole into a target of its own, alpha 1
+//    where the pixel stays as it was (the composite sharpens only those: r_taaSharpen)
+// The gather and the apply are draws, not compute passes: the GPU shades them tile by tile, so their scattered reads
+// stay close together, and compresses what they write (a shader-written texture it doesn't): at 3840x2160 on an M4 the
+// gather took 2.4 ms as a kernel and 1.5 as a draw.
 // Summed in near-linear light, squared as the motion blur's. r_temporalShow 6 shows each pixel's CoC.
 //
 // Keep the structs in sync with tr_mtl.m.
@@ -103,7 +109,7 @@ struct MbCompositeUniforms
 struct MbMotionUniforms
 {
 	int4		rect;		// the main view in target pixels: x, y (from the top left), width, height
-	int4		tiles;		// xy: the tiles across and down (from the target's top left), z: a tile's side K, w: the gather's pairs
+	int4		tiles;		// xy: the tiles across and down (from the target's top left), z: a tile's side K
 	float4		proj;		// the main view's projection's [0], [5], [8], [9] (GL's, without the jitter)
 	float4		depth;		// [10], [14], the depth floor (below it the view weapon's range; 0: none), the far distance
 	float4		params;		// x: half the exposure in frames of motion, y: the camera's share (r_motionBlurCamera), zw: the jitter in NDC
@@ -163,38 +169,44 @@ static float3 MB_ClipToBox( float3 lo, float3 hi, float3 p )
 	return m > 1.0f ? center + r / m : p;
 }
 
-// A workgroup loads its pixels' and the ring around them's colors (YCoCg) and depths once, not each of the 3x3 around
-// every pixel: as a fragment pass (nine colors and nine depths a pixel) the anti-aliasing took ~0.68 ms of GPU a frame
-// at 1920x1080, as this kernel ~0.2 ms with the history and the passes around it ~0.5 (session 110: it is bound by the
-// memory it reads and writes, the motion vectors, depth and history at full size)
-#define MB_TAA_GROUP	16		// MB_TAA_GROUP in tr_mtl.m
-#define MB_TAA_TILE		( MB_TAA_GROUP + 2 )
+// A tile's threadgroup loads its pixels' and the ring around them's colors (YCoCg) and depths once, not each of the 3x3
+// around every pixel: as a fragment pass (nine colors and nine depths a pixel) the anti-aliasing took ~0.68 ms of GPU a
+// frame at 1920x1080, as a kernel ~0.2 ms with the history and the passes around it ~0.5 (session 110). A tile kernel,
+// not a compute pass: its results leave the tile as a draw's do, so the history stays a compressed render target. Most
+// of its time goes to the threadgroup memory, so the tile is packed (16 bytes a texel in place of 12 took 30% longer)
+#define MB_TAA_GROUP	16		// MB_TAA_GROUP in tr_mtl.m, the pass's tiles
+#define MB_TAA_TILE		( MB_TAA_GROUP + 2 )	// MB_TAA_TILE in tr_mtl.m
 
-kernel void mb_taa_cs( texture2d<float, access::read> scene [[texture(0)]],
+struct MbTaaOut
+{
+	float4 color [[color(0)]];
+};
+
+kernel void mb_taa_ts( imageblock<MbTaaOut, imageblock_layout_implicit> result,
+	texture2d<float, access::read> scene [[texture(0)]],
 	texture2d<float, access::read> velocity [[texture(1)]],
 	depth2d<float, access::read> depth [[texture(2)]],
 	texture2d<float> history [[texture(3)]],
-	texture2d<float, access::write> result [[texture(4)]],
 	constant MbTaaUniforms &u [[buffer(0)]],
+	threadgroup packed_half3 *tileColor [[threadgroup(0)]],
+	threadgroup float *tileDepth [[threadgroup(1)]],
 	uint2 group [[threadgroup_position_in_grid]],
 	uint2 local [[thread_position_in_threadgroup]],
 	uint index [[thread_index_in_threadgroup]] )
 {
-	threadgroup half4 tileColor[MB_TAA_TILE * MB_TAA_TILE];
-	threadgroup float tileDepth[MB_TAA_TILE * MB_TAA_TILE];
 	int2 lo = u.rect.xy, hi = u.rect.xy + u.rect.zw - 1;
-	int2 base = lo + int2( group ) * MB_TAA_GROUP - 1;
+	int2 base = int2( group ) * MB_TAA_GROUP - 1;
 	int2 p = base + 1 + int2( local );
 
 	// the tile, clamped to the view (outside it the edge repeats)
 	for ( uint i = index; i < MB_TAA_TILE * MB_TAA_TILE; i += MB_TAA_GROUP * MB_TAA_GROUP ) {
 		uint2 q = uint2( clamp( base + int2( i % MB_TAA_TILE, i / MB_TAA_TILE ), lo, hi ) );
 
-		tileColor[i] = half4( half3( MB_ToYCoCg( scene.read( q ).rgb ) ), 0.0h );
+		tileColor[i] = half3( MB_ToYCoCg( scene.read( q ).rgb ) );
 		tileDepth[i] = depth.read( q );
 	}
 	threadgroup_barrier( mem_flags::mem_threadgroup );
-	if ( any( p > hi ) ) {
+	if ( any( p < lo ) || any( p > hi ) ) {
 		return;
 	}
 
@@ -202,39 +214,39 @@ kernel void mb_taa_cs( texture2d<float, access::read> scene [[texture(0)]],
 	half3 filtered = half3( 0.0h ), sum = half3( 0.0h ), sum2 = half3( 0.0h );
 	half3 cmin = half3( 64.0h ), cmax = half3( -64.0h );
 	float nearest = 2.0f;
-	int2 nearestPixel = p;
+	ushort nearestTexel = 4;	// of the 3x3, row by row
 
 	for ( int y = 0; y < 3; y++ ) {
 		for ( int x = 0; x < 3; x++ ) {
 			uint k = ( local.y + y ) * MB_TAA_TILE + local.x + x;
 			int j = y * 3 + x;
-			half3 c = tileColor[k].rgb;
+			half3 c = half3( tileColor[k] );
 			float d = tileDepth[k];
+			bool nearer = d < nearest;
 
 			filtered += c * half( u.weights[j >> 2][j & 3] );
 			sum += c;
 			sum2 += c * c;
 			cmin = min( cmin, c );
 			cmax = max( cmax, c );
-			if ( d < nearest ) {
-				nearest = d;
-				nearestPixel = clamp( p + int2( x - 1, y - 1 ), lo, hi );
-			}
+			nearest = nearer ? d : nearest;
+			nearestTexel = nearer ? ushort( j ) : nearestTexel;
 		}
 	}
 	float3 cur = max( MB_FromYCoCg( float3( filtered ) ), 0.0f );
 
 	if ( u.params.y == 0.0f ) {
-		result.write( float4( cur, 1.0f ), uint2( p ) );
+		result.write( MbTaaOut{ float4( cur, 1.0f ) }, ushort2( local ) );
 		return;
 	}
 
 	// where the surface was in the last frame
+	int2 nearestPixel = clamp( p + int2( nearestTexel % 3, nearestTexel / 3 ) - 1, lo, hi );
 	float2 motion = velocity.read( uint2( nearestPixel ) ).xy;
 	float2 prevPos = float2( p ) + 0.5f - motion * float2( u.rect.zw );
 
 	if ( any( prevPos < float2( lo ) ) || any( prevPos > float2( hi + 1 ) ) ) {
-		result.write( float4( cur, 1.0f ), uint2( p ) );
+		result.write( MbTaaOut{ float4( cur, 1.0f ) }, ushort2( local ) );
 		return;
 	}
 
@@ -257,7 +269,7 @@ kernel void mb_taa_cs( texture2d<float, access::read> scene [[texture(0)]],
 	float wc = ( 1.0f - feedback ) / ( 1.0f + MB_Luma( cur ) );
 	float wh = feedback / ( 1.0f + MB_Luma( h ) );
 
-	result.write( float4( max( ( cur * wc + h * wh ) / ( wc + wh ), 0.0f ), 1.0f ), uint2( p ) );
+	result.write( MbTaaOut{ float4( max( ( cur * wc + h * wh ) / ( wc + wh ), 0.0f ), 1.0f ) }, ushort2( local ) );
 }
 
 // the motion in pixels times the scale, 32 pixels a frame the most shown at 1: right red, down green, none grey
@@ -341,9 +353,22 @@ static float2 MB_MotionCamera( constant MbMotionUniforms &u, float2 pixel, float
 	return ( ndc - prevNdc ) * float2( 0.5f, -0.5f );
 }
 
+constant int MB_MOTION_PAIRS [[function_constant(0)]];		// the gather's pairs (r_motionBlurQuality): its loop unrolls
+constant bool MB_MOTION_CAMERA [[function_constant(1)]];	// r_motionBlurCamera is under 1: each pixel's blur needs its depth
+
+// half the exposure's motion in pixels, no longer than a tile's side
+static float2 MB_MotionHalf( constant MbMotionUniforms &u, float2 motion )
+{
+	float2 h = motion * float2( u.rect.zw ) * u.params.x;
+	float len = length( h );
+	float k = float( u.tiles.z );
+
+	return len > k ? h * ( k / len ) : h;
+}
+
 kernel void mb_motion_tiles_cs( depth2d<float, access::read> depth [[texture(0)]],
 	texture2d<float, access::read> velocity [[texture(1)]],
-	texture2d<float, access::write> pixelBlur [[texture(2)]],		// the half vector in pixels
+	texture2d<float, access::write> pixelBlur [[texture(2), function_constant(MB_MOTION_CAMERA)]],	// the half vector in pixels
 	texture2d<float, access::write> samples [[texture(3)]],		// its length, the view distance
 	texture2d<float, access::write> tiles [[texture(4)]],			// the longest half vector of each tile
 	constant MbMotionUniforms &u [[buffer(0)]],
@@ -357,7 +382,7 @@ kernel void mb_motion_tiles_cs( depth2d<float, access::read> depth [[texture(0)]
 	threadgroup float2 simdBest[32];		// a SIMD group's longest (32 groups: at least 8 threads each)
 	int k = u.tiles.z;
 	int2 origin = int2( group ) * k;
-	int2 size = int2( pixelBlur.get_width(), pixelBlur.get_height() );
+	int2 size = int2( samples.get_width(), samples.get_height() );
 	int2 lo = u.rect.xy, hi = u.rect.xy + u.rect.zw - 1;
 	float far = min( u.depth.w, 65000.0f );		// the far distance can be more than a half float holds
 	float2 best = float2( 0.0f );
@@ -375,7 +400,6 @@ kernel void mb_motion_tiles_cs( depth2d<float, access::read> depth [[texture(0)]
 			if ( all( p >= lo ) && all( p <= hi ) ) {
 				float wz = depth.read( uint2( p ) );
 				float2 motion = velocity.read( uint2( p ) ).xy;
-				float len;
 
 				if ( wz >= 1.0f ) {
 					d = far;
@@ -385,16 +409,14 @@ kernel void mb_motion_tiles_cs( depth2d<float, access::read> depth [[texture(0)]
 				} else {
 					d = min( MB_MotionRangeDistance( u, wz, u.depth.z, 1.0f ), far );
 				}
-				if ( u.params.y < 1.0f && wz >= u.depth.z ) {
+				if ( MB_MOTION_CAMERA && wz >= u.depth.z ) {
 					motion -= MB_MotionCamera( u, float2( p ) + 0.5f, d ) * ( 1.0f - u.params.y );
 				}
-				h = motion * float2( u.rect.zw ) * u.params.x;
-				len = length( h );
-				if ( len > float( k ) ) {
-					h *= float( k ) / len;
-				}
+				h = MB_MotionHalf( u, motion );
 			}
-			pixelBlur.write( float4( h, 0.0f, 0.0f ), uint2( p ) );
+			if ( MB_MOTION_CAMERA ) {
+				pixelBlur.write( float4( h, 0.0f, 0.0f ), uint2( p ) );
+			}
 			samples.write( float4( length( h ), d, 0.0f, 0.0f ), uint2( p ) );
 			if ( dot( h, h ) > bestLen ) {
 				bestLen = dot( h, h );
@@ -479,7 +501,7 @@ fragment float4 mb_composite_motion_fs( MbTemporalVertexOut in [[stage_in]],
 	texture2d<float, access::read> result [[texture(0)]],		// the anti-aliased scene, or the scene as drawn
 	texture2d<float, access::read> scene [[texture(1)]],		// the scene as drawn
 	texture2d<float, access::read> velocity [[texture(2)]],
-	texture2d<float, access::read> pixelBlur [[texture(3)]],
+	texture2d<float, access::read> pixelBlur [[texture(3), function_constant(MB_MOTION_CAMERA)]],
 	texture2d<float, access::read> neighbor [[texture(4)]],
 	texture2d<float, access::read> samples [[texture(5)]],
 	constant MbCompositeUniforms &u [[buffer(0)]],
@@ -495,9 +517,13 @@ fragment float4 mb_composite_motion_fs( MbTemporalVertexOut in [[stage_in]],
 	if ( u.params.y == 1.0f ) {
 		return MB_ShowVelocity( velocity, p, u );
 	}
+	// (in half floats, as the target holds it)
+	float2 vc = MB_MOTION_CAMERA ? pixelBlur.read( uint2( p ) ).xy
+		: float2( half2( MB_MotionHalf( m, velocity.read( uint2( p ) ).xy ) ) );
+
 	if ( u.params.y >= 4.0f ) {
 		// a pixel's blur or the longest around its tile, a tile's side the brightest: right red, down green
-		float2 v = ( u.params.y == 4.0f ? pixelBlur.read( uint2( p ) ).xy : neighbor.read( uint2( p / m.tiles.z ) ).xy ) / k;
+		float2 v = ( u.params.y == 4.0f ? vc : neighbor.read( uint2( p / m.tiles.z ) ).xy ) / k;
 
 		return float4( saturate( 0.5f + 0.5f * v.x ), saturate( 0.5f + 0.5f * v.y ), 0.5f, 1.0f );
 	}
@@ -511,18 +537,16 @@ fragment float4 mb_composite_motion_fs( MbTemporalVertexOut in [[stage_in]],
 	}
 
 	float2 pixel = in.position.xy;
-	float2 vc = pixelBlur.read( uint2( p ) ).xy;
 	float2 cs = samples.read( uint2( p ) ).xy;
 	float cLen = cs.x, cd = cs.y;
-	int pairs = m.tiles.w;
 	float jitter = MB_MotionNoise( pixel ) - 0.5f;
 	// its own blur differs from the tile's by more than about 25 degrees
 	bool own = cLen >= 0.5f && dot( vc, vn ) < 0.9f * cLen * nLen;
 	float4 sum = float4( 0.0f );
 
-	for ( int i = 0; i < pairs; i++ ) {
+	for ( int i = 0; i < MB_MOTION_PAIRS; i++ ) {
 		float2 v = own && ( i & 1 ) != 0 ? vc : vn;
-		float2 offset = v * ( ( float( i ) + 0.5f + jitter ) / float( pairs ) );
+		float2 offset = v * ( ( float( i ) + 0.5f + jitter ) / float( MB_MOTION_PAIRS ) );
 		float offsetLen = length( offset );
 		uint2 p1 = uint2( clamp( int2( pixel + offset ), lo, hi ) );
 		uint2 p2 = uint2( clamp( int2( pixel - offset ), lo, hi ) );
@@ -541,7 +565,7 @@ fragment float4 mb_composite_motion_fs( MbTemporalVertexOut in [[stage_in]],
 	if ( sum.a <= 0.0f ) {
 		return float4( center, 1.0f );
 	}
-	sum /= float( 2 * pairs );
+	sum /= float( 2 * MB_MOTION_PAIRS );
 	return float4( sqrt( max( sum.rgb + ( 1.0f - sum.a ) * MB_MotionLinear( center ), 0.0f ) ), 1.0f );
 }
 
@@ -552,10 +576,10 @@ fragment float4 mb_composite_motion_fs( MbTemporalVertexOut in [[stage_in]],
 struct MbDofUniforms
 {
 	int4	rect;		// the main view in target pixels: x, y (from the top left), width, height
-	int4	tiles;		// xy: the tiles across and down (from the target's top left), z: a tile's side in pixels (even), w: the gathers' samples
+	int4	tiles;		// xy: the tiles across and down (from the target's top left), z: a tile's side in pixels (even)
 	float4	depth;		// the main view's projection's [10], [14], the depth floor (below it the view weapon's range; 0: none), the far distance
 	float4	lens;		// x: the CoC's scale (pixels times units), y: the largest CoC (a tile's side), z: 1 / r_dofFocus (0: the crosshair's), w: the focus's step (1: at once)
-	float4	params;		// x: the focus area's half side in pixels, y: 1 r_temporalShow 6, z: 1 the apply pass writes every tile, w: 1 the focus has no last value
+	float4	params;		// x: the focus area's half side in pixels, y: 1 r_temporalShow 6, w: 1 the focus has no last value
 };
 
 // the view distance of a window depth, 0 for the view weapon (below the floor: in front of all, never blurred); the
@@ -727,37 +751,44 @@ static float2 MB_DofDisc( int i, float rScale, thread float2 &dir, thread float 
 	return o;
 }
 
-kernel void mb_dof_gather_cs( texture2d<float, access::read> halfRes [[texture(0)]],
-	texture2d<float, access::read> tiles [[texture(1)]],
-	texture2d<float, access::write> farOut [[texture(2)]],		// the background's color times k, k: the texel's share of background
-	texture2d<float, access::write> nearOut [[texture(3)]],	// the foreground's color times its opacity, its opacity
-	texture2d<float, access::write> neighbor [[texture(4)]],	// the largest of the 3x3 tiles around each tile
+// the largest of the 3x3 tiles around each tile
+kernel void mb_dof_neighbor_cs( texture2d<float, access::read> tiles [[texture(0)]],
+	texture2d<float, access::write> neighbor [[texture(1)]],
 	constant MbDofUniforms &u [[buffer(0)]],
 	uint2 gid [[thread_position_in_grid]] )
 {
-	int2 h = int2( gid );
-	int2 size = int2( halfRes.get_width(), halfRes.get_height() );
-	int2 lo = u.rect.xy / 2, hi = ( u.rect.xy + u.rect.zw - 1 ) / 2;
-	int side = u.tiles.z / 2;
-	int2 t = h / side;
-	int n = u.tiles.w;
-	float invN = rsqrt( float( n ) );
+	int2 t = int2( gid );
 	float2 around = float2( 0.0f );
 
-	if ( any( h >= size ) ) {
+	if ( any( t >= u.tiles.xy ) ) {
 		return;
 	}
-	// the largest of the 3x3 tiles around the texel's (the Vulkan renderer's pass of its own folded in here: a dispatch
-	// and a pipeline fewer, the same GPU time): the tile's first texel keeps it for the apply pass and the blend
 	for ( int y = -1; y <= 1; y++ ) {
 		for ( int x = -1; x <= 1; x++ ) {
 			around = max( around, tiles.read( uint2( clamp( t + int2( x, y ), int2( 0 ), u.tiles.xy - 1 ) ) ).xy );
 		}
 	}
-	if ( all( h == t * side ) ) {
-		neighbor.write( float4( around, 0.0f, 0.0f ), uint2( t ) );
-	}
-	around *= 0.5f;		// in half resolution texels
+	neighbor.write( float4( around, 0.0f, 0.0f ), gid );
+}
+
+struct MbDofGatherOut
+{
+	float4 far [[color(0)]];	// the background's color times k, k: the texel's share of background
+	float4 near [[color(1)]];	// the foreground's color times its opacity, its opacity
+};
+
+constant int MB_DOF_SAMPLES [[function_constant(2)]];		// a gather's (r_dofQuality): its loops unroll
+
+fragment MbDofGatherOut mb_dof_gather_fs( MbTemporalVertexOut in [[stage_in]],
+	texture2d<float, access::read> halfRes [[texture(0)]],
+	texture2d<float, access::read> neighbor [[texture(1)]],
+	constant MbDofUniforms &u [[buffer(0)]] )
+{
+	int2 h = int2( in.position.xy );
+	int2 lo = u.rect.xy / 2, hi = ( u.rect.xy + u.rect.zw - 1 ) / 2;
+	int side = u.tiles.z / 2;
+	float invN = rsqrt( float( MB_DOF_SAMPLES ) );
+	float2 around = neighbor.read( uint2( h / side ) ).xy * 0.5f;		// in half resolution texels
 	float4 c = halfRes.read( uint2( h ) );
 	float cc = c.a * 0.5f;
 	float rot = MB_MotionNoise( float2( h ) ) * 6.2831853f;
@@ -768,7 +799,7 @@ kernel void mb_dof_gather_cs( texture2d<float, access::read> halfRes [[texture(0
 	if ( cc >= 0.5f ) {
 		float2 dir = turn;
 
-		for ( int i = 0; i < n; i++ ) {
+		for ( int i = 0; i < MB_DOF_SAMPLES; i++ ) {
 			float r;
 			float2 o = MB_DofDisc( i, ( cc + 0.5f ) * invN, dir, r );
 			float4 s = halfRes.read( uint2( clamp( h + int2( round( o ) ), lo, hi ) ) );
@@ -789,8 +820,8 @@ kernel void mb_dof_gather_cs( texture2d<float, access::read> halfRes [[texture(0
 		float area;
 
 		nearR += 0.5f;
-		area = nearR * nearR / float( n );
-		for ( int i = 0; i < n; i++ ) {
+		area = nearR * nearR / float( MB_DOF_SAMPLES );
+		for ( int i = 0; i < MB_DOF_SAMPLES; i++ ) {
 			float r;
 			float2 o = MB_DofDisc( i, nearR * invN, dir, r );
 			float4 s = halfRes.read( uint2( clamp( h + int2( round( o ) ), lo, hi ) ) );
@@ -802,40 +833,21 @@ kernel void mb_dof_gather_cs( texture2d<float, access::read> halfRes [[texture(0
 		}
 	}
 
-	// premultiplied, for the apply pass's bilinear taps: the background by the texel's share of background (what the
-	// apply pass's tent counts it with), the foreground by its opacity
+	// premultiplied, for the apply draw's bilinear taps: the background by the texel's share of background (what the
+	// apply draw's tent counts it with), the foreground by its opacity
 	float k = saturate( c.a - 0.5f );
 	float a = min( near.a, 1.0f );
 
-	farOut.write( float4( far.rgb / far.a * k, k ), uint2( h ) );
-	nearOut.write( near.a > 0.0f ? float4( near.rgb / near.a * a, a ) : float4( 0.0f ), uint2( h ) );
+	return { float4( far.rgb / far.a * k, k ), near.a > 0.0f ? float4( near.rgb / near.a * a, a ) : float4( 0.0f ) };
 }
 
-kernel void mb_dof_apply_cs( depth2d<float, access::read> depth [[texture(0)]],
-	texture2d<float, access::read> color [[texture(1)]],
-	texture2d<float, access::read> focus [[texture(2)]],
-	texture2d<float, access::read> neighbor [[texture(3)]],
-	texture2d<float> farIn [[texture(4)]],
-	texture2d<float> nearIn [[texture(5)]],
-	texture2d<float, access::write> result [[texture(6)]],		// gamma-encoded, alpha 1 where the pixel is as it was
-	constant MbDofUniforms &u [[buffer(0)]],
-	uint2 gid [[thread_position_in_grid]] )
+// the depth of field at pixel p, whose sharp color is sharp: gamma-encoded, alpha 1 where the pixel is as it was, 0 where
+// it changed
+static float4 MB_DofApply( constant MbDofUniforms &u, int2 p, float3 sharp, depth2d<float, access::read> depth,
+	texture2d<float, access::read> focus, texture2d<float> farIn, texture2d<float> nearIn, float2 around )
 {
 	constexpr sampler bilinear( filter::linear, address::clamp_to_edge );
-	int2 p = u.rect.xy + int2( gid );
 	int2 lo = u.rect.xy, hi = u.rect.xy + u.rect.zw - 1;
-
-	if ( any( p > hi ) ) {
-		return;
-	}
-	// no blur reaches the tile: what is shown there is the sharp scene (but with the motion blur, whose samples then
-	// read this everywhere, or r_temporalShow 6)
-	float2 around = neighbor.read( uint2( p / u.tiles.z ) ).xy;
-
-	if ( around.y < 0.5f && u.params.y == 0.0f && u.params.z == 0.0f ) {
-		return;
-	}
-	float3 sharp = color.read( uint2( p ) ).rgb;
 	float d = MB_DofDistance( u, depth.read( uint2( p ) ) );
 	float cc = MB_DofCoc( u, d, focus.read( uint2( 0 ) ).r );
 
@@ -849,12 +861,10 @@ kernel void mb_dof_apply_cs( depth2d<float, access::read> depth [[texture(0)]],
 		if ( abs( max( off.x, off.y ) - u.params.x ) < 1.0f ) {
 			c = float3( 0.0f, 1.0f, 0.0f );
 		}
-		result.write( float4( MB_DofEncode( c ), 0.0f ), uint2( p ) );
-		return;
+		return float4( MB_DofEncode( c ), 0.0f );
 	}
 	if ( around.y < 0.5f || d <= 0.0f ) {
-		result.write( float4( sharp, 1.0f ), uint2( p ) );
-		return;
+		return float4( sharp, 1.0f );
 	}
 	float3 lin = MB_DofLinear( sharp );
 
@@ -895,25 +905,70 @@ kernel void mb_dof_apply_cs( depth2d<float, access::read> depth [[texture(0)]],
 		lin = mix( lin, near.rgb / near.a, alpha );
 		changed = true;
 	}
-	result.write( changed ? float4( MB_DofEncode( lin ), 0.0f ) : float4( sharp, 1.0f ), uint2( p ) );
+	return changed ? float4( MB_DofEncode( lin ), 0.0f ) : float4( sharp, 1.0f );
 }
 
-// the depth of field's result over the scene where it changed a pixel, in the tiles a blur reaches (r_temporalShow 6:
-// everywhere); the scissor is the main view
-fragment float4 mb_dof_blend_fs( MbTemporalVertexOut in [[stage_in]],
-	texture2d<float, access::read> result [[texture(0)]],
-	texture2d<float, access::read> neighbor [[texture(1)]],
+// with the motion blur: the whole main view, for its composite (whose samples read it everywhere)
+fragment float4 mb_dof_result_fs( MbTemporalVertexOut in [[stage_in]],
+	depth2d<float, access::read> depth [[texture(0)]],
+	texture2d<float, access::read> color [[texture(1)]],
+	texture2d<float, access::read> focus [[texture(2)]],
+	texture2d<float, access::read> neighbor [[texture(3)]],
+	texture2d<float> farIn [[texture(4)]],
+	texture2d<float> nearIn [[texture(5)]],
 	constant MbDofUniforms &u [[buffer(0)]] )
 {
-	uint2 p = uint2( in.position.xy );
+	int2 p = int2( in.position.xy );
 
-	if ( u.params.y == 0.0f && neighbor.read( p / uint( u.tiles.z ) ).y < 0.5f ) {
-		discard_fragment();
-	}
-	float4 c = result.read( p );
+	return MB_DofApply( u, p, color.read( uint2( p ) ).rgb, depth, focus, farIn, nearIn, neighbor.read( uint2( p / u.tiles.z ) ).xy );
+}
 
+// over the scene where it changes a pixel, in the tiles a blur reaches (r_temporalShow 6: everywhere); the scissor is
+// the main view. In ten bits a channel, as the motion blur's composite reads it
+static float4 MB_DofOver( float4 c )
+{
 	if ( c.a > 0.5f ) {
 		discard_fragment();
 	}
-	return float4( c.rgb, 1.0f );
+	return float4( rint( saturate( c.rgb ) * 1023.0f ) / 1023.0f, 1.0f );
+}
+
+// the sharp scene the anti-aliasing's result
+fragment float4 mb_dof_apply_fs( MbTemporalVertexOut in [[stage_in]],
+	depth2d<float, access::read> depth [[texture(0)]],
+	texture2d<float, access::read> color [[texture(1)]],
+	texture2d<float, access::read> focus [[texture(2)]],
+	texture2d<float, access::read> neighbor [[texture(3)]],
+	texture2d<float> farIn [[texture(4)]],
+	texture2d<float> nearIn [[texture(5)]],
+	constant MbDofUniforms &u [[buffer(0)]] )
+{
+	int2 p = int2( in.position.xy );
+	float2 around = neighbor.read( uint2( p / u.tiles.z ) ).xy;
+
+	if ( around.y < 0.5f && u.params.y == 0.0f ) {
+		discard_fragment();
+		return float4( 0.0f );
+	}
+	return MB_DofOver( MB_DofApply( u, p, color.read( uint2( p ) ).rgb, depth, focus, farIn, nearIn, around ) );
+}
+
+// the sharp scene what the target holds
+fragment float4 mb_dof_apply_scene_fs( MbTemporalVertexOut in [[stage_in]],
+	float4 color [[color(0)]],
+	depth2d<float, access::read> depth [[texture(0)]],
+	texture2d<float, access::read> focus [[texture(2)]],
+	texture2d<float, access::read> neighbor [[texture(3)]],
+	texture2d<float> farIn [[texture(4)]],
+	texture2d<float> nearIn [[texture(5)]],
+	constant MbDofUniforms &u [[buffer(0)]] )
+{
+	int2 p = int2( in.position.xy );
+	float2 around = neighbor.read( uint2( p / u.tiles.z ) ).xy;
+
+	if ( around.y < 0.5f && u.params.y == 0.0f ) {
+		discard_fragment();
+		return float4( 0.0f );
+	}
+	return MB_DofOver( MB_DofApply( u, p, color.rgb, depth, focus, farIn, nearIn, around ) );
 }

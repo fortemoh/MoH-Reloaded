@@ -334,7 +334,7 @@ static int							mb_taaCurrent;			// the history the last scene wrote
 static uint64_t						mb_taaSerial;			// the frame it was written in
 static id<MTLFunction>				mb_stageTemporalVS, mb_skinTemporalVS;
 static id<MTLFunction>				mb_stageTemporalFS[8];
-static id<MTLComputePipelineState>	mb_taaPipeline;
+static id<MTLRenderPipelineState>	mb_taaPipeline;		// a tile kernel's
 static id<MTLRenderPipelineState>	mb_compositePipeline;
 static mbTemporalView_t				mb_temporalView;		// the scene's current view
 static int							mb_temporalRect[4];		// the main view, target pixels from the top left
@@ -390,14 +390,16 @@ typedef struct {
 	float		reproject[16];
 } mbMotionUniforms_t;
 
-static id<MTLTexture>				mb_motionPixel;			// RG16F
+static id<MTLTexture>				mb_motionPixel;			// RG16F, made with r_motionBlurCamera under 1 (else the motion vectors say it)
 static id<MTLTexture>				mb_motionSample;		// RG16F
 static id<MTLTexture>				mb_motionTiles;			// RG16F, a texel a tile
 static id<MTLTexture>				mb_motionNeighbor;		// RG16F
 static int							mb_motionTile;			// a tile's side in pixels, the longest half blur
 static int							mb_motionTilesX, mb_motionTilesY;
-static id<MTLComputePipelineState>	mb_motionTilesPipeline, mb_motionNeighborPipeline;
-static id<MTLRenderPipelineState>	mb_compositeMotionPipeline;
+#define MB_MOTION_QUALITIES	3
+static const int					mb_motionPairs[MB_MOTION_QUALITIES] = { 4, 6, 8 };	// the gather's, by r_motionBlurQuality (the Vulkan renderer's)
+static id<MTLComputePipelineState>	mb_motionTilesPipelines[2], mb_motionNeighborPipeline;	// with r_motionBlurCamera 1, under 1
+static id<MTLRenderPipelineState>	mb_compositeMotionPipelines[2][MB_MOTION_QUALITIES];
 
 // The depth of field's (MB_TEMPORAL_DOF): its focus (1 / F, 1x1), the half resolution's color and CoC, the largest CoC
 // of each tile and of the 3x3 tiles around it, the half resolution's background and foreground, and the result
@@ -414,13 +416,19 @@ static id<MTLTexture>				mb_dofHalf;				// RGBA16F, half the size
 static id<MTLTexture>				mb_dofTiles;			// RG16F, a texel a tile
 static id<MTLTexture>				mb_dofNeighbor;			// RG16F
 static id<MTLTexture>				mb_dofFar, mb_dofNear;	// RGBA16F, half the size
-static id<MTLTexture>				mb_dofResult;			// RGB10A2Unorm (the anti-aliasing's history's: its colors copied exactly)
+static id<MTLTexture>				mb_dofResult;			// RGB10A2Unorm (the anti-aliasing's history's: its colors copied exactly), made with the motion blur
+static id<MTLTexture>				mb_sceneDepthOther;		// the depth target's other copy: the scene's stays readable while the frame goes on
 static int							mb_dofTile;				// a tile's side in pixels (even): the largest CoC
 static int							mb_dofTilesX, mb_dofTilesY;
 static uint64_t						mb_dofSerial;			// the frame its focus was last written in
 static qboolean						mb_dofScene;			// a scene without the motion vectors began: its depth of field is to come
-static id<MTLComputePipelineState>	mb_dofFocusPipeline, mb_dofSetupPipeline, mb_dofGatherPipeline, mb_dofApplyPipeline;
-static id<MTLRenderPipelineState>	mb_dofBlendPipeline;
+static id<MTLComputePipelineState>	mb_dofFocusPipeline, mb_dofSetupPipeline, mb_dofNeighborPipeline;
+#define MB_DOF_QUALITIES	3
+static const int					mb_dofSamples[MB_DOF_QUALITIES] = { 16, 32, 48 };	// a gather's, by r_dofQuality (the Vulkan renderer's)
+static id<MTLRenderPipelineState>	mb_dofGatherPipelines[MB_DOF_QUALITIES], mb_dofResultPipeline;
+static id<MTLRenderPipelineState>	mb_dofApplyPipelines[2];	// over the composite, over the scene as it was drawn
+static qboolean						mb_motionPixelFailed;		// optional motion-pixel allocation failed for this size/enable
+static qboolean						mb_dofResultFailed;			// optional dof-result allocation failed for this size/enable
 static void MB_TemporalFreeTargets( void );
 static void MB_TaaFreeTargets( void );
 static void MB_AoFreeTargets( void );
@@ -5535,19 +5543,22 @@ THE TEMPORAL PATH
 =============================================================
 */
 
-#define MB_TAA_GROUP				16		// the anti-aliasing's workgroups: 16x16 pixels (tr_mtl_temporal.metal)
+#define MB_TAA_GROUP				16		// the anti-aliasing's tiles: 16x16 pixels (tr_mtl_temporal.metal)
+#define MB_TAA_TILE					( MB_TAA_GROUP + 2 )	// with the ring around them
+#define MB_TAA_COLORS				( ( MB_TAA_TILE * MB_TAA_TILE * 6 + 15 ) & ~15 )	// its threadgroup memory: packed_half3s
+#define MB_TAA_DEPTHS				( ( MB_TAA_TILE * MB_TAA_TILE * 4 + 15 ) & ~15 )	// and floats
 #define MB_MOTION_GROUP				16		// the motion blur's tiles pass's: 16x16 threads a tile
 #define MB_MOTION_NEIGHBOR_GROUP	8		// its neighbour pass's: 8x8 tiles
 #define MB_DOF_GROUP				8		// the depth of field's: 8x8 threads (tr_mtl_temporal.metal)
 
-// written: by a compute pass (the histories), else drawn into
-static id<MTLTexture> MB_TemporalTarget( MTLPixelFormat format, NSString *label, qboolean written )
+// a render-target texture, drawn into and read (the GPU compresses it, unlike compute-written targets)
+static id<MTLTexture> MB_TemporalTarget( MTLPixelFormat format, int width, int height, NSString *label )
 {
 	MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
-		width:mb_width height:mb_height mipmapped:NO];
+		width:width height:height mipmapped:NO];
 	id<MTLTexture> t;
 
-	desc.usage = MTLTextureUsageShaderRead | ( written ? MTLTextureUsageShaderWrite : MTLTextureUsageRenderTarget );
+	desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
 	desc.storageMode = MTLStorageModePrivate;
 	t = [mb_device newTextureWithDescriptor:desc];
 	t.label = label;
@@ -5619,15 +5630,24 @@ static qboolean MB_TemporalPipelines( void )
 	return qtrue;
 }
 
-// the anti-aliasing's pipeline (tr_mtl_temporal.metal mb_taa_cs), made at its first use
+// the anti-aliasing's pipeline (tr_mtl_temporal.metal mb_taa_ts), made at its first use
 static qboolean MB_TaaPipeline( void )
 {
 	NSError *error = nil;
 
 	if ( !mb_taaPipeline ) {
-		id<MTLFunction> taa = [mb_library newFunctionWithName:@"mb_taa_cs"];
+		id<MTLFunction> taa = [mb_library newFunctionWithName:@"mb_taa_ts"];
 
-		mb_taaPipeline = taa ? [mb_device newComputePipelineStateWithFunction:taa error:&error] : nil;
+		if ( taa ) {
+			MTLTileRenderPipelineDescriptor *desc = [MTLTileRenderPipelineDescriptor new];
+
+			desc.label = @"taa";
+			desc.tileFunction = taa;
+			desc.colorAttachments[0].pixelFormat = MTLPixelFormatRGB10A2Unorm;
+			desc.threadgroupSizeMatchesTileSize = YES;
+			mb_taaPipeline = [mb_device newRenderPipelineStateWithTileDescriptor:desc options:MTLPipelineOptionNone
+				reflection:nil error:&error];
+		}
 		if ( mb_taaPipeline && mb_taaPipeline.maxTotalThreadsPerThreadgroup < MB_TAA_GROUP * MB_TAA_GROUP ) {
 			mb_taaPipeline = nil;
 		}
@@ -5638,6 +5658,37 @@ static qboolean MB_TaaPipeline( void )
 		}
 	}
 	return qtrue;
+}
+
+/*
+** MB_TaaPass
+**
+** The anti-aliasing (tr_mtl_temporal.metal mb_taa_ts) from the scene target and the last history into this scene's: a
+** pass without a draw, a threadgroup a tile.
+*/
+static void MB_TaaPass( id<MTLTexture> scene, id<MTLTexture> last, id<MTLTexture> history, const mbTaaUniforms_t *u )
+{
+	MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+	id<MTLRenderCommandEncoder> enc;
+
+	pass.colorAttachments[0].texture = history;
+	pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;	// (outside the main view it holds nothing)
+	pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+	pass.tileWidth = pass.tileHeight = MB_TAA_GROUP;
+	pass.threadgroupMemoryLength = MB_TAA_COLORS + MB_TAA_DEPTHS;
+	enc = [mb_cmd renderCommandEncoderWithDescriptor:pass];
+	enc.label = @"taa";
+	[enc setRenderPipelineState:mb_taaPipeline];
+	[enc setTileTexture:scene atIndex:0];
+	[enc setTileTexture:mb_velocity atIndex:1];
+	[enc setTileTexture:mb_sceneDepth atIndex:2];
+	[enc setTileTexture:last atIndex:3];
+	[enc setTileBytes:u length:sizeof( *u ) atIndex:0];
+	[enc setThreadgroupMemoryLength:MB_TAA_COLORS offset:0 atIndex:0];
+	[enc setThreadgroupMemoryLength:MB_TAA_DEPTHS offset:MB_TAA_COLORS atIndex:1];
+	[enc dispatchThreadsPerTile:MTLSizeMake( MB_TAA_GROUP, MB_TAA_GROUP, 1 )];
+	[enc endEncoding];
+	mb_statPasses++;
 }
 
 // the motion vectors' scene's targets: the scene target's other copy, the motion vectors
@@ -5814,47 +5865,53 @@ static qboolean MB_AoTargets( void )
 ** MB_MotionPipelines
 **
 ** The motion blur's pipelines (tr_mtl_temporal.metal), made at its first use: its two compute passes and the composite
-** that gathers along the blur.
+** that gathers along the blur, for each r_motionBlurQuality (its pairs a function constant: the loop unrolls) and for
+** r_motionBlurCamera 1 and under 1.
 */
 static qboolean MB_MotionPipelines( void )
 {
-	static NSString *const kernels[2] = { @"mb_motion_tiles_cs", @"mb_motion_neighbor_cs" };
-	__strong id<MTLComputePipelineState> *pipelines[2] = { &mb_motionTilesPipeline, &mb_motionNeighborPipeline };
 	NSError *error = nil;
-	int i;
+	int camera, i;
 
-	for ( i = 0; i < 2; i++ ) {
-		if ( !*pipelines[i] ) {
-			id<MTLFunction> f = [mb_library newFunctionWithName:kernels[i]];
+	if ( !mb_motionNeighborPipeline ) {
+		id<MTLFunction> f = [mb_library newFunctionWithName:@"mb_motion_neighbor_cs"];
 
-			*pipelines[i] = f ? [mb_device newComputePipelineStateWithFunction:f error:&error] : nil;
-			if ( !*pipelines[i] ) {
-				ri.Printf( PRINT_WARNING, "Metal: the motion blur's %s failed: %s\n", kernels[i].UTF8String,
+		mb_motionNeighborPipeline = f ? [mb_device newComputePipelineStateWithFunction:f error:&error] : nil;
+	}
+	for ( camera = 0; camera < 2; camera++ ) {
+		MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+		const bool under = camera != 0;
+
+		[values setConstantValue:&under type:MTLDataTypeBool atIndex:1];
+		for ( i = 0; i < MB_MOTION_QUALITIES; i++ ) {
+			[values setConstantValue:&mb_motionPairs[i] type:MTLDataTypeInt atIndex:0];
+			if ( !mb_motionTilesPipelines[camera] ) {
+				id<MTLFunction> f = [mb_library newFunctionWithName:@"mb_motion_tiles_cs" constantValues:values error:&error];
+
+				mb_motionTilesPipelines[camera] = f ? [mb_device newComputePipelineStateWithFunction:f error:&error] : nil;
+			}
+			if ( !mb_compositeMotionPipelines[camera][i] ) {
+				// the composite (MB_TemporalResolve) blurred along the motion
+				MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
+
+				desc.label = @"temporal composite (motion blur)";
+				desc.vertexFunction = [mb_library newFunctionWithName:@"mb_temporal_vs"];
+				desc.fragmentFunction = [mb_library newFunctionWithName:@"mb_composite_motion_fs" constantValues:values error:&error];
+				desc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+				desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
+				desc.stencilAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
+				mb_compositeMotionPipelines[camera][i] = desc.fragmentFunction ? MB_NewRenderPipeline( desc, &error ) : nil;
+			}
+			if ( !mb_motionNeighborPipeline || !mb_motionTilesPipelines[camera] || !mb_compositeMotionPipelines[camera][i] ) {
+				ri.Printf( PRINT_WARNING, "Metal: the motion blur's pipelines failed: %s\n",
 					error ? error.localizedDescription.UTF8String : "not in the metallib" );
 				return qfalse;
 			}
 		}
-	}
-	// its threadgroups must be whole (16x16, the neighbour pass 8x8)
-	if ( mb_motionTilesPipeline.maxTotalThreadsPerThreadgroup < MB_MOTION_GROUP * MB_MOTION_GROUP
-		|| mb_motionNeighborPipeline.maxTotalThreadsPerThreadgroup < MB_MOTION_NEIGHBOR_GROUP * MB_MOTION_NEIGHBOR_GROUP ) {
-		ri.Printf( PRINT_WARNING, "Metal: the motion blur's threadgroups are too large for this GPU\n" );
-		return qfalse;
-	}
-	if ( !mb_compositeMotionPipeline ) {
-		// the composite (MB_TemporalResolve) blurred along the motion
-		MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
-
-		desc.label = @"temporal composite (motion blur)";
-		desc.vertexFunction = [mb_library newFunctionWithName:@"mb_temporal_vs"];
-		desc.fragmentFunction = [mb_library newFunctionWithName:@"mb_composite_motion_fs"];
-		desc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
-		desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
-		desc.stencilAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
-		mb_compositeMotionPipeline = desc.fragmentFunction ? MB_NewRenderPipeline( desc, &error ) : nil;
-		if ( !mb_compositeMotionPipeline ) {
-			ri.Printf( PRINT_WARNING, "Metal: the motion blur's composite failed: %s\n",
-				error ? error.localizedDescription.UTF8String : "not in the metallib" );
+		// its threadgroups must be whole (16x16, the neighbour pass 8x8)
+		if ( mb_motionTilesPipelines[camera].maxTotalThreadsPerThreadgroup < MB_MOTION_GROUP * MB_MOTION_GROUP
+			|| mb_motionNeighborPipeline.maxTotalThreadsPerThreadgroup < MB_MOTION_NEIGHBOR_GROUP * MB_MOTION_NEIGHBOR_GROUP ) {
+			ri.Printf( PRINT_WARNING, "Metal: the motion blur's threadgroups are too large for this GPU\n" );
 			return qfalse;
 		}
 	}
@@ -5868,27 +5925,37 @@ static void MB_MotionFreeTargets( void )
 	MB_Retire( mb_motionTiles );
 	MB_Retire( mb_motionNeighbor );
 	mb_motionPixel = mb_motionSample = mb_motionTiles = mb_motionNeighbor = nil;
+	mb_motionPixelFailed = qfalse;
 }
 
 /*
 ** MB_MotionTargets
 **
 ** A tile's side is the longest half blur, a share of the height, so that the blur looks the same at any resolution (27
-** pixels at 1080, 36 at 1440, 54 at 2160; the Vulkan renderer's). At 1920x1080: each pixel's blur 8.3 MB, what the
-** samples read 8.3, the tiles 2 x 11 KB: ~17 MB.
+** pixels at 1080, 36 at 1440, 54 at 2160; the Vulkan renderer's). At 1920x1080: what the samples read 8.3 MB, the
+** tiles 2 x 11 KB, and with r_motionBlurCamera under 1 each pixel's blur (MB_TemporalResolve), 8.3.
 */
 static qboolean MB_MotionTargets( void )
 {
+	cvar_t *cam = ri.Cvar_Get ? ri.Cvar_Get( "r_motionBlurCamera", "1", 0 ) : NULL;
+
 	mb_motionTile = ( mb_height + 20 ) / 40 > 16 ? ( mb_height + 20 ) / 40 : 16;
 	mb_motionTilesX = ( mb_width + mb_motionTile - 1 ) / mb_motionTile;
 	mb_motionTilesY = ( mb_height + mb_motionTile - 1 ) / mb_motionTile;
-	mb_motionPixel = MB_AoTarget( MTLPixelFormatRG16Float, mb_width, mb_height, 1, @"motion blur pixels" );
 	mb_motionSample = MB_AoTarget( MTLPixelFormatRG16Float, mb_width, mb_height, 1, @"motion blur samples" );
 	mb_motionTiles = MB_AoTarget( MTLPixelFormatRG16Float, mb_motionTilesX, mb_motionTilesY, 1, @"motion blur tiles" );
 	mb_motionNeighbor = MB_AoTarget( MTLPixelFormatRG16Float, mb_motionTilesX, mb_motionTilesY, 1, @"motion blur neighbours" );
-	if ( !mb_motionPixel || !mb_motionSample || !mb_motionTiles || !mb_motionNeighbor ) {
+	if ( !mb_motionSample || !mb_motionTiles || !mb_motionNeighbor ) {
 		MB_MotionFreeTargets();
 		return qfalse;
+	}
+	mb_motionPixelFailed = qfalse;
+	if ( cam && cam->value < 1.0f ) {
+		mb_motionPixel = MB_AoTarget( MTLPixelFormatRG16Float, mb_width, mb_height, 1, @"motion blur pixels" );
+		if ( !mb_motionPixel ) {
+			mb_motionPixelFailed = qtrue;
+			ri.Printf( PRINT_WARNING, "Metal: no memory for motion blur camera-share target\n" );
+		}
 	}
 	return qtrue;
 }
@@ -5896,18 +5963,22 @@ static qboolean MB_MotionTargets( void )
 /*
 ** MB_DofPipelines
 **
-** The depth of field's pipelines (tr_mtl_temporal.metal), made at its first use: its four compute passes and the draw
-** of its result over the scene.
+** The depth of field's pipelines (tr_mtl_temporal.metal), made at its first use: its three compute passes, the gathers'
+** draw and the draws of its result (into its own target for the motion blur, over the scene without).
 */
 static qboolean MB_DofPipelines( void )
 {
-	static NSString *const kernels[4] = { @"mb_dof_focus_cs", @"mb_dof_setup_cs", @"mb_dof_gather_cs", @"mb_dof_apply_cs" };
-	__strong id<MTLComputePipelineState> *pipelines[4] = { &mb_dofFocusPipeline, &mb_dofSetupPipeline, &mb_dofGatherPipeline,
-		&mb_dofApplyPipeline };
+	static NSString *const kernels[3] = { @"mb_dof_focus_cs", @"mb_dof_setup_cs", @"mb_dof_neighbor_cs" };
+	static NSString *const draws[MB_DOF_QUALITIES + 3] = { @"mb_dof_gather_fs", @"mb_dof_gather_fs", @"mb_dof_gather_fs",
+		@"mb_dof_result_fs", @"mb_dof_apply_fs", @"mb_dof_apply_scene_fs" };
+	__strong id<MTLComputePipelineState> *pipelines[3] = { &mb_dofFocusPipeline, &mb_dofSetupPipeline, &mb_dofNeighborPipeline };
+	__strong id<MTLRenderPipelineState> *drawPipelines[MB_DOF_QUALITIES + 3] = { &mb_dofGatherPipelines[0],
+		&mb_dofGatherPipelines[1], &mb_dofGatherPipelines[2], &mb_dofResultPipeline, &mb_dofApplyPipelines[0],
+		&mb_dofApplyPipelines[1] };
 	NSError *error = nil;
 	int i;
 
-	for ( i = 0; i < 4; i++ ) {
+	for ( i = 0; i < 3; i++ ) {
 		if ( !*pipelines[i] ) {
 			id<MTLFunction> f = [mb_library newFunctionWithName:kernels[i]];
 
@@ -5924,22 +5995,36 @@ static qboolean MB_DofPipelines( void )
 			return qfalse;
 		}
 	}
-	if ( !mb_dofBlendPipeline ) {
-		// the result over the scene where it changed it, into the color only (MB_DofBlend)
-		MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
+	for ( i = 0; i < MB_DOF_QUALITIES + 3; i++ ) {
+		if ( !*drawPipelines[i] ) {
+			MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
 
-		desc.label = @"dof blend";
-		desc.vertexFunction = [mb_library newFunctionWithName:@"mb_temporal_vs"];
-		desc.fragmentFunction = [mb_library newFunctionWithName:@"mb_dof_blend_fs"];
-		desc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
-		desc.colorAttachments[0].writeMask = MTLColorWriteMaskRed | MTLColorWriteMaskGreen | MTLColorWriteMaskBlue;
-		desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
-		desc.stencilAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
-		mb_dofBlendPipeline = desc.fragmentFunction ? MB_NewRenderPipeline( desc, &error ) : nil;
-		if ( !mb_dofBlendPipeline ) {
-			ri.Printf( PRINT_WARNING, "Metal: the depth of field's blend failed: %s\n",
-				error ? error.localizedDescription.UTF8String : "not in the metallib" );
-			return qfalse;
+			desc.label = draws[i];
+			desc.vertexFunction = [mb_library newFunctionWithName:@"mb_temporal_vs"];
+			if ( i < MB_DOF_QUALITIES ) {
+				// (its samples a function constant, as the ambient occlusion's: the loops unroll)
+				MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+
+				[values setConstantValue:&mb_dofSamples[i] type:MTLDataTypeInt atIndex:2];
+				desc.fragmentFunction = [mb_library newFunctionWithName:draws[i] constantValues:values error:&error];
+				desc.colorAttachments[0].pixelFormat = desc.colorAttachments[1].pixelFormat = MTLPixelFormatRGBA16Float;
+			} else if ( i == MB_DOF_QUALITIES ) {
+				desc.fragmentFunction = [mb_library newFunctionWithName:draws[i]];
+				desc.colorAttachments[0].pixelFormat = MTLPixelFormatRGB10A2Unorm;
+			} else {
+				desc.fragmentFunction = [mb_library newFunctionWithName:draws[i]];
+				// in the scene's pass, where it changed the scene, into the color only (MB_DofApply)
+				desc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+				desc.colorAttachments[0].writeMask = MTLColorWriteMaskRed | MTLColorWriteMaskGreen | MTLColorWriteMaskBlue;
+				desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
+				desc.stencilAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
+			}
+			*drawPipelines[i] = desc.fragmentFunction ? MB_NewRenderPipeline( desc, &error ) : nil;
+			if ( !*drawPipelines[i] ) {
+				ri.Printf( PRINT_WARNING, "Metal: the depth of field's %s failed: %s\n", draws[i].UTF8String,
+					error ? error.localizedDescription.UTF8String : "not in the metallib" );
+				return qfalse;
+			}
 		}
 	}
 	return qtrue;
@@ -5954,7 +6039,10 @@ static void MB_DofFreeTargets( void )
 	MB_Retire( mb_dofFar );
 	MB_Retire( mb_dofNear );
 	MB_Retire( mb_dofResult );
+	MB_Retire( mb_sceneDepthOther );
 	mb_dofFocus = mb_dofHalf = mb_dofTiles = mb_dofNeighbor = mb_dofFar = mb_dofNear = mb_dofResult = nil;
+	mb_sceneDepthOther = nil;
+	mb_dofResultFailed = qfalse;
 }
 
 /*
@@ -5962,8 +6050,8 @@ static void MB_DofFreeTargets( void )
 **
 ** A tile's side is the largest CoC, a share of the height, so that the blur looks the same at any resolution (54
 ** pixels at 1080, 72 at 1440, 108 at 2160; the Vulkan renderer's), and even (its half resolution texels whole). At
-** 1920x1080: the half resolution's color and CoC, background and foreground 3 x 4.1 MB, the result 8.3, the tiles
-** 2 x 3 KB: ~21 MB.
+** 1920x1080: the half resolution's color and CoC, background and foreground 3 x 4.1 MB, the depth target's other copy
+** 10.4, the tiles 2 x 3 KB: ~23 MB, and with the motion blur the result (MB_TemporalResolve), 8.3.
 */
 static qboolean MB_DofTargets( void )
 {
@@ -5977,14 +6065,15 @@ static qboolean MB_DofTargets( void )
 	mb_dofHalf = MB_AoTarget( MTLPixelFormatRGBA16Float, hw, hh, 1, @"dof half" );
 	mb_dofTiles = MB_AoTarget( MTLPixelFormatRG16Float, mb_dofTilesX, mb_dofTilesY, 1, @"dof tiles" );
 	mb_dofNeighbor = MB_AoTarget( MTLPixelFormatRG16Float, mb_dofTilesX, mb_dofTilesY, 1, @"dof neighbours" );
-	mb_dofFar = MB_AoTarget( MTLPixelFormatRGBA16Float, hw, hh, 1, @"dof background" );
-	mb_dofNear = MB_AoTarget( MTLPixelFormatRGBA16Float, hw, hh, 1, @"dof foreground" );
-	mb_dofResult = MB_AoTarget( MTLPixelFormatRGB10A2Unorm, mb_width, mb_height, 1, @"dof result" );
-	if ( !mb_dofFocus || !mb_dofHalf || !mb_dofTiles || !mb_dofNeighbor || !mb_dofFar || !mb_dofNear || !mb_dofResult ) {
+	mb_dofFar = MB_TemporalTarget( MTLPixelFormatRGBA16Float, hw, hh, @"dof background" );
+	mb_dofNear = MB_TemporalTarget( MTLPixelFormatRGBA16Float, hw, hh, @"dof foreground" );
+	mb_sceneDepthOther = MB_TemporalTarget( MTLPixelFormatDepth32Float_Stencil8, mb_width, mb_height, @"scene depth (other)" );
+	if ( !mb_dofFocus || !mb_dofHalf || !mb_dofTiles || !mb_dofNeighbor || !mb_dofFar || !mb_dofNear || !mb_sceneDepthOther ) {
 		MB_DofFreeTargets();
 		return qfalse;
 	}
 	mb_dofSerial = 0;
+	mb_dofResultFailed = qfalse;
 	return qtrue;
 }
 
@@ -5994,7 +6083,7 @@ static qboolean MB_DofTargets( void )
 ** Between frames: the effects asked for get their targets, the others' are freed. The motion vectors' scene's (with
 ** the anti-aliasing or the motion blur): the scene target's other copy and the motion vectors (at 1920x1080 8 + 8 MB);
 ** the anti-aliasing's: the two histories (2 x 8 MB); the ambient occlusion's (MB_AoTargets, ~17 MB); the motion
-** blur's (MB_MotionTargets, ~17 MB); the depth of field's (MB_DofTargets, ~21 MB); with any, the depth target made
+** blur's (MB_MotionTargets, ~8 MB); the depth of field's (MB_DofTargets, ~23 MB); with any, the depth target made
 ** readable, without, as it is without the path. Returns the effects on.
 */
 int mbTemporalEnable( int effects )
@@ -6031,8 +6120,8 @@ int mbTemporalEnable( int effects )
 			}
 		}
 		if ( ( add & MB_TEMPORAL_VECTORS ) && !mb_velocity ) {
-			mb_sceneColorOther = MB_TemporalTarget( MTLPixelFormatRGBA8Unorm, @"scene color (other)", qfalse );
-			mb_velocity = MB_TemporalTarget( MTLPixelFormatRG16Float, @"motion vectors", qfalse );
+			mb_sceneColorOther = MB_TemporalTarget( MTLPixelFormatRGBA8Unorm, mb_width, mb_height, @"scene color (other)" );
+			mb_velocity = MB_TemporalTarget( MTLPixelFormatRG16Float, mb_width, mb_height, @"motion vectors" );
 			if ( !MB_TemporalPipelines() || !mb_sceneColorOther || !mb_velocity ) {
 				MB_TemporalFreeTargets();
 				ri.Printf( PRINT_WARNING, "Metal: no memory or pipelines for the motion vectors\n" );
@@ -6040,8 +6129,8 @@ int mbTemporalEnable( int effects )
 			}
 		}
 		if ( add & MB_TEMPORAL_TAA ) {
-			mb_taaHistory[0] = MB_TemporalTarget( MTLPixelFormatRGB10A2Unorm, @"taa history 0", qtrue );
-			mb_taaHistory[1] = MB_TemporalTarget( MTLPixelFormatRGB10A2Unorm, @"taa history 1", qtrue );
+			mb_taaHistory[0] = MB_TemporalTarget( MTLPixelFormatRGB10A2Unorm, mb_width, mb_height, @"taa history 0" );
+			mb_taaHistory[1] = MB_TemporalTarget( MTLPixelFormatRGB10A2Unorm, mb_width, mb_height, @"taa history 1" );
 			if ( !MB_TaaPipeline() || !mb_taaHistory[0] || !mb_taaHistory[1] ) {
 				MB_TaaFreeTargets();
 				ri.Printf( PRINT_WARNING, "Metal: no memory or pipelines for the anti-aliasing\n" );
@@ -6070,6 +6159,19 @@ int mbTemporalEnable( int effects )
 			} else {
 				mb_temporalEffects |= MB_TEMPORAL_DOF;
 			}
+		}
+		if ( ( mb_temporalEffects & ( MB_TEMPORAL_MB | MB_TEMPORAL_DOF ) ) == ( MB_TEMPORAL_MB | MB_TEMPORAL_DOF ) ) {
+			if ( !mb_dofResult && !mb_dofResultFailed ) {
+				mb_dofResult = MB_TemporalTarget( MTLPixelFormatRGB10A2Unorm, mb_width, mb_height, @"dof result" );
+				if ( !mb_dofResult ) {
+					mb_dofResultFailed = qtrue;
+					ri.Printf( PRINT_WARNING, "Metal: no memory for depth of field result target\n" );
+				}
+			}
+		} else if ( mb_dofResult ) {
+			MB_Retire( mb_dofResult );
+			mb_dofResult = nil;
+			mb_dofResultFailed = qfalse;
 		}
 		if ( ( add & MB_TEMPORAL_VECTORS ) && ( mb_temporalEffects & MB_TEMPORAL_VECTORS ) ) {
 			MB_PrecacheDeferred();	// async, as for registration while the vectors are on
@@ -6187,7 +6289,6 @@ static void MB_MotionUniforms( const mbTemporalEffects_t *effects, mbMotionUnifo
 	m->tiles[0] = mb_motionTilesX;
 	m->tiles[1] = mb_motionTilesY;
 	m->tiles[2] = mb_motionTile;
-	m->tiles[3] = effects->blurPairs > 0 ? effects->blurPairs : 1;
 	m->proj[0] = effects->projection[0];
 	m->proj[1] = effects->projection[5];
 	m->proj[2] = effects->projection[8];
@@ -6206,13 +6307,12 @@ static void MB_MotionUniforms( const mbTemporalEffects_t *effects, mbMotionUnifo
 /*
 ** MB_DofUniforms
 **
-** The depth of field's passes' and its blend's uniforms (MbDofUniforms): the main view, the tiles and the gathers'
-** samples, the projection's depth range (the view distances), the lens (its scale in pixels times units: the front
+** The depth of field's passes' and its blend's uniforms (MbDofUniforms): the main view, the tiles,
+** the projection's depth range (the view distances), the lens (its scale in pixels times units: the front
 ** end's times the main view's height), the focus (fixed, or eased by the step), the focus area (2% of the view's height
-** each side of its center), r_temporalShow 6, whether the apply pass writes every tile (the motion blur's composite
-** reads its result) and whether the focus has a last value (written in the last frame).
+** each side of its center), r_temporalShow 6 and whether the focus has a last value (written in the last frame).
 */
-static void MB_DofUniforms( const mbTemporalEffects_t *effects, qboolean everywhere, qboolean show, mbDofUniforms_t *d )
+static void MB_DofUniforms( const mbTemporalEffects_t *effects, qboolean show, mbDofUniforms_t *d )
 {
 	const int *rect = mb_temporalRect;
 
@@ -6221,7 +6321,6 @@ static void MB_DofUniforms( const mbTemporalEffects_t *effects, qboolean everywh
 	d->tiles[0] = mb_dofTilesX;
 	d->tiles[1] = mb_dofTilesY;
 	d->tiles[2] = mb_dofTile;
-	d->tiles[3] = effects->dofSamples > 0 ? effects->dofSamples : 1;
 	d->depth[0] = effects->projection[10];
 	d->depth[1] = effects->projection[14];
 	d->depth[2] = mb_depthFloor;
@@ -6232,20 +6331,16 @@ static void MB_DofUniforms( const mbTemporalEffects_t *effects, qboolean everywh
 	d->lens[3] = effects->dofStep;
 	d->params[0] = 0.02f * rect[3];
 	d->params[1] = show ? 1.0f : 0.0f;
-	d->params[2] = everywhere ? 1.0f : 0.0f;
 	d->params[3] = mb_dofSerial && mb_dofSerial + 1 == mb_frameSerial ? 0.0f : 1.0f;
 }
 
 /*
 ** MB_DofPasses
 **
-** The depth of field's four passes (tr_mtl_temporal.metal) in a compute encoder, from the depth target and the sharp
-** scene (the anti-aliasing's result, or the scene target): the focus (one threadgroup), each tile's half resolution
-** texels and largest CoC (a threadgroup a tile: at 1920x1080 36x20 tiles of 54x54 pixels), the gathers over the half
-** resolution (and the 3x3 tiles' largest), the apply pass over the main view's pixels into the result (the encoder's
-** dispatches run in order). At 1920x1080, MEDIUM, ~1.05 ms of GPU (session 113: the setup 0.16, the 3x3 tiles' largest
-** 0.07 (a wait for the setup to drain, whichever pass follows it), the gathers 0.42, the apply 0.30, the pass break and
-** the result's draw 0.09; bound by the bytes they move, the gathers by their reads).
+** The depth of field's compute passes (tr_mtl_temporal.metal), from the depth target and the sharp scene (the
+** anti-aliasing's result, or the scene target): the focus (one threadgroup), each tile's half resolution texels and
+** largest CoC (a threadgroup a tile: at 1920x1080 36x20 tiles of 54x54 pixels), the 3x3 tiles' largest (the encoder's
+** dispatches run in order). Its draws follow: MB_DofGather, then MB_DofApply.
 */
 static void MB_DofPasses( id<MTLComputeCommandEncoder> enc, id<MTLTexture> sharp, const mbDofUniforms_t *d )
 {
@@ -6264,46 +6359,103 @@ static void MB_DofPasses( id<MTLComputeCommandEncoder> enc, id<MTLTexture> sharp
 	[enc setTexture:mb_dofTiles atIndex:4];
 	[enc dispatchThreadgroups:MTLSizeMake( mb_dofTilesX, mb_dofTilesY, 1 ) threadsPerThreadgroup:group];
 
-	[enc setComputePipelineState:mb_dofGatherPipeline];
-	[enc setTexture:mb_dofHalf atIndex:0];
-	[enc setTexture:mb_dofTiles atIndex:1];
-	[enc setTexture:mb_dofFar atIndex:2];
-	[enc setTexture:mb_dofNear atIndex:3];
-	[enc setTexture:mb_dofNeighbor atIndex:4];
-	[enc dispatchThreadgroups:MTLSizeMake( ( mb_dofHalf.width + MB_DOF_GROUP - 1 ) / MB_DOF_GROUP,
-		( mb_dofHalf.height + MB_DOF_GROUP - 1 ) / MB_DOF_GROUP, 1 ) threadsPerThreadgroup:group];
-
-	[enc setComputePipelineState:mb_dofApplyPipeline];
-	[enc setTexture:mb_sceneDepth atIndex:0];
-	[enc setTexture:sharp atIndex:1];
-	[enc setTexture:mb_dofFocus atIndex:2];
-	[enc setTexture:mb_dofNeighbor atIndex:3];
-	[enc setTexture:mb_dofFar atIndex:4];
-	[enc setTexture:mb_dofNear atIndex:5];
-	[enc setTexture:mb_dofResult atIndex:6];
-	[enc dispatchThreadgroups:MTLSizeMake( ( d->rect[2] + MB_DOF_GROUP - 1 ) / MB_DOF_GROUP,
-		( d->rect[3] + MB_DOF_GROUP - 1 ) / MB_DOF_GROUP, 1 ) threadsPerThreadgroup:group];
+	[enc setComputePipelineState:mb_dofNeighborPipeline];
+	[enc setTexture:mb_dofTiles atIndex:0];
+	[enc setTexture:mb_dofNeighbor atIndex:1];
+	[enc dispatchThreadgroups:MTLSizeMake( ( mb_dofTilesX + MB_DOF_GROUP - 1 ) / MB_DOF_GROUP,
+		( mb_dofTilesY + MB_DOF_GROUP - 1 ) / MB_DOF_GROUP, 1 ) threadsPerThreadgroup:group];
 	mb_dofSerial = mb_frameSerial;
 }
 
-/*
-** MB_DofBlend
-**
-** In the pass the frame goes on in (the scene target, after the composite or as it was drawn): the depth of field's
-** result where it changed a pixel, in the tiles a blur reaches (mb_dof_blend_fs), the scissor the main view.
-*/
-static void MB_DofBlend( const mbDofUniforms_t *d )
+// what the depth of field's last draws read: the depth target, the sharp scene (nil: the target they draw into), the
+// focus, the tiles' largest CoC, the background and the foreground
+static void MB_DofBind( id<MTLRenderCommandEncoder> enc, id<MTLTexture> depth, id<MTLTexture> sharp, const mbDofUniforms_t *d )
 {
-	[mb_enc setRenderPipelineState:mb_dofBlendPipeline];
+	[enc setFragmentTexture:depth atIndex:0];
+	if ( sharp ) {
+		[enc setFragmentTexture:sharp atIndex:1];
+	}
+	[enc setFragmentTexture:mb_dofFocus atIndex:2];
+	[enc setFragmentTexture:mb_dofNeighbor atIndex:3];
+	[enc setFragmentTexture:mb_dofFar atIndex:4];
+	[enc setFragmentTexture:mb_dofNear atIndex:5];
+	[enc setFragmentBytes:d length:sizeof( *d ) atIndex:0];
+}
+
+/*
+** MB_DofGather
+**
+** After MB_DofPasses: the gathers over the half resolution, a pass of one draw into the background's and the
+** foreground's targets; then with the motion blur (result) the depth of field's result over the main view in a pass
+** of its own, for the motion blur's composite.
+*/
+static void MB_DofGather( id<MTLTexture> sharp, const mbDofUniforms_t *d, int quality, qboolean result )
+{
+	MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+	id<MTLRenderCommandEncoder> enc;
+	int i;
+
+	quality = (int)Com_Clamp( 0, MB_DOF_QUALITIES - 1, quality );
+
+	pass.colorAttachments[0].texture = mb_dofFar;
+	pass.colorAttachments[1].texture = mb_dofNear;
+	for ( i = 0; i < 2; i++ ) {
+		pass.colorAttachments[i].loadAction = MTLLoadActionDontCare;
+		pass.colorAttachments[i].storeAction = MTLStoreActionStore;
+	}
+	enc = [mb_cmd renderCommandEncoderWithDescriptor:pass];
+	enc.label = @"dof gather";
+	[enc setRenderPipelineState:mb_dofGatherPipelines[quality]];
+	[enc setFragmentTexture:mb_dofHalf atIndex:0];
+	[enc setFragmentTexture:mb_dofNeighbor atIndex:1];
+	[enc setFragmentBytes:d length:sizeof( *d ) atIndex:0];
+	[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+	[enc endEncoding];
+	mb_statPasses++;
+
+	if ( result ) {
+		pass = [MTLRenderPassDescriptor renderPassDescriptor];
+		pass.colorAttachments[0].texture = mb_dofResult;
+		pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+		pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+		enc = [mb_cmd renderCommandEncoderWithDescriptor:pass];
+		enc.label = @"dof result";
+		[enc setRenderPipelineState:mb_dofResultPipeline];
+		[enc setScissorRect:(MTLScissorRect){ (NSUInteger)d->rect[0], (NSUInteger)d->rect[1], (NSUInteger)d->rect[2], (NSUInteger)d->rect[3] }];
+		MB_DofBind( enc, mb_sceneDepth, sharp, d );
+		[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+		[enc endEncoding];
+		mb_statPasses++;
+	}
+}
+
+// the scene's depth stays readable while the frame goes on: its pass gets the depth target's other copy
+static id<MTLTexture> MB_SwapDepth( void )
+{
+	id<MTLTexture> depth = mb_sceneDepth;
+
+	mb_sceneDepth = mb_sceneDepthOther;
+	mb_sceneDepthOther = depth;
+	return depth;
+}
+
+/*
+** MB_DofApply
+**
+** In the pass the frame goes on in (the scene target, after the composite or as it was drawn): the depth of field where
+** it changes a pixel, in the tiles a blur reaches, the scissor the main view. depth: the scene's (MB_SwapDepth);
+** sharp: the anti-aliasing's result, or nil for what the target holds.
+*/
+static void MB_DofApply( id<MTLTexture> depth, id<MTLTexture> sharp, const mbDofUniforms_t *d )
+{
+	[mb_enc setRenderPipelineState:mb_dofApplyPipelines[sharp ? 0 : 1]];
 	[mb_enc setDepthStencilState:MB_OBJ( MB_DepthStencilState( 0 ) )];
 	[mb_enc setViewport:(MTLViewport){ 0.0, 0.0, mb_width, mb_height, 0.0, 1.0 }];
 	[mb_enc setScissorRect:(MTLScissorRect){ (NSUInteger)d->rect[0], (NSUInteger)d->rect[1], (NSUInteger)d->rect[2], (NSUInteger)d->rect[3] }];
 	[mb_enc setCullMode:MTLCullModeNone];
 	[mb_enc setTriangleFillMode:MTLTriangleFillModeFill];
 	[mb_enc setDepthBias:0.0f slopeScale:0.0f clamp:0.0f];
-	[mb_enc setFragmentTexture:mb_dofResult atIndex:0];
-	[mb_enc setFragmentTexture:mb_dofNeighbor atIndex:1];
-	[mb_enc setFragmentBytes:d length:sizeof( *d ) atIndex:0];
+	MB_DofBind( mb_enc, depth, sharp, d );
 	[mb_enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 	mb_statDraws++;
 }
@@ -6311,12 +6463,12 @@ static void MB_DofBlend( const mbDofUniforms_t *d )
 /*
 ** MB_TemporalResolve
 **
-** The anti-aliasing (tr_mtl_temporal.metal mb_taa_cs) from the scene target into this scene's history, the depth of
+** The anti-aliasing (MB_TaaPass) from the scene target into this scene's history, the depth of
 ** field's passes (MB_DofPasses) from its result or the scene, the motion blur's passes (each pixel's blur and the tiles'
 ** longest, mb_motion_tiles_cs and mb_motion_neighbor_cs: at 1920x1080 2,880 threadgroups of 16x16 threads, a tile of
 ** 27x27 pixels each), then the pass the frame goes on in, in the scene target's other copy, its first draw the
 ** composite (the anti-aliased result sharpened, or the scene as drawn; with the motion blur gathered along its tiles,
-** from the depth of field's result when it is on); without the motion blur the depth of field's result drawn next.
+** from the depth of field's result when it is on); without the motion blur the depth of field drawn next.
 */
 static void MB_TemporalResolve( const mbTemporalEffects_t *effects )
 {
@@ -6325,10 +6477,10 @@ static void MB_TemporalResolve( const mbTemporalEffects_t *effects )
 	qboolean blur = effects->motionBlur && ( mb_temporalEffects & MB_TEMPORAL_MB ) && effects->halfExposure > 0.0f;
 	int show = effects->show;
 	qboolean dof = effects->dof && ( mb_temporalEffects & MB_TEMPORAL_DOF ) && ( show == 0 || show == 6 );
-	// with the motion blur its composite reads the depth of field's result (its gather's samples too), written everywhere
+	// with the motion blur its composite reads the depth of field's result (its gather's samples too), drawn everywhere
 	qboolean dofComposite = dof && blur && show != 6;
-	static NSString *const labels[8] = { @"", @"taa", @"dof", @"taa, dof", @"motion blur", @"taa, motion blur",
-		@"dof, motion blur", @"taa, dof, motion blur" };
+	id<MTLTexture> depth = nil;
+	int camera = blur && effects->cameraShare < 1.0f;
 	int cur = mb_taaCurrent ^ 1;
 	mbTaaUniforms_t u;
 	mbMotionUniforms_t m;
@@ -6338,6 +6490,32 @@ static void MB_TemporalResolve( const mbTemporalEffects_t *effects )
 
 	if ( mb_temporalRect[2] <= 0 || mb_temporalRect[3] <= 0 ) {
 		return;
+	}
+	if ( camera && mb_motionPixelFailed ) {
+		camera = 0;
+	}
+	if ( dofComposite && mb_dofResultFailed ) {
+		dof = dofComposite = qfalse;
+	}
+	if ( ( camera && !mb_motionPixel ) || ( dofComposite && !mb_dofResult ) ) {
+		@autoreleasepool {
+			if ( camera && !mb_motionPixel ) {
+				mb_motionPixel = MB_AoTarget( MTLPixelFormatRG16Float, mb_width, mb_height, 1, @"motion blur pixels" );
+				if ( !mb_motionPixel ) {
+					mb_motionPixelFailed = qtrue;
+					ri.Printf( PRINT_WARNING, "Metal: no memory for motion blur camera-share target\n" );
+					camera = 0;		// the camera's motion whole
+				}
+			}
+			if ( dofComposite && !mb_dofResult ) {
+				mb_dofResult = MB_TemporalTarget( MTLPixelFormatRGB10A2Unorm, mb_width, mb_height, @"dof result" );
+				if ( !mb_dofResult ) {
+					mb_dofResultFailed = qtrue;
+					ri.Printf( PRINT_WARNING, "Metal: no memory for depth of field result target\n" );
+					dof = dofComposite = qfalse;
+				}
+			}
+		}
 	}
 	MB_BeginCommandBuffer();
 
@@ -6366,35 +6544,31 @@ static void MB_TemporalResolve( const mbTemporalEffects_t *effects )
 		MB_MotionUniforms( effects, &m );
 	}
 	if ( dof ) {
-		MB_DofUniforms( effects, dofComposite, show == 6, &d );
+		MB_DofUniforms( effects, show == 6, &d );
 	}
 
-	if ( taa || blur || dof ) {
+	if ( taa ) {
+		@autoreleasepool {
+			MB_TaaPass( scene, mb_taaHistory[cur ^ 1], mb_taaHistory[cur], &u );
+		}
+	}
+	if ( blur || dof ) {
 		@autoreleasepool {
 			id<MTLComputeCommandEncoder> enc = [mb_cmd computeCommandEncoder];
 
-			enc.label = labels[( taa ? 1 : 0 ) | ( dof ? 2 : 0 ) | ( blur ? 4 : 0 )];
-			if ( taa ) {
-				[enc setComputePipelineState:mb_taaPipeline];
-				[enc setTexture:scene atIndex:0];
-				[enc setTexture:mb_velocity atIndex:1];
-				[enc setTexture:mb_sceneDepth atIndex:2];
-				[enc setTexture:mb_taaHistory[cur ^ 1] atIndex:3];
-				[enc setTexture:mb_taaHistory[cur] atIndex:4];
-				[enc setBytes:&u length:sizeof( u ) atIndex:0];
-				[enc dispatchThreadgroups:MTLSizeMake( ( u.rect[2] + MB_TAA_GROUP - 1 ) / MB_TAA_GROUP, ( u.rect[3] + MB_TAA_GROUP - 1 ) / MB_TAA_GROUP, 1 )
-					threadsPerThreadgroup:MTLSizeMake( MB_TAA_GROUP, MB_TAA_GROUP, 1 )];
-			}
+			enc.label = !dof ? @"motion blur" : blur ? @"dof, motion blur" : @"dof";
 			if ( dof ) {
 				MB_DofPasses( enc, taa ? mb_taaHistory[cur] : scene, &d );
 			}
 			if ( blur ) {
 				// a threadgroup a tile over the target (the tiles start at its corner; outside the main view no blur),
 				// then a thread a tile (the encoder's dispatches run in order)
-				[enc setComputePipelineState:mb_motionTilesPipeline];
+				[enc setComputePipelineState:mb_motionTilesPipelines[camera]];
 				[enc setTexture:mb_sceneDepth atIndex:0];
 				[enc setTexture:mb_velocity atIndex:1];
-				[enc setTexture:mb_motionPixel atIndex:2];
+				if ( camera ) {
+					[enc setTexture:mb_motionPixel atIndex:2];
+				}
 				[enc setTexture:mb_motionSample atIndex:3];
 				[enc setTexture:mb_motionTiles atIndex:4];
 				[enc setBytes:&m length:sizeof( m ) atIndex:0];
@@ -6409,6 +6583,9 @@ static void MB_TemporalResolve( const mbTemporalEffects_t *effects )
 			}
 			[enc endEncoding];
 			mb_statPasses++;
+			if ( dof ) {
+				MB_DofGather( taa ? mb_taaHistory[cur] : scene, &d, effects->dofQuality, dofComposite );
+			}
 		}
 	}
 	if ( taa ) {
@@ -6421,6 +6598,9 @@ static void MB_TemporalResolve( const mbTemporalEffects_t *effects )
 	mb_sceneColorOther = scene;
 	mb_sceneColorDiscard = qtrue;
 	mb_depthValid = qfalse;
+	if ( dof && !dofComposite ) {
+		depth = MB_SwapDepth();
+	}
 	if ( !MB_BeginPass() ) {
 		return;
 	}
@@ -6430,7 +6610,9 @@ static void MB_TemporalResolve( const mbTemporalEffects_t *effects )
 	u.params[1] = (float)( show == 6 ? 0 : show );		// (the depth of field's own: its result drawn next)
 	u.params[2] = effects->showScale;
 	u.params[3] = 0.0f;
-	[mb_enc setRenderPipelineState:blur ? mb_compositeMotionPipeline : mb_compositePipeline];
+	int blurQuality = (int)Com_Clamp( 0, MB_MOTION_QUALITIES - 1, effects->blurQuality );
+
+	[mb_enc setRenderPipelineState:blur ? mb_compositeMotionPipelines[camera][blurQuality] : mb_compositePipeline];
 	[mb_enc setDepthStencilState:MB_OBJ( MB_DepthStencilState( 0 ) )];
 	[mb_enc setViewport:(MTLViewport){ 0.0, 0.0, mb_width, mb_height, 0.0, 1.0 }];
 	[mb_enc setScissorRect:(MTLScissorRect){ 0, 0, (NSUInteger)mb_width, (NSUInteger)mb_height }];
@@ -6442,7 +6624,9 @@ static void MB_TemporalResolve( const mbTemporalEffects_t *effects )
 	[mb_enc setFragmentTexture:mb_velocity atIndex:2];
 	[mb_enc setFragmentBytes:&u length:32 atIndex:0];	// MbCompositeUniforms: rect, params
 	if ( blur ) {
-		[mb_enc setFragmentTexture:mb_motionPixel atIndex:3];
+		if ( camera ) {
+			[mb_enc setFragmentTexture:mb_motionPixel atIndex:3];
+		}
 		[mb_enc setFragmentTexture:mb_motionNeighbor atIndex:4];
 		[mb_enc setFragmentTexture:mb_motionSample atIndex:5];
 		[mb_enc setFragmentBytes:&m length:sizeof( m ) atIndex:1];
@@ -6450,7 +6634,7 @@ static void MB_TemporalResolve( const mbTemporalEffects_t *effects )
 	[mb_enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 	mb_statDraws++;
 	if ( dof && !dofComposite ) {
-		MB_DofBlend( &d );
+		MB_DofApply( depth, taa ? mb_taaHistory[cur] : scene, &d );
 	}
 
 	// the draw state must be set again
@@ -6463,12 +6647,13 @@ static void MB_TemporalResolve( const mbTemporalEffects_t *effects )
 ** The depth of field of a scene drawn without the motion vectors (the depth of field alone, or with the ambient
 ** occlusion): the scene pass ends with depth stored (stencil not: nothing reads it after), the depth of field's passes
 ** run from the scene target, and the frame goes on in it in a new pass that loads it, depth and stencil cleared, its
-** first draw the result where it blurs (MB_DofBlend). Nothing when the main view wasn't drawn (or another effect's
+** first draw the depth of field where it blurs (MB_DofApply). Nothing when the main view wasn't drawn (or another effect's
 ** r_temporalShow is on).
 */
 static void MB_DofScene( const mbTemporalEffects_t *effects )
 {
 	int show = effects ? effects->show : 0;
+	id<MTLTexture> depth;
 	mbDofUniforms_t d;
 
 	if ( !effects || !effects->dof || !( mb_temporalEffects & MB_TEMPORAL_DOF ) || ( show != 0 && show != 6 )
@@ -6491,7 +6676,7 @@ static void MB_DofScene( const mbTemporalEffects_t *effects )
 	mb_temporalEnded = qtrue;
 	MB_BeginCommandBuffer();
 
-	MB_DofUniforms( effects, qfalse, show == 6, &d );
+	MB_DofUniforms( effects, show == 6, &d );
 	@autoreleasepool {
 		id<MTLComputeCommandEncoder> enc = [mb_cmd computeCommandEncoder];
 
@@ -6499,13 +6684,15 @@ static void MB_DofScene( const mbTemporalEffects_t *effects )
 		MB_DofPasses( enc, mb_sceneColor, &d );
 		[enc endEncoding];
 		mb_statPasses++;
+		MB_DofGather( nil, &d, effects->dofQuality, qfalse );
 	}
 
+	depth = MB_SwapDepth();
 	if ( !MB_BeginPass() ) {
 		return;
 	}
-	mb_enc.label = @"dof blend, then 2D";
-	MB_DofBlend( &d );
+	mb_enc.label = @"dof, then 2D";
+	MB_DofApply( depth, nil, &d );
 
 	// the draw state must be set again
 	MB_InvalidateEncoderState();
