@@ -176,8 +176,6 @@ bit functions
 =============================================================================
 */
 
-int	overflows;
-
 int MSG_WriteNegateValue_ver_15(int value, int bits)
 {
 	if (value >= 0) {
@@ -3141,6 +3139,57 @@ Can go from either a baseline or a previous packet_entity
 */
 extern	cvar_t	*cl_shownet;
 
+// Precomputed per-field dirty-quat bitmask for MSG_ReadDeltaEntity:
+//   bit 0     : netangles[0..2]
+//   bits 1..5 : bone_angles[0..4][0..2] or bone_tag[0..4]
+// Keyed by the actual (fields, numFields) table so Protocol 6 (AA 1.00),
+// Protocol 8 (AA 1.11), and Protocol 15 (SH/BT) never collide.
+#define MSG_DIRTY_QUAT_SLOTS 4
+static const netField_t *msg_entityDirtyQuatFields[MSG_DIRTY_QUAT_SLOTS];
+static size_t            msg_entityDirtyQuatCount[MSG_DIRTY_QUAT_SLOTS];
+static uint8_t           msg_entityDirtyQuatBit[MSG_DIRTY_QUAT_SLOTS][256];
+static int               msg_entityDirtyQuatNumSlots = 0;
+
+static const uint8_t *MSG_GetEntityDirtyQuatTable(const netField_t *fields, size_t numFields) {
+	int slot;
+	for (slot = 0; slot < msg_entityDirtyQuatNumSlots; slot++) {
+		if (msg_entityDirtyQuatFields[slot] == fields && msg_entityDirtyQuatCount[slot] == numFields) {
+			return msg_entityDirtyQuatBit[slot];
+		}
+	}
+	if (msg_entityDirtyQuatNumSlots < MSG_DIRTY_QUAT_SLOTS) {
+		slot = msg_entityDirtyQuatNumSlots++;
+	} else {
+		slot = MSG_DIRTY_QUAT_SLOTS - 1;
+	}
+	{
+		const size_t offAngles0 = offsetof(entityState_t, netangles);
+		const size_t offAngles1 = offAngles0 + sizeof(((entityState_t *)0)->netangles);
+		uint8_t *tbl = msg_entityDirtyQuatBit[slot];
+		size_t i;
+		int b;
+
+		Com_Memset(tbl, 0, sizeof(msg_entityDirtyQuatBit[slot]));
+		for (i = 0; i < numFields && i < 256; i++) {
+			const size_t off = fields[i].offset;
+			if (off >= offAngles0 && off < offAngles1) {
+				tbl[i] = 1u << 0;
+			}
+			for (b = 0; b < NUM_BONE_CONTROLLERS; b++) {
+				const size_t ba0 = offsetof(entityState_t, bone_angles[0]) + (size_t)b * sizeof(vec3_t);
+				const size_t ba1 = ba0 + sizeof(vec3_t);
+				const size_t bt  = offsetof(entityState_t, bone_tag[0]) + (size_t)b * sizeof(int);
+				if ((off >= ba0 && off < ba1) || off == bt) {
+					tbl[i] |= (uint8_t)(1u << (1 + b));
+				}
+			}
+		}
+		msg_entityDirtyQuatFields[slot] = fields;
+		msg_entityDirtyQuatCount[slot]  = numFields;
+	}
+	return msg_entityDirtyQuatBit[slot];
+}
+
 void MSG_ReadDeltaEntity( msg_t *msg, entityState_t *from, entityState_t *to, 
 						 int number, float frameTime) {
 	int			i, lc;
@@ -3149,11 +3198,9 @@ void MSG_ReadDeltaEntity( msg_t *msg, entityState_t *from, entityState_t *to,
 	netField_t	*field;
 	byte		*fromF, *toF;
 	int			print;
-	int			trunc;
 	int			startBit, endBit;
-	int			bits;
-	int			result;
-	float		tmp;
+	const uint8_t *dirtyTable;
+	uint8_t		dirtyQuat;
 
 	if ( number < 0 || number >= MAX_GENTITIES) {
 		Com_Error( ERR_DROP, "Bad delta entity number: %i", number );
@@ -3187,7 +3234,7 @@ void MSG_ReadDeltaEntity( msg_t *msg, entityState_t *from, entityState_t *to,
 
 	// su44: trying to find the cause of "unrecognized entity field type" error.
 	// Number of changed fields (lc) should never be larger than total field count....
-	if(numFields < lc) {
+	if(numFields < (size_t)lc || numFields > 256) {
 		Com_Error( ERR_DROP, "MSG_ReadDeltaEntity: number of changed fields (%i) is higher than total field count (%zu)\n",
 			lc, numFields);
 	}
@@ -3201,11 +3248,17 @@ void MSG_ReadDeltaEntity( msg_t *msg, entityState_t *from, entityState_t *to,
 		print = 0;
 	}
 
+	// Copy the entire baseline once instead of per-field copies.
+	*to = *from;
 	to->number = number;
 
+	// If `from` has an uninitialized zero quat (e.g. nullstate baseline for a newly
+	// spawned entity), mark all quats dirty so identity quats are computed identically.
+	dirtyTable = MSG_GetEntityDirtyQuatTable(entityStateFields, numFields);
+	dirtyQuat  = (from->quat[0] == 0.0f && from->quat[1] == 0.0f &&
+	              from->quat[2] == 0.0f && from->quat[3] == 0.0f) ? 0x3Fu : 0u;
+
 	for ( i = 0, field = entityStateFields ; i < lc ; i++, field++ ) {
-		fromF = (byte *)from + field->offset;
-		toF = (byte *)to + field->offset;
 #if 1
 		// su44: trying to find the cause of "unrecognized entity field type" error.
 		// It seems that "field" ptr got screwed somewhere
@@ -3214,51 +3267,47 @@ void MSG_ReadDeltaEntity( msg_t *msg, entityState_t *from, entityState_t *to,
 		}
 #endif
 		if ( ! MSG_ReadBits( msg, 1 ) ) {
-			// no change
-			Com_Memcpy( toF, fromF, field->size );
-		} else {
-			switch (field->type) {
-				case netFieldType_e::regular:
-					MSG_ReadRegular(msg, field->bits, field->size, toF);
-					break;
-				case netFieldType_e::angle: // angles, what a mess! it wouldnt surprise me if something goes wrong here ;)
-					*(float*)toF = MSG_ReadPackedAngle(msg, field->bits);
-					break;
-				case netFieldType_e::animTime: // time
-					*(float*)toF = MSG_ReadPackedAnimTime(msg, field->bits, *(float*)fromF, frameTime);
-					break;
-				case netFieldType_e::animWeight: // nasty!
-					*(float*)toF = MSG_ReadPackedAnimWeight(msg, field->bits);
-					break;
-				case netFieldType_e::scale:
-					*(float*)toF = MSG_ReadPackedScale(msg, field->bits);
-					break;
-				case netFieldType_e::alpha:
-					*(float*)toF = MSG_ReadPackedAlpha(msg, field->bits);
-					break;
-				case netFieldType_e::coord:
-					*(float*)toF = MSG_ReadPackedCoord(msg, *(float*)fromF, field->bits);
-					break;
-				case netFieldType_e::coordExtra:
-					*(float*)toF = MSG_ReadPackedCoordExtra(msg, *(float*)fromF, field->bits);
-					break;
-				case netFieldType_e::velocity:
-					*(float*)toF = MSG_ReadPackedVelocity(msg, field->bits);
-					break;
-				case netFieldType_e::simple:
-					*(int*)toF = MSG_ReadPackedSimple(msg, *(int*)fromF, field->bits);
-					break;
-				default:
-					Com_Error( ERR_DROP, "MSG_ReadDeltaEntity: unrecognized entity field type %i for field\n", i );
-					break;
-			}
+			// no change (already copied by *to = *from)
+			continue;
 		}
-	}
-	for ( i = lc, field = &entityStateFields[lc] ; i < numFields ; i++, field++ ) {
 		fromF = (byte *)from + field->offset;
 		toF = (byte *)to + field->offset;
-		// no change
-		Com_Memcpy( toF, fromF, field->size );
+		dirtyQuat |= dirtyTable[i];
+		switch (field->type) {
+			case netFieldType_e::regular:
+				MSG_ReadRegular(msg, field->bits, field->size, toF);
+				break;
+			case netFieldType_e::angle: // angles, what a mess! it wouldnt surprise me if something goes wrong here ;)
+				*(float*)toF = MSG_ReadPackedAngle(msg, field->bits);
+				break;
+			case netFieldType_e::animTime: // time
+				*(float*)toF = MSG_ReadPackedAnimTime(msg, field->bits, *(float*)fromF, frameTime);
+				break;
+			case netFieldType_e::animWeight: // nasty!
+				*(float*)toF = MSG_ReadPackedAnimWeight(msg, field->bits);
+				break;
+			case netFieldType_e::scale:
+				*(float*)toF = MSG_ReadPackedScale(msg, field->bits);
+				break;
+			case netFieldType_e::alpha:
+				*(float*)toF = MSG_ReadPackedAlpha(msg, field->bits);
+				break;
+			case netFieldType_e::coord:
+				*(float*)toF = MSG_ReadPackedCoord(msg, *(float*)fromF, field->bits);
+				break;
+			case netFieldType_e::coordExtra:
+				*(float*)toF = MSG_ReadPackedCoordExtra(msg, *(float*)fromF, field->bits);
+				break;
+			case netFieldType_e::velocity:
+				*(float*)toF = MSG_ReadPackedVelocity(msg, field->bits);
+				break;
+			case netFieldType_e::simple:
+				*(int*)toF = MSG_ReadPackedSimple(msg, *(int*)fromF, field->bits);
+				break;
+			default:
+				Com_Error( ERR_DROP, "MSG_ReadDeltaEntity: unrecognized entity field type %i for field\n", i );
+				break;
+		}
 	}
 
 	if ( print ) {
@@ -3272,13 +3321,17 @@ void MSG_ReadDeltaEntity( msg_t *msg, entityState_t *from, entityState_t *to,
 
 	VectorCopy( to->netorigin, to->origin );
 	VectorCopy( to->netangles, to->angles );
-	EulerToQuat( to->angles, to->quat );
+	if ( dirtyQuat & 1u ) {
+		EulerToQuat( to->angles, to->quat );
+	}
 
-	// get bone controllers
-	for( i = 0; i < NUM_BONE_CONTROLLERS; i++ )
-	{
-		if( to->bone_tag[ i ] >= 0 ) {
-			EulerToQuat( to->bone_angles[ i ], to->bone_quat[ i ] );
+	// get bone controllers (only recompute changed bone quats)
+	if ( dirtyQuat & 0x3Eu ) {
+		for( i = 0; i < NUM_BONE_CONTROLLERS; i++ )
+		{
+			if( (dirtyQuat & (1u << (1 + i))) && to->bone_tag[ i ] >= 0 ) {
+				EulerToQuat( to->bone_angles[ i ], to->bone_quat[ i ] );
+			}
 		}
 	}
 }
@@ -4280,17 +4333,30 @@ int msg_hData[256] = {
 13504,			// 255
 };
 
+#include "msg_huff_table.h"
+
 void MSG_initHuffman( void ) {
-	int i,j;
+	int i;
 
+	static_assert(HUFF_PREFIX_BITS == 11, "msg_huff_table.h requires HUFF_PREFIX_BITS == 11");
 	msgInit = qtrue;
-	Huff_InitTree(&msgHuff);
-	for(i=0;i<256;i++) {
-		for (j=0;j<msg_hData[i];j++) {
-			Huff_addRef(&msgHuff, (byte)i);
-		}
-	}
 
-	// Reads and writes use the same fixed tree after initial training.
-	Huff_BuildCodeTable(&msgHuff, &msgHuffCodes);
+	// Hydrate the exact static msgHuff tree (513 nodes) and 11-bit lookup table
+	// directly from compile-time constants instead of running 1,053,340 Huff_addRef updates.
+	Com_Memset(&msgHuff, 0, sizeof(msgHuff));
+	msgHuff.blocNode = MSG_HUFF_NODE_COUNT;
+	for (i = 0; i < MSG_HUFF_NODE_COUNT; i++) {
+		node_t *n = &msgHuff.nodeList[i];
+		const msgHuffNodeDesc_t *d = &msgHuffNodes[i];
+		n->left   = (d->left   >= 0) ? &msgHuff.nodeList[d->left]   : NULL;
+		n->right  = (d->right  >= 0) ? &msgHuff.nodeList[d->right]  : NULL;
+		n->parent = (d->parent >= 0) ? &msgHuff.nodeList[d->parent] : NULL;
+		n->symbol = d->symbol;
+	}
+	msgHuff.tree = &msgHuff.nodeList[MSG_HUFF_ROOT_IDX];
+	for (i = 0; i < HMAX; i++) {
+		msgHuff.loc[i] = (msgHuffLocIdx[i] >= 0) ? &msgHuff.nodeList[msgHuffLocIdx[i]] : NULL;
+	}
+	msgHuff.loc[NYT] = &msgHuff.nodeList[0];
+	msgHuffCodes = msgHuffCodesStatic;
 }

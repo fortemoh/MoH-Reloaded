@@ -307,6 +307,11 @@ int Huff_Receive (node_t *node, int *ch, byte *fin) {
 
 /* Get a symbol */
 void Huff_offsetReceive (node_t *node, int *ch, byte *fin, int *offset, int maxoffset) {
+	if ( *offset < 0 || maxoffset < 0 ) {
+		*ch = 0;
+		*offset = ( maxoffset >= 0 ) ? maxoffset + 1 : 0;
+		return;
+	}
 	bloc = *offset;
 	while (node && node->symbol == INTERNAL_NODE) {
 		if (bloc >= maxoffset) {
@@ -362,6 +367,10 @@ void Huff_transmit (huff_t *huff, int ch, byte *fout, int maxoffset) {
 }
 
 void Huff_offsetTransmit (huff_t *huff, int ch, byte *fout, int *offset, int maxoffset) {
+	if ( *offset < 0 || maxoffset < 0 ) {
+		*offset = ( maxoffset >= 0 ) ? maxoffset + 1 : 0;
+		return;
+	}
 	bloc = *offset;
 	send(huff->loc[ch], NULL, fout, maxoffset);
 	*offset = bloc;
@@ -418,17 +427,30 @@ void Huff_BuildCodeTable (const huff_t *huff, huffCodeTable_t *table) {
 	table->built = qtrue;
 }
 
-void Huff_offsetReceiveCode (const huffCodeTable_t *table, node_t *tree, int *ch, byte *fin, int *offset, int maxoffset) {
-	if (table->built && maxoffset - *offset >= HUFF_PREFIX_BITS) {
-		const byte *p = fin + (*offset >> 3);
-		int bits = (p[0] | (p[1] << 8)) >> (*offset & 7);
-		huffPrefix_t code = table->decode[bits & ((1 << HUFF_PREFIX_BITS) - 1)];
-
-		if (code.length) {
-			*ch = code.symbol;
-			*offset += code.length;
-			bloc = *offset;
-			return;
+void Huff_offsetReceiveCodeSlow (const huffCodeTable_t *table, node_t *tree, int *ch, byte *fin, int *offset, int maxoffset) {
+	if ( *offset < 0 || maxoffset < 0 ) {
+		*ch = 0;
+		*offset = ( maxoffset >= 0 ) ? maxoffset + 1 : 0;
+		return;
+	}
+	if (table->built && *offset <= maxoffset && maxoffset - *offset >= HUFF_PREFIX_BITS) {
+		const int idx = *offset;
+		const int r = idx & 7;
+		const byte *p = fin + (idx >> 3);
+		// Proven ASan-safe 24-bit tail peek for 11 <= rem < 32:
+		// r in 0..5 -> highest bit = r + 10 <= 15 (strictly within p[0..1])
+		// r in 6..7 -> highest bit = r + 10 <= 17 (strictly within p[0..2])
+		uint32_t bits = (uint32_t)p[0] | ((uint32_t)p[1] << 8);
+		if (r >= 6) {
+			bits |= (uint32_t)p[2] << 16;
+		}
+		{
+			const huffPrefix_t code = table->decode[(bits >> r) & ((1 << HUFF_PREFIX_BITS) - 1)];
+			if (code.length) {
+				*ch = code.symbol;
+				*offset = idx + code.length;
+				return;
+			}
 		}
 	}
 
@@ -439,28 +461,36 @@ void Huff_offsetReceiveCode (const huffCodeTable_t *table, node_t *tree, int *ch
 void Huff_offsetTransmitCode (const huffCodeTable_t *table, huff_t *huff, int ch, byte *fout, int *offset, int maxoffset) {
 	int				length = table->length[ch];
 	unsigned int	bits = table->bits[ch];
+	int				off;
+
+	if ( *offset < 0 || maxoffset < 0 ) {
+		*offset = ( maxoffset >= 0 ) ? maxoffset + 1 : 0;
+		return;
+	}
 
 	if (!table->built || length < 0) {
 		Huff_offsetTransmit(huff, ch, fout, offset, maxoffset);
 		return;
 	}
 
-	bloc = *offset;
+	off = *offset;
 	if (length > 0) {
 		// send() checks the limit before every bit, so it writes the bits
 		// that fit and then parks the offset at maxoffset + 1
-		int avail = maxoffset - bloc;
-
-		if (avail >= length) {
-			bloc = put_bits(bits, length, fout, bloc);
+		if (off >= maxoffset) {
+			off = maxoffset + 1;
 		} else {
-			if (avail > 0) {
-				bloc = put_bits(bits, avail, fout, bloc);
+			int avail = maxoffset - off;
+
+			if (avail >= length) {
+				off = put_bits(bits, length, fout, off);
+			} else {
+				off = put_bits(bits, avail, fout, off);
+				off = maxoffset + 1;
 			}
-			bloc = maxoffset + 1;
 		}
 	}
-	*offset = bloc;
+	*offset = off;
 }
 
 void Huff_Decompress(msg_t *mbuf, int offset) {
@@ -539,10 +569,14 @@ void Huff_Compress(msg_t *mbuf, int offset) {
 	byte*		buffer;
 	huff_t		huff;
 
-	size = mbuf->cursize - offset;
+	if ( offset < 0 || (size_t)offset > mbuf->maxsize || (size_t)offset >= mbuf->cursize ) {
+		return;
+	}
+
+	size = mbuf->cursize - (size_t)offset;
 	buffer = mbuf->data + offset;
 
-	if (size<=0) {
+	if ( size == 0 || size > sizeof(seq) - 2 ) {
 		return;
 	}
 

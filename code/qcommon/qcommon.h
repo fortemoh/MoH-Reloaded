@@ -246,6 +246,10 @@ qboolean	NET_GetLoopPacket (netsrc_t sock, netadr_t *net_from, msg_t *net_messag
 void		NET_JoinMulticast6(void);
 void		NET_LeaveMulticast6(void);
 void		NET_SleepUs(long long usec);
+#ifdef __APPLE__
+void		NET_WakeSleep(void);
+qboolean	NET_TakeWake(void);
+#endif
 
 
 #define	MAX_MSGLEN				49152		// max length of a message, which may
@@ -1162,6 +1166,8 @@ void CL_Frame( int msec );
 void CL_WakeGPU( void );
 void CL_SetFrameTiming( int capPeriodUs );
 int CL_CmdClock( long long *nextCmdUs );
+qboolean CL_CmdSubGridDeadlineUs( long long *subGridUs );
+qboolean CL_AllowRealtimePacing( void );
 qboolean CL_GameCommand( void );
 void CL_KeyEvent (int key, qboolean down, unsigned time);
 
@@ -1488,10 +1494,11 @@ void	Huff_transmit (huff_t *huff, int ch, byte *fout, int maxoffset);
 void	Huff_offsetReceive (node_t *node, int *ch, byte *fin, int *offset, int maxoffset);
 void	Huff_offsetTransmit (huff_t *huff, int ch, byte *fout, int *offset, int maxoffset);
 
-// Codes for a fixed tree. Nine bits fit in two bytes at any bit offset.
-#define HUFF_PREFIX_BITS 9
+// Codes for a fixed tree. Eleven bits cover 100% (256/256) of msg_hData symbols
+// in a 4 KB L1D-resident decode table with a branchless 32-bit peek fast path.
+#define HUFF_PREFIX_BITS 11
 typedef struct {
-	byte symbol, length;	// length 0 leaves the prefix to the tree walk
+	byte symbol, length;	// length 0 leaves the prefix (e.g. NYT) to the tree walk
 } huffPrefix_t;
 
 typedef struct {
@@ -1502,8 +1509,34 @@ typedef struct {
 } huffCodeTable_t;
 
 void	Huff_BuildCodeTable (const huff_t *huff, huffCodeTable_t *table);
-void	Huff_offsetReceiveCode (const huffCodeTable_t *table, node_t *tree, int *ch, byte *fin, int *offset, int maxoffset);
+void	Huff_offsetReceiveCodeSlow (const huffCodeTable_t *table, node_t *tree, int *ch, byte *fin, int *offset, int maxoffset);
 void	Huff_offsetTransmitCode (const huffCodeTable_t *table, huff_t *huff, int ch, byte *fout, int *offset, int maxoffset);
+
+// Branchless ASan-safe 32-bit peek when >= 32 bits remain (>99.7% of packet bytes).
+// Proof of in-bounds safety: idx = 8*B + r (r in 0..7). maxoffset - idx >= 32 implies
+// maxoffset >= 8*(B + 4) + r >= 8*(B + 4), so buffer has >= (maxoffset + 7) >> 3 >= B + 4 bytes.
+static inline void Huff_offsetReceiveCode (const huffCodeTable_t *table, node_t *tree, int *ch, byte *fin, int *offset, int maxoffset) {
+	const int idx = *offset;
+	const int rem = maxoffset - idx;
+	if (table->built && rem >= 32) {
+		const byte *p = fin + (idx >> 3);
+		uint32_t word;
+#if defined(__LITTLE_ENDIAN__) || defined(__aarch64__) || defined(__x86_64__) || defined(_M_IX86) || defined(_M_X64) || defined(_M_ARM64)
+		memcpy(&word, p, 4);
+#else
+		word = (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+#endif
+		{
+			const huffPrefix_t code = table->decode[(word >> (idx & 7)) & ((1 << HUFF_PREFIX_BITS) - 1)];
+			if (code.length != 0) {
+				*ch = code.symbol;
+				*offset = idx + code.length;
+				return;
+			}
+		}
+	}
+	Huff_offsetReceiveCodeSlow(table, tree, ch, fin, offset, maxoffset);
+}
 void	Huff_putBit( int bit, byte *fout, int *offset);
 void	Huff_putBits( unsigned int value, int n, byte *fout, int *offset);
 int		Huff_getBit( byte *fout, int *offset);

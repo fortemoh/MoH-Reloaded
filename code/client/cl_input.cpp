@@ -43,6 +43,11 @@ static vec3_t	cmd_aimAngles;
 static qboolean	cmd_aimEyePending;	// take the eye info after the click's frame
 static qboolean	cmd_aimEyeSet;
 static usereyes_t	cmd_aimEye;
+// Last rendered frame's viewangles/delta_angles (SCR_UpdateScreen -> CG_CalcViewValues)
+// so CL_WritePacket can refresh stale previous-frame CG_EyeAngles with current-frame rotation.
+static vec2_t	cmd_drawnViewAngles;
+static short	cmd_drawnDeltaAngles[2];
+static qboolean	cmd_drawnViewAnglesValid;
 // the sub-grid (cl_movesubgrid): a fire click or a jump between usercmds
 // brings the next usercmd forward to the grid's half step, and the grid goes
 // on from its own points (the step split in two)
@@ -1001,14 +1006,16 @@ void CL_EyeInfo(usereyes_t* info) {
 		cge->CG_EyeOffset(&vOfs);
 
 		for (i = 0; i < 3; i++) {
-			vOfs[i] += 0.5;
-			if (vOfs[i] < -127.0) {
-				vOfs[i] = -127.0;
-			} else if (vOfs[i] > 128.0) {
-				vOfs[i] = 128.0;
+			// Round half toward +infinity (floorf(x + 0.5f)) and clamp to signed char [-127, +127]
+			// so +128.0 cannot wrap to -128 or bias negative offsets toward zero.
+			float rounded = floorf(vOfs[i] + 0.5f);
+			if (rounded < -127.0f) {
+				rounded = -127.0f;
+			} else if (rounded > 127.0f) {
+				rounded = 127.0f;
 			}
 
-			info->ofs[i] = vOfs[i];
+			info->ofs[i] = (signed char)rounded;
 		}
 
 		cge->CG_EyeAngles(&vAngles);
@@ -1021,6 +1028,59 @@ void CL_EyeInfo(usereyes_t* info) {
 		}
 
 		info->angles[0] = info->angles[1] = 0.0;
+	}
+}
+
+/*
+=================
+CL_RefreshEyeAngles
+
+Refresh previous-frame CG_EyeAngles with any mouse rotation applied since the
+last SCR_UpdateScreen(), matching PM_UpdateViewAngles clamping/quantization
+while preserving cgame viewkick and damage_angles.
+=================
+*/
+static void CL_RefreshEyeAngles( usereyes_t *eyeInfo, const vec3_t targetAngles ) {
+	short curP, oldP, curY, oldY;
+	float dPitch, dYaw;
+
+	if ( !cmd_drawnViewAnglesValid || clc.state != CA_ACTIVE || !cl.snap.valid ) {
+		return;
+	}
+	if ( cl.snap.ps.stats[STAT_HEALTH] <= 0
+		|| cl.snap.ps.clientNum != clc.clientNum
+		|| cl.snap.ps.pm_type == PM_CLIMBWALL
+		|| ( cl.snap.ps.pm_flags & ( PMF_TURRET | PMF_NO_PREDICTION | PMF_CAMERA_VIEW | PMF_FROZEN | PMF_NO_MOVE | PMF_INTERMISSION ) ) ) {
+		return;
+	}
+	if ( cl.snap.ps.delta_angles[PITCH] != cmd_drawnDeltaAngles[PITCH]
+		|| cl.snap.ps.delta_angles[YAW] != cmd_drawnDeltaAngles[YAW] ) {
+		return;
+	}
+
+	curP = (short)( ANGLE2SHORT( targetAngles[PITCH] ) + cl.snap.ps.delta_angles[PITCH] );
+	oldP = (short)( ANGLE2SHORT( cmd_drawnViewAngles[PITCH] ) + cmd_drawnDeltaAngles[PITCH] );
+	if ( curP > 16000 ) {
+		curP = 16000;
+	} else if ( curP < -16000 ) {
+		curP = -16000;
+	}
+	if ( oldP > 16000 ) {
+		oldP = 16000;
+	} else if ( oldP < -16000 ) {
+		oldP = -16000;
+	}
+	dPitch = SHORT2ANGLE( (short)( curP - oldP ) );
+
+	curY = (short)( ANGLE2SHORT( targetAngles[YAW] ) + cl.snap.ps.delta_angles[YAW] );
+	oldY = (short)( ANGLE2SHORT( cmd_drawnViewAngles[YAW] ) + cmd_drawnDeltaAngles[YAW] );
+	dYaw = AngleNormalize180( SHORT2ANGLE( (short)( curY - oldY ) ) );
+
+	if ( dPitch != 0.0f ) {
+		eyeInfo->angles[0] = AngleNormalize180( eyeInfo->angles[0] + dPitch );
+	}
+	if ( dYaw != 0.0f ) {
+		eyeInfo->angles[1] = AngleNormalize180( eyeInfo->angles[1] + dYaw );
 	}
 }
 
@@ -1251,16 +1311,34 @@ void CL_WritePacket( void ) {
 
 		CL_EyeInfo( &eyeInfo );
 		// click-time aim (cl_movefps, Metal port): the click's frame's eye
-		// info for the packet with the click's usercmd; one sent before that
-		// frame drew keeps the last drawn frame's
+		// info for the packet with the click's usercmd; on-tick clicks and
+		// non-click packets refresh CG_EyeAngles with current-frame rotation.
 		if ( cmd_aimCmd && cmd_aimCmd <= cl.cmdNumber ) {
 			if ( cmd_aimEyeSet && cmd_aimCmd > cl.outPackets[ ( clc.netchan.outgoingSequence - 1 ) & PACKET_MASK ].p_cmdNumber ) {
 				eyeInfo = cmd_aimEye;
+			} else {
+				CL_RefreshEyeAngles( &eyeInfo, cmd_aimAngled ? cmd_aimAngles : cl.viewangles );
 			}
 			cmd_aimCmd = 0;
 			cmd_aimEyePending = cmd_aimEyeSet = qfalse;
+		} else {
+			CL_RefreshEyeAngles( &eyeInfo, cl.viewangles );
 		}
-		MSG_WriteDeltaEyeInfo( &buf, &cl.outPackets[ oldPacketNum ].p_eyeinfo, &eyeInfo );
+		// Always send all 5 eyeInfo fields cleanly via standard wire framing.
+		// The server delta-decodes eyeInfo against cl->lastEyeinfo (last received packet),
+		// whereas cl.outPackets[oldPacketNum] lags by 1 + cl_packetdup and is unacknowledged:
+		// under default cl_packetdup 1 (A->B->A at 0% loss) or any uplink drop, delta-omitting
+		// fields leaves server m_vViewPos / m_vViewAng permanently stuck on a stale aim/stance.
+		{
+			usereyes_t forceDelta;
+			for ( i = 0; i < 3; i++ ) {
+				forceDelta.ofs[i] = (signed char)( eyeInfo.ofs[i] ^ 1 );
+			}
+			// Guard against IEEE-754 -0.0f == +0.0f equality when angle is zero.
+			forceDelta.angles[0] = ( eyeInfo.angles[0] == 0.0f ) ? 1.0f : 0.0f;
+			forceDelta.angles[1] = ( eyeInfo.angles[1] == 0.0f ) ? 1.0f : 0.0f;
+			MSG_WriteDeltaEyeInfo( &buf, &forceDelta, &eyeInfo );
+		}
 		// use the checksum feed in the key
 		key = clc.checksumFeed;
 		// also use the message acknowledge
@@ -1491,6 +1569,47 @@ int CL_CmdClock( long long *nextCmdUs ) {
 
 /*
 =================
+CL_CmdSubGridDeadlineUs
+
+Called from Com_FrameWait on an EVFILT_USER raw-click wake: if cl_movesubgrid
+is eligible to split the current command interval, returns qtrue and writes
+the sub-grid half-step deadline in Sys_Microseconds.
+=================
+*/
+qboolean CL_CmdSubGridDeadlineUs( long long *subGridUs ) {
+	int interval, now, last, elapsed, half, waitHalf;
+
+	if ( !com_cl_running || !com_cl_running->integer || !cl_movesubgrid || cl_movesubgrid->integer <= 0 ) {
+		return qfalse;
+	}
+	interval = CL_CmdInterval();
+	if ( !interval || cmd_subStep || cmd_eventSeen || !cl.cmdNumber ) {
+		return qfalse;
+	}
+	now = CL_CmdServerTime();
+	last = cl.cmds[ cl.cmdNumber & CMD_MASK ].serverTime;
+	elapsed = now - last;
+	half = interval / 2;
+	if ( half <= 0 || elapsed < -100 || elapsed > 100 || elapsed >= interval ) {
+		return qfalse;
+	}
+	if ( cmd_prevNow - last >= half ) {
+		return qfalse;
+	}
+	waitHalf = half - elapsed;
+	*subGridUs = ( (int64_t)com_frameTime + ( waitHalf > 0 ? waitHalf : 0 ) ) * 1000LL;
+	return qtrue;
+}
+
+qboolean CL_AllowRealtimePacing( void ) {
+	return com_cl_running && com_cl_running->integer
+		&& clc.state == CA_ACTIVE && !clc.demoplaying
+		&& !( com_sv_running && com_sv_running->integer && paused && paused->integer )
+		? qtrue : qfalse;
+}
+
+/*
+=================
 CL_KeyStateNext
 
 CL_KeyState for the next usercmd without taking it: the share of its window
@@ -1605,6 +1724,15 @@ its eye info for the packet with the click's usercmd. Metal port.
 =================
 */
 void CL_ClickEyeInfo( void ) {
+	if ( com_renderFrame && clc.state == CA_ACTIVE && cl.snap.valid ) {
+		cmd_drawnViewAngles[0] = cl.viewangles[PITCH];
+		cmd_drawnViewAngles[1] = cl.viewangles[YAW];
+		cmd_drawnDeltaAngles[0] = cl.snap.ps.delta_angles[PITCH];
+		cmd_drawnDeltaAngles[1] = cl.snap.ps.delta_angles[YAW];
+		cmd_drawnViewAnglesValid = qtrue;
+	} else if ( clc.state != CA_ACTIVE || !cl.snap.valid ) {
+		cmd_drawnViewAnglesValid = qfalse;
+	}
 	if ( cmd_aimEyePending ) {
 		CL_EyeInfo( &cmd_aimEye );
 		cmd_aimEyePending = qfalse;
@@ -1652,7 +1780,11 @@ void CL_SendCmd( void ) {
 
 	if ( clc.state < CA_CONNECTED || ( com_sv_running->integer && paused->integer ) ) {
 		CL_ResetCmdGrid();
+		cmd_drawnViewAnglesValid = qfalse;
 		return;
+	}
+	if ( clc.state < CA_ACTIVE ) {
+		cmd_drawnViewAnglesValid = qfalse;
 	}
 
 	// The decoupled mode (cl_movefps, Metal port): the mouse turns the view

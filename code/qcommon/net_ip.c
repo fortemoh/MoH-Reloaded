@@ -81,6 +81,7 @@ static qboolean	winsockInitialized = qfalse;
 #	include <sys/time.h>
 #	include <unistd.h>
 #	ifdef __APPLE__
+#		include <stdatomic.h>
 #		include <sys/event.h>
 #	endif
 #	if !defined(__sun) && !defined(__sgi)
@@ -105,6 +106,9 @@ static qboolean usingSocks = qfalse;
 static int networkingEnabled = 0;
 
 static cvar_t	*net_enabled;
+#ifdef __APPLE__
+static cvar_t	*net_qos;
+#endif
 
 static cvar_t	*net_socksEnabled;
 static cvar_t	*net_socksServer;
@@ -815,6 +819,38 @@ void Sys_ShowIP(void) {
 //=============================================================================
 
 
+#ifdef __APPLE__
+static _Atomic int	net_kqueue = -1;
+static _Atomic int	net_wakePending = 0;
+static _Atomic int	net_sleeping = 0;
+static SOCKET		net_kqIp4 = INVALID_SOCKET;
+static SOCKET		net_kqIp6 = INVALID_SOCKET;
+
+static void NET_ConfigureMacSocket( SOCKET sock, qboolean ipv6 )
+{
+	int sndbuf = 262144;
+
+	if( setsockopt( sock, SOL_SOCKET, SO_SNDBUF, (char *)&sndbuf, sizeof( sndbuf ) ) == SOCKET_ERROR ) {
+		Com_DPrintf( "WARNING: NET_ConfigureMacSocket: setsockopt SO_SNDBUF: %s\n", NET_ErrorString() );
+	}
+
+	if( net_qos && net_qos->integer > 0 ) {
+		int svc = net_qos->integer >= 2 ? NET_SERVICE_TYPE_VO : NET_SERVICE_TYPE_VI;
+		if( setsockopt( sock, SOL_SOCKET, SO_NET_SERVICE_TYPE, (char *)&svc, sizeof( svc ) ) == SOCKET_ERROR ) {
+			Com_DPrintf( "WARNING: NET_ConfigureMacSocket: setsockopt SO_NET_SERVICE_TYPE: %s\n", NET_ErrorString() );
+		}
+		if( net_qos->integer >= 2 ) {
+			int dscp = 0xb8; // DSCP EF (46 << 2)
+			if( ipv6 ) {
+				setsockopt( sock, IPPROTO_IPV6, IPV6_TCLASS, (char *)&dscp, sizeof( dscp ) );
+			} else {
+				setsockopt( sock, IPPROTO_IP, IP_TOS, (char *)&dscp, sizeof( dscp ) );
+			}
+		}
+	}
+}
+#endif
+
 /*
 ====================
 NET_IPSocket
@@ -852,6 +888,10 @@ SOCKET NET_IPSocket( char *net_interface, int port, int *err ) {
 	if( setsockopt( newsocket, SOL_SOCKET, SO_BROADCAST, (char *) &i, sizeof(i) ) == SOCKET_ERROR ) {
 		Com_Printf( "WARNING: NET_IPSocket: setsockopt SO_BROADCAST: %s\n", NET_ErrorString() );
 	}
+
+#ifdef __APPLE__
+	NET_ConfigureMacSocket( newsocket, qfalse );
+#endif
 
 	if( !net_interface || !net_interface[0]) {
 		address.sin_family = AF_INET;
@@ -931,6 +971,10 @@ SOCKET NET_IP6Socket( char *net_interface, int port, struct sockaddr_in6 *bindto
 			Com_DPrintf("WARNING: NET_IP6Socket: setsockopt IPV6_V6ONLY: %s\n", NET_ErrorString());
 		}
 	}
+#endif
+
+#ifdef __APPLE__
+	NET_ConfigureMacSocket( newsocket, qtrue );
 #endif
 
 	if( !net_interface || !net_interface[0]) {
@@ -1490,6 +1534,13 @@ static qboolean NET_GetCvars( void ) {
 
 	net_dropsim = Cvar_Get("net_dropsim", "", CVAR_TEMP);
 
+#ifdef __APPLE__
+	// macOS QoS (opt-in): 0 = off (default), 1 = interactive video (VI, WMM AC_VI), 2 = voice (VO, WMM AC_VO + DSCP EF)
+	net_qos = Cvar_Get( "net_qos", "0", CVAR_LATCH | CVAR_ARCHIVE );
+	modified += net_qos->modified;
+	net_qos->modified = qfalse;
+#endif
+
 	return modified ? qtrue : qfalse;
 }
 
@@ -1542,6 +1593,9 @@ void NET_Config( qboolean enableNetworking ) {
 		if ( ip_socket != INVALID_SOCKET ) {
 			closesocket( ip_socket );
 			ip_socket = INVALID_SOCKET;
+#ifdef __APPLE__
+			net_kqIp4 = INVALID_SOCKET;
+#endif
 		}
 
 		if(multicast6_socket != INVALID_SOCKET)
@@ -1555,6 +1609,9 @@ void NET_Config( qboolean enableNetworking ) {
 		if ( ip6_socket != INVALID_SOCKET ) {
 			closesocket( ip6_socket );
 			ip6_socket = INVALID_SOCKET;
+#ifdef __APPLE__
+			net_kqIp6 = INVALID_SOCKET;
+#endif
 		}
 
 		if ( socks_socket != INVALID_SOCKET ) {
@@ -1667,7 +1724,50 @@ select's timeout is coalesced there and ends late by about a fifth of it (a
 ====================
 */
 #ifdef __APPLE__
-static int net_kqueue = -1;
+static int NET_EnsureKqueue( void )
+{
+	int kq = atomic_load_explicit( &net_kqueue, memory_order_acquire );
+
+	if( kq >= 0 )
+		return kq;
+
+	kq = kqueue();
+	if( kq < 0 )
+		return -1;
+
+	// Register one persistent EVFILT_USER wake event before publishing kq to raw input threads.
+	struct kevent64_s ev;
+	EV_SET64( &ev, 1, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, 0, 0, 0 );
+	if( kevent64( kq, &ev, 1, NULL, 0, 0, NULL ) == -1 ) {
+		close( kq );
+		return -1;
+	}
+
+	atomic_store_explicit( &net_kqueue, kq, memory_order_release );
+	return kq;
+}
+
+void NET_WakeSleep( void )
+{
+	atomic_store_explicit( &net_wakePending, 1, memory_order_seq_cst );
+	// Only trigger EVFILT_USER while NET_SleepUs is actually sleeping inside kevent64
+	// so pre-sleep clicks cannot leave a stale EVFILT_USER armed for a double wake.
+	if( atomic_load_explicit( &net_sleeping, memory_order_seq_cst ) ) {
+		int kq = atomic_load_explicit( &net_kqueue, memory_order_acquire );
+		if( kq >= 0 ) {
+			struct kevent64_s ev;
+			EV_SET64( &ev, 1, EVFILT_USER, 0, NOTE_TRIGGER, 0, 0, 0, 0 );
+			kevent64( kq, &ev, 1, NULL, 0, 0, NULL );
+		}
+	}
+}
+
+qboolean NET_TakeWake( void )
+{
+	if( !atomic_load_explicit( &net_wakePending, memory_order_relaxed ) )
+		return qfalse;
+	return atomic_exchange_explicit( &net_wakePending, 0, memory_order_acquire ) != 0 ? qtrue : qfalse;
+}
 #endif
 
 void NET_SleepUs(long long usec)
@@ -1683,23 +1783,79 @@ void NET_SleepUs(long long usec)
 #ifdef __APPLE__
 	if(usec > 0)
 	{
-		struct kevent64_s changes[3], event;
+		struct kevent64_s changes[3], events[4];
 		int numChanges = 0;
+		int kq = NET_EnsureKqueue();
 
-		if(net_kqueue == -1)
-			net_kqueue = kqueue();
+		if( kq >= 0 )
+		{
+			SOCKET pendingIp4 = net_kqIp4;
+			SOCKET pendingIp6 = net_kqIp6;
 
-		// a packet ends the sleep; adding the timer again clears an old one
-		if(ip_socket != INVALID_SOCKET)
-			EV_SET64(&changes[numChanges++], ip_socket, EVFILT_READ, EV_ADD, 0, 0, 0, 0, 0);
-		if(ip6_socket != INVALID_SOCKET)
-			EV_SET64(&changes[numChanges++], ip6_socket, EVFILT_READ, EV_ADD, 0, 0, 0, 0, 0);
-		EV_SET64(&changes[numChanges++], 0, EVFILT_TIMER, EV_ADD | EV_ONESHOT,
-			NOTE_USECONDS | NOTE_CRITICAL | NOTE_LEEWAY, usec, 0, 0, 0);	// no leeway
+			// Publish sleeping state BEFORE re-checking net_wakePending (seq_cst store-load barrier)
+			// so a concurrent NET_WakeSleep either sees net_sleeping==1 or we see net_wakePending==1.
+			atomic_store_explicit( &net_sleeping, 1, memory_order_seq_cst );
+			if( atomic_load_explicit( &net_wakePending, memory_order_seq_cst ) ) {
+				atomic_store_explicit( &net_sleeping, 0, memory_order_release );
+				return;
+			}
 
-		// select sleeps instead if kqueue fails
-		if(net_kqueue != -1 && kevent64(net_kqueue, changes, numChanges, &event, 1, 0, NULL) != -1)
-			usec = 0;
+			// Persistent socket registration: only emit EV_ADD when a socket opens or rebinds,
+			// and only commit net_kqIp4/net_kqIp6 after kevent64 succeeds.
+			if( ip_socket != INVALID_SOCKET && ip_socket != net_kqIp4 ) {
+				EV_SET64( &changes[numChanges++], ip_socket, EVFILT_READ, EV_ADD, 0, 0, 0, 0, 0 );
+				pendingIp4 = ip_socket;
+			}
+			if( ip6_socket != INVALID_SOCKET && ip6_socket != net_kqIp6 ) {
+				EV_SET64( &changes[numChanges++], ip6_socket, EVFILT_READ, EV_ADD, 0, 0, 0, 0, 0 );
+				pendingIp6 = ip6_socket;
+			}
+			EV_SET64( &changes[numChanges++], 0, EVFILT_TIMER, EV_ADD | EV_ONESHOT,
+				NOTE_USECONDS | NOTE_CRITICAL | NOTE_LEEWAY, usec, 0, 0, 0 );	// no leeway
+
+			retval = kevent64( kq, changes, numChanges, events, 4, 0, NULL );
+			atomic_store_explicit( &net_sleeping, 0, memory_order_release );
+			if( retval >= 0 )
+			{
+				qboolean haveRead = qfalse;
+				int i;
+
+				FD_ZERO( &fdr );
+				for( i = 0; i < retval; i++ )
+				{
+					if( events[i].flags & EV_ERROR )
+					{
+						if( (SOCKET)events[i].ident == pendingIp4 )
+							pendingIp4 = INVALID_SOCKET;
+						if( (SOCKET)events[i].ident == pendingIp6 )
+							pendingIp6 = INVALID_SOCKET;
+						continue;
+					}
+					if( events[i].filter == EVFILT_READ )
+					{
+						SOCKET s = (SOCKET)events[i].ident;
+						if( s == ip_socket || s == ip6_socket )
+						{
+							FD_SET( s, &fdr );
+							haveRead = qtrue;
+						}
+					}
+					else if( events[i].filter == EVFILT_USER )
+					{
+						// NET_WakeSleep already set net_wakePending before triggering EVFILT_USER.
+						// Do not re-set it here so a trailing EVFILT_USER from a timer-vs-wake race
+						// is silently drained without causing a spurious double wake.
+					}
+				}
+				net_kqIp4 = pendingIp4;
+				net_kqIp6 = pendingIp6;
+				if( haveRead )
+					NET_Event( &fdr );
+				return;
+			}
+			if( errno == EINTR )
+				return;
+		}
 	}
 
 	// Nothing to poll offline. Still let select sleep if kqueue failed.
