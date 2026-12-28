@@ -1494,7 +1494,9 @@ void ClientGameCommandManager::SetBaseAndAmplitude(Event *ev, Vector& base, Vect
 //=============
 ClientGameCommandManager::ClientGameCommandManager()
 {
-    m_seed = 0;
+    m_seed              = 0;
+    m_emitterTikiBloom  = 0;
+    m_emitterCacheDirty = true;
 
     InitializeTempModels();
     InitializeEmitters();
@@ -3175,6 +3177,29 @@ spawnthing_t *ClientGameCommandManager::GetEmitterByName(str name)
     return NULL;
 }
 
+void ClientGameCommandManager::MarkEmitterCacheDirty()
+{
+    m_emitterCacheDirty = true;
+}
+
+void ClientGameCommandManager::RebuildEmitterCache()
+{
+    const int n = m_emitters.NumObjects();
+    m_emitterTikis.ClearObjectList();
+    m_emitterTikiBloom = 0;
+    if (n > 0) {
+        m_emitterTikis.Resize(n);
+        for (int i = 1; i <= n; i++) {
+            dtiki_t *t = m_emitters.ObjectAt(i)->cgd.tiki;
+            m_emitterTikis.AddObject(t);
+            if (t) {
+                m_emitterTikiBloom |= EmitterTikiMask(t);
+            }
+        }
+    }
+    m_emitterCacheDirty = false;
+}
+
 //==================
 // CreateNewEmitter
 //==================
@@ -3192,6 +3217,7 @@ spawnthing_t *ClientGameCommandManager::CreateNewEmitter(str name)
 
     // Store it in the container
     m_emitters.AddObject(st);
+    MarkEmitterCacheDirty();
 
     return st;
 }
@@ -3331,6 +3357,7 @@ void ClientGameCommandManager::BeginTagEmitter(Event *ev)
     }
 
     m_spawnthing->cgd.tiki = current_tiki;
+    MarkEmitterCacheDirty();
 }
 
 //===============
@@ -3376,6 +3403,7 @@ void ClientGameCommandManager::BeginTagBeamEmitter(Event *ev)
     }
 
     m_spawnthing->cgd.tiki = current_tiki;
+    MarkEmitterCacheDirty();
 }
 
 //===============
@@ -3414,6 +3442,7 @@ void ClientGameCommandManager::BeginOriginEmitter(Event *ev)
     }
 
     m_spawnthing->cgd.tiki = current_tiki;
+    MarkEmitterCacheDirty();
 }
 
 //===============
@@ -3451,6 +3480,7 @@ void ClientGameCommandManager::BeginOriginBeamEmitter(Event *ev)
     }
 
     m_spawnthing->cgd.tiki = current_tiki;
+    MarkEmitterCacheDirty();
     m_spawnthing->cgd.flags |= T_BEAMTHING;
 }
 
@@ -3520,6 +3550,7 @@ void ClientGameCommandManager::BeginTagSpawnLinked(Event *ev)
     m_spawnthing->tagnum   = tagnum;
     m_spawnthing->entnum   = current_entity->entityNumber;
     m_spawnthing->cgd.tiki = current_tiki;
+    MarkEmitterCacheDirty();
     m_spawnthing->cgd.flags |= T_WAVE;
     m_spawnthing->cgd.origin = current_entity->origin;
 
@@ -4866,6 +4897,21 @@ void ClientGameCommandManager::UpdateEmitter(
     float          scale = 1.0f;
     int            entnum;
 
+    if (!tiki) {
+        return;
+    }
+
+    if (m_emitterCacheDirty) {
+        RebuildEmitterCache();
+    }
+
+    {
+        const uint64_t tikiMask = EmitterTikiMask(tiki);
+        if ((m_emitterTikiBloom & tikiMask) != tikiMask) {
+            return;
+        }
+    }
+
     if (current_entity) {
         scale  = current_entity->scale;
         entnum = current_entity->entityNumber;
@@ -4875,10 +4921,16 @@ void ClientGameCommandManager::UpdateEmitter(
 
     // Find the emitter associated with this model
     for (i = 1; i <= m_emitters.NumObjects(); i++) {
-        m_spawnthing = m_emitters.ObjectAt(i);
-
-        if (m_spawnthing->cgd.tiki != tiki) {
-            continue;
+        if (!m_emitterCacheDirty) {
+            if (m_emitterTikis.ObjectAt(i) != tiki) {
+                continue;
+            }
+            m_spawnthing = m_emitters.ObjectAt(i);
+        } else {
+            m_spawnthing = m_emitters.ObjectAt(i);
+            if (m_spawnthing->cgd.tiki != tiki) {
+                continue;
+            }
         }
 
         et = m_spawnthing->GetEmitTime(entity_number);
@@ -5069,12 +5121,24 @@ void ClientGameCommandManager::RemoveClientEntity(int number, dtiki_t *tiki, cen
     int i;
 
     // Kill the emitters if they are attached to this tiki
-    if (number != -1) {
-        for (i = 1; i <= m_emitters.NumObjects(); i++) {
-            spawnthing_t *st = m_emitters.ObjectAt(i);
-
-            if (st->cgd.tiki == tiki) {
-                st->RemoveEntity(number);
+    if (number != -1 && tiki) {
+        if (m_emitterCacheDirty) {
+            RebuildEmitterCache();
+        }
+        const uint64_t tikiMask = EmitterTikiMask(tiki);
+        if ((m_emitterTikiBloom & tikiMask) == tikiMask) {
+            for (i = 1; i <= m_emitters.NumObjects(); i++) {
+                if (!m_emitterCacheDirty) {
+                    if (m_emitterTikis.ObjectAt(i) != tiki) {
+                        continue;
+                    }
+                    m_emitters.ObjectAt(i)->RemoveEntity(number);
+                } else {
+                    spawnthing_t *st = m_emitters.ObjectAt(i);
+                    if (st->cgd.tiki == tiki) {
+                        st->RemoveEntity(number);
+                    }
+                }
             }
         }
     }
@@ -5089,9 +5153,9 @@ void ClientGameCommandManager::RemoveClientEntity(int number, dtiki_t *tiki, cen
     current_entity_number = oldnum;
     current_centity       = oldcent;
 
-    // If this tempmodel was assigned a temporary number then remove it from the
-    // command_time_manager
-    if (p && p->cgd.flags & T_ASSIGNED_NUMBER) {
+    // Clean up command_time_manager entries without colliding spawnthing_t's separate
+    // MAGIC_UNUSED_NUMBER tempmodel ID pool with commandthing_t's tracker.
+    if ((!p && number != -1) || (p && (p->cgd.flags & T_ASSIGNED_NUMBER))) {
         m_command_time_manager.RemoveEntity(number);
     }
 
@@ -6126,6 +6190,7 @@ void ClientGameCommandManager::ArchiveToMemory(MemArchiver& archiver)
 
             m_emitters.AddObjectAt(i + 1, sp);
         }
+        MarkEmitterCacheDirty();
     } else {
         num = m_emitters.NumObjects();
         archiver.ArchiveInteger(&num);

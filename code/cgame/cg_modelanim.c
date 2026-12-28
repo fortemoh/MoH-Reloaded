@@ -288,6 +288,11 @@ void CG_InterpolateAnimParms(entityState_t *state, entityState_t *sNext, refEnti
         model->actionWeight = (sNext->actionWeight - state->actionWeight) * t + state->actionWeight;
 
         for (i = 0; i < MAX_FRAMEINFOS; i++) {
+            if (!sNext->frameInfo[i].weight && !state->frameInfo[i].weight) {
+                model->frameInfo[i].index  = -1;
+                model->frameInfo[i].weight = 0.0f;
+                continue;
+            }
             if (sNext->frameInfo[i].weight) {
                 model->frameInfo[i].index = sNext->frameInfo[i].index;
                 if (sNext->frameInfo[i].index == state->frameInfo[i].index && state->frameInfo[i].weight) {
@@ -372,32 +377,74 @@ CG_CastFootShadow
 Cast complex foot shadow using lights
 ===============
 */
-void CG_CastFootShadow(const vec_t *vLightPos, vec_t *vLightIntensity, int iTag, refEntity_t *model)
-{
-    int           i;
-    float         fAlpha;
-    float         fLength;
-    float         fWidth;
-    float         fAlphaOfs;
-    float         fOfs;
-    float         fPitchCos;
-    vec3_t        vPos;
-    vec3_t        vEnd;
-    vec3_t        vDelta;
-    vec3_t        vLightAngles;
-    trace_t       trace;
-    orientation_t oFoot;
-    // Fences were added in 2.0
-    const int     iMask = cg_protocol >= PROTOCOL_MOHTA_MIN ? MASK_FOOTSHADOW : MASK_OPAQUE;
+static dtiki_t *cg_footTagTikis[64];
+static int      cg_footTagL[64];
+static int      cg_footTagR[64];
+static int      cg_footTagCount = 0;
 
-    VectorCopy(model->origin, vPos);
-    oFoot = cgi.TIKI_Orientation(model, iTag);
-    VectorMA(oFoot.origin, 2, oFoot.axis[1], vEnd);
-    for (i = 0; i < 3; i++) {
-        VectorMA(vPos, vEnd[i], model->axis[i], vPos);
+void CG_ResetFootTagCache(void)
+{
+    cg_footTagCount = 0;
+}
+
+static void CG_GetFootTags(dtiki_t *tiki, int *outTagL, int *outTagR)
+{
+    int i;
+
+    for (i = 0; i < cg_footTagCount; i++) {
+        if (cg_footTagTikis[i] == tiki) {
+            *outTagL = cg_footTagL[i];
+            *outTagR = cg_footTagR[i];
+            return;
+        }
     }
 
-    if (cg_shadowdebug->integer) {
+    *outTagL = cgi.Tag_NumForName(tiki, "Bip01 L Foot");
+    *outTagR = (*outTagL != -1) ? cgi.Tag_NumForName(tiki, "Bip01 R Foot") : -1;
+
+    if (cg_footTagCount < 64) {
+        cg_footTagTikis[cg_footTagCount] = tiki;
+        cg_footTagL[cg_footTagCount]     = *outTagL;
+        cg_footTagR[cg_footTagCount]     = *outTagR;
+        cg_footTagCount++;
+    }
+}
+
+static void CG_ComputeFootPos(const refEntity_t *model, int iTag, vec3_t outPos, orientation_t *outFoot)
+{
+    int           i;
+    vec3_t        vEnd;
+    orientation_t oFoot;
+
+    VectorCopy(model->origin, outPos);
+    oFoot = cgi.TIKI_Orientation((refEntity_t *)model, iTag);
+    VectorMA(oFoot.origin, 2, oFoot.axis[1], vEnd);
+    for (i = 0; i < 3; i++) {
+        VectorMA(outPos, vEnd[i], model->axis[i], outPos);
+    }
+    if (outFoot) {
+        *outFoot = oFoot;
+    }
+}
+
+static void CG_CastFootShadowAt(
+    const vec_t *vLightPos, vec_t *vLightIntensity, const vec3_t vPos, const orientation_t *pFoot, refEntity_t *model
+)
+{
+    int     i;
+    float   fAlpha;
+    float   fLength;
+    float   fWidth;
+    float   fAlphaOfs;
+    float   fOfs;
+    float   fPitchCos;
+    vec3_t  vEnd;
+    vec3_t  vDelta;
+    trace_t trace;
+    // Fences were added in 2.0
+    const int iMask = cg_protocol >= PROTOCOL_MOHTA_MIN ? MASK_FOOTSHADOW : MASK_OPAQUE;
+
+    if (cg_shadowdebug->integer && pFoot) {
         vec3_t vDir;
 
         //
@@ -405,27 +452,28 @@ void CG_CastFootShadow(const vec_t *vLightPos, vec_t *vLightIntensity, int iTag,
         //
         memset(vDir, 0, sizeof(vDir));
         for (i = 0; i < 3; ++i) {
-            VectorMA(vDir, oFoot.axis[0][i], model->axis[i], vDir);
+            VectorMA(vDir, pFoot->axis[0][i], model->axis[i], vDir);
         }
         VectorMA(vPos, 32.0, vDir, vEnd);
         cgi.R_DebugLine(vPos, vEnd, 1.0, 0.0, 0.0, 1.0);
 
         memset(vDir, 0, sizeof(vDir));
         for (i = 0; i < 3; ++i) {
-            VectorMA(vDir, oFoot.axis[1][i], model->axis[i], vDir);
+            VectorMA(vDir, pFoot->axis[1][i], model->axis[i], vDir);
         }
         VectorMA(vPos, 32.0, vDir, vEnd);
         cgi.R_DebugLine(vPos, vEnd, 0.0, 1.0, 0.0, 1.0);
 
         memset(vDir, 0, sizeof(vDir));
         for (i = 0; i < 3; ++i) {
-            VectorMA(vDir, oFoot.axis[2][i], model->axis[i], vDir);
+            VectorMA(vDir, pFoot->axis[2][i], model->axis[i], vDir);
         }
         VectorMA(vPos, 32.0, vDir, vEnd);
         cgi.R_DebugLine(vPos, vEnd, 0.0, 0.0, 1.0, 1.0);
     }
 
-    // calculate the direction
+    // calculate the direction (exact stock vectoangles/cos/tan math)
+    vec3_t vLightAngles;
     VectorSubtract(vLightPos, vPos, vDelta);
     VectorNormalizeFast(vDelta);
     vectoangles(vDelta, vLightAngles);
@@ -510,6 +558,15 @@ void CG_CastFootShadow(const vec_t *vLightPos, vec_t *vLightIntensity, int iTag,
         0.5,
         fOfs
     );
+}
+
+void CG_CastFootShadow(const vec_t *vLightPos, vec_t *vLightIntensity, int iTag, refEntity_t *model)
+{
+    vec3_t        vPos;
+    orientation_t oFoot;
+
+    CG_ComputeFootPos(model, iTag, vPos, cg_shadowdebug->integer ? &oFoot : NULL);
+    CG_CastFootShadowAt(vLightPos, vLightIntensity, vPos, cg_shadowdebug->integer ? &oFoot : NULL, model);
 }
 
 /*
@@ -626,10 +683,7 @@ qboolean CG_EntityShadow(centity_t *cent, refEntity_t *model)
     }
 
     if (cg_shadows->integer == 2 && (model->renderfx & RF_SHADOW_PRECISE)) {
-        iTagL = cgi.Tag_NumForName(model->tiki, "Bip01 L Foot");
-        if (iTagL != -1) {
-            iTagR = cgi.Tag_NumForName(model->tiki, "Bip01 R Foot");
-        }
+        CG_GetFootTags(model->tiki, &iTagL, &iTagR);
 
         if (iTagR != -1) {
             int    iNumLights, iCurrLight;
@@ -638,15 +692,27 @@ qboolean CG_EntityShadow(centity_t *cent, refEntity_t *model)
             iNumLights = Q_clamp(cg_shadowscount->integer, 1, 8);
             iNumLights = cgi.R_GatherLightSources(model->origin, avLightPos, avLightIntensity, iNumLights);
             if (iNumLights) {
+                vec3_t         vPosL, vPosR;
+                orientation_t  oFootL, oFootR;
+                const qboolean dbg = cg_shadowdebug->integer != 0;
+
+                // Hoist TIKI_Orientation out of the light loop (up to 8x fewer bone transforms).
+                CG_ComputeFootPos(model, iTagL, vPosL, dbg ? &oFootL : NULL);
+                CG_ComputeFootPos(model, iTagR, vPosR, dbg ? &oFootR : NULL);
+
                 for (iCurrLight = 0; iCurrLight < iNumLights; iCurrLight++) {
-                    CG_CastFootShadow(avLightPos[iCurrLight], avLightIntensity[iCurrLight], iTagL, model);
-                    CG_CastFootShadow(avLightPos[iCurrLight], avLightIntensity[iCurrLight], iTagR, model);
+                    CG_CastFootShadowAt(avLightPos[iCurrLight], avLightIntensity[iCurrLight], vPosL, dbg ? &oFootL : NULL, model);
+                    CG_CastFootShadowAt(avLightPos[iCurrLight], avLightIntensity[iCurrLight], vPosR, dbg ? &oFootR : NULL, model);
                 }
 
                 // shadow was casted properly
                 return qtrue;
             }
         }
+    }
+
+    if ((cg_shadows->integer == 3) && (model->renderfx & RF_SHADOW_PRECISE)) {
+        return qtrue;
     }
 
     // send a trace down from the player to the ground
@@ -679,10 +745,6 @@ qboolean CG_EntityShadow(centity_t *cent, refEntity_t *model)
         return qfalse;
     }
 
-    if ((cg_shadows->integer == 3) && (model->renderfx & RF_SHADOW_PRECISE)) {
-        return qtrue;
-    }
-
     //
     // get the bounds of the current frame
     //
@@ -695,10 +757,7 @@ qboolean CG_EntityShadow(centity_t *cent, refEntity_t *model)
     alpha = (1.0 - trace.fraction) * 0.65f;
 
     if (model->renderfx & RF_SHADOW_PRECISE) {
-        iTagL = cgi.Tag_NumForName(model->tiki, "Bip01 L Foot");
-        if (iTagL != -1) {
-            iTagR = cgi.Tag_NumForName(model->tiki, "Bip01 R Foot");
-        }
+        CG_GetFootTags(model->tiki, &iTagL, &iTagR);
 
         if (iTagR != -1) {
             if (cg_shadows->integer == 2) {
@@ -1388,7 +1447,8 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
     memcpy(model.surfaces, s1->surfaces, MAX_MODEL_SURFACES);
 
     if (!(s1->renderfx & RF_ALWAYSDRAW) && s1->parent != ENTITYNUM_NONE && s1->parent == cg.snap->ps.clientNum
-        && ((!cg_drawviewmodel->integer && !bThirdPerson) || cg.snap->ps.stats[STAT_INZOOM])) {
+        && ((!cg_drawviewmodel->integer && !bThirdPerson)
+            || (cg.validPPS ? cg.predicted_player_state.stats[STAT_INZOOM] : cg.snap->ps.stats[STAT_INZOOM]))) {
         // hide all surfaces while zooming or if the viewmodel shouldn't be shown
         for (i = 0; i < MAX_MODEL_SURFACES; i++) {
             model.surfaces[i] |= MDL_SURFACE_NODRAW;
@@ -1568,7 +1628,8 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
             cgi.ForceUpdatePose(&model);
 
             if ((cent->currentState.eFlags & EF_UNARMED) || cg_drawviewmodel->integer <= 1
-                || cg.snap->ps.stats[STAT_INZOOM] || cg.snap->ps.stats[STAT_HEALTH] <= 0) {
+                || (cg.validPPS ? cg.predicted_player_state.stats[STAT_INZOOM] : cg.snap->ps.stats[STAT_INZOOM])
+                || cg.snap->ps.stats[STAT_HEALTH] <= 0) {
                 // unarmed or zooming, hide the arms
                 for (i = 0; i < MAX_MODEL_SURFACES; i++) {
                     model.surfaces[i] |= MDL_SURFACE_NODRAW;

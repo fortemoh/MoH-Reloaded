@@ -227,8 +227,10 @@ void CG_DrawZoomOverlay()
         return;
     }
 
-    if (cg.snap->ps.activeItems[1] >= 0) {
-        weaponstring = CG_ConfigString(CS_WEAPONS + cg.snap->ps.activeItems[1]);
+    const playerState_t *zoomPs = cg.validPPS ? &cg.predicted_player_state : &cg.snap->ps;
+
+    if (zoomPs->activeItems[1] >= 0) {
+        weaponstring = CG_ConfigString(CS_WEAPONS + zoomPs->activeItems[1]);
     }
 
     if (!Q_stricmp(weaponstring, "Spy Camera")) {
@@ -236,7 +238,7 @@ void CG_DrawZoomOverlay()
     } else if (!Q_stricmp(weaponstring, "Binoculars")) {
         zoomType = 3;
     } else {
-        if (cg.snap->ps.stats[STAT_INZOOM] && cg.snap->ps.stats[STAT_INZOOM] <= 30) {
+        if (zoomPs->stats[STAT_INZOOM] && zoomPs->stats[STAT_INZOOM] <= 30) {
             if (!Q_stricmp(weaponstring, "KAR98 - Sniper")) {
                 zoomType = 1;
             } else {
@@ -280,6 +282,7 @@ void CG_HudDrawShader(int iInfo)
     } else {
         cgi.HudDrawElements[iInfo].hShader = 0;
     }
+    CG_HudDrawMarkDirty();
 }
 
 void CG_HudDrawFont(int iInfo)
@@ -289,6 +292,56 @@ void CG_HudDrawFont(int iInfo)
     } else {
         cgi.HudDrawElements[iInfo].pFont = nullptr;
     }
+    CG_HudDrawMarkDirty();
+}
+
+#if defined(_MSC_VER)
+#    include <intrin.h>
+static __forceinline int CG_CTZ64(uint64_t m)
+{
+    unsigned long idx = 0;
+#    if defined(_M_X64) || defined(_M_ARM64)
+    _BitScanForward64(&idx, m);
+#    else
+    if ((uint32_t)m) {
+        _BitScanForward(&idx, (uint32_t)m);
+    } else {
+        _BitScanForward(&idx, (uint32_t)(m >> 32));
+        idx += 32;
+    }
+#    endif
+    return (int)idx;
+}
+#else
+static inline int CG_CTZ64(uint64_t m)
+{
+    return __builtin_ctzll(m);
+}
+#endif
+
+static uint64_t cg_hudDrawActiveMask[4];
+static qboolean cg_hudDrawMaskDirty = qtrue;
+
+void CG_HudDrawMarkDirty(void)
+{
+    cg_hudDrawMaskDirty = qtrue;
+}
+
+static void CG_RebuildHudDrawMask(void)
+{
+    int i;
+    static_assert(MAX_HUDDRAW_ELEMENTS == 256, "cg_hudDrawActiveMask expects 256 elements");
+    cg_hudDrawActiveMask[0] = 0;
+    cg_hudDrawActiveMask[1] = 0;
+    cg_hudDrawActiveMask[2] = 0;
+    cg_hudDrawActiveMask[3] = 0;
+    for (i = 0; i < MAX_HUDDRAW_ELEMENTS; i++) {
+        if ((cgi.HudDrawElements[i].hShader || cgi.HudDrawElements[i].string[0])
+            && cgi.HudDrawElements[i].vColor[3]) {
+            cg_hudDrawActiveMask[i >> 6] |= (uint64_t)1 << (i & 63);
+        }
+    }
+    cg_hudDrawMaskDirty = qfalse;
 }
 
 void CG_RefreshHudDrawElements()
@@ -299,18 +352,25 @@ void CG_RefreshHudDrawElements()
         CG_HudDrawShader(i);
         CG_HudDrawFont(i);
     }
+    CG_HudDrawMarkDirty();
 }
 
 void CG_HudDrawElements()
 {
     static cvar_t *cg_hud_score = cgi.Cvar_Get("cg_hud_score", "1", CVAR_ARCHIVE);
-    int            i;
+    int            i, w;
     float          fX, fY;
     float          fWidth, fHeight;
     vec2_t         virtualScale;
     qboolean       jail;
 
     if (!cg_huddraw_force->integer && !cg_hud->integer) {
+        return;
+    }
+    if (cg_hudDrawMaskDirty || cgs.localServer) {
+        CG_RebuildHudDrawMask();
+    }
+    if (!(cg_hudDrawActiveMask[0] | cg_hudDrawActiveMask[1] | cg_hudDrawActiveMask[2] | cg_hudDrawActiveMask[3])) {
         return;
     }
     // Added: Liberation's jail (global/lib_dm.scr's 101-105, its lock 105) the
@@ -321,12 +381,16 @@ void CG_HudDrawElements()
     virtualScale[0] = cgs.glconfig.vidWidth / 640.0;
     virtualScale[1] = cgs.glconfig.vidHeight / 480.0;
 
-    for (i = 0; i < MAX_HUDDRAW_ELEMENTS; i++) {
-        if ((!cgi.HudDrawElements[i].hShader && !cgi.HudDrawElements[i].string[0])
-            || !cgi.HudDrawElements[i].vColor[3] || (jail && i >= 101 && i <= 105)) {
-            // skip invisible elements
-            continue;
-        }
+    for (w = 0; w < 4; w++) {
+        uint64_t mask = cg_hudDrawActiveMask[w];
+        while (mask) {
+            i = (w << 6) + CG_CTZ64(mask);
+            mask &= mask - 1;
+            if ((!cgi.HudDrawElements[i].hShader && !cgi.HudDrawElements[i].string[0])
+                || !cgi.HudDrawElements[i].vColor[3] || (jail && i >= 101 && i <= 105)) {
+                // skip invisible elements
+                continue;
+            }
 
         fX      = cgi.HudDrawElements[i].iX;
         fY      = cgi.HudDrawElements[i].iY;
@@ -394,12 +458,30 @@ void CG_HudDrawElements()
 
             cgi.R_DrawStretchPic(fX, fY, fWidth, fHeight, 0.0, 0.0, 1.0, 1.0, cgi.HudDrawElements[i].hShader);
         }
+        }
     }
 }
 
 void CG_InitializeObjectives()
 {
     cg.ObjectivesDesiredAlpha = 0.0;
+}
+
+static qhandle_t CG_TeamHudIcon(int team)
+{
+    if (team == TEAM_ALLIES) {
+        if (!cgs.media.alliesHudIcon) {
+            cgs.media.alliesHudIcon = cgi.R_RegisterShader("textures/hud/allies");
+        }
+        return cgs.media.alliesHudIcon;
+    }
+    if (team == TEAM_AXIS) {
+        if (!cgs.media.axisHudIcon) {
+            cgs.media.axisHudIcon = cgi.R_RegisterShader("textures/hud/axis");
+        }
+        return cgs.media.axisHudIcon;
+    }
+    return 0;
 }
 
 void CG_DrawPlayerEntInfo()
@@ -433,11 +515,7 @@ void CG_DrawPlayerEntInfo()
     fX = 56.0;
     fY = (float)cgs.glconfig.vidHeight * 0.5;
 
-    if (cg.clientinfo[iClientNum].team == TEAM_ALLIES) {
-        handle = cgi.R_RegisterShader("textures/hud/allies");
-    } else if (cg.clientinfo[iClientNum].team == TEAM_AXIS) {
-        handle = cgi.R_RegisterShader("textures/hud/axis");
-    }
+    handle = CG_TeamHudIcon(cg.clientinfo[iClientNum].team);
 
     if (handle) {
         cgi.R_SetColor(0);
@@ -495,12 +573,7 @@ void CG_UpdateAttackerDisplay()
     if (cgs.gametype > GT_FFA) {
         qhandle_t handle;
 
-        handle = 0;
-        if (cg.clientinfo[iClientNum].team == TEAM_ALLIES) {
-            handle = cgi.R_RegisterShader("textures/hud/allies");
-        } else if (cg.clientinfo[iClientNum].team == TEAM_AXIS) {
-            handle = cgi.R_RegisterShader("textures/hud/axis");
-        }
+        handle = CG_TeamHudIcon(cg.clientinfo[iClientNum].team);
 
         if (handle) {
             cgi.R_SetColor(0);

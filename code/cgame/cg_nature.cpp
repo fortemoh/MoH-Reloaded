@@ -33,7 +33,10 @@ void RainTouch(ctempmodel_t *ct, trace_t *trace)
 {
     Vector norm, neworg;
 
-    ct->ent.hModel    = cgi.R_RegisterModel("splash_z.spr");
+    if (!cgs.media.splashSpriteModel) {
+        cgs.media.splashSpriteModel = cgi.R_RegisterModel("splash_z.spr");
+    }
+    ct->ent.hModel    = cgs.media.splashSpriteModel;
     ct->cgd.velocity  = vec_zero;
     ct->cgd.accel     = vec_zero;
     ct->killTime      = cg.time + 400;
@@ -41,6 +44,7 @@ void RainTouch(ctempmodel_t *ct, trace_t *trace)
     norm.x            = -norm.x;
     norm.y            = -norm.y;
     ct->cgd.angles    = norm.toAngles();
+    ct->lastEntValid  = false;
     ct->ent.scale     = 0.3f;
     ct->cgd.scaleRate = 4.0;
     ct->cgd.flags |= T_FADE;
@@ -75,6 +79,15 @@ void ClientGameCommandManager::InitializeRainCvars()
     }
 
     cg.rain.numshaders = 0;
+}
+
+static char      cg_rainCachedNames[16][MAX_QPATH];
+static qhandle_t cg_rainCachedHandles[16];
+static int       cg_rainCachedCount = 0;
+
+void CG_ResetNatureCaches(void)
+{
+    cg_rainCachedCount = 0;
 }
 
 void CG_Rain(centity_t *cent)
@@ -170,6 +183,27 @@ void CG_Rain(centity_t *cent)
         shadername = cg.rain.shader[0];
     }
 
+    // Cache rain shader handles across frames (reset explicitly in CG_PrepRefresh).
+    qhandle_t rainShader = 0;
+    {
+        qboolean found = qfalse;
+        for (int s = 0; s < cg_rainCachedCount; ++s) {
+            if (!strcmp(cg_rainCachedNames[s], shadername)) {
+                rainShader = cg_rainCachedHandles[s];
+                found      = qtrue;
+                break;
+            }
+        }
+        if (!found) {
+            rainShader = cgi.R_RegisterShader(shadername);
+            if (cg_rainCachedCount < 16) {
+                Q_strncpyz(cg_rainCachedNames[cg_rainCachedCount], shadername, MAX_QPATH);
+                cg_rainCachedHandles[cg_rainCachedCount] = rainShader;
+                cg_rainCachedCount++;
+            }
+        }
+    }
+
     for (i = 0; i < iNumSpawn; ++i) {
         vStart[0] = (float)(iRandom % (int)(vOe[0] + 1.0)) + vOmins[0];
         iRandom   = ((214013u * iRandom + 2531011) >> 16) & 0x7FFF;
@@ -204,31 +238,6 @@ void CG_Rain(centity_t *cent)
             iLife = 10000;
         }
 
-        CG_CreateBeam(
-            vStart,
-            vec_zero,
-            0,
-            1,
-            1.0,
-            cg.rain.width,
-            BEAM_INVERTED_FAST,
-            1000.0,
-            iLife,
-            qtrue,
-            vEnd,
-            0,
-            0,
-            0,
-            1,
-            0,
-            shadername,
-            fcolor,
-            0,
-            0.0,
-            cg.rain.length,
-            1.0,
-            0,
-            "raineffect"
-        );
+        CG_CreateRainDrop(vStart, vEnd, cg.rain.width, iLife, rainShader, fcolor, cg.rain.length);
     }
 }

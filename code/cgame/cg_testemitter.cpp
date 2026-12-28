@@ -1928,6 +1928,7 @@ void CG_TestEmitter_f(void)
     AnglesToAxis(angles, pCurrSpawnthing->axis);
 
     pCurrSpawnthing->cgd.tiki = NULL;
+    commandManager.MarkEmitterCacheDirty();
     CG_SetTestEmitterValues();
 
     pCurrCommand    = NULL;

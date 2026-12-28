@@ -233,6 +233,9 @@ static void CG_TransitionSnapshot(qboolean differentServer)
         cent->snapShotTime = cg.snap->serverTime;
     }
 
+    // Entities moved from nextState to currentState; drop any cached solid poses.
+    CG_InvalidateSolidSoA();
+
     for (i = 0; i < cg.snap->number_of_sounds; i++) {
         CG_ProcessSound(&cg.snap->sounds[i]);
     }

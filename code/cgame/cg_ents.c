@@ -527,8 +527,21 @@ may then move where another player is drawn
 */
 void CG_CalcEntityLerpPositions(centity_t *cent)
 {
+    vec3_t         oldNetOrigin, oldAngles;
+    const qboolean isSolid = (cent->currentState.solid != 0);
+
+    if (isSolid) {
+        VectorCopy(cent->netLerpOrigin, oldNetOrigin);
+        VectorCopy(cent->lerpAngles, oldAngles);
+    }
+
     CG_CalcEntityNetLerpPositions(cent);
     CG_RP_UpdateEntity(cent);
+
+    if (isSolid
+        && (!VectorCompare(oldNetOrigin, cent->netLerpOrigin) || !VectorCompare(oldAngles, cent->lerpAngles))) {
+        CG_InvalidateSolidSoA();
+    }
 }
 
 /*
@@ -636,4 +649,6 @@ void CG_AddPacketEntities(void)
     for (int i = 0; i < numBeams; ++i) {
         CG_MultiBeam(&cg_entities[beams[i]]);
     }
+
+    CG_InvalidateSolidSoA();
 }

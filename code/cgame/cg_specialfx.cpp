@@ -1103,8 +1103,6 @@ void CG_Splash(centity_t *cent)
     float   dist;
     float   time_required;
 
-    spawnthing_t m_ripple;
-
     if (!cg_shadows->integer) {
         return;
     }

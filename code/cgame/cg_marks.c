@@ -49,6 +49,7 @@ markPoly_t *cg_freeMarkPolys; // single linked list
 markObj_t   cg_activeMarkObjs;
 markObj_t  *cg_freeMarkObjs;
 treadMark_t cg_treadMarks[MAX_TREAD_MARKS];
+static int  cg_numActiveTreadMarks;
 
 markPoly_t *cg_markPolys;
 int         cg_iNumMarkPolys;
@@ -270,9 +271,14 @@ qboolean CG_UpdateMarkPosition(markObj_t *pMark)
     vec3_t pt;
     int    iIndex;
 
-    iIndex = pMark->markPolys->iIndex;
+    iIndex = pMark->iEntityIndex;
     if (!CG_GetMarkInlineModelOrientation(iIndex)) {
         return qfalse;
+    }
+
+    if (pMark->hasLastEntPose && VectorCompare(pMark->lastEntOrigin, cg_vEntOrigin)
+        && VectorCompare(pMark->lastEntAngles, cg_vEntAngles)) {
+        return qtrue;
     }
 
     VectorCopy(pMark->markPolys->verts[0].xyz, v);
@@ -287,6 +293,9 @@ qboolean CG_UpdateMarkPosition(markObj_t *pMark)
     }
 
     pMark->leafnum = cgi.CM_PointLeafnum(pt);
+    VectorCopy(cg_vEntOrigin, pMark->lastEntOrigin);
+    VectorCopy(cg_vEntAngles, pMark->lastEntAngles);
+    pMark->hasLastEntPose = qtrue;
 
     return qtrue;
 }
@@ -396,8 +405,10 @@ void CG_InitMarks(void)
     }
     cg_markObjs[i].nextMark = NULL;
 
-    cg_iNumFreeMarkObjs  = iMaxMarks;
-    cg_bMarksInitialized = qtrue;
+    cg_iNumFreeMarkObjs    = iMaxMarks;
+    cg_bMarksInitialized   = qtrue;
+    cg_numActiveTreadMarks = 0;
+    memset(cg_treadMarks, 0, sizeof(cg_treadMarks));
 }
 
 /*
@@ -787,10 +798,12 @@ void CG_AssembleFinalMarks(
             break;
         }
 
-        pMark->time       = cg.time;
-        pMark->alphaFade  = alphaFade;
-        pMark->markShader = markShader;
-        pMark->fadein     = fadein;
+        pMark->time           = cg.time;
+        pMark->alphaFade      = alphaFade;
+        pMark->markShader     = markShader;
+        pMark->fadein         = fadein;
+        pMark->iEntityIndex   = (iGroup < 0) ? iGroup : 0;
+        pMark->hasLastEntPose = qfalse;
         VectorCopy(pos, pMark->pos);
         pMark->radius = radius;
 
@@ -923,7 +936,7 @@ void CG_AddMarks(void)
             continue;
         }
 
-        if (pMark->markPolys->iIndex < 0 && !CG_UpdateMarkPosition(pMark)) {
+        if (pMark->iEntityIndex < 0 && !CG_UpdateMarkPosition(pMark)) {
             if (pMark->lastVisTime < cg.time - 3000) {
                 CG_FreeMarkObj(pMark);
             }
@@ -934,7 +947,7 @@ void CG_AddMarks(void)
             continue;
         }
 
-        if (pMark->markPolys->iIndex < 0) {
+        if (pMark->iEntityIndex < 0) {
             vec3_t vWorldPos;
             CG_FragmentPosToWorldPos(pMark->pos, vWorldPos);
             if (CG_FrustumCullSphere(vWorldPos, pMark->radius)) {
@@ -1044,6 +1057,7 @@ int CG_StartTreadMark(int iReference, qhandle_t treadShader, const vec3_t vStart
 
     memset(pTread, 0, sizeof(*pTread));
     pTread->iState           = 1;
+    cg_numActiveTreadMarks++;
     pTread->iReferenceNumber = iReference;
     pTread->iLastTime        = cg.time;
     pTread->hTreadShader     = treadShader;
@@ -1446,6 +1460,10 @@ void CG_AddTreadMarks()
     vec3_t       vPos, vEnd;
     int          i;
 
+    if (!cg_treadmark_test->integer && cg_numActiveTreadMarks <= 0) {
+        return;
+    }
+
     if (cg_treadmark_test->integer) {
         VectorCopy(cg.predicted_player_state.origin, vPos);
         VectorCopy(vPos, vEnd);
@@ -1485,6 +1503,9 @@ void CG_AddTreadMarks()
             }
             CG_MakeTreadMarkDecal(pTread, qfalse, qfalse);
             pTread->iState = 0;
+            if (cg_numActiveTreadMarks > 0) {
+                cg_numActiveTreadMarks--;
+            }
         } else {
             if (pTread->iState == 3) {
                 CG_MakeTreadMarkDecal(pTread, qtrue, qtrue);

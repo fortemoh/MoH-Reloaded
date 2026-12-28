@@ -613,12 +613,19 @@ void CG_PrepRefresh(void)
     cgs.media.shadowMarkShader         = cgi.R_RegisterShader("markShadow");
     cgs.media.footShadowMarkShader     = cgi.R_RegisterShader("footShadow");
     cgs.media.wakeMarkShader           = cgi.R_RegisterShader("ripple.spr");
+    cgs.media.blastMarkShader          = cgi.R_RegisterShader("blastmark");
+    cgs.media.splashSpriteModel        = cgi.R_RegisterModel("splash_z.spr");
+    cgs.media.beamShader               = cgi.R_RegisterShader("beamshader");
     cgs.media.backTileShader           = cgi.R_RegisterShader("gfx/2d/backtile");
     cgs.media.hudDrawFont              = cgi.R_LoadFont("verdana-14");
     cgs.media.attackerFont             = cgi.R_LoadFont("facfont-20");
     // (the Original HUD's team icons, loaded with the level)
-    cgi.R_RegisterShader("textures/hud/allies");
-    cgi.R_RegisterShader("textures/hud/axis");
+    cgs.media.alliesHudIcon = cgi.R_RegisterShader("textures/hud/allies");
+    cgs.media.axisHudIcon   = cgi.R_RegisterShader("textures/hud/axis");
+
+    // Invalidate renderer/TIKI handle caches that must not survive vid_restart or SP reloads
+    CG_ResetFootTagCache();
+    CG_ResetNatureCaches();
 
     // go through all the configstrings and process them
     for (i = CS_SYSTEMINFO + 1; i < MAX_CONFIGSTRINGS; i++) {
@@ -764,6 +771,8 @@ void CG_Init(clientGameImport_t *imported, int serverMessageNum, int serverComma
 
     memset(&cg, 0, sizeof(cg));
     memset(&cgs, 0, sizeof(cgs));
+    CG_ResetFootTagCache();
+    CG_ResetNatureCaches();
     // clear fog values
     cg.farclipOverride = 0;
     cg.farplaneColorOverride[0] = -1;
@@ -827,6 +836,8 @@ Called before every level change or subsystem restart
 */
 void CG_Shutdown(void)
 {
+    CG_ResetFootTagCache();
+    CG_ResetNatureCaches();
     L_ShutdownEvents();
     // Shutdown radar
     cgi.CL_InitRadar(NULL, NULL, -1);

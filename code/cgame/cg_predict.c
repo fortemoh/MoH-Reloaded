@@ -32,6 +32,28 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "cg_local.h"
 #include "cg_remotepredict.h"
 #include "../fgame/bg_speed.h"
+#if defined(__aarch64__) || defined(__ARM_NEON)
+#include <arm_neon.h>
+#elif defined(_M_ARM64)
+#include <arm64_neon.h>
+#endif
+
+#if defined(_MSC_VER)
+#include <intrin.h>
+#define CG_ALIGN64 __declspec(align(64))
+static __forceinline int CG_CTZ32(uint32_t m)
+{
+    unsigned long idx = 0;
+    _BitScanForward(&idx, m);
+    return (int)idx;
+}
+#else
+#define CG_ALIGN64 __attribute__((aligned(64)))
+static inline int CG_CTZ32(uint32_t m)
+{
+    return __builtin_ctz(m);
+}
+#endif
 
 static pmove_t  cg_pmove;
 static int      cg_moveTime; // Added: the serverTime of the command being predicted, 0 outside of one
@@ -43,6 +65,145 @@ static int      cg_jumpTime;   // the command time of the server's frame that st
 static int        cg_numSolidEntities;
 static centity_t *cg_solidEntities[MAX_ENTITIES_IN_SNAPSHOT];
 static int        cg_numTriggerEntities;
+
+#define CG_MAX_SOLIDS_PAD (((MAX_ENTITIES_IN_SNAPSHOT) + 3) & ~3)
+
+typedef struct {
+    qboolean     valid;
+    int          count;
+    int          countPad4;
+    CG_ALIGN64 float wminX[CG_MAX_SOLIDS_PAD];
+    CG_ALIGN64 float wmaxX[CG_MAX_SOLIDS_PAD];
+    CG_ALIGN64 float wminY[CG_MAX_SOLIDS_PAD];
+    CG_ALIGN64 float wmaxY[CG_MAX_SOLIDS_PAD];
+    CG_ALIGN64 float wminZ[CG_MAX_SOLIDS_PAD];
+    CG_ALIGN64 float wmaxZ[CG_MAX_SOLIDS_PAD];
+    float        bmin[CG_MAX_SOLIDS_PAD][3];
+    float        bmax[CG_MAX_SOLIDS_PAD][3];
+    float        orig[CG_MAX_SOLIDS_PAD][3];
+    int          number[CG_MAX_SOLIDS_PAD];
+    byte         isBModel[CG_MAX_SOLIDS_PAD];
+    byte         hasLinkAngles[CG_MAX_SOLIDS_PAD];
+    clipHandle_t cmodel[CG_MAX_SOLIDS_PAD];
+    centity_t   *cent[CG_MAX_SOLIDS_PAD];
+} cgSolidSoA_t;
+
+typedef struct {
+    int          number;
+    clipHandle_t cmodel;
+    vec3_t       origin;
+    vec3_t       angles;
+} cgSolidBModel_t;
+
+static qboolean        cg_solidSoAEnabled;
+static cgSolidSoA_t    cg_solidSoA;
+static qboolean        cg_solidBModelsValid;
+static int             cg_numSolidBModels;
+static cgSolidBModel_t cg_solidBModels[MAX_ENTITIES_IN_SNAPSHOT];
+
+void CG_InvalidateSolidSoA(void)
+{
+    cg_solidSoA.valid    = qfalse;
+    cg_solidBModelsValid = qfalse;
+}
+
+static void CG_RebuildSolidBModels(void)
+{
+    int i;
+    cg_numSolidBModels = 0;
+
+    for (i = 0; i < cg_numSolidEntities; i++) {
+        const centity_t     *cent = cg_solidEntities[i];
+        const entityState_t *ent  = &cent->currentState;
+        clipHandle_t         cmodel;
+
+        if (ent->solid != SOLID_BMODEL) {
+            continue;
+        }
+        cmodel = cgi.CM_InlineModel(ent->modelindex);
+        if (!cmodel) {
+            continue;
+        }
+        {
+            cgSolidBModel_t *bm = &cg_solidBModels[cg_numSolidBModels++];
+            bm->number          = ent->number;
+            bm->cmodel          = cmodel;
+            VectorCopy(ent->origin, bm->origin);
+            VectorCopy(ent->angles, bm->angles);
+        }
+    }
+    cg_solidBModelsValid = qtrue;
+}
+
+static void CG_RebuildSolidSoA(void)
+{
+    int i;
+
+    cg_solidSoA.count     = cg_numSolidEntities;
+    cg_solidSoA.countPad4 = (cg_numSolidEntities + 3) & ~3;
+
+    for (i = 0; i < cg_numSolidEntities; i++) {
+        centity_t           *cent = cg_solidEntities[i];
+        const entityState_t *ent  = &cent->currentState;
+
+        cg_solidSoA.cent[i]          = cent;
+        cg_solidSoA.number[i]        = ent->number;
+        cg_solidSoA.hasLinkAngles[i] = (ent->eFlags & EF_LINKANGLES) ? 1 : 0;
+        VectorCopy(cent->netLerpOrigin, cg_solidSoA.orig[i]);
+
+        if (ent->solid == SOLID_BMODEL) {
+            clipHandle_t cm = cgi.CM_InlineModel(ent->modelindex);
+            cg_solidSoA.isBModel[i] = 1;
+            cg_solidSoA.cmodel[i]   = cm;
+            VectorClear(cg_solidSoA.bmin[i]);
+            VectorClear(cg_solidSoA.bmax[i]);
+            if (cm) {
+                // Do not pre-cull SOLID_BMODEL from renderer bounds: CM already
+                // applies its certified brushBoundsValid broadphase safely.
+                cg_solidSoA.wminX[i] = cg_solidSoA.wminY[i] = cg_solidSoA.wminZ[i] = -1e30f;
+                cg_solidSoA.wmaxX[i] = cg_solidSoA.wmaxY[i] = cg_solidSoA.wmaxZ[i] =  1e30f;
+            } else {
+                cg_solidSoA.wminX[i] = cg_solidSoA.wminY[i] = cg_solidSoA.wminZ[i] =  1e30f;
+                cg_solidSoA.wmaxX[i] = cg_solidSoA.wmaxY[i] = cg_solidSoA.wmaxZ[i] = -1e30f;
+            }
+        } else {
+            vec3_t bmins, bmaxs;
+            cg_solidSoA.isBModel[i] = 0;
+            cg_solidSoA.cmodel[i]   = 0;
+            IntegerToBoundingBox(ent->solid, bmins, bmaxs);
+            VectorCopy(bmins, cg_solidSoA.bmin[i]);
+            VectorCopy(bmaxs, cg_solidSoA.bmax[i]);
+            if (cg_solidSoA.hasLinkAngles[i]) {
+                // Stock never pre-culls EF_LINKANGLES non-bmodels.
+                cg_solidSoA.wminX[i] = cg_solidSoA.wminY[i] = cg_solidSoA.wminZ[i] = -1e30f;
+                cg_solidSoA.wmaxX[i] = cg_solidSoA.wmaxY[i] = cg_solidSoA.wmaxZ[i] =  1e30f;
+            } else {
+                cg_solidSoA.wminX[i] = cent->netLerpOrigin[0] + bmins[0];
+                cg_solidSoA.wmaxX[i] = cent->netLerpOrigin[0] + bmaxs[0];
+                cg_solidSoA.wminY[i] = cent->netLerpOrigin[1] + bmins[1];
+                cg_solidSoA.wmaxY[i] = cent->netLerpOrigin[1] + bmaxs[1];
+                cg_solidSoA.wminZ[i] = cent->netLerpOrigin[2] + bmins[2];
+                cg_solidSoA.wmaxZ[i] = cent->netLerpOrigin[2] + bmaxs[2];
+            }
+        }
+    }
+
+    for (i = cg_solidSoA.count; i < cg_solidSoA.countPad4; i++) {
+        cg_solidSoA.wminX[i] = cg_solidSoA.wminY[i] = cg_solidSoA.wminZ[i] = NAN;
+        cg_solidSoA.wmaxX[i] = cg_solidSoA.wmaxY[i] = cg_solidSoA.wmaxZ[i] = NAN;
+        cg_solidSoA.number[i] = -1;
+    }
+
+    cg_solidSoA.valid = qtrue;
+}
+
+#if defined(__aarch64__) || defined(_M_ARM64)
+static inline uint32_t CG_NeonMoveMaskU32(uint32x4_t m)
+{
+    static const uint32x4_t bits = {1, 2, 4, 8};
+    return vaddvq_u32(vandq_u32(m, bits));
+}
+#endif
 
 // Incremental closed-command prediction cache (Job 3):
 // Caches predicted state across frames while the base snapshot is unchanged,
@@ -246,7 +407,7 @@ static qboolean CG_PredictSolidAffectsTraj(
         }
         VectorAdd(rmins, cent->netLerpOrigin, rmins);
         VectorAdd(rmaxs, cent->netLerpOrigin, rmaxs);
-        if (CG_PredictBoxesOverlap3D(rmins, rmaxs, cache->trajMin, cache->trajMax, 2.0f)) {
+        if (CG_PredictBoxesOverlap3D(rmins, rmaxs, cache->trajMin, cache->trajMax, (ent->eFlags & EF_LINKANGLES) ? 32.0f : 2.0f)) {
             return qtrue;
         }
 
@@ -416,6 +577,10 @@ void CG_BuildSolidList(void)
 
     cg_numSolidEntities   = 0;
     cg_numTriggerEntities = 0;
+    cg_numSolidBModels    = 0;
+    cg_solidBModelsValid  = qfalse;
+    cg_solidSoAEnabled    = qtrue;
+    cg_solidSoA.valid     = qfalse;
 
     if (cg.nextSnap && !cg.nextFrameTeleport && !cg.thisFrameTeleport) {
         snap = cg.nextSnap;
@@ -558,6 +723,136 @@ void CG_ClipMoveToEntities(
                               && (!cylinder || maxs[0] <= maxs[1]);
     const float x0 = Q_min(start[0], end[0]), x1 = Q_max(start[0], end[0]);
     const float y0 = Q_min(start[1], end[1]), y1 = Q_max(start[1], end[1]);
+
+    if (cg_solidSoAEnabled && centered) {
+        const float margin = 2.0f;
+        const float xyPad  = cg_moveTime ? 258.0f : margin;
+        const float z0     = Q_min(start[2], end[2]);
+        const float z1     = Q_max(start[2], end[2]);
+        float       tx0, tx1, ty0, ty1, tz0, tz1;
+
+        if (!cg_solidSoA.valid) {
+            CG_RebuildSolidSoA();
+        }
+
+        tx0 = x0 + mins[0] - xyPad;
+        tx1 = x1 + maxs[0] + xyPad;
+        ty0 = y0 + mins[1] - xyPad;
+        ty1 = y1 + maxs[1] + xyPad;
+        tz0 = z0 + mins[2] - margin;
+        tz1 = z1 + maxs[2] + margin;
+#if defined(__aarch64__) || defined(_M_ARM64)
+        const float32x4_t vtx0 = vdupq_n_f32(tx0), vtx1 = vdupq_n_f32(tx1);
+        const float32x4_t vty0 = vdupq_n_f32(ty0), vty1 = vdupq_n_f32(ty1);
+        const float32x4_t vtz0 = vdupq_n_f32(tz0), vtz1 = vdupq_n_f32(tz1);
+#endif
+
+#if defined(__aarch64__) || defined(_M_ARM64)
+        for (i = 0; i < cg_solidSoA.countPad4; i += 4) {
+            uint32x4_t ok = vandq_u32(
+                vandq_u32(
+                    vcleq_f32(vld1q_f32(cg_solidSoA.wminX + i), vtx1),
+                    vcgeq_f32(vld1q_f32(cg_solidSoA.wmaxX + i), vtx0)
+                ),
+                vandq_u32(
+                    vcleq_f32(vld1q_f32(cg_solidSoA.wminY + i), vty1),
+                    vcgeq_f32(vld1q_f32(cg_solidSoA.wmaxY + i), vty0)
+                )
+            );
+            if (!cg_moveTime) {
+                ok = vandq_u32(
+                    ok,
+                    vandq_u32(
+                        vcleq_f32(vld1q_f32(cg_solidSoA.wminZ + i), vtz1),
+                        vcgeq_f32(vld1q_f32(cg_solidSoA.wmaxZ + i), vtz0)
+                    )
+                );
+            }
+            uint32_t m = CG_NeonMoveMaskU32(ok);
+            while (m) {
+                const int lane = CG_CTZ32(m);
+                const int idx  = i + lane;
+                m &= m - 1;
+                if (idx >= cg_solidSoA.count) {
+                    continue;
+                }
+#else
+        for (i = 0; i < cg_solidSoA.count; i++) {
+            const int idx = i;
+            if (cg_solidSoA.wminX[idx] > tx1 || cg_solidSoA.wmaxX[idx] < tx0
+                || cg_solidSoA.wminY[idx] > ty1 || cg_solidSoA.wmaxY[idx] < ty0) {
+                continue;
+            }
+            if (!cg_moveTime && (cg_solidSoA.wminZ[idx] > tz1 || cg_solidSoA.wmaxZ[idx] < tz0)) {
+                continue;
+            }
+            {
+#endif
+                if (cg_solidSoA.number[idx] == skipNumber) {
+                    continue;
+                }
+
+                cent = cg_solidSoA.cent[idx];
+                met  = qfalse;
+                if (cg_solidSoA.isBModel[idx]) {
+                    cmodel = cg_solidSoA.cmodel[idx];
+                    if (!cmodel) {
+                        continue;
+                    }
+                } else {
+                    const float *sbmins, *sbmaxs;
+                    if (!(mask & CONTENTS_BBOX)) {
+                        continue;
+                    }
+                    sbmins = cg_solidSoA.bmin[idx];
+                    sbmaxs = cg_solidSoA.bmax[idx];
+                    if (!cg_solidSoA.hasLinkAngles[idx]) {
+                        const float *o = cg_solidSoA.orig[idx];
+                        float        gap;
+                        if (cg_moveTime && fabs(start[0] - o[0]) < 256.0f && fabs(start[1] - o[1]) < 256.0f
+                            && CG_MoveMeets(cent, start, mins, maxs, sbmins, sbmaxs, origin)) {
+                            met         = qtrue;
+                            cg_moveNear = qtrue;
+                            o           = origin;
+                        }
+                        gap = Q_max(
+                            Q_max((x0 - o[0]) + mins[0] - sbmaxs[0], sbmins[0] - ((x1 - o[0]) + maxs[0])),
+                            Q_max((y0 - o[1]) + mins[1] - sbmaxs[1], sbmins[1] - ((y1 - o[1]) + maxs[1]))
+                        );
+                        if (met && gap <= 8.0f) {
+                            cg_moveMet = qtrue;
+                        }
+                        if (gap > (met && x0 == x1 && y0 == y1 ? 0.05f : 2.0f)) {
+                            continue;
+                        }
+                        if (z0 + mins[2] > o[2] + sbmaxs[2] + margin || z1 + maxs[2] < o[2] + sbmins[2] - margin) {
+                            continue;
+                        }
+                    }
+                    cmodel = cgi.CM_TempBoxModel(sbmins, sbmaxs, CONTENTS_BBOX);
+                }
+
+                if (!met) {
+                    VectorCopy(cg_solidSoA.orig[idx], origin);
+                }
+                if (cg_solidSoA.hasLinkAngles[idx]) {
+                    VectorCopy(cent->lerpAngles, angles);
+                } else {
+                    VectorClear(angles);
+                }
+
+                cgi.CM_TransformedBoxTrace(&trace, start, end, mins, maxs, cmodel, mask, origin, angles, cylinder);
+
+                if (trace.allsolid || trace.fraction < tr->fraction) {
+                    trace.entityNum = cg_solidSoA.number[idx];
+                    *tr             = trace;
+                } else if (trace.startsolid) {
+                    tr->startsolid = qtrue;
+                }
+            }
+        }
+        return;
+    }
 
     for (i = 0; i < cg_numSolidEntities; i++) {
         cent = cg_solidEntities[i];
@@ -789,6 +1084,20 @@ int CG_PointContents(const vec3_t point, int passEntityNum)
     int            contents;
 
     contents = cgi.CM_PointContents(point, 0);
+
+    if (cg_solidSoAEnabled) {
+        if (!cg_solidBModelsValid) {
+            CG_RebuildSolidBModels();
+        }
+        for (i = 0; i < cg_numSolidBModels; i++) {
+            const cgSolidBModel_t *bm = &cg_solidBModels[i];
+            if (bm->number == passEntityNum) {
+                continue;
+            }
+            contents |= cgi.CM_TransformedPointContents(point, bm->cmodel, bm->origin, bm->angles);
+        }
+        return contents;
+    }
 
     for (i = 0; i < cg_numSolidEntities; i++) {
         cent = cg_solidEntities[i];
@@ -1371,6 +1680,7 @@ void CG_PredictPlayerState(void)
     int           weapon;
 
     cg.hyperspace = qfalse; // will be set if touching a trigger_teleport
+    CG_InvalidateSolidSoA();
 
     // if this is the first frame we must guarantee
     // predicted_player_state is valid even if there is some

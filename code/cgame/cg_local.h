@@ -178,6 +178,10 @@ extern "C" {
         int markShader;
         int alphaFade;
         int fadein;
+        int iEntityIndex;
+        vec3_t lastEntOrigin;
+        vec3_t lastEntAngles;
+        qboolean hasLastEntPose;
         markPoly_t* markPolys;
     } markObj_t;
 
@@ -371,6 +375,11 @@ extern "C" {
         qhandle_t     shadowMarkShader;
         qhandle_t     footShadowMarkShader;
         qhandle_t     wakeMarkShader;
+        qhandle_t     blastMarkShader;
+        qhandle_t     splashSpriteModel;
+        qhandle_t     beamShader;
+        qhandle_t     alliesHudIcon;
+        qhandle_t     axisHudIcon;
         fontheader_t *hudDrawFont;
         fontheader_t *attackerFont;
         // looked up by name at their first use in the level
@@ -672,6 +681,7 @@ extern "C" {
     void CG_HudDrawShader(int iInfo);
     void CG_HudDrawFont(int iInfo);
     void CG_RefreshHudDrawElements();
+    void CG_HudDrawMarkDirty(void);
     void CG_HudDrawElements();
     void CG_InitializeObjectives();
     void CG_UpdateCrosshair(void);
@@ -709,6 +719,7 @@ extern "C" {
     // cg_predict.c
     //
     void CG_BuildSolidList(void);
+    void CG_InvalidateSolidSoA(void);
     int CG_GetBrushEntitiesInBounds(int iMaxEnts, centity_t** pEntList, const vec3_t vMins, const vec3_t vMaxs);
     int  CG_PointContents(const vec3_t point, int passEntityNum);
     void CG_ClipMoveToEntities(
@@ -876,6 +887,12 @@ extern "C" {
     void CG_Player(centity_t *cent);
 
     //
+    // cg_snapshot.c
+    //
+    void                 CG_ResetFootTagCache(void);
+    void                 CG_ResetNatureCaches(void);
+
+    //
     // cg_sound.cpp
     //
     void CG_ProcessSound(server_sound_t *sound);
@@ -916,6 +933,15 @@ extern "C" {
         float         endalpha,
         int           renderfx,
         const char    *name
+    );
+    void CG_CreateRainDrop(
+        const vec3_t start,
+        const vec3_t end,
+        float        scale,
+        int          life,
+        qhandle_t    beamshader,
+        const float  modulate[4],
+        int          toggledelay
     );
 
     void CG_KillBeams(int entity_number);

@@ -752,6 +752,9 @@ private:
     int                       m_iAllocatedvsssources;
     spawnthing_t             *m_spawnthing;
     Container<spawnthing_t *> m_emitters; // Global emitters set up by client commands
+    Container<dtiki_t *>      m_emitterTikis;
+    uint64_t                  m_emitterTikiBloom;
+    bool                      m_emitterCacheDirty;
     int                       m_seed;
     commandthing_t            m_command_time_manager; // Keeps track of entity numbers and the last
                                                       // time they executed particular commands
@@ -769,6 +772,12 @@ private:
     void          StartBlock(Event *ev);
     void          EndBlock(Event *ev);
     void          UpdateSpawnThing(spawnthing_t *ep);
+    void          RebuildEmitterCache();
+    static inline uint64_t EmitterTikiMask(const dtiki_t *tiki)
+    {
+        const uint64_t h = (((uint64_t)(uintptr_t)tiki >> 4) * 0x9e3779b97f4a7c15ULL) >> 52;
+        return (1ULL << (h & 63)) | (1ULL << ((h >> 6) & 63));
+    }
     void          EmitterStartOff(Event *ev);
     void          SetAlpha(Event *ev);
     void          SetDieTouch(Event *ev);
@@ -989,6 +998,7 @@ public:
     void ResetTreadMarkSources(Event *ev);
     void InitializeRainCvars();
     void InitializeBeams();
+    void MarkEmitterCacheDirty();
 
     //
     // archive stuff

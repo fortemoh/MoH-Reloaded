@@ -37,6 +37,9 @@ public:
     qhandle_t hModel;
     int       endtime;
     Vector    start, end;
+    vec3_t    invDelta;
+    vec3_t    invStep;
+    qboolean  invCached;
     float     scale;
     float     alpha;
     int       flags;
@@ -86,6 +89,9 @@ beam_t::beam_t()
     active          = 0;
     alphastep       = 0;
     renderfx        = 0;
+    invCached       = qfalse;
+    VectorClear(invDelta);
+    VectorClear(invStep);
     memset(shaderRGBA, 0, 4);
     next = NULL;
     prev = NULL;
@@ -975,11 +981,19 @@ void CG_AddBeams(void)
     byte    color[4];
     float   fade;
 
+    // Precompute view frustum tangents and secants once per frame for exact rain/beam culling.
+    const float tanHalfFovX = tanf(DEG2RAD(cg.refdef.fov_x * 0.5f));
+    const float tanHalfFovY = tanf(DEG2RAD(cg.refdef.fov_y * 0.5f));
+    const float secHalfFovX = sqrtf(1.0f + tanHalfFovX * tanHalfFovX);
+    const float secHalfFovY = sqrtf(1.0f + tanHalfFovY * tanHalfFovY);
+
     for (i = 0, b = cl_active_beams; b; i++, b = bNext) {
         bNext = b->next;
         // If no model is set or the endtime < current time remove the whole beam entity
         if (!b->hModel || b->endtime < cg.time) {
-            RemoveBeamList(b->entity);
+            if (beamManager.NumObjects()) {
+                RemoveBeamList(b->entity);
+            }
             b->entity  = ENTITYNUM_NONE;
             b->endtime = 0;
             if (b->next) {
@@ -1119,14 +1133,38 @@ void CG_AddBeams(void)
                 );
             } else if (b->flags & BEAM_INVERTED_FAST) {
                 vec3_t vCurrStart, vCurrEnd;
-                vec3_t vDir;
+                vec3_t toDrop;
+                float  fwd, margin;
 
-                // Calculate the direction
-                VectorSubtract(b->end, b->start, vDir);
+                if (b->invCached) {
+                    VectorMA(b->start, 1.0f - fade, b->invDelta, vCurrEnd);
+                    VectorAdd(vCurrEnd, b->invStep, vCurrStart);
+                } else {
+                    vec3_t vDir;
 
-                VectorMA(b->start, 1.0 - fade, vDir, vCurrEnd);
-                VectorNormalizeFast(vDir);
-                VectorMA(vCurrEnd, -b->toggledelay, vDir, vCurrStart);
+                    VectorSubtract(b->end, b->start, vDir);
+                    VectorMA(b->start, 1.0f - fade, vDir, vCurrEnd);
+                    VectorNormalizeFast(vDir);
+                    VectorMA(vCurrEnd, -b->toggledelay, vDir, vCurrStart);
+                }
+
+                // Fast frustum reject before building billboard verts and crossing into renderer.
+                if (!(b->flags & BEAM_PERSIST_EFFECT)) {
+                    margin = (float)abs(b->toggledelay) + fabsf(b->scale) + 8.0f;
+                    VectorSubtract(vCurrEnd, cg.refdef.vieworg, toDrop);
+                    fwd = DotProduct(toDrop, cg.refdef.viewaxis[0]);
+                    if (fwd < -margin) {
+                        continue;
+                    }
+                    if (fwd > 0.0f) {
+                        const float side = fabsf(DotProduct(toDrop, cg.refdef.viewaxis[1]));
+                        const float upv  = fabsf(DotProduct(toDrop, cg.refdef.viewaxis[2]));
+                        if (side > fwd * tanHalfFovX + margin * secHalfFovX
+                            || upv > fwd * tanHalfFovY + margin * secHalfFovY) {
+                            continue;
+                        }
+                    }
+                }
 
                 CG_BuildRendererBeam_Fast(
                     vCurrStart,
@@ -1249,6 +1287,16 @@ void CG_CreateBeam(
 
                     VectorCopy(start, b->start);
                     VectorCopy(end, b->end);
+                    if (flags & BEAM_INVERTED_FAST) {
+                        vec3_t vDir;
+                        VectorSubtract(end, start, b->invDelta);
+                        VectorCopy(b->invDelta, vDir);
+                        VectorNormalizeFast(vDir);
+                        VectorScale(vDir, (float)-b->toggledelay, b->invStep);
+                        b->invCached = qtrue;
+                    } else {
+                        b->invCached = qfalse;
+                    }
                     return;
                 }
             }
@@ -1287,7 +1335,13 @@ void CG_CreateBeam(
         b->active          = true;
         b->toggledelay     = toggledelay;
         b->renderfx        = renderfx;
-        b->name            = name;
+        if (!name || !name[0]) {
+            if (b->name.length() != 0) {
+                b->name = "";
+            }
+        } else if (strcmp(b->name.c_str(), name) != 0) {
+            b->name = name;
+        }
 
         // take the alpha from the entity if less than 1, else grab it from the client commands version
         if (alpha < 1) {
@@ -1305,17 +1359,95 @@ void CG_CreateBeam(
 
         VectorCopy(start, b->start);
         VectorCopy(end, b->end);
+        if (flags & BEAM_INVERTED_FAST) {
+            vec3_t vDir;
+            VectorSubtract(end, start, b->invDelta);
+            VectorCopy(b->invDelta, vDir);
+            VectorNormalizeFast(vDir);
+            VectorScale(vDir, (float)-toggledelay, b->invStep);
+            b->invCached = qtrue;
+        } else {
+            b->invCached = qfalse;
+        }
         return;
     }
     return;
 }
 
+void CG_CreateRainDrop(
+    const vec3_t start,
+    const vec3_t end,
+    float        scale,
+    int          life,
+    qhandle_t    beamshader,
+    const float  modulate[4],
+    int          toggledelay
+)
+{
+    beam_t *b;
+    vec3_t  vDir;
+
+    if (!cl_free_beams) {
+        return;
+    }
+
+    b             = cl_free_beams;
+    cl_free_beams = cl_free_beams->next;
+
+    if (cl_active_beams) {
+        cl_active_beams->prev = b;
+    }
+
+    b->next         = cl_active_beams;
+    b->prev         = 0;
+    cl_active_beams = b;
+
+    b->entity          = 0;
+    b->endtime         = cg.time + life;
+    b->hModel          = 1;
+    b->alpha           = 1.0f;
+    b->scale           = scale;
+    b->flags           = BEAM_INVERTED_FAST;
+    b->overlap         = 0;
+    b->min_offset      = 0;
+    b->max_offset      = 0;
+    b->beamshader      = beamshader;
+    b->numSubdivisions = 1;
+    b->delay           = 0;
+    b->update_time     = 0;
+    b->life            = (float)life;
+    b->numspherebeams  = 0;
+    b->sphereradius    = 0.0f;
+    b->active          = true;
+    b->toggledelay     = toggledelay;
+    b->renderfx        = 0;
+    b->alphastep       = 0.0f;
+    // Keep canonical "raineffect" name while avoiding per-drop heap allocs when reusing slots.
+    if (strcmp(b->name.c_str(), "raineffect") != 0) {
+        b->name = "raineffect";
+    }
+
+    b->shaderRGBA[3] = (byte)(modulate[3] * 255.0f);
+    for (int i = 0; i < 3; i++) {
+        b->shaderRGBA[i] = (byte)(modulate[i] * (float)b->shaderRGBA[3]);
+    }
+
+    VectorCopy(start, b->start);
+    VectorCopy(end, b->end);
+    VectorSubtract(end, start, b->invDelta);
+    VectorCopy(b->invDelta, vDir);
+    VectorNormalizeFast(vDir);
+    VectorScale(vDir, (float)-toggledelay, b->invStep);
+    b->invCached = qtrue;
+}
+
 void CG_KillBeams(int entity_number)
 {
-    int     i;
     beam_t *b;
+    beam_t *next;
 
-    for (i = 0, b = cl_beams; i < MAX_BEAMS; i++, b++) {
+    for (b = cl_active_beams; b; b = next) {
+        next = b->next;
         if (b->entity == entity_number) {
             b->entity  = ENTITYNUM_NONE;
             b->endtime = 0;

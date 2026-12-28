@@ -30,6 +30,9 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #endif
 
 #include "q_shared.h"
+#if defined(__aarch64__) || defined(_M_ARM64)
+#include <arm_neon.h>
+#endif
 
 #define X 0
 #define Y 1
@@ -738,8 +741,7 @@ AnglesToAxis
 */
 void AnglesToAxis( const vec3_t angles, vec3_t axis[3] ) {
 	float		angle;
-	static float		sr, sp, sy, cr, cp, cy;
-	// static to help MS compiler fp bugs
+	float		sr, sp, sy, cr, cp, cy;
 
 	angle = angles[ YAW ] * ( M_PI * 2 / 360 );
 	sy = sin( angle );
@@ -1849,6 +1851,20 @@ void SlerpQuaternion
     float res[4]
 )
 {
+#if defined(__aarch64__) || defined(_M_ARM64)
+    // Tier 1 (always-on, bit-exact): NEON fast equality check (handles static/keyframe poses
+    // and negated-hemisphere identical quats without dot product or trig).
+    const float32x4_t vf = vld1q_f32(from);
+    const float32x4_t vt = vld1q_f32(to);
+    if (vminvq_u32(vceqq_f32(vf, vt)) != 0) {
+        vst1q_f32(res, vt);
+        return;
+    }
+    if (vminvq_u32(vceqq_f32(vf, vnegq_f32(vt))) != 0) {
+        vst1q_f32(res, vf);
+        return;
+    }
+#endif
     float		to1[4];
     double	omega, cosom, sinom, scale0, scale1;
 
@@ -2220,8 +2236,7 @@ void Matrix3x3Multiply( const float in1[ 3 ][ 3 ], const float in2[ 3 ][ 3 ], fl
 
 void AngleVectors( const vec3_t angles, vec3_t forward, vec3_t right, vec3_t up ) {
 	float		angle;
-	static float		sr, sp, sy, cr, cp, cy;
-	// static to help MS compiler fp bugs
+	float		sr, sp, sy, cr, cp, cy;
 
 	angle = angles[ YAW ] * ( M_PI * 2 / 360 );
 	sy = sin( angle );
@@ -2260,8 +2275,7 @@ void AngleVectors( const vec3_t angles, vec3_t forward, vec3_t right, vec3_t up 
 void AngleVectorsLeft( const vec3_t angles, vec3_t forward, vec3_t left, vec3_t up )
 {
 	float		angle;
-	static float		sr, sp, sy, cr, cp, cy;
-	// static to help MS compiler fp bugs
+	float		sr, sp, sy, cr, cp, cy;
 
 	angle = angles[ YAW ] * ( M_PI * 2 / 360 );
 	sy = sin( angle );
@@ -3154,9 +3168,7 @@ void MatrixToAngles(const matrix_t m, vec3_t angles)
 
 void MatrixFromAngles(matrix_t m, vec_t pitch, vec_t yaw, vec_t roll)
 {
-	static float    sr, sp, sy, cr, cp, cy;
-
-    // static to help MS compiler fp bugs
+	float    sr, sp, sy, cr, cp, cy;
 	sp = sin(DEG2RAD(pitch));
 	cp = cos(DEG2RAD(pitch));
 
@@ -3834,9 +3846,7 @@ void QuatFromAngles(quat_t q, vec_t pitch, vec_t yaw, vec_t roll)
 	MatrixFromAngles(tmp, pitch, yaw, roll);
 	QuatFromMatrix(q, tmp);
 #else
-	static float    sr, sp, sy, cr, cp, cy;
-
-	// static to help MS compiler fp bugs
+	float    sr, sp, sy, cr, cp, cy;
 	sp = sin(DEG2RAD(pitch));
 	cp = cos(DEG2RAD(pitch));
 

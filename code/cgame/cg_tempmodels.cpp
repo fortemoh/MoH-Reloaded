@@ -99,6 +99,7 @@ void ClientGameCommandManager::FreeTempModel(ctempmodel_t *p)
         // delete unused spawnthings
         if (!p->m_spawnthing->numtempmodels) {
             m_emitters.RemoveObject(p->m_spawnthing);
+            MarkEmitterCacheDirty();
 
             if (p->m_spawnthing == m_spawnthing) {
                 m_spawnthing = NULL;
@@ -176,6 +177,7 @@ void ClientGameCommandManager::FreeSpawnthing(spawnthing_t *sp)
         }
     } else {
         m_emitters.RemoveObject(sp);
+        MarkEmitterCacheDirty();
 
         if (sp == m_spawnthing) {
             m_spawnthing = NULL;
@@ -445,6 +447,7 @@ qboolean ClientGameCommandManager::TempModelRealtimeEffects(ctempmodel_t *p, flo
 
     if (p->cgd.flags2 & T2_SPRITEGRIDLIGHTING) {
         vec3_t vLighting;
+
         cgi.R_GetLightingForSmoke(vLighting, p->ent.origin);
 
         p->ent.shaderRGBA[0] = (int)((float)tempColor[0] * vLighting[0]);
@@ -617,9 +620,9 @@ qboolean ClientGameCommandManager::TempModelPhysics(ctempmodel_t *p, float ftime
     p->cgd.angles[1] = AngleMod(p->cgd.angles[1]);
     p->cgd.angles[2] = AngleMod(p->cgd.angles[2]);
 
-    // Convert to axis
-    if ((p->cgd.flags & (T_ALIGN | T_RANDOMROLL | T_PARENTLINK | T_HARDLINK | T_ANGLES))
-        || (p->cgd.flags2 & T2_AMOVE)) {
+    // Convert to axis (skip redundant AnglesToAxis for settled non-rotating tempmodels)
+    if ((p->cgd.flags & (T_ALIGN | T_RANDOMROLL | T_PARENTLINK | T_HARDLINK)) || (p->cgd.flags2 & T2_AMOVE)
+        || ((p->cgd.flags & T_ANGLES) && !p->lastEntValid)) {
         // Add in parent angles
         tempangles = p->cgd.angles + parentAngles;
 
@@ -1084,9 +1087,7 @@ void ClientGameCommandManager::AddTempModels(void)
                 p->cgd.lightType
             );
         } else if (p->ent.reType == RT_SPRITE) {
-            vec3_t vTestAngles;
             cgi.R_AddRefSpriteToScene(&newEnt); // Sprite
-            MatrixToEulerAngles(newEnt.axis, vTestAngles);
         } else {
             cgi.R_AddRefEntityToScene(&newEnt, ENTITYNUM_NONE); // Model
         }
@@ -1330,7 +1331,10 @@ void ClientGameCommandManager::SpawnTempModel(int mcount)
         // Set the reftype based on the modelname
         if (p->modelname == "*beam") {
             ent.reType       = RT_BEAM;
-            ent.customShader = cgi.R_RegisterShader("beamshader");
+            if (!cgs.media.beamShader) {
+                cgs.media.beamShader = cgi.R_RegisterShader("beamshader");
+            }
+            ent.customShader = cgs.media.beamShader;
         } else if (strstr(p->modelname, ".spr")) {
             ent.reType = RT_SPRITE;
         } else {

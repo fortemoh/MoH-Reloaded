@@ -80,14 +80,24 @@ void VSS_AddRepulsion(cvssource_t *pA, cvssource_t *pB)
 
     VectorSubtract(pA->newOrigin, pB->newOrigin, vPush);
 
-    if (!vPush[0] && !vPush[1] && !vPush[2]) {
+    const float fDistSq = VectorLengthSquared(vPush);
+    if (fDistSq == 0.0f) {
         VectorSet(vPush, crandom(), crandom(), crandom());
         VectorAdd(pA->repulsion, vPush, pA->repulsion);
         VectorSubtract(pB->repulsion, vPush, pB->repulsion);
         return;
     }
 
-    fDist = VectorNormalize(vPush);
+    // Both terms contribute 0 when fDist > max(1.49*rA + rB, 1.49*rB + rA) once ooRadius is initialized.
+    const float maxR     = (pA->newRadius > pB->newRadius) ? pA->newRadius : pB->newRadius;
+    const float minR     = pA->newRadius + pB->newRadius - maxR;
+    const float maxReach = 1.49f * maxR + minR;
+    if (pA->ooRadius > 0.0f && pB->ooRadius > 0.0f && fDistSq > (maxReach + 0.01f) * (maxReach + 0.01f)) {
+        return;
+    }
+
+    fDist = sqrtf(fDistSq);
+    VectorScale(vPush, 1.0f / fDist, vPush);
     f     = fDist - pB->newRadius;
 
     if (f > 0.0f) {
@@ -244,7 +254,7 @@ void ClientGameCommandManager::InitializeVSSSources()
     }
 
     m_vsssources = (cvssource_t *)cgi.Malloc(sizeof(cvssource_t) * m_iAllocatedvsssources);
-    memset(m_vsssources, 0, sizeof(sizeof(cvssource_t) * m_iAllocatedvsssources));
+    memset(m_vsssources, 0, sizeof(cvssource_t) * m_iAllocatedvsssources);
 
     m_active_vsssources.next = &m_active_vsssources;
     m_active_vsssources.prev = &m_active_vsssources;
@@ -915,14 +925,18 @@ void VSS_CalcRepulsionForces(cvssource_t *pActiveSources)
         return;
     }
 
-    memset(vss_sorttable, 0, sizeof(vss_sorttable));
-
+    // vss_sorttable is zero-initialized and cleared back to NULL on exit below,
+    // avoiding a 128 KB memset on every repulsion tick.
+    auto vssCell = [](float v, unsigned mask) -> unsigned {
+        return (unsigned)((int)floorf(v + 8192.5f) / 96) & mask;
+    };
     for (pCurrent = pActiveSources->prev; pCurrent != pActiveSources; pCurrent = pCurrent->prev) {
         VectorClear(pCurrent->repulsion);
 
-        iIndex = ((int)floor(pCurrent->newOrigin[0] + 8192.0 + 0.5) / 96) % 32;
-        iIndex |= (((int)floor(pCurrent->newOrigin[1] + 8192.0 + 0.5) / 96) % 32) << 5;
-        iIndex |= (((int)floor(pCurrent->newOrigin[2] + 8192.0 + 0.5) / 96) % 16) << 10;
+        unsigned uIndex = vssCell(pCurrent->newOrigin[0], 31u)
+                        | (vssCell(pCurrent->newOrigin[1], 31u) << 5)
+                        | (vssCell(pCurrent->newOrigin[2], 15u) << 10);
+        iIndex = (int)uIndex;
 
         pCurrent->stnext      = vss_sorttable[iIndex];
         vss_sorttable[iIndex] = pCurrent;
@@ -947,18 +961,18 @@ void VSS_CalcRepulsionForces(cvssource_t *pActiveSources)
             }
         }
 
-        iX = ((int)floor(pCurrent->newOrigin[0] + 8192.0 + 0.5) / 96) % 32;
-        iY = (((int)floor(pCurrent->newOrigin[1] + 8192.0 + 0.5) / 96) % 32) << 5;
-        iZ = (((int)floor(pCurrent->newOrigin[2] + 8192.0 + 0.5) / 96) % 16) << 10;
+        iX = pCurrent->stindex & 0x1F;
+        iY = pCurrent->stindex & 0x3E0;
+        iZ = pCurrent->stindex & 0x3C00;
 
-        fOfs  = pCurrent->newRadius * 1.49 + 48.0;
-        iMaxX = ((int)floor(pCurrent->newOrigin[0] + fOfs + 8192.0 + 0.5) / 96) % 32;
-        iMaxY = (((int)floor(pCurrent->newOrigin[1] + fOfs + 8192.0 + 0.5) / 96) % 32) << 5;
-        iMaxZ = (((int)floor(pCurrent->newOrigin[2] + fOfs + 8192.0 + 0.5) / 96) % 16) << 10;
+        fOfs  = pCurrent->newRadius * 1.49f + 48.0f;
+        iMaxX = (int)vssCell(pCurrent->newOrigin[0] + fOfs, 31u);
+        iMaxY = (int)(vssCell(pCurrent->newOrigin[1] + fOfs, 31u) << 5);
+        iMaxZ = (int)(vssCell(pCurrent->newOrigin[2] + fOfs, 15u) << 10);
 
-        iMinX = ((int)floor(pCurrent->newOrigin[0] - fOfs + 8192.0 + 0.5) / 96) % 32;
-        iMinY = (((int)floor(pCurrent->newOrigin[1] - fOfs + 8192.0 + 0.5) / 96) % 32) << 5;
-        iMinZ = (((int)floor(pCurrent->newOrigin[2] - fOfs + 8192.0 + 0.5) / 96) % 16) << 10;
+        iMinX = (int)vssCell(pCurrent->newOrigin[0] - fOfs, 31u);
+        iMinY = (int)(vssCell(pCurrent->newOrigin[1] - fOfs, 31u) << 5);
+        iMinZ = (int)(vssCell(pCurrent->newOrigin[2] - fOfs, 15u) << 10);
 
         bXUp   = (iMaxX | (pCurrent->stindex & 0xFFFFFFE0)) != pCurrent->stindex;
         bXDown = (iMinX | (pCurrent->stindex & 0xFFFFFFE0)) != pCurrent->stindex;
@@ -1143,6 +1157,11 @@ void VSS_CalcRepulsionForces(cvssource_t *pActiveSources)
         } else {
             pSTLatch->stnext = pCurrent->stnext;
         }
+    }
+
+    // Ensure every bucket touched this tick is NULL for the next repulsion pass.
+    for (pCurrent = pActiveSources->prev; pCurrent != pActiveSources; pCurrent = pCurrent->prev) {
+        vss_sorttable[pCurrent->stindex] = NULL;
     }
 }
 
@@ -1346,7 +1365,10 @@ void ClientGameCommandManager::AddVSSSources()
                 }
 
                 newEnt.shaderTime = (float)(pCurrent->roll + cg.time - pCurrent->lifeTime) * 0.001;
-                cgi.R_AddRefSpriteToScene(&newEnt);
+                // Skip completely transparent puffs to avoid draw call and alpha-0 overdraw waste.
+                if (newEnt.shaderRGBA[3] > 0) {
+                    cgi.R_AddRefSpriteToScene(&newEnt);
+                }
             }
         } else {
             FreeVSSSource(pCurrent);

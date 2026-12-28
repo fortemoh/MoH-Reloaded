@@ -1267,7 +1267,10 @@ void CG_MakeExplosionEffect(const vec3_t vPos, int iType)
     sMark = "blastmark";
     if (fRadius) {
         fRadius *= 1.f + crandom() * 0.1;
-        shader = cgi.R_RegisterShader(sMark.c_str());
+        if (!cgs.media.blastMarkShader) {
+            cgs.media.blastMarkShader = cgi.R_RegisterShader(sMark.c_str());
+        }
+        shader = cgs.media.blastMarkShader;
 
         CG_ImpactMarkSimple(
             shader,
@@ -1805,6 +1808,7 @@ void CG_ParseCGMessage_ver_15()
 
         bMoreCGameMessages = cgi.MSG_ReadBits(1);
     }
+    CG_HudDrawMarkDirty();
 }
 
 void CG_ParseCGMessage_ver_6()
@@ -2202,6 +2206,7 @@ void CG_ParseCGMessage_ver_6()
 
         bMoreCGameMessages = cgi.MSG_ReadBits(1);
     }
+    CG_HudDrawMarkDirty();
 }
 
 void CG_InitCGMessageAPI(clientGameExport_t *cge)
