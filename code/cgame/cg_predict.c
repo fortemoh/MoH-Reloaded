@@ -270,7 +270,6 @@ typedef struct {
     usercmd_t     uptoLastPmoveCmd;
     qboolean      anyJumpPress;
     qboolean      anySkippedFutureCmd;
-    qboolean      anyUncenteredTrace;
 
     // Saved post-closed-command state (before liveCmd)
     playerState_t uptoPs;
@@ -321,15 +320,21 @@ static void CG_PredictRecordPoint(const vec3_t point)
     }
 }
 
+// How far a trace's capsule reaches past its box on both sides in Y. Its radius comes from the
+// box's X and Z sizes alone (CM_TransformedBoxTrace), so the feet's is wider (PM_FeetOnGround)
+static float CG_CapsuleOverhang(const vec3_t mins, const vec3_t maxs, qboolean cylinder)
+{
+    const float radius = Q_min(maxs[0] - mins[0], maxs[2] - mins[2]) * 0.5f;
+
+    return cylinder ? Q_max(0.0f, radius - (maxs[1] - mins[1]) * 0.5f) : 0.0f;
+}
+
 static void CG_PredictRecordTrace(
     const vec3_t start, const vec3_t mins, const vec3_t maxs, const vec3_t end, qboolean cylinder
 )
 {
-    int i;
-
-    if (!mins || !maxs || mins[0] != -maxs[0] || mins[1] != -maxs[1] || (cylinder && maxs[0] > maxs[1])) {
-        cg_predictCache.anyUncenteredTrace = qtrue;
-    }
+    const float overhang = CG_CapsuleOverhang(mins, maxs, cylinder);
+    int         i;
 
     if (!cg_predictCache.hasTrajStart) {
         cg_predictCache.trajStartMin[0] = cg_predictCache.trajStartMax[0] = start[0];
@@ -351,8 +356,9 @@ static void CG_PredictRecordTrace(
     }
 
     for (i = 0; i < 3; i++) {
-        const float lo = Q_min(start[i], end[i]) + (mins ? mins[i] : 0.0f);
-        const float hi = Q_max(start[i], end[i]) + (maxs ? maxs[i] : 0.0f);
+        const float pad = i == 1 ? overhang : 0.0f;
+        const float lo  = Q_min(start[i], end[i]) + mins[i] - pad;
+        const float hi  = Q_max(start[i], end[i]) + maxs[i] + pad;
 
         if (!cg_predictCache.hasTrajBounds) {
             cg_predictCache.trajMin[i] = lo;
@@ -1819,7 +1825,7 @@ void CG_PredictPlayerState(void)
     weapon       = cg.predicted_player_state.activeItems[ITEM_WEAPON] + 1;
     cacheAllowed = wasValidPPS && !cg.thisFrameTeleport && !cg.nextFrameTeleport && !cg_traceinfo->integer;
     cacheHit     = qfalse;
-    if (cacheAllowed && cg_predictCache.valid && !cg_predictCache.anyUncenteredTrace
+    if (cacheAllowed && cg_predictCache.valid
         && cg.physicsTime == cg_predictCache.basePhysicsTime
         && cg_pmove.tracemask == cg_predictCache.entryTracemask
         && cg_pmove.noFootsteps == cg_predictCache.noFootsteps
@@ -1927,7 +1933,6 @@ void CG_PredictPlayerState(void)
             cg_predictCache.firstPostCmdTime      = 0;
             cg_predictCache.anyJumpPress        = qfalse;
             cg_predictCache.anySkippedFutureCmd = qfalse;
-            cg_predictCache.anyUncenteredTrace  = qfalse;
             cg_predictCache.hasTrajBounds       = qfalse;
             cg_predictCache.hasTrajStart        = qfalse;
             cg_predictCache.solidsOverflow      = qfalse;
@@ -2034,7 +2039,7 @@ void CG_PredictPlayerState(void)
         cg_pmove.trace         = CG_PlayerTrace;
         cg_pmove.pointcontents = CG_MovePointContents;
 
-        if (cacheAllowed && !cg_predictCache.anyUncenteredTrace) {
+        if (cacheAllowed) {
             if (cg_predictCache.lastPreBefore50CmdNum >= 0
                 && cg_predictCache.lastPreBefore50CmdNum < cg_predictCache.firstUsedCmdNum) {
                 cg_predictCache.firstUsedCmdNum = cg_predictCache.lastPreBefore50CmdNum;
@@ -2055,8 +2060,6 @@ void CG_PredictPlayerState(void)
             cg_predictCache.uptoRanNewest     = ranNewest;
             CG_PredictCaptureNearSolids(&cg_predictCache, cg_predictCache.basePs.clientNum);
             cg_predictCache.valid = !cg_predictCache.solidsOverflow;
-        } else {
-            cg_predictCache.valid = qfalse;
         }
     }
 

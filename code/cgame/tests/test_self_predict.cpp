@@ -17,6 +17,8 @@ or (at your option) any later version.
 // cg_errordecay into the eye offset, stop at walls, and never glide across
 // teleports, movers, or non-predicted states. On an entity that stands still
 // (the bridge of obj_team4) the view must be the same as on the world.
+// A frame without a new snapshot must not replay the commands before it, and
+// must show what replaying them would.
 
 #include "../cg_local.h"
 #include "../../fgame/bg_speed.h"
@@ -250,9 +252,10 @@ struct World {
     int                    movefpsVal = 100;
 };
 
-static cvar_t       g_msecCvar, g_decayCvar;
+static cvar_t       g_msecCvar, g_decayCvar, g_traceCvar;
 static const World *g_world;
 static int          g_cmdNow;
+static int          g_cmdReads;
 static int          g_movefpsVal;
 
 static void QuietPrintf(const char *, ...) {}
@@ -275,10 +278,12 @@ static void SetupCgameHooks(int movefpsVal, float decayMs, int protocol = 8)
     initialized             = true;
     pmove_msec              = &g_msecCvar;
     cg_errorDecay           = &g_decayCvar;
+    cg_traceinfo            = &g_traceCvar;
     cgi.Printf              = QuietPrintf;
     cgi.DPrintf             = QuietPrintf;
     cgi.GetCurrentCmdNumber = []() -> int { return g_cmdNow; };
     cgi.GetUserCmd          = [](int n, usercmd_t *c) -> qboolean {
+        g_cmdReads++;
         if (n < 0 || !g_world || g_world->cmds.empty()) {
             memset(c, 0, sizeof(*c));
             return qfalse;
@@ -570,6 +575,7 @@ struct Metrics {
     double              gunDrift;
     double              fade; // the most of a correction in the view
     double              rise; // the first frame off the ground after t0, ms
+    double              cached; // the share of frames that didn't replay every command
     std::vector<double> eyes;
 };
 
@@ -602,6 +608,7 @@ static Metrics Measure(const World &w, int t0, float decayMs = 100.0f, int proto
     std::vector<double> eyes;
     std::vector<int>    times;
     double              maxBeside = 0.0, maxGunDrift = 0.0, maxFade = 0.0, rise = -1.0;
+    int                 cached = 0;
 
     for (int t = 250; t < t0 + 700; t += step) {
         while (have < w.snaps.size() && w.snaps[have].at <= t) {
@@ -633,7 +640,9 @@ static Metrics Measure(const World &w, int t0, float decayMs = 100.0f, int proto
         }
         cg.time      = t;
         cg.frametime = step;
+        g_cmdReads   = 0;
         CG_PredictPlayerState();
+        cached += g_cmdReads < CMD_BACKUP;
 
         const playerState_t &p = cg.predicted_player_state;
         VectorCopy(p.origin, cg.refdef.vieworg);
@@ -684,7 +693,17 @@ static Metrics Measure(const World &w, int t0, float decayMs = 100.0f, int proto
         }
         maxJerk = std::max(maxJerk, fabs(eyes[i] - 2.0 * eyes[i - 1] + eyes[i - 2]));
     }
-    return {maxBeside, maxJerk, maxGunDrift, maxFade, rise, eyes};
+    return {maxBeside, maxJerk, maxGunDrift, maxFade, rise, (double)cached / eyes.size(), eyes};
+}
+
+// cg_traceinfo turns the cache off
+static Metrics MeasureReplayed(const World &w, int t0)
+{
+    g_traceCvar.integer    = 1;
+    const Metrics replayed = Measure(w, t0);
+    g_traceCvar.integer    = 0;
+    CHECK(replayed.cached == 0.0);
+    return replayed;
 }
 
 static Input ActWalk(int t, int t0)
@@ -891,6 +910,13 @@ int main()
     g_ceilingZ = 0.0f;
     g_wallY    = 0.0f;
     g_waterZ   = 0.0f;
+
+    // snapshots come every 50 ms, frames every 4
+    for (int ping : {0, 60, 120}) {
+        const World   w    = Simulate(ActWalk, 3600, ping, 15, false, 10, 100, false, false);
+        const Metrics flat = Measure(w, 3600);
+        CHECK(flat.cached > 0.9 && flat.eyes == MeasureReplayed(w, 3600).eyes);
+    }
 
     {
         const Metrics pre100 = Measure(Simulate(ActWalk, 3600, 60, 15, false, 10, 100, false, false), 3600);
