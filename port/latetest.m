@@ -43,6 +43,7 @@ static int wakes, failFetches;
 @end
 @implementation TestLayer
 - (BOOL)displaySyncEnabled { return NO; }
+- (NSUInteger)maximumDrawableCount { return 2; }
 - (id)texture { return nil; }
 - (void)addPresentedHandler:(id)block {}
 - (id)nextDrawable {
@@ -309,6 +310,448 @@ static void checkScenes(void) {
     puts("The scene's copies and overdraw stencil preservation passed");
 }
 
+@interface TestThree : NSObject
+@end
+@implementation TestThree
+- (NSUInteger)maximumDrawableCount { return 3; }
+@end
+
+static void checkSpacing(void) {
+    const uint64_t second = MB_HostTicks(1.0);
+    cvar_t demo = { 0 };
+    CAMetalLayer *savedLayer = mb_layer;
+    r_metalTimedemo = &demo;
+    MB_InitTiming();
+    // mbSetDisplay records true refresh for ALL composited windows, while spacing applies only in 24..125 Hz.
+    const double rates[] = { 15, 24, 60, 120, 125, 144, 240, 320 };
+    for (size_t i = 0; i < ARRAY_LEN(rates); ++i) {
+        mbSetDisplay(qtrue, qtrue, 1, 1.0 / rates[i]);
+        assert(mb_windowed && mb_displayActive && mb_refresh > 0);
+        assert(MB_SpacedWindow() == (i >= 1 && i <= 4));
+    }
+    // R17: switching between two different displays with the same 120 Hz refresh resets presentation state,
+    // while toggling active alone preserves it.
+    mbSetDisplay(qtrue, qtrue, 1, 1.0 / 120);
+    mb_frameBusy = 1234;
+    mb_frameInterval = 5678;
+    mbSetDisplay(qtrue, qfalse, 1, 1.0 / 120);
+    assert(!mb_displayActive && mb_frameBusy == 1234 && mb_frameInterval == 5678);
+    mbSetDisplay(qtrue, qtrue, 2, 1.0 / 120);
+    assert(mb_displayID == 2 && mb_displayActive && !mb_frameBusy && !mb_frameInterval);
+    mbSetDisplay(qfalse, qtrue, 2, 1.0 / 120);
+    assert(!mb_windowed && !mb_refresh && !MB_SpacedWindow());
+
+    // 1/4-refresh spacing in an uncapped 2-drawable 24..125 Hz window: { hundredths since last present, hundredths a frame, early }
+    mb_windowed = qtrue;
+    mb_refresh = 100 * second;
+    mb_spacingMinRefresh = 8 * second;
+    mb_spacingMaxRefresh = 200 * second;
+    mb_latePresent = qtrue;
+    mb_framesInFlight = 4;
+    mb_capPeriodUs = 0;
+    const int cases[][3] = { { 10, 16, 1 }, { 25, 20, 1 }, { 27, 20, 0 }, { 29, 16, 0 }, { 25, 28, 1 }, { 1, 31, 0 } };
+    for (size_t i = 0; i < ARRAY_LEN(cases); ++i) {
+        mb_frameInterval = cases[i][1] * second;
+        mb_lastPresent = mach_absolute_time() - cases[i][0] * second;
+        assert(MB_PresentEarly() == cases[i][2]);
+        mb_readyDrawable = (id)mb_layer;
+        mb_acquireRequest = dispatch_semaphore_create(0);
+        id<CAMetalDrawable> taken = MB_TakeDrawable();
+        assert((!taken) == cases[i][2] && (!mb_readyDrawable) == (!cases[i][2]));
+        if (cases[i][2]) {
+            assert(!postLate());
+        }
+        assert(cases[i][2] || mach_absolute_time() - mb_lastPresent < second);
+        mb_readyDrawable = nil;
+    }
+    // B5 exclusions: capped play, timedemo, and 3-drawable layers bypass windowed spacing.
+    mb_frameInterval = 16 * second;
+    mb_lastPresent = mach_absolute_time() - 10 * second;
+    assert(MB_PresentEarly());
+    mb_capPeriodUs = 2000;
+    assert(!MB_PresentEarly());
+    mb_capPeriodUs = 0;
+    demo.integer = 1;
+    assert(!MB_PresentEarly());
+    demo.integer = 0;
+    mb_layer = (id)[TestThree new];
+    assert(!MB_PresentEarly());
+    mb_layer = savedLayer;
+    // concurrent late present (mb_lastPresent >= now) must treat as early (no unsigned underflow); last == 0 never holds back
+    mb_lastPresent = 0;
+    assert(!MB_PresentEarly());
+    mb_lastPresent = mach_absolute_time() + second;
+    assert(MB_PresentEarly());
+
+    mb_msec = 0;
+    MB_InitTiming();
+    // uncapped window late presents only from 5 ms or half a refresh on; real caps always allow late offers
+    static const int lateCases[][3] = { { 60, 4900, 0 }, { 60, 5100, 1 }, { 60, 8000, 1 }, { 120, 4100, 0 }, { 120, 4200, 1 }, { 320, 1500, 0 }, { 320, 2083, 1 } };
+    for (size_t i = 0; i < ARRAY_LEN(lateCases); ++i) {
+        mb_windowed = qtrue;
+        mb_refresh = second / lateCases[i][0];
+        mb_frameEnd = mach_absolute_time();
+        mb_frameInterval = second / 1000000 * lateCases[i][1];
+        mb_capPeriodUs = 0;
+        mb_lastPresent = mach_absolute_time();
+        assert(postLate() == lateCases[i][2] && (!mb_lateDeadline) == (!lateCases[i][2]));
+        MB_CancelLatePresent();
+        if (lateCases[i][1] > 2000) {
+            mb_capPeriodUs = lateCases[i][1];
+            assert(postLate() && mb_lateDeadline);
+            MB_CancelLatePresent();
+        }
+    }
+    mb_capPeriodUs = 0;
+    mb_spareLateCmd = nil;
+    created = 0;
+    mb_windowed = qtrue;
+    mb_frameInterval = 1;
+    assert(!MB_FastPresent());
+    demo.integer = 1;
+    assert(MB_FastPresent()); // timedemo preserves windowed fast-present eligibility
+    demo.integer = 0;
+    mbSetDisplay(qfalse, qtrue, 0, 0);
+    mb_frameInterval = 1;
+    assert(MB_FastPresent() && !MB_PresentEarly());
+    mb_acquireRequest = nil;
+    mb_frameInterval = mb_lastPresent = 0;
+    mb_heldBack = qfalse;
+    r_metalTimedemo = NULL;
+    puts("Spaced presents of a composited window passed");
+}
+
+@interface TestShown : NSObject
+@property double presentedTime;
+@end
+@implementation TestShown
+@end
+static MTLDrawablePresentedHandler shownHandler;
+@interface TestWatched : NSObject
+@end
+@implementation TestWatched
+- (void)addPresentedHandler:(MTLDrawablePresentedHandler)handler { shownHandler = [handler copy]; }
+@end
+
+static double tickSeconds(uint64_t ticks) {
+    return (double)MB_TicksNs(ticks) / 1e9;
+}
+
+static double shorten(void) {
+    const double start = CACurrentMediaTime();
+    MB_ShortenQueue();
+    return CACurrentMediaTime() - start;
+}
+
+static void checkVsync(void) {
+    const uint64_t second = MB_HostTicks(1);
+    cvar_t demo = { 0 };
+    CAMetalLayer *layer = mb_layer;
+    MTLDrawablePresentedHandler handlers[4];
+    TestShown *image = [TestShown new];
+    r_metalTimedemo = &demo;
+    MB_InitTiming();
+    mb_layer = (id)[TestThree new];
+    mb_windowed = qfalse;
+    mb_refresh = 0;
+    mb_frameStart = mb_resumed = 0;
+    MB_ResetVsyncState(0);
+    assert(shorten() < .01);
+    const uint64_t t = mach_absolute_time() - 4 * second;
+    static const int at[] = { 0, 20, 30, 40 };
+    for (size_t i = 0; i < ARRAY_LEN(at); ++i) {
+        MB_WatchVsync((id)[TestWatched new]);
+        assert(mb_vsyncHanded - mb_vsyncDone == 1);
+        image.presentedTime = tickSeconds(t + at[i] * second / 1000);
+        shownHandler((id)image);
+        assert(mb_vsyncHanded == mb_vsyncDone);
+        if (i == 0) assert(!mb_vsyncPeriod && !mb_vsyncRough);
+    }
+    assert(llabs((int64_t)(mb_vsyncPeriod - second / 100)) < 3 && !mb_vsyncRough);
+    for (int i = 0; i < 3; ++i) {
+        MB_WatchVsync((id)[TestWatched new]);
+        handlers[i] = shownHandler;
+    }
+    // Single deadline = min(50 ms, 3 * period) = 30 ms for 10 ms period.
+    const double timedOut = shorten();
+    assert(mb_vsyncHanded - mb_vsyncDone == 3 && timedOut > .025 && timedOut < .15);
+    assert(mb_vsyncRough > mach_absolute_time() + second / 2 && shorten() < .01);
+    mb_vsyncRough = 0;
+    mb_vsyncWork = mb_vsyncPeriod * 3 / 2 + 1;
+    assert(shorten() < .01);
+    mb_vsyncWork = 0;
+    // timedemo, inactive/hidden windows, and any composited window (including 320 Hz) skip fullscreen VSync shortening.
+    demo.integer = 1;
+    assert(shorten() < .01);
+    demo.integer = 0;
+    mb_displayActive = qfalse;
+    assert(shorten() < .01);
+    mb_displayActive = qtrue;
+    mb_windowed = qtrue;
+    mb_refresh = second / 320;
+    assert(shorten() < .01);
+    mb_windowed = qfalse;
+    mb_refresh = 0;
+    // Overdue or imminent cl_movefps deadline clamps MB_ShortenQueue without triggering 1 s hidden-window backoff.
+    mbSetCmdDeadline(-1);
+    assert(shorten() < .01 && !mb_vsyncRough);
+    mbSetCmdDeadline(6000);
+    const double cmdClamped = shorten();
+    assert(cmdClamped > .003 && cmdClamped < .025 && !mb_vsyncRough);
+    mbSetCmdDeadline(0);
+    MTLDrawablePresentedHandler first = handlers[0], next = handlers[1];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC), dispatch_get_global_queue(0, 0), ^{
+        first((id)[TestShown new]);
+        TestShown *nextShown = [TestShown new];
+        nextShown.presentedTime = tickSeconds(t + 60 * second / 1000);
+        next((id)nextShown);
+    });
+    const double waited = shorten();
+    assert(waited > .005 && waited < .15 && mb_vsyncHanded - mb_vsyncDone == 1);
+    assert(mb_vsyncRough == MB_HostTicks(tickSeconds(t + 60 * second / 1000)) + second / 2);
+    MB_WatchVsync((id)[TestWatched new]);
+    shownHandler((id)[TestShown new]);
+    assert(mb_vsyncHanded == mb_vsyncDone);
+
+    // Out-of-order callbacks with non-zero timestamps must not regress mb_vsyncDone OR mb_vsyncLast (R3).
+    MB_WatchVsync((id)[TestWatched new]);
+    MTLDrawablePresentedHandler earlier = shownHandler;
+    MB_WatchVsync((id)[TestWatched new]);
+    MTLDrawablePresentedHandler later = shownHandler;
+    TestShown *laterImg = [TestShown new], *earlierImg = [TestShown new];
+    laterImg.presentedTime = tickSeconds(t + 100 * second / 1000);
+    earlierImg.presentedTime = tickSeconds(t + 90 * second / 1000);
+    later((id)laterImg);
+    unsigned afterLaterDone = mb_vsyncDone;
+    uint64_t afterLaterLast = mb_vsyncLast;
+    earlier((id)earlierImg);
+    assert(mb_vsyncDone == afterLaterDone && mb_vsyncLast == afterLaterLast);
+
+    // B6/R2 TSan stress: real concurrent MB_ShortenQueue waiter + callbacks + alternating display IDs 1 & 2.
+    dispatch_group_t grp = dispatch_group_create();
+    for (int i = 0; i < 64; ++i) {
+        if (i % 16 == 0) {
+            mbSetDisplay(qfalse, qtrue, (unsigned)((i >> 4) & 1) + 1, 1.0 / 120);
+            // Seed a short valid period so MB_ShortenQueue actually enters cond_timedwait during concurrent callbacks.
+            MB_WatchVsync((id)[TestWatched new]);
+            TestShown *s0 = [TestShown new], *s1 = [TestShown new];
+            s0.presentedTime = tickSeconds(t + (200 + i * 10) * second / 1000);
+            shownHandler((id)s0);
+            MB_WatchVsync((id)[TestWatched new]);
+            s1.presentedTime = tickSeconds(t + (200 + i * 10 + 8) * second / 1000);
+            shownHandler((id)s1);
+        }
+        MB_WatchVsync((id)[TestWatched new]);
+        MTLDrawablePresentedHandler cb0 = shownHandler;
+        MB_WatchVsync((id)[TestWatched new]);
+        MTLDrawablePresentedHandler cb1 = shownHandler;
+        double ts0 = tickSeconds(t + (200 + i * 10 + 9) * second / 1000);
+        double ts1 = tickSeconds(t + (200 + i * 10 + 10) * second / 1000);
+        dispatch_group_async(grp, dispatch_get_global_queue(0, 0), ^{
+            usleep(500);
+            TestShown *a = [TestShown new], *b = [TestShown new];
+            a.presentedTime = ts0;
+            b.presentedTime = ts1;
+            cb0((id)a);
+            cb1((id)b);
+        });
+        MB_ShortenQueue();
+    }
+    dispatch_group_wait(grp, DISPATCH_TIME_FOREVER);
+    // Display change resets VSync state cleanly and ignores stale callbacks from previous generations.
+    mbSetDisplay(qfalse, qtrue, 3, 1.0 / 60);
+    assert(!mb_vsyncPeriod && !mb_vsyncRough && !mb_vsyncLast && !mb_vsyncHanded && !mb_vsyncDone);
+    handlers[2]((id)image);
+    assert(!mb_vsyncDone && !mb_vsyncLast);
+    mbSetDisplay(qfalse, qtrue, 0, 0);
+    r_metalTimedemo = NULL;
+    mb_layer = layer;
+    puts("The short queue of vsync in fullscreen passed");
+}
+
+static void checkLateWindow(void) {
+    // { windowed, refreshes/s, capPeriodUs, us a frame, expected late window us }
+    // Fullscreen covers com_maxfps 500 (1995..2000 us) smoothly with 900 us; 320 Hz window @ cap 480 (2083 us) gets 83 us!
+    static const int cases[][5] = {
+        { 0, 0, 2000, 1995, 900 }, { 0, 0, 2000, 2000, 900 }, { 0, 0, 2084, 2083, 900 },
+        { 0, 0, 0, 2900, 900 }, { 0, 0, 0, 3500, 1500 }, { 0, 0, 0, 8000, 6000 },
+        { 1, 60, 2084, 2083, 83 }, { 1, 120, 2084, 2083, 83 }, { 1, 320, 2000, 2000, 0 },
+        { 1, 320, 2084, 2083, 83 }, { 1, 320, 0, 3500, 1500 },
+    };
+    cvar_t demo = { 0 };
+    r_metalTimedemo = &demo;
+    mb_msec = 1000;
+    mb_lateMargin = 2000;
+    mb_fsLateFloor = 900;
+    mb_windowWaited = 5000;
+    mb_windowLateMax = 5000;
+    mb_latePresent = qtrue;
+    mb_framesInFlight = 4;
+    mb_heldBack = qfalse;
+    mb_lastPresent = UINT64_MAX;
+    for (size_t i = 0; i < ARRAY_LEN(cases); ++i) {
+        mb_windowed = cases[i][0] ? qtrue : qfalse;
+        mb_refresh = cases[i][1] ? 1000000 / cases[i][1] : 0;
+        mb_capPeriodUs = cases[i][2];
+        mb_frameInterval = cases[i][3];
+        assert(MB_LateWindow() == (uint64_t)cases[i][4]);
+        mb_heldBack = qtrue;
+        assert(!MB_LateWindow());
+        mb_heldBack = qfalse;
+    }
+    // R9: timedemo bypasses new fullscreen floor and uncapped window suppression.
+    demo.integer = 1;
+    mb_windowed = qfalse;
+    mb_capPeriodUs = 2000;
+    mb_frameInterval = 2000;
+    assert(MB_LateWindow() == 0);
+    mb_frameInterval = 2083;
+    assert(MB_LateWindow() == 83);
+    demo.integer = 0;
+
+    // MB_Waited threshold: 5 ms + mb_frameBusy; when VBlank-latched in fullscreen, drop the 0.9 ms floor
+    mb_frameBusy = 300;
+    mb_lastPresent = 1000;
+    assert(!MB_Waited(500) && !MB_Waited(6300) && MB_Waited(6301));
+    mb_windowed = qfalse;
+    mb_refresh = 0;
+    mb_frameBusy = 0;
+    mb_capPeriodUs = 2000;
+    mb_lastPresent = 1; // mach_absolute_time() - 1 >> 5 ms
+    mb_frameInterval = 2000;
+    assert(MB_LateWindow() == 0);
+    mb_frameInterval = 2083;
+    assert(MB_LateWindow() == 83);
+    mb_lastPresent = 0;
+    assert(!MB_Waited(10000));
+
+    // R6: MB_PostLatePresent rechecks deadline before consuming a drawable that arrived during commit.
+    mb_frameEnd = mach_absolute_time() - 10000;
+    mb_readyDrawable = (id)mb_layer;
+    assert(!MB_PostLatePresent(0, 100));
+    assert(mb_readyDrawable == (id)mb_layer && mb_spareLateCmd != nil);
+    mb_readyDrawable = nil;
+    mb_spareLateCmd = nil;
+    created = 0;
+
+    mb_capPeriodUs = 0;
+    mb_frameBusy = mb_lastPresent = mb_frameEnd = 0;
+    mb_latePresent = mb_windowed = qfalse;
+    mb_refresh = mb_frameInterval = 0;
+    mb_msec = 0;
+    MB_InitTiming();
+    r_metalTimedemo = NULL;
+    puts("How long a frame may be late passed");
+}
+
+@interface TestPacedCmd : NSObject
+@property MTLCommandBufferStatus status;
+@property CFTimeInterval GPUStartTime, GPUEndTime;
+@end
+@implementation TestPacedCmd
+@end
+
+@interface TestPacedEvent : NSObject
+@property uint64_t signaledValue;
+@end
+@implementation TestPacedEvent
+@end
+
+static void checkPacing(void) {
+    static const uint64_t cases[][5] = {
+        { 100000, 100000, 12000, 400, 100000 + 12000 - 400 - 750 - 200 },
+        { 104000, 100000, 12000, 400, 100000 + 12000 - 400 - 750 - 200 },
+        { 110560, 100000, 12000, 400, 0 },
+        { 120000, 100000, 12000, 400, 0 },
+        { 100000, 100000, 1200, 1000, 0 },
+        { 100000, 100000, 60000, 400, 0 },
+        { 100000, 100000, 0, 400, 0 },
+    };
+    for (size_t i = 0; i < ARRAY_LEN(cases); ++i)
+        assert(MB_PaceStart(cases[i][0], cases[i][1], cases[i][2], cases[i][3], 1000) == cases[i][4]);
+
+    // B3/B4: MB_PaceQueue skips capped play, skips timedemo, actually paces when allowed,
+    // clamps to sub-grid cl_movefps deadlines (4 ms), skips overdue deadlines (-1), and wakes early if GPU finishes.
+    MB_InitTiming();
+    cvar_t demo = { 0 };
+    r_metalTimedemo = &demo;
+    TestPacedEvent *ev = [TestPacedEvent new];
+    TestPacedCmd *prev = [TestPacedCmd new], *last = [TestPacedCmd new];
+    prev.status = last.status = MTLCommandBufferStatusCompleted;
+    prev.GPUStartTime = 1.000; prev.GPUEndTime = 1.010;
+    last.GPUStartTime = 1.010; last.GPUEndTime = 1.022; // 12 ms GPU work
+    mb_frameEvent = (id)ev;
+    mb_framesInFlight = 4;
+    mb_vsync = qfalse;
+    mb_frameInterval = 12 * mb_msec;
+    mb_cpuTime = mb_msec;
+    mb_submitted[1] = (id)prev; // (4 - 3) & 3
+    mb_submitted[2] = (id)last; // (4 - 2) & 3
+    uint64_t pacedBefore = mb_statPaced;
+
+    mb_capPeriodUs = 4000; // capped: must NOT pace
+    MB_PaceQueue(4, qtrue);
+    assert(mb_statPaced == pacedBefore);
+    mb_capPeriodUs = 0;
+
+    demo.integer = 1; // timedemo: must NOT pace
+    MB_PaceQueue(4, qtrue);
+    assert(mb_statPaced == pacedBefore);
+    demo.integer = 0;
+
+    // 1000 fps stock-mode frame (1.05 ms interval) or non-GPU-bound slow frame (0.5 ms GPU in 12 ms frame): must NOT pace.
+    mb_frameInterval = mb_msec + mb_msec / 20;
+    MB_PaceQueue(4, qtrue);
+    assert(mb_statPaced == pacedBefore);
+    mb_frameInterval = 12 * mb_msec;
+    last.GPUEndTime = 1.0105; // 0.5 ms GPU work
+    MB_PaceQueue(4, qtrue);
+    assert(mb_statPaced == pacedBefore);
+    last.GPUEndTime = 1.022;
+
+    // Overdue cl_movefps deadline (-1 -> mb_cmdDeadline == 1): must skip immediately.
+    mbSetCmdDeadline(-1);
+    assert(mb_cmdDeadline == 1);
+    double t0 = CACurrentMediaTime();
+    MB_PaceQueue(4, qtrue);
+    assert(mb_statPaced == pacedBefore && CACurrentMediaTime() - t0 < .002);
+
+    // Imminent cl_movefps deadline (100 us away): must NOT sleep past it.
+    mbSetCmdDeadline(100);
+    MB_PaceQueue(4, qtrue);
+    assert(mb_statPaced == pacedBefore);
+
+    // Sub-grid fire/jump cl_movefps deadline (4 ms away while GPU wants ~10 ms): wakes near 3.75 ms.
+    mbSetCmdDeadline(4000);
+    t0 = CACurrentMediaTime();
+    MB_PaceQueue(4, qtrue);
+    double subWait = CACurrentMediaTime() - t0;
+    assert(mb_statPaced == pacedBefore + 1 && subWait > .0025 && subWait < .0075);
+    mbSetCmdDeadline(0);
+
+    // Positive pacing wait with no command deadline (~10 ms target): sleeps ~10 ms and increments mb_statPaced.
+    t0 = CACurrentMediaTime();
+    MB_PaceQueue(4, qtrue);
+    double fullWait = CACurrentMediaTime() - t0;
+    assert(mb_statPaced == pacedBefore + 2 && fullWait > .007 && fullWait < .025);
+
+    // Early GPU completion wakes MB_PaceQueue within ~1-2 ms instead of sleeping the full 10 ms.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_MSEC), dispatch_get_global_queue(0, 0), ^{
+        ev.signaledValue = 4;
+    });
+    t0 = CACurrentMediaTime();
+    MB_PaceQueue(4, qtrue);
+    double earlyWake = CACurrentMediaTime() - t0;
+    assert(mb_statPaced == pacedBefore + 3 && earlyWake > .002 && earlyWake < .007);
+    ev.signaledValue = 0;
+
+    mb_submitted[1] = mb_submitted[2] = nil;
+    mb_frameEvent = nil;
+    mb_frameInterval = mb_cpuTime = 0;
+    r_metalTimedemo = NULL;
+    puts("Frame starts paced to the GPU passed");
+}
+
 static void checkUnavailable(void) {
     // Without a late command, keep a drawable that arrived during scene commit.
     mb_latePresent = qtrue;
@@ -387,6 +830,7 @@ static void checkShortFrames(void) {
         MB_CancelLatePresent();
     }
     assert(created == 1 && !enqueued && !committed);
+    mb_frameEnd = mach_absolute_time();
     mb_readyDrawable = (id)mb_layer;
     mb_acquireRequest = dispatch_semaphore_create(0);
     assert(postLate());
@@ -445,7 +889,9 @@ static void checkShortFrames(void) {
     mb_acquireRequest = nil;
     mb_framesInFlight = 2;
     mb_frameSerial = 1;
-    mb_frameInterval = mb_lateMargin = mb_frameEnd = 0;
+    mb_frameInterval = mb_frameEnd = 0;
+    mb_msec = 0;
+    MB_InitTiming();
     puts("Short-frame presentation eligibility and cancellation passed");
 }
 
@@ -460,6 +906,10 @@ int main(void) {
         checkScenes();
         checkUnavailable();
         mb_queue = (id)[TestQueue new];
+        checkSpacing();
+        checkVsync();
+        checkLateWindow();
+        checkPacing();
         checkShortFrames();
         for (int cycle = 0; cycle < 20; cycle++) {
             int next = requests + 1, shown = mb_statTracked;

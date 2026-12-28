@@ -233,7 +233,7 @@ typedef struct {
     qboolean    (*LatencyPoll)(refLatency_t *times);
 
     // Added for the Metal port: called by Com_Frame once per frame, right after the frame limiter's wait (before the
-    // input is sampled), so the renderer can wake an idle GPU before the frame commits. May be NULL.
+    // input is sampled), so the renderer can wake an idle GPU before the frame runs. May be NULL.
     void        (*WakeGPU)(void);
     // Added for the Metal port: DrawBox for count boxes (x, y, width, height) in one draw (the crosshair).
     void        (*DrawBoxes)(const float (*boxes)[4], int count, const float *color);
@@ -277,6 +277,11 @@ typedef struct {
 
     // New mouse motion for a frame that will render. Optional.
     void (*ViewInput)(void);
+
+    // Frame cap period (0 = uncapped) and post-input decoupled usercmd deadline in us
+    // (0 = disabled, < 0 = overdue, > 0 = us remaining). Optional.
+    void (*SetFrameTiming)(int capPeriodUs);
+    void (*SetCmdDeadline)(int nextCmdWaitUs);
 } refexport_t;
 
 //

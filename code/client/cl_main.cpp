@@ -2645,6 +2645,16 @@ void CL_Frame ( int msec ) {
 
 	// update the screen (not on a frame of cl_movefps's usercmd ahead of the frame rate cap's, Metal port)
 	if ( com_renderFrame ) {
+		if ( re.SetCmdDeadline ) {
+			long long cmdUs = 0;
+			int cmdMsec = CL_CmdClock( &cmdUs );
+			if ( !cmdMsec ) {
+				re.SetCmdDeadline( 0 );
+			} else {
+				long long waitUs = cmdUs - Sys_Microseconds();
+				re.SetCmdDeadline( waitUs <= 0 ? -1 : ( waitUs > 1000000 ? 1000000 : (int)waitUs ) );
+			}
+		}
 		SCR_UpdateScreen();
 	} else {
 		cls.cmdFrames++;
@@ -2989,6 +2999,12 @@ The frame limiter's wait is over: a frame starts.
 void CL_WakeGPU(void) {
 	if (com_cl_running && com_cl_running->integer && re.WakeGPU) {
 		re.WakeGPU();
+	}
+}
+
+void CL_SetFrameTiming(int capPeriodUs) {
+	if (com_cl_running && com_cl_running->integer && re.SetFrameTiming) {
+		re.SetFrameTiming(capPeriodUs);
 	}
 }
 

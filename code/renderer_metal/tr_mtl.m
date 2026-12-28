@@ -45,10 +45,10 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 //
 // GL state: the front end drives the GL1 fixed-function state model (tr_mtl.h). The setters only record
 // state and set dirty bits; MB_PrepareDraw turns it into Metal state at draw time: a render pipeline from a
-// cache keyed by blend factors, color mask, sampled texture units and alpha test (one generic stage shader,
-// tr_mtl_stage.metal), a depth/stencil state from a cache keyed by the depth/stencil bits, samplers cached by
-// their GL parameters and stored in each texture, and per-draw uniforms. Nothing is looked up by string and
-// nothing is allocated per draw or per frame in the steady state.
+// cache keyed by blend factors, color mask, sampled texture units and alpha test (one generic stage shader plus
+// optional specialized variants, tr_mtl_stage.metal), a depth/stencil state from a cache keyed by the depth/stencil
+// bits, samplers cached by their GL parameters and stored in each texture, and per-draw uniforms. Nothing is looked
+// up by string and nothing is allocated per draw or per frame in the steady state.
 //
 // Vertices: client arrays are read at draw time and copied as they are into the frame slot's shared buffer
 // ring. Positions can be shared across one batch's passes. Colors and texture coordinates can change
@@ -69,6 +69,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include <os/lock.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <sys/event.h>
+#include <unistd.h>
 
 #include "../renderercommon/tr_common.h"
 #include "tr_mtl.h"
@@ -126,6 +128,18 @@ static uint32_t						mb_displayID;		// current CGDirectDisplayID (0 if unknown)
 static uint64_t						mb_refresh;			// mach time: the window's display refresh period (0 in fullscreen or unknown)
 static uint64_t						mb_displayRefresh;	// mach time: current display's refresh period in any mode (0 if unknown)
 static id<CAMetalDrawable>			mb_nextDrawable;	// vsync: acquired at the end of the previous frame
+
+// vsync: the images on their way to the display (MB_ShortenQueue), all guarded by mb_vsyncLock
+static pthread_mutex_t				mb_vsyncLock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t				mb_vsyncCond = PTHREAD_COND_INITIALIZER;
+static int							mb_vsyncWindow;		// generation: callbacks from earlier windows/displays are ignored
+static unsigned						mb_vsyncHanded;		// how many drawables presented in this generation
+static unsigned						mb_vsyncDone;		// highest presentation sequence reported shown/dropped
+static uint64_t						mb_vsyncLast;		// mach time: newest presentedTime seen in this generation
+static uint64_t						mb_vsyncPeriod;		// mach time: shortest valid refresh interval observed
+static uint64_t						mb_vsyncRough;		// mach time: deadline after a missed refresh / timeout
+static uint64_t						mb_vsyncWork;		// mach time: smoothed frame start to GPU completion
+static uint64_t						mb_vsyncDisplayRefresh;	// snapshot of mb_displayRefresh under mb_vsyncLock
 static pthread_t					mb_acquireThread;	// no vsync: keeps mb_readyDrawable filled
 static qboolean						mb_acquireThreadRunning;
 static _Atomic qboolean				mb_acquireQuit;
@@ -154,26 +168,53 @@ static mbFinal_t					mb_lateFinal;
 static int							mb_lateStats;		// r_metalPresentStats when the frame was posted
 static uint64_t						mb_lateLatency;		// the frame's cl_latencyStats record
 static uint64_t						mb_lateDeadline;	// mach time: commit it by then, or leave the drawable to the next frame
-static uint64_t						mb_frameEnd, mb_frameInterval;	// mach time: the last frame's end, the smoothed frame interval
-static uint64_t						mb_lateMargin;		// mach time: a late present's commit to its drawable's return (~2 ms)
+static id<MTLCommandBuffer>			mb_busyFrames[2];	// two frames in a row, until the GPU's times for them are there
+static uint64_t						mb_frameBusy;		// mach time: the GPU's work on a window's frame, smoothed
+static uint64_t						mb_frameEnd;		// mach time: the last frame's end
+static uint64_t						mb_frameInterval;	// mach time: the smoothed frame interval
+static uint64_t						mb_lateMargin;		// mach time: drawable turnaround margin (2 ms)
+static uint64_t						mb_msec;			// mach time: 1 ms
+static uint64_t						mb_fsLateFloor;		// mach time: fullscreen late-offer floor at 400-500 fps (0.9 ms)
+static uint64_t						mb_windowBusyMin;	// mach time: minimum GPU work for 2-slot window clamp (0.4 ms)
+static uint64_t						mb_windowWaited;	// mach time: elapsed time indicating display/compositor hold (5 ms)
+static uint64_t						mb_windowLateMax;	// mach time: max interval for uncapped window late suppression (5 ms)
+static uint64_t						mb_spacingMinRefresh;	// mach time: 125 Hz refresh period (8 ms)
+static uint64_t						mb_spacingMaxRefresh;	// mach time: 24 Hz refresh period (~41.7 ms)
+static uint64_t						mb_vsyncRoughSpan;	// mach time: backoff after a skipped VSync refresh (500 ms)
+static uint64_t						mb_vsyncHiddenSpan;	// mach time: backoff after a VSync wait timeout (1000 ms)
 static uint64_t						mb_lastSubmit;		// mach time: the last frame (or wake-up) committed
 static uint64_t						mb_wakeIdle;		// mach time: no wake-up within this of the last commit (1 ms)
 static id<MTLBuffer>				mb_wakeBuffer;		// what the wake-up's blit writes
 static void MB_CancelLatePresent( void );
+
+// Frame timing reported by Com_Frame (mbSetFrameTiming) and GPU-bound pacing (MB_PaceQueue)
+static int							mb_capPeriodUs;		// effective cap period from Com_Frame (0 = uncapped)
+static uint64_t						mb_cmdDeadline;		// mach time: next decoupled cl_movefps usercmd tick (0 = none)
+static uint64_t						mb_frameStart;		// mach time: frame start after Com_FrameWait
+static uint64_t						mb_resumed;			// mach time: the last mbEndFrame returned (fallback if mbSetFrameTiming wasn't called)
+static uint64_t						mb_cpuTime;			// mach time: frame start to commit, quick to rise and slow to fall
+static int							mb_paceQueue = -1;	// its timer's kqueue
+static uint64_t						mb_statPaced;
+
+// The presents of a composited window, spaced (MB_PresentEarly)
+static uint64_t						mb_lastPresent;		// mach time: the last present, guarded by mb_readyLock
+static qboolean						mb_heldBack;		// this frame comes too soon after the last present: not shown, nor late
 
 static cvar_t	*r_metalFramesInFlight;
 static cvar_t	*r_metalPresentStats;
 static cvar_t	*r_metalLatePresent;
 static cvar_t	*r_metalPipelineCache;
 static cvar_t	*r_metalWakeGPU;
+static cvar_t	*r_metalTimedemo;		// timedemo
 static cvar_t	*r_metalMeasureOverdraw;	// r_measureOverdraw
 static cvar_t	*r_contrast;
 static cvar_t	*r_vibrance;
 
 // The acquisition thread can finish a late pass after r_metalPresentStats changes.
 static _Atomic int	mb_statTracked;	// presentations with a stats handler
-static int			mb_statFrames, mb_statSkipped;			// frames, frames without a ready drawable
-static _Atomic int	mb_statLate;							// of those, presented late by the drawable thread
+static uint64_t		mb_statFrames, mb_statSkipped;			// frames, frames without a ready drawable
+static uint64_t		mb_statHeldBack;						// frames deliberately spaced (MB_PresentEarly)
+static _Atomic uint64_t	mb_statLate;						// of those skipped, presented late by the drawable thread
 static uint64_t		mb_statDrawableWait, mb_statSlotWait;	// main thread mach ticks in nextDrawable / the frame slot wait
 static uint64_t		mb_statDraws, mb_statPasses, mb_statClearQuads, mb_statOrphans, mb_statRingBytes;
 // Retire the generation under mb_latencyLock before reading or resetting callback totals.
@@ -262,10 +303,10 @@ typedef struct {
 static mbRetired_t	*mb_retired;
 static int			mb_numRetired, mb_maxRetired;
 
-// Committed unretained command buffers kept until host completion (including MetalTools
-// postCompletionHandlers) finishes releasing their external references.
+// Committed unretained command buffers kept until host completion (waitUntilCompleted after
+// status >= Completed, ensuring MetalTools postCompletionHandlers released external references).
 typedef struct {
-	void		*cmd;		// id<MTLCommandBuffer>, retained until status >= Completed
+	void		*cmd;		// id<MTLCommandBuffer>, retained until waitUntilCompleted finishes
 	uint64_t	serial;
 } mbPendingCmd_t;
 
@@ -743,6 +784,11 @@ HELPERS
 
 =============================================================
 */
+
+static qboolean MB_Timedemo( void )
+{
+	return r_metalTimedemo && r_metalTimedemo->integer ? qtrue : qfalse;
+}
 
 static qboolean MB_WantPrivateDepth( void )
 {
@@ -1344,6 +1390,49 @@ static uint64_t MB_HostTicks( double seconds )
 	return seconds > 0.0 ? (uint64_t)( seconds * 1e9 * tb.denom / tb.numer ) : 0;
 }
 
+static uint64_t MB_TicksNs( uint64_t ticks )
+{
+	mach_timebase_info_data_t tb = MB_Timebase();
+
+	return (uint64_t)( ( (__uint128_t)ticks * tb.numer ) / tb.denom );
+}
+
+static double MB_TicksMs( uint64_t ticks )
+{
+	mach_timebase_info_data_t tb = MB_Timebase();
+
+	return (double)ticks * tb.numer / tb.denom / 1e6;
+}
+
+static void MB_InitTiming( void )
+{
+	if ( mb_msec ) {
+		return;
+	}
+	mb_msec = MB_HostTicks( 0.001 );
+	mb_lateMargin = mb_msec * 2;					// 2.0 ms
+	mb_wakeIdle = mb_msec;							// 1.0 ms
+	mb_fsLateFloor = mb_msec * 9 / 10;				// 0.9 ms
+	mb_windowBusyMin = mb_msec * 2 / 5;				// 0.4 ms
+	mb_windowWaited = mb_msec * 5;					// 5.0 ms
+	mb_windowLateMax = mb_msec * 5;					// 5.0 ms
+	mb_spacingMinRefresh = mb_msec * 8;				// 8.0 ms (125 Hz)
+	mb_spacingMaxRefresh = MB_HostTicks( 1.0 / 24.0 );	// ~41.7 ms (24 Hz)
+	mb_vsyncRoughSpan = mb_msec * 500;				// 500 ms
+	mb_vsyncHiddenSpan = mb_msec * 1000;			// 1000 ms
+}
+
+static void MB_ResetVsyncState( uint64_t displayRefresh )
+{
+	pthread_mutex_lock( &mb_vsyncLock );
+	mb_vsyncWindow++;
+	mb_vsyncHanded = mb_vsyncDone = 0;
+	mb_vsyncLast = mb_vsyncPeriod = mb_vsyncRough = mb_vsyncWork = 0;
+	mb_vsyncDisplayRefresh = displayRefresh;
+	pthread_cond_broadcast( &mb_vsyncCond );
+	pthread_mutex_unlock( &mb_vsyncLock );
+}
+
 void mbSetDisplay( qboolean windowed, qboolean active, unsigned int displayID, double refreshSeconds )
 {
 	qboolean nextWindowed = windowed ? qtrue : qfalse;
@@ -1355,6 +1444,7 @@ void mbSetDisplay( qboolean windowed, qboolean active, unsigned int displayID, d
 	uint32_t prevDisplayID = mb_displayID;
 	uint64_t prevDisplay = mb_displayRefresh;
 
+	MB_InitTiming();
 	mb_windowed = nextWindowed;
 	mb_displayActive = nextActive;
 	mb_displayID = nextDisplayID;
@@ -1363,25 +1453,112 @@ void mbSetDisplay( qboolean windowed, qboolean active, unsigned int displayID, d
 	if ( prevWindowed != nextWindowed || prevDisplay != nextDisplay || prevDisplayID != nextDisplayID ) {
 		MB_CancelLatePresent();
 		os_unfair_lock_lock( &mb_readyLock );
+		mb_lastPresent = 0;
 		mb_readySince = 0;
 		os_unfair_lock_unlock( &mb_readyLock );
+		mb_busyFrames[0] = mb_busyFrames[1] = nil;
+		mb_frameBusy = 0;
 		mb_frameEnd = mb_frameInterval = mb_viewEnd = 0;
+		mb_cpuTime = 0;
+		mb_heldBack = qfalse;
 		memset( mb_hadDrawable, 0, sizeof( mb_hadDrawable ) );
+		MB_ResetVsyncState( nextDisplay );
 	}
 }
 
-// On short frames all four slots fit within one drawable
-// turnaround. Above that, reserve the fourth for a drawable pass.
+void mbSetFrameTiming( int capPeriodUs )
+{
+	MB_InitTiming();
+	mb_capPeriodUs = capPeriodUs > 0 ? capPeriodUs : 0;
+	mb_frameStart = mach_absolute_time();
+	mb_cmdDeadline = 0;
+}
+
+void mbSetCmdDeadline( int nextCmdWaitUs )
+{
+	MB_InitTiming();
+	if ( nextCmdWaitUs < 0 ) {
+		mb_cmdDeadline = 1;		// overdue decoupled usercmd: skip discretionary waits
+	} else if ( nextCmdWaitUs > 0 ) {
+		mb_cmdDeadline = mach_absolute_time() + MB_HostTicks( nextCmdWaitUs * 1e-6 );
+	} else {
+		mb_cmdDeadline = 0;
+	}
+}
+
+static uint64_t MB_CmdLimit( void )
+{
+	uint64_t guard = mb_msec / 4;
+
+	return mb_cmdDeadline > guard ? mb_cmdDeadline - guard : 0;
+}
+
+// How long the GPU works on a window's frame. Not the frame interval, which
+// grows with a short queue. The times come up to several frames after the
+// frame's signal, so one pair of frames is followed at a time.
+static void MB_MeasureBusy( void )
+{
+	if ( !mb_windowed || mb_framesInFlight != 4 ) {
+		return;
+	}
+	if ( !mb_busyFrames[1] ) {
+		mb_busyFrames[mb_busyFrames[0] ? 1 : 0] = mb_submitted[mb_frameSlot];
+		return;
+	}
+	if ( mb_busyFrames[0].status < MTLCommandBufferStatusCompleted
+		|| mb_busyFrames[1].status < MTLCommandBufferStatusCompleted ) {
+		return;
+	}
+	if ( mb_busyFrames[0].status == MTLCommandBufferStatusCompleted
+		&& mb_busyFrames[1].status == MTLCommandBufferStatusCompleted ) {
+		uint64_t start = MB_HostTicks( mb_busyFrames[1].GPUStartTime );
+		uint64_t end = MB_HostTicks( mb_busyFrames[1].GPUEndTime );
+		uint64_t before = MB_HostTicks( mb_busyFrames[0].GPUEndTime );
+
+		if ( start < before ) {
+			start = before;		// the two overlapped
+		}
+		if ( start && end > start ) {
+			uint64_t cur = mb_frameBusy;
+
+			mb_frameBusy = cur ? cur - cur / 4 + ( end - start ) / 4 : end - start;
+		}
+	}
+	mb_busyFrames[0] = mb_busyFrames[1] = nil;
+}
+
+// On short frames all four slots fit within one drawable turnaround.
+// Above that, reserve the fourth for a drawable pass.
 // Limit queued work to roughly one drawable turnaround when frames slow
 // down, always keeping two slots available to overlap CPU and GPU work.
+// Two are enough in fullscreen from a quarter of a millisecond on, and in
+// a composited window from a twentieth of a refresh of GPU work on (at
+// least 0.4 ms): a deeper queue only makes each frame's input older.
 // Ring ownership stays fixed. Retire missed signals oldest first even
 // when the limit drops by more than one frame.
 static void MB_WaitNextSlot( uint64_t serial )
 {
 	int limit = mb_framesInFlight;
+	uint64_t refresh = mb_refresh;
 
 	if ( limit == 4 ) {
-		if ( mb_frameInterval > mb_lateMargin / 2 ) {
+		qboolean tighten = qfalse;
+
+		if ( !MB_Timedemo()
+			&& ( mb_windowed ? mb_frameBusy > refresh / 20 && mb_frameBusy > mb_windowBusyMin
+				: mb_frameInterval > mb_lateMargin / 8 ) ) {
+			tighten = qtrue;
+			if ( mb_cmdDeadline ) {
+				uint64_t now = mach_absolute_time();
+				uint64_t cmdLimit = MB_CmdLimit();
+				uint64_t waitEst = mb_frameBusy ? mb_frameBusy : mb_frameInterval;
+
+				if ( cmdLimit <= now || cmdLimit - now <= waitEst ) {
+					tighten = qfalse;
+				}
+			}
+		}
+		if ( mb_frameInterval > mb_lateMargin / 2 || tighten ) {
 			limit = 2;
 		} else if ( mb_frameInterval > mb_lateMargin / 3
 			|| ( serial >= 3 && ( !mb_frameInterval || mb_frameInterval > mb_lateMargin / 4 )
@@ -1393,6 +1570,97 @@ static void MB_WaitNextSlot( uint64_t serial )
 		if ( serial >= (uint64_t)depth ) {
 			MB_WaitFrame( serial + 1 - depth );
 		}
+	}
+}
+
+/*
+** MB_PaceStart
+**
+** When the next frame should start so that it commits just before the GPU has finished the one just committed, 0: at
+** once. start: when the GPU began that one; busy: how long a frame keeps the GPU; cpu: from a frame's start to its
+** commit. A sixteenth of the GPU's time and a fifth of a millisecond are kept in hand: the GPU must not run dry.
+*/
+static uint64_t MB_PaceStart( uint64_t now, uint64_t start, uint64_t busy, uint64_t cpu, uint64_t msec )
+{
+	uint64_t early = cpu + busy / 16 + msec / 5;
+
+	if ( busy <= early || busy > 50 * msec || start + busy - early <= now + msec / 10 ) {
+		return 0;
+	}
+	return start + busy - early;
+}
+
+/*
+** MB_PaceQueue
+**
+** With uncapped frames slower than a millisecond, a frame waited behind the one before it: started and its input read
+** as soon as a slot was free, it was done two GPU frames later (four effects at 3840x2160: 24 ms, of 12 the frame
+** itself needs). The wait goes before the input is read instead: the next frame starts when the GPU will soon have
+** finished the frame just committed. As many frames a second, each half as old. Only in the adaptive four-slot uncapped
+** path, clamped to the next decoupled usercmd deadline (cl_movefps). blocked: the slot wait ended with the previous
+** frame's completion. Polls each millisecond whether the frame in flight finished early so cheap transitions don't stall.
+*/
+static void MB_PaceQueue( uint64_t serial, qboolean blocked )
+{
+	id<MTLCommandBuffer> last, before;
+	uint64_t now, start, end, busy, target, msec = mb_msec;
+	qboolean waited = qfalse;
+
+	if ( mb_vsync || mb_framesInFlight != 4 || mb_capPeriodUs > 0 || mb_frameInterval <= msec + msec / 2
+		|| serial < 4 || MB_Timedemo() ) {
+		return;
+	}
+	last = mb_submitted[( serial - 2 ) & 3];
+	before = mb_submitted[( serial - 3 ) & 3];
+	if ( !last || !before || last.status != MTLCommandBufferStatusCompleted
+		|| before.status != MTLCommandBufferStatusCompleted ) {
+		return;
+	}
+	end = MB_HostTicks( last.GPUEndTime );
+	start = MB_HostTicks( last.GPUStartTime );
+	if ( start < MB_HostTicks( before.GPUEndTime ) ) {
+		start = MB_HostTicks( before.GPUEndTime );		// the two overlapped
+	}
+	if ( !start || end <= start ) {
+		return;
+	}
+	busy = end - start;
+	if ( busy <= msec || busy <= mb_frameInterval / 2 ) {
+		return;
+	}
+	now = mach_absolute_time();
+	target = MB_PaceStart( now, blocked ? now : mb_lastSubmit, busy, mb_cpuTime, msec );
+	if ( !target ) {
+		return;
+	}
+	if ( mb_cmdDeadline ) {
+		uint64_t limit = MB_CmdLimit();
+
+		if ( limit <= now + msec / 10 ) {
+			return;
+		}
+		if ( target > limit ) {
+			target = limit;
+		}
+	}
+	if ( mb_paceQueue == -1 ) {
+		mb_paceQueue = kqueue();
+	}
+	while ( now < target && mb_frameEvent.signaledValue < serial ) {
+		uint64_t until = target - now > msec ? now + msec : target;
+		struct kevent64_s timer, event;
+
+		// macOS delays an ordinary sleep by a fifth of its length; a critical timer comes ~25 us late (NET_SleepUs)
+		EV_SET64( &timer, 0, EVFILT_TIMER, EV_ADD | EV_ONESHOT, NOTE_MACHTIME | NOTE_ABSOLUTE | NOTE_CRITICAL, until, 0, 0, 0 );
+		if ( mb_paceQueue == -1 || kevent64( mb_paceQueue, &timer, 1, &event, 1, 0, NULL ) <= 0
+			|| ( event.flags & EV_ERROR ) ) {
+			mach_wait_until( until );
+		}
+		waited = qtrue;
+		now = mach_absolute_time();
+	}
+	if ( waited ) {
+		mb_statPaced++;
 	}
 }
 
@@ -1702,14 +1970,9 @@ static void MB_PrewarmPipelines( void )
 	MB_PrecacheFinish( qfalse );
 	mb_prewarming = qfalse;
 
-	{
-		mach_timebase_info_data_t tb;
-
-		mach_timebase_info( &tb );
-		ri.Printf( PRINT_ALL, "Metal: %d pipelines created up front (%d from the pipeline cache) in %.1f ms, %d more in the background\n",
-			mb_numCacheKeys - count, mb_statArchiveHits - cached,
-			(double)( mach_absolute_time() - t0 ) * tb.numer / tb.denom / 1e6, mb_numCachedSpecials );
-	}
+	ri.Printf( PRINT_ALL, "Metal: %d pipelines created up front (%d from the pipeline cache) in %.1f ms, %d more in the background\n",
+		mb_numCacheKeys - count, mb_statArchiveHits - cached,
+		MB_TicksMs( mach_absolute_time() - t0 ), mb_numCachedSpecials );
 }
 
 /*
@@ -1985,16 +2248,6 @@ static void MB_PipelineTime( uint64_t ticks )
 	if ( ticks > mb_statPipelineMax ) {
 		mb_statPipelineMax = ticks;
 	}
-}
-
-static double MB_TicksMs( uint64_t ticks )
-{
-	static mach_timebase_info_data_t tb;
-
-	if ( !tb.denom ) {
-		mach_timebase_info( &tb );
-	}
-	return (double)ticks * tb.numer / tb.denom / 1e6;
 }
 
 // the key's slot in mb_pipelines, or the empty slot it goes into
@@ -2986,11 +3239,60 @@ static void MB_PresentLate( id<MTLCommandBuffer> cmd, id<CAMetalDrawable> drawab
 	mb_statLate++;
 }
 
+// A composited window on a 24..125 Hz display (8..41.7 ms refresh) needs ~1/4-refresh
+// spacing when uncapped so WindowServer's 2-drawable queue doesn't saturate and latch to VBlank.
+static qboolean MB_SpacedWindow( void )
+{
+	return mb_windowed && mb_refresh >= mb_spacingMinRefresh && mb_refresh <= mb_spacingMaxRefresh;
+}
+
+// No drawable for 5 ms + GPU work since the last present: display/compositor held that image.
+static qboolean MB_Waited( uint64_t now )
+{
+	uint64_t last;
+
+	os_unfair_lock_lock( &mb_readyLock );
+	last = mb_lastPresent;
+	os_unfair_lock_unlock( &mb_readyLock );
+	return last && now > last && now - last > mb_windowWaited + mb_frameBusy;
+}
+
+/*
+** MB_PresentEarly
+**
+** Too soon after the last present in an uncapped 24..125 Hz composited 2-drawable window: skip this
+** frame so a fresher one takes the drawable without saturating WindowServer's 2-drawable queue (which
+** otherwise latches to VBlank and doubles input age). Disabled for capped play, timedemo, 3+ drawables,
+** or frames slower than 0.30 of a refresh.
+*/
+static qboolean MB_PresentEarly( void )
+{
+	uint64_t refresh = mb_refresh, now, last, since;
+
+	if ( !MB_SpacedWindow() || mb_capPeriodUs > 0 || MB_Timedemo()
+		|| ( mb_layer && mb_layer.maximumDrawableCount > 2 )
+		|| mb_frameInterval >= refresh * 30 / 100 ) {
+		return qfalse;
+	}
+	os_unfair_lock_lock( &mb_readyLock );
+	last = mb_lastPresent;
+	os_unfair_lock_unlock( &mb_readyLock );
+	if ( !last ) {
+		return qfalse;
+	}
+	now = mach_absolute_time();
+	if ( now <= last ) {
+		return qtrue;		// MB_AcquireThread just stamped a late present concurrently
+	}
+	since = now - last;
+	return since < refresh * 26 / 100 || since + mb_frameInterval / 2 < refresh * 28 / 100;
+}
+
 // Four frames fit in half a drawable turnaround. At this rate the next
 // scene can carry fresher input before the display needs the image.
 static qboolean MB_FastPresent( void )
 {
-	return mb_latePresent && mb_framesInFlight == 4 && mb_frameInterval
+	return ( !mb_windowed || MB_Timedemo() ) && mb_latePresent && mb_framesInFlight == 4 && mb_frameInterval
 		&& mb_frameInterval <= mb_lateMargin / 8;
 }
 
@@ -3006,15 +3308,39 @@ static qboolean MB_RecentView( void )
 ** MB_LateWindow
 **
 ** A frame found no drawable ready: how long its final pass may wait for one, 0 when it won't be shown.
+** In a composited window, uncapped fast frames (< half a refresh and < 5 ms) skip late presents so they
+** don't pile up behind WindowServer, except right after a present that waited (> 5 ms + GPU work). In
+** fullscreen, a 0.9 ms floor keeps 400-500 fps caps from dropping every second image.
 */
 static uint64_t MB_LateWindow( void )
 {
-	if ( !mb_latePresent || ( MB_FastPresent() && !MB_RecentView() ) ) {
+	uint64_t refresh = mb_refresh;
+
+	if ( !mb_latePresent || mb_heldBack || ( MB_FastPresent() && !MB_RecentView() ) ) {
 		return 0;
+	}
+	if ( !MB_Timedemo() ) {
+		if ( mb_windowed && refresh && MB_Waited( mach_absolute_time() ) && mb_frameInterval < refresh / 2 ) {
+			return mb_frameInterval;
+		}
+		if ( mb_windowed && !mb_capPeriodUs && ( !refresh || mb_frameInterval < refresh / 2 )
+			&& mb_frameInterval < mb_windowLateMax ) {
+			return 0;
+		}
 	}
 	if ( mb_frameInterval > mb_lateMargin ) {
 		// Leave time for the drawable to return before the next slow frame.
-		return mb_frameInterval - mb_lateMargin;
+		// In fullscreen at least 0.9 ms unless the display is holding drawables:
+		// at a cap of 400 to 500 a direct swap returns a tenth or two late, while
+		// a VBlank-latched swap is fresher on the next frame.
+		uint64_t window = mb_frameInterval - mb_lateMargin;
+
+		return !MB_Timedemo() && !mb_windowed && window < mb_fsLateFloor && !MB_Waited( mach_absolute_time() )
+			? mb_fsLateFloor : window;
+	}
+	if ( !MB_Timedemo() && !mb_windowed && mb_capPeriodUs >= 2000 && !MB_Waited( mach_absolute_time() ) ) {
+		// com_maxfps 500 sits right on mb_lateMargin (2.0 ms) with EMA truncation slightly below it
+		return mb_fsLateFloor;
 	}
 	// A short frame can miss a drawable by less than one scene interval.
 	// Only offer a recently skipped scene when the previous one also missed.
@@ -3051,8 +3377,18 @@ static qboolean MB_PostLatePresent( uint64_t latency, uint64_t window )
 
 	os_unfair_lock_lock( &mb_readyLock );
 	drawable = mb_readyDrawable;
-	mb_readyDrawable = nil;
-	if ( !drawable ) {
+	if ( drawable ) {
+		uint64_t now = mach_absolute_time();
+
+		if ( now > mb_frameEnd + window ) {
+			// Deadline already elapsed while committing: keep drawable ready for the next frame.
+			os_unfair_lock_unlock( &mb_readyLock );
+			mb_spareLateCmd = cmd;
+			return qfalse;
+		}
+		mb_readyDrawable = nil;
+		mb_lastPresent = now;
+	} else {
 		mb_lateCmd = cmd;
 		mb_lateScene = mb_sceneColor;
 		mb_lateFinal = mb_final;
@@ -3165,6 +3501,7 @@ static void *MB_AcquireThread( void *arg )
 				lateStats = mb_lateStats;
 				mb_lateCmd = nil;
 				mb_lateScene = nil;
+				mb_lastPresent = mach_absolute_time();
 			} else {
 				mb_readyDrawable = drawable;
 				mb_readySince = mach_absolute_time();
@@ -3191,15 +3528,15 @@ static qboolean MB_StartDrawableAcquisition( void )
 
 	mb_vsync = mb_layer.displaySyncEnabled ? qtrue : qfalse;
 	mb_latePresent = !mb_vsync && r_metalLatePresent->integer ? qtrue : qfalse;
-	if ( !mb_lateMargin ) {
-		mach_timebase_info_data_t tb;
-
-		mach_timebase_info( &tb );
-		mb_lateMargin = 2000000ull * tb.denom / tb.numer;	// 2 ms
-		mb_wakeIdle = 1000000ull * tb.denom / tb.numer;	// 1 ms
-	}
+	MB_InitTiming();
 	mb_frameEnd = mb_frameInterval = mb_viewEnd = 0;
-	mb_viewMoved = qfalse;
+	mb_frameBusy = mb_frameStart = mb_resumed = mb_cpuTime = mb_cmdDeadline = 0;
+	os_unfair_lock_lock( &mb_readyLock );
+	mb_lastPresent = 0;
+	mb_readySince = 0;
+	os_unfair_lock_unlock( &mb_readyLock );
+	mb_heldBack = mb_viewMoved = qfalse;
+	MB_ResetVsyncState( mb_displayRefresh );
 	if ( mb_vsync ) {
 		return qtrue;
 	}
@@ -3266,6 +3603,10 @@ static id<CAMetalDrawable> MB_TakeDrawable( void )
 	if ( mb_viewMoved ) {
 		mb_viewEnd = mb_frameEnd;
 	}
+	mb_heldBack = MB_PresentEarly();
+	if ( mb_heldBack ) {
+		return nil;
+	}
 	os_unfair_lock_lock( &mb_readyLock );
 	// Leave a just-returned drawable for one more input sample at most.
 	// Never defer a fresh mouse view, or hold the lock across frames.
@@ -3277,6 +3618,9 @@ static id<CAMetalDrawable> MB_TakeDrawable( void )
 	}
 	drawable = mb_readyDrawable;
 	mb_readyDrawable = nil;
+	if ( drawable ) {
+		mb_lastPresent = mach_absolute_time();
+	}
 	os_unfair_lock_unlock( &mb_readyLock );
 
 	if ( drawable ) {
@@ -3284,6 +3628,129 @@ static id<CAMetalDrawable> MB_TakeDrawable( void )
 		dispatch_semaphore_signal( mb_acquireRequest );	// fetch the next one
 	}
 	return drawable;
+}
+
+// A drawable is about to be handed over with fullscreen 3-drawable vsync: count it until it is shown.
+static void MB_WatchVsync( id<CAMetalDrawable> drawable )
+{
+	uint64_t start = mb_frameStart ? mb_frameStart : mb_resumed;
+	unsigned n;
+	int window;
+
+	MB_InitTiming();
+	pthread_mutex_lock( &mb_vsyncLock );
+	n = ++mb_vsyncHanded;
+	window = mb_vsyncWindow;
+	pthread_mutex_unlock( &mb_vsyncLock );
+
+	[drawable addPresentedHandler:^( id<MTLDrawable> shown ) {
+		uint64_t time = MB_HostTicks( shown.presentedTime );
+
+		pthread_mutex_lock( &mb_vsyncLock );
+		if ( window == mb_vsyncWindow ) {
+			if ( time ) {
+				uint64_t prev = mb_vsyncLast;
+
+				if ( prev && time > prev ) {
+					uint64_t gap = time - prev;
+					uint64_t disp = mb_vsyncDisplayRefresh;
+					uint64_t minGap = disp * 3 / 4 > mb_msec ? disp * 3 / 4 : mb_msec;
+
+					if ( gap > minGap && ( !mb_vsyncPeriod || gap < mb_vsyncPeriod ) ) {
+						mb_vsyncPeriod = gap;
+					} else if ( mb_vsyncPeriod && gap > mb_vsyncPeriod * 3 / 2 ) {
+						mb_vsyncRough = time + mb_vsyncRoughSpan;
+					}
+				}
+				if ( time > prev ) {
+					mb_vsyncLast = time;
+				}
+			}
+			if ( (int)( n - mb_vsyncDone ) > 0 ) {
+				mb_vsyncDone = n;
+			}
+			pthread_cond_broadcast( &mb_vsyncCond );
+		}
+		pthread_mutex_unlock( &mb_vsyncLock );
+	}];
+	if ( start ) {
+		[mb_cmd addCompletedHandler:^( id<MTLCommandBuffer> buffer ) {
+			uint64_t end = MB_HostTicks( buffer.GPUEndTime );
+			uint64_t work = end > start ? end - start : 0;
+
+			pthread_mutex_lock( &mb_vsyncLock );
+			if ( window == mb_vsyncWindow ) {
+				uint64_t before = mb_vsyncWork;
+
+				mb_vsyncWork = work > before ? work : before - ( before - work ) / 16;
+			}
+			pthread_mutex_unlock( &mb_vsyncLock );
+		}];
+	}
+}
+
+/*
+** MB_ShortenQueue
+**
+** With fullscreen vsync and 3 drawables, a brief hitch can leave two images permanently queued
+** ahead of display scanout. Wait until at most one presented image remains in flight whenever
+** GPU work fits comfortably within 1.5 refreshes and no refresh was skipped in the last 0.5 s.
+*/
+static void MB_ShortenQueue( void )
+{
+	uint64_t period, now, limit, deadline, cmdLimit = 0;
+	qboolean cmdCapped = qfalse;
+
+	if ( MB_Timedemo() || mb_layer.maximumDrawableCount < 3 || mb_windowed || !mb_displayActive ) {
+		return;
+	}
+	MB_InitTiming();
+	pthread_mutex_lock( &mb_vsyncLock );
+	period = mb_vsyncPeriod;
+	now = mach_absolute_time();
+	if ( !period || mb_vsyncWork > period * 3 / 2 || now < mb_vsyncRough
+		|| (int)( mb_vsyncHanded - mb_vsyncDone ) <= 1 ) {
+		pthread_mutex_unlock( &mb_vsyncLock );
+		return;
+	}
+	limit = period * 3;
+	if ( limit > 50 * mb_msec ) {
+		limit = 50 * mb_msec;
+	}
+	deadline = now + limit;
+	if ( mb_cmdDeadline ) {
+		cmdLimit = MB_CmdLimit();
+		if ( cmdLimit <= now ) {
+			pthread_mutex_unlock( &mb_vsyncLock );
+			return;
+		}
+		if ( cmdLimit < deadline ) {
+			deadline = cmdLimit;
+			cmdCapped = qtrue;
+		}
+	}
+	while ( (int)( mb_vsyncHanded - mb_vsyncDone ) > 1 ) {
+		uint64_t remNs;
+		struct timespec ts;
+
+		now = mach_absolute_time();
+		if ( now >= deadline ) {
+			if ( !cmdCapped ) {
+				mb_vsyncRough = now + mb_vsyncHiddenSpan;	// hidden window or display stall: back off for 1 s
+			}
+			break;
+		}
+		remNs = MB_TicksNs( deadline - now );
+		ts.tv_sec = (time_t)( remNs / 1000000000ull );
+		ts.tv_nsec = (long)( remNs % 1000000000ull );
+		if ( pthread_cond_timedwait_relative_np( &mb_vsyncCond, &mb_vsyncLock, &ts ) == ETIMEDOUT ) {
+			if ( !cmdCapped ) {
+				mb_vsyncRough = mach_absolute_time() + mb_vsyncHiddenSpan;
+			}
+			break;
+		}
+	}
+	pthread_mutex_unlock( &mb_vsyncLock );
 }
 
 /*
@@ -3332,6 +3799,7 @@ qboolean mbInit( void *metalLayer )
 	r_metalLatePresent = ri.Cvar_Get( "r_metalLatePresent", "1", CVAR_LATCH );
 	r_metalPipelineCache = ri.Cvar_Get( "r_metalPipelineCache", "1", CVAR_ARCHIVE | CVAR_LATCH );
 	r_metalWakeGPU = ri.Cvar_Get( "r_metalWakeGPU", "1", 0 );
+	r_metalTimedemo = ri.Cvar_Get( "timedemo", "0", 0 );
 	r_metalMeasureOverdraw = ri.Cvar_Get( "r_measureOverdraw", "0", CVAR_CHEAT );
 	// vulkan-reloaded's (its vk_output.c): the whole picture's grade (the 3D view, the HUD and the menus), live, in the
 	// final pass every frame has anyway
@@ -3415,9 +3883,15 @@ void mbShutdown( void )
 	MB_PrecacheWaitAll();
 	MB_FinishSpecials();
 	MB_DrainCommands();
+	mb_busyFrames[0] = mb_busyFrames[1] = nil;
+	if ( mb_paceQueue != -1 ) {
+		close( mb_paceQueue );
+		mb_paceQueue = -1;
+	}
 
 	MB_SavePipelineCache();
 	MB_StopDrawableAcquisition();
+	MB_ResetVsyncState( 0 );		// late callbacks from this window can no longer touch its state
 
 	// drop the latency records of this window's frames (their presented handlers may never run)
 	os_unfair_lock_lock( &mb_latencyLock );
@@ -3427,37 +3901,39 @@ void mbShutdown( void )
 	mb_latencyTagged = qfalse;
 
 	if ( mb_statFrames && r_metalPresentStats->integer ) {
-		mach_timebase_info_data_t tb;
+		uint64_t late = mb_statLate;
 
-		mach_timebase_info( &tb );
-		ri.Printf( PRINT_ALL, "Metal: %d frames, %d presented (%d with no drawable ready at the end of the frame, %d of them "
+		ri.Printf( PRINT_ALL, "Metal: %llu frames, %llu presented (%llu with no drawable ready at the end of the frame, %llu held back for spacing, %llu "
 			"presented late), %d tracked, %d timestamped so far; per frame: %.3f ms waiting for a drawable, %.3f ms waiting for a frame slot\n",
-			mb_statFrames, mb_statFrames - mb_statSkipped + mb_statLate, mb_statSkipped, (int)mb_statLate,
+			(unsigned long long)mb_statFrames,
+			(unsigned long long)( mb_statFrames - mb_statSkipped - mb_statHeldBack + late ),
+			(unsigned long long)mb_statSkipped, (unsigned long long)mb_statHeldBack, (unsigned long long)late,
 			(int)mb_statTracked, mb_statShown,
-			(double)mb_statDrawableWait * tb.numer / tb.denom / 1e6 / mb_statFrames,
-			(double)mb_statSlotWait * tb.numer / tb.denom / 1e6 / mb_statFrames );
+			MB_TicksMs( mb_statDrawableWait ) / mb_statFrames,
+			MB_TicksMs( mb_statSlotWait ) / mb_statFrames );
 		ri.Printf( PRINT_ALL, "Metal: per frame %.1f draws, %.2f passes, %.2f clear quads, %.1f KB ring; "
 			"%d stage/clear pipelines (%d compiled ahead, %d created at first draw, %d special; %.2f ms on the main thread, "
 			"slowest %.2f ms), %d/%d archive hits (all pipeline families), %llu texture copies (in use), %d ring growths\n",
 			(double)mb_statDraws / mb_statFrames, (double)mb_statPasses / mb_statFrames,
 			(double)mb_statClearQuads / mb_statFrames, (double)mb_statRingBytes / mb_statFrames / 1024.0,
 			mb_statPipelines, mb_statPipelinesAhead, mb_statPipelinesAtDraw, mb_statSpecials,
-			(double)mb_statPipelineTime * tb.numer / tb.denom / 1e6,
-			(double)mb_statPipelineMax * tb.numer / tb.denom / 1e6,
+			MB_TicksMs( mb_statPipelineTime ), MB_TicksMs( mb_statPipelineMax ),
 			mb_statArchiveHits, mb_statArchiveLookups, (unsigned long long)mb_statOrphans, mb_statRingGrowths );
 		if ( mb_statGPUFrames ) {
 			ri.Printf( PRINT_ALL, "Metal: scene buffer (excludes late final pass): %.3f ms GPU time; from commit: %.3f ms to GPU start, %.3f ms to completion (%d frames)\n",
 				(double)mb_statGPUTime / 1e6 / mb_statGPUFrames, (double)mb_statGPULatency / 1e6 / mb_statGPUFrames,
-				(double)mb_statCompletion / 1e6 / mb_statGPUFrames, (int)mb_statGPUFrames );
+				(double)mb_statCompletion / 1e6 / mb_statGPUFrames, mb_statGPUFrames );
 		}
-		ri.Printf( PRINT_ALL, "Metal: %d GPU wake-ups before a frame (r_metalWakeGPU)\n", mb_statWakes );
+		ri.Printf( PRINT_ALL, "Metal: %d GPU wake-ups before a frame (r_metalWakeGPU), %llu frames paced for the GPU's end\n",
+			mb_statWakes, (unsigned long long)mb_statPaced );
 		ri.Printf( PRINT_ALL, "Metal: %.1f MB allocated on the device, the temporal path %s%s%s%s%s\n",
 			(double)mb_device.currentAllocatedSize / ( 1024.0 * 1024.0 ), mb_temporalOn ? "on:" : "off",
 			( mb_temporalEffects & MB_TEMPORAL_TAA ) ? " taa" : "", ( mb_temporalEffects & MB_TEMPORAL_AO ) ? " ao" : "",
 			( mb_temporalEffects & MB_TEMPORAL_MB ) ? " motion blur" : "", ( mb_temporalEffects & MB_TEMPORAL_DOF ) ? " dof" : "" );
 	}
-	mb_statFrames = mb_statSkipped = 0;
+	mb_statFrames = mb_statSkipped = mb_statHeldBack = 0;
 	mb_statLate = 0;
+	mb_statPaced = 0;
 	mb_statTracked = mb_statShown = 0;
 	mb_statDrawableWait = mb_statSlotWait = 0;
 	mb_statDraws = mb_statPasses = mb_statClearQuads = mb_statOrphans = mb_statRingBytes = 0;
@@ -3756,8 +4232,8 @@ void mbEndFrame( void )
 		if ( mb_pendingClear || !mb_sceneColorValid ) {
 			MB_BeginPass();
 		}
-		if ( mb_latePresent || mb_framesInFlight == 4 ) {
-			// Smoothed interval for late presentation and the four-slot queue.
+		if ( mb_latePresent || mb_framesInFlight == 4 || mb_windowed ) {
+			// Smoothed interval for late presentation, the four-slot queue and a window's spaced presents.
 			uint64_t now = mach_absolute_time();
 
 			if ( mb_frameEnd ) {
@@ -3787,7 +4263,11 @@ void mbEndFrame( void )
 		mb_hadDrawable[mb_frameSlot] = drawable != nil;
 		mb_statFrames++;
 		if ( !drawable ) {
-			mb_statSkipped++;
+			if ( mb_heldBack ) {
+				mb_statHeldBack++;
+			} else {
+				mb_statSkipped++;
+			}
 		}
 		if ( drawable ) {
 			MB_EncodeFinal( mb_cmd, drawable, mb_sceneColor, &mb_final, latency, r_metalPresentStats->integer );
@@ -3805,6 +4285,9 @@ void mbEndFrame( void )
 			[mb_cmd addCompletedHandler:^( id<MTLCommandBuffer> buffer ) {
 				(void)target;
 			}];
+			if ( mb_vsync && !mb_windowed && mb_layer.maximumDrawableCount >= 3 && !MB_Timedemo() ) {
+				MB_WatchVsync( drawable );
+			}
 			[mb_cmd presentDrawable:drawable];
 		}
 
@@ -3823,6 +4306,15 @@ void mbEndFrame( void )
 		}
 		MB_TrackPendingCmd( mb_cmd, serial );
 		mb_lastSubmit = mach_absolute_time();
+		{
+			uint64_t frameBegin = mb_frameStart ? mb_frameStart : mb_resumed;
+
+			if ( frameBegin && mb_lastSubmit > frameBegin ) {
+				uint64_t cpu = mb_lastSubmit - frameBegin;
+
+				mb_cpuTime = cpu > mb_cpuTime ? cpu : mb_cpuTime - ( mb_cpuTime - cpu ) / 8;
+			}
+		}
 		if ( late && !MB_PostLatePresent( latency, late ) ) {
 			late = 0;
 		}
@@ -3836,19 +4328,25 @@ void mbEndFrame( void )
 	// Wait for the next frame's ring slot (and with vsync for its drawable) now, at the end of this frame: the
 	// waits happen before the engine's frame limiter and input sampling, never between input sampling and present.
 	{
-		uint64_t t0 = mach_absolute_time();
-		uint64_t t1;
+		uint64_t t0, t1;
 
+		MB_MeasureBusy();
+		t0 = mach_absolute_time();
 		MB_WaitNextSlot( serial );
+		t1 = mach_absolute_time();
+		MB_PaceQueue( serial, t1 - t0 > mb_lateMargin / 100 );
+		mb_frameStart = 0;
 		t1 = mach_absolute_time();
 		mb_statSlotWait += t1 - t0;
 
 		if ( mb_vsync ) {
+			MB_ShortenQueue();
 			@autoreleasepool {
 				mb_nextDrawable = [mb_layer nextDrawable];
 			}
 			mb_statDrawableWait += mach_absolute_time() - t1;
 		}
+		mb_cmdDeadline = 0;
 	}
 
 	// Hand finished readbacks to their callbacks before the next frame's input sampling.
@@ -3864,6 +4362,7 @@ void mbEndFrame( void )
 		MB_ProcessReadbacks( qfalse );
 		MB_InstallSpecials( 8 );
 	}
+	mb_resumed = mach_absolute_time();
 }
 
 /*
@@ -6889,10 +7388,10 @@ static qboolean MB_DofTargets( void )
 ** mbTemporalEnable
 **
 ** Between frames: the effects asked for get their targets, the others' are freed. The motion vectors' scene's (with
-** the anti-aliasing or the motion blur): the scene target's other copy and the motion vectors (at 1920x1080 8 + 8 MB);
-** the anti-aliasing's: the two histories (2 x 8 MB); the ambient occlusion's (MB_AoTargets, ~17 MB); the motion
-** blur's (MB_MotionTargets, ~8 MB); the depth of field's (MB_DofTargets, ~23 MB); with any, the depth target made
-** readable, without, as it is without the path. Returns the effects on.
+** the anti-aliasing or the motion blur): the motion vectors (at 1920x1080 8 MB; the scene target's other copy is shared
+** with world underlay); the anti-aliasing's: the two histories (2 x 8 MB); the ambient occlusion's (MB_AoTargets, ~17 MB);
+** the motion blur's (MB_MotionTargets, ~8 MB); the depth of field's (MB_DofTargets, ~12 MB); with any, the depth target
+** made readable, without, memoryless. Returns the effects on.
 */
 int mbTemporalEnable( int effects )
 {

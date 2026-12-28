@@ -1160,6 +1160,7 @@ void CL_Shutdown(const char *finalmsg, qboolean disconnect, qboolean quit);
 void CL_SetFrameNumber(int frameNumber);
 void CL_Frame( int msec );
 void CL_WakeGPU( void );
+void CL_SetFrameTiming( int capPeriodUs );
 int CL_CmdClock( long long *nextCmdUs );
 qboolean CL_GameCommand( void );
 void CL_KeyEvent (int key, qboolean down, unsigned time);

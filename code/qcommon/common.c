@@ -2452,9 +2452,11 @@ void Com_Frame( void ) {
     com_renderFrame = deadlineUs == renderUs || frameStartUs >= renderUs;
 
 #ifndef DEDICATED
-    // The frame starts: let the renderer wake an idle GPU, so it is up when the frame commits (Metal port).
-    if (com_renderFrame)
+    // The frame starts: pass effective cap period and let the renderer wake an idle GPU (Metal port).
+    if (com_renderFrame) {
+        CL_SetFrameTiming((int)periodUs);
         CL_WakeGPU();
+    }
 #endif
 
     IN_Frame();

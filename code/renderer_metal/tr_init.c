@@ -1736,6 +1736,8 @@ refexport_t *GetRefAPI ( int apiVersion, refimport_t *rimp ) {
 	re.LatencyPoll = mbLatencyPoll;
 	re.WakeGPU = mbWakeGPU;
 	re.ViewInput = mbViewInput;
+	re.SetFrameTiming = mbSetFrameTiming;
+	re.SetCmdDeadline = mbSetCmdDeadline;
 
 	return &re;
 }

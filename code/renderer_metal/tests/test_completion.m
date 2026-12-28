@@ -14,6 +14,7 @@ refimport_t ri = {.Printf = logWarning, .Error = allocationFailed};
 @interface TestCommand : NSObject
 @property MTLCommandBufferStatus state;
 @property int commits, polls, waits;
+@property CFTimeInterval GPUStartTime, GPUEndTime;
 @end
 
 @implementation TestCommand
@@ -294,36 +295,142 @@ static void checkSlotWaits(void)
 {
     TestCommand *cmd = [TestCommand new];
     cmd.state = MTLCommandBufferStatusCompleted;
-    // Exercise all slot limits, including the short-frame boundary and a direct 4 to 2.
-    static const int intervals[] = {0, 250, 499, 500, 501, 600, 666, 667, 1000, 1001, 2000, 0, 1100};
-    static const int limits[] = {4, 4, 4, 4, 4, 4, 4, 3, 3, 2, 2, 4, 2};
+    // Exercise all slot limits, including fullscreen (> 250 us -> 2), 120 Hz window (busy > 416 us -> 2),
+    // 320 Hz window (busy > 400 us -> 2, NOT fullscreen's 250 us!), and timedemo (keeps 4 slots under 1 ms).
+    static const int intervals[] = {0, 166, 250, 251, 499, 500, 501, 600, 666, 667, 1000, 1001, 2000, 0, 1100};
+    static const int limits[] = {4, 4, 4, 4, 4, 4, 4, 4, 4, 3, 3, 2, 2, 4, 2};
+    static const int busy[] = {0, 100, 400, 401, 416, 417, 900};
+    cvar_t timedemo = {.integer = 0};
+    r_metalTimedemo = &timedemo;
     mb_lateMargin = 2000;
-    for (int n = 1; n <= 4; ++n) {
-        mb_framesInFlight = n;
+    mb_windowBusyMin = 400;
+    for (int n = 1; n <= 7; ++n) {
+        mb_windowed = (n == 5 || n == 6) ? qtrue : qfalse;
+        mb_refresh = n == 5 ? 8333 : n == 6 ? 3125 : 0;
+        timedemo.integer = n == 7 ? 1 : 0;
+        mb_framesInFlight = MIN(n, 4);
         TestEvent *event = [TestEvent new];
         mb_frameEvent = (id)event;
         uint64_t expected = 0;
         for (uint64_t serial = 1; serial <= 40; ++serial) {
-            int slot = serial % n;
+            int slot = serial % mb_framesInFlight;
             mb_submitted[slot] = (id)cmd;
             unsigned sample = (serial - 1) % ARRAY_LEN(intervals);
             mb_frameInterval = intervals[sample];
+            mb_frameBusy = busy[serial % ARRAY_LEN(busy)];
             mb_hadDrawable[slot] = (serial % 3 == 1);
             MB_WaitNextSlot(serial);
-            unsigned limit = n == 4 ? limits[sample] : n;
-            if (limit == 4 && serial >= 3 && serial % 3 != 0 && (!intervals[sample] || intervals[sample] > 500))
+            unsigned limit = n == 4 ? (intervals[sample] > 250 ? 2 : 4) : n > 4 ? limits[sample] : n;
+            if ((n == 5 || n == 6) && mb_frameBusy > (n == 5 ? 416 : 400))
+                limit = 2;
+            if (n >= 4 && limit == 4 && serial >= 3 && serial % 3 != 0 && (!intervals[sample] || intervals[sample] > 500))
                 limit = 3;
             if (serial >= limit && serial + 1 - limit > expected)
                 expected = serial + 1 - limit;
             assert(event.signaledValue == expected);
             assert((uint64_t)event.waits == expected); // no skipped failures
         }
-        for (int i = 0; i < n; ++i)
+        for (int i = 0; i < mb_framesInFlight; ++i)
             mb_submitted[i] = nil;
     }
-    mb_frameInterval = mb_lateMargin = 0;
+    // Overdue or imminent cl_movefps deadline suppresses the new 0.25..1.0 ms slot tightening,
+    // while keeping mandatory ring ownership (depth 4) and base > 1 ms waits intact.
+    MB_InitTiming();
+    TestEvent *cmdEv = [TestEvent new];
+    mb_frameEvent = (id)cmdEv;
+    mb_framesInFlight = 4;
+    mb_windowed = qfalse;
+    mb_refresh = 0;
+    timedemo.integer = 0;
+    mb_lateMargin = 2000;
+    for (int i = 0; i < 4; ++i) {
+        mb_submitted[i] = (id)cmd;
+        mb_hadDrawable[i] = qtrue;
+    }
+    mb_frameInterval = 400; // in new 250..1000 us fullscreen tightening range
+    mbSetCmdDeadline(-1);
+    MB_WaitNextSlot(5); // mandatory depth 4 -> waits for serial 2 only (NOT 4)
+    assert(cmdEv.signaledValue == 2);
+    mb_frameInterval = 1100; // base > 1000 us range still keeps limit = 2
+    MB_WaitNextSlot(5);
+    assert(cmdEv.signaledValue == 4);
+    mbSetCmdDeadline(0);
+    for (int i = 0; i < 4; ++i)
+        mb_submitted[i] = nil;
+
+    mb_frameInterval = mb_frameBusy = mb_lateMargin = mb_windowBusyMin = mb_refresh = 0;
+    mb_windowed = qfalse;
+    r_metalTimedemo = NULL;
     mb_frameEvent = nil;
     puts("Ring reuse and ordered signal recovery at depths one through four passed");
+}
+
+static TestCommand *timedFrame(double start, double end)
+{
+    TestCommand *cmd = [TestCommand new];
+    cmd.state = MTLCommandBufferStatusCommitted;
+    cmd.GPUStartTime = start;
+    cmd.GPUEndTime = end;
+    return cmd;
+}
+
+static void checkBusy(void)
+{
+    uint64_t ms = MB_HostTicks(0.001);
+    mb_framesInFlight = 4;
+    mb_frameSlot = 0;
+    mb_windowed = qfalse;
+    mb_refresh = 0;
+    TestCommand *first = timedFrame(1, 1.001);
+    first.state = MTLCommandBufferStatusCompleted;
+    mb_submitted[0] = (id)first;
+    MB_MeasureBusy();
+    assert(!mb_busyFrames[0]); // only a window's
+    mb_windowed = qtrue;
+    mb_refresh = 3 * ms; // works on >125 Hz windows too
+    // the second starts while the first still runs: its own part is 2 ms
+    TestCommand *second = timedFrame(1.0005, 1.003);
+    MB_MeasureBusy();
+    mb_submitted[0] = (id)second;
+    MB_MeasureBusy();
+    mb_submitted[0] = (id)timedFrame(2, 3);
+    MB_MeasureBusy();
+    assert(!mb_frameBusy && mb_busyFrames[1] == (id)second); // its times aren't there yet
+    second.state = MTLCommandBufferStatusCompleted;
+    MB_MeasureBusy();
+    assert(llabs((int64_t)(mb_frameBusy - 2 * ms)) < (int64_t)(ms / 100) && !mb_busyFrames[0] && !mb_busyFrames[1]);
+    // Error status must discard the pair even if GPUStartTime/GPUEndTime are non-zero (either slot).
+    TestCommand *good = timedFrame(1.010, 1.016);
+    good.state = MTLCommandBufferStatusCompleted;
+    TestCommand *bad = timedFrame(1.020, 1.030);
+    bad.state = MTLCommandBufferStatusError;
+    mb_submitted[0] = (id)good;
+    MB_MeasureBusy();
+    mb_submitted[0] = (id)bad;
+    MB_MeasureBusy();
+    MB_MeasureBusy();
+    assert(llabs((int64_t)(mb_frameBusy - 2 * ms)) < (int64_t)(ms / 100) && !mb_busyFrames[0] && !mb_busyFrames[1]);
+    mb_submitted[0] = (id)bad;
+    MB_MeasureBusy();
+    mb_submitted[0] = (id)good;
+    MB_MeasureBusy();
+    MB_MeasureBusy();
+    assert(llabs((int64_t)(mb_frameBusy - 2 * ms)) < (int64_t)(ms / 100) && !mb_busyFrames[0] && !mb_busyFrames[1]);
+    // apart: the wait between them doesn't count, and a quarter of the change is taken
+    TestCommand *a = timedFrame(1.010, 1.016);
+    a.state = MTLCommandBufferStatusCompleted;
+    TestCommand *b = timedFrame(1.020, 1.026);
+    b.state = MTLCommandBufferStatusCompleted;
+    mb_submitted[0] = (id)a;
+    MB_MeasureBusy();
+    mb_submitted[0] = (id)b;
+    MB_MeasureBusy();
+    MB_MeasureBusy();
+    assert(llabs((int64_t)(mb_frameBusy - 3 * ms)) < (int64_t)(ms / 100));
+    mb_submitted[0] = nil;
+    mb_frameBusy = mb_refresh = 0;
+    mb_windowed = qfalse;
+    puts("A window's GPU time per frame, overlapped, apart and failed passed");
 }
 
 static int retiredDeallocs;
@@ -467,6 +574,7 @@ static void checkPipelineCacheSafety(void)
     assert(!MB_AskSpecial(rgbMask | 1 | MB_PIPE_SPECIAL, qfalse));
     mb_numPipelines = 0;
     mb_numSpecialsAsked = 0;
+
     // Table-full fallback: MB_Pipeline still returns a functional retained pipeline and retires the prior fallback.
     TestFallbackDevice *dev = [TestFallbackDevice new];
     TestStubFunction *vs = [TestStubFunction new], *fs = [TestStubFunction new];
@@ -508,6 +616,7 @@ int main(void)
         checkRaster();
         checkStreams();
         checkSlotWaits();
+        checkBusy();
         checkRetire();
         checkPipelineCacheSafety();
         @try {
