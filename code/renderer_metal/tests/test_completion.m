@@ -338,10 +338,24 @@ static int retiredDeallocs;
 @implementation TestStubFunction
 @end
 
+@interface TestStubTexture : NSObject
+@property MTLStorageMode storageMode;
+@property(copy) NSString *label;
+@end
+@implementation TestStubTexture
+@end
+
 @interface TestFallbackDevice : NSObject
-@property int pipelinesCreated;
+@property int texturesCreated, pipelinesCreated;
 @end
 @implementation TestFallbackDevice
+- (id)newFence { return nil; }
+- (id)newTextureWithDescriptor:(MTLTextureDescriptor *)desc {
+    self.texturesCreated++;
+    TestStubTexture *t = [TestStubTexture new];
+    t.storageMode = desc.storageMode;
+    return t;
+}
 - (id)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)desc error:(NSError **)error {
     (void)desc; (void)error;
     self.pipelinesCreated++;
@@ -395,8 +409,19 @@ static void checkPipelineCacheSafety(void)
     assert(retiredDeallocs == beforeDeallocs + 2 && !mb_numRetired);
     mb_numPipelines = 0;
     mb_clearVS = mb_clearFS = nil;
+
+    // Fence allocation failure persists private depth fallback so subsequent passes do not reallocate.
+    mb_width = mb_height = 4;
+    mb_depthMemory = mb_depthTiles = qfalse;
+    mb_sceneFence = nil;
+    mb_sceneDepth = nil;
+    assert(MB_DepthTarget(qfalse));
+    assert(!mb_depthTiles && mb_depthMemory && MB_WantPrivateDepth() && mb_sceneDepth.storageMode == MTLStorageModePrivate);
+    mb_sceneDepth = nil;
+    mb_depthMemory = qfalse;
+    mb_width = mb_height = 0;
     mb_device = nil;
-    puts("Pipeline key validation, specialization headroom, and table-full fallback passed");
+    puts("Pipeline key validation, table-full fallback, and fence-fallback persistence passed");
 }
 
 int main(void)

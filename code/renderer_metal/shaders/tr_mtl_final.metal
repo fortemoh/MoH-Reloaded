@@ -50,3 +50,10 @@ fragment half4 mb_final_fs( MbFinalVertexOut in [[stage_in]],
 	}
 	return half4( half3( clamp( c, 0.0f, 1.0f ) ), 1.0h );
 }
+
+// The last picture as the first draw of the next scene (tr_mtl.m's MB_Underlay): read only where nothing opaque covers it.
+fragment half4 mb_underlay_fs( MbFinalVertexOut in [[stage_in]],
+	texture2d<half, access::read> last [[texture(0)]] )
+{
+	return half4( last.read( uint2( in.position.xy ) ).rgb, 1.0h );
+}

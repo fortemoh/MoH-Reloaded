@@ -235,6 +235,7 @@ void	mbClearColor( float red, float green, float blue, float alpha );
 void	mbClearDepth( double depth );
 void	mbClearStencil( int s );
 void	mbClear( unsigned int mask );
+void	mbWorldView( void );
 
 //
 // matrices (GL conventions; the backend remaps clip z to [0,1] and flips y)

@@ -99,12 +99,19 @@ static id<MTLDevice>				mb_device;
 static id<MTLCommandQueue>			mb_queue;
 static id<MTLLibrary>				mb_library;
 static id<MTLRenderPipelineState>	mb_finalPipeline;
+static id<MTLRenderPipelineState>	mb_underlayPipeline;	// the last picture under a new scene (MB_Underlay)
 static id<MTLFunction>				mb_stageVS;
 static id<MTLFunction>				mb_stageFS[16];		// [texMask | alphaTest << 2 | solid << 3]
 static id<MTLFunction>				mb_clearVS, mb_clearFS;
 static CAMetalLayer					*mb_layer;
 static id<MTLTexture>				mb_sceneColor;		// offscreen RGBA8, what the front end renders into
+static id<MTLTexture>				mb_sceneColorOther;	// its other copy: the last scene kept while a new one is drawn, the temporal path's composite
 static id<MTLTexture>				mb_sceneDepth;		// Depth32Float_Stencil8
+static qboolean						mb_depthTiles;		// it is only in the GPU's tiles, no memory behind it (MB_DepthTarget)
+static qboolean						mb_depthMemory;		// it needs the memory from the next pass on, for good
+static id<MTLFence>					mb_sceneFence;		// without it: a scene's pixels after the last scene's
+static qboolean						mb_sceneFenceArmed;	// a committed pass has updated mb_sceneFence
+static qboolean						mb_sceneFenceUpdated;	// the current uncommitted command buffer updated mb_sceneFence
 // The event is the fast path. Keep the actual submissions for timeout recovery and teardown.
 static id<MTLCommandBuffer>			mb_submitted[MB_MAX_FRAMES];
 static qboolean						mb_hadDrawable[MB_MAX_FRAMES];
@@ -154,6 +161,7 @@ static cvar_t	*r_metalPresentStats;
 static cvar_t	*r_metalLatePresent;
 static cvar_t	*r_metalPipelineCache;
 static cvar_t	*r_metalWakeGPU;
+static cvar_t	*r_metalMeasureOverdraw;	// r_measureOverdraw
 static cvar_t	*r_contrast;
 static cvar_t	*r_vibrance;
 
@@ -235,7 +243,10 @@ static float		mb_pendingClearColor[4];
 static double		mb_pendingClearDepth;
 static int			mb_pendingClearStencil;
 static qboolean		mb_sceneColorValid;					// the scene target holds an image (else clear it)
-static qboolean		mb_depthValid;						// depth/stencil were stored by an interrupted pass
+static qboolean		mb_worldView;						// this frame is drawing a view of the world (mbWorldView)
+static qboolean		mb_framePassed;						// a pass already ran in this frame
+static qboolean		mb_depthValid;						// depth was stored by an interrupted pass
+static qboolean		mb_stencilValid;					// stencil was stored by an interrupted pass
 
 // objects the GPU may still use, released once the frame event reaches their serial
 typedef struct {
@@ -327,7 +338,6 @@ static qboolean						mb_temporalPass;		// the anti-aliasing's scene is being dra
 static qboolean						mb_temporalEnded;		// this frame's scene ended (one a frame)
 static qboolean						mb_velocityValid;		// the motion vectors were stored by an interrupted pass
 static qboolean						mb_sceneColorDiscard;	// the next pass's first draw covers the target (the composite)
-static id<MTLTexture>				mb_sceneColorOther;		// the scene target's other copy
 static id<MTLTexture>				mb_velocity;			// RG16Float
 static id<MTLTexture>				mb_taaHistory[2];		// RGB10A2Unorm, the anti-aliased scene of this and the last scene
 static int							mb_taaCurrent;			// the history the last scene wrote
@@ -417,7 +427,8 @@ static id<MTLTexture>				mb_dofTiles;			// RG16F, a texel a tile
 static id<MTLTexture>				mb_dofNeighbor;			// RG16F
 static id<MTLTexture>				mb_dofFar, mb_dofNear;	// RGBA16F, half the size
 static id<MTLTexture>				mb_dofResult;			// RGB10A2Unorm (the anti-aliasing's history's: its colors copied exactly), made with the motion blur
-static id<MTLTexture>				mb_sceneDepthOther;		// the depth target's other copy: the scene's stays readable while the frame goes on
+static id<MTLTexture>				mb_sceneDepthOther;		// a depth target for the rest of a frame, only in the GPU's tiles: the scene's stays readable (MB_LeaveDepth)
+static qboolean						mb_depthLeft;			// the frame's passes have that one
 static int							mb_dofTile;				// a tile's side in pixels (even): the largest CoC
 static int							mb_dofTilesX, mb_dofTilesY;
 static uint64_t						mb_dofSerial;			// the frame its focus was last written in
@@ -443,6 +454,9 @@ static qboolean MB_PipelineWritesVelocity( uint32_t key );
 static void MB_PrecacheWaitAll( void );
 static void MB_PrecacheFinish( qboolean report );
 static void MB_SkinUniforms( void );
+static void *MB_DepthStencilState( uint64_t key );
+static qboolean MB_DepthTarget( qboolean readable );
+static id<MTLTexture> MB_NewDepth( MTLTextureUsage usage, MTLStorageMode storage, NSString *label );
 
 /*
 =============================================================
@@ -714,6 +728,11 @@ HELPERS
 
 =============================================================
 */
+
+static qboolean MB_WantPrivateDepth( void )
+{
+	return mb_depthMemory || ( r_metalMeasureOverdraw && r_metalMeasureOverdraw->integer ) ? qtrue : qfalse;
+}
 
 static void MB_Retire( id object )
 {
@@ -989,6 +1008,40 @@ static void MB_InvalidateEncoderState( void )
 	mb_dirty = MB_DIRTY_ALL;
 }
 
+static void MB_SwapScenes( void )
+{
+	id<MTLTexture> scene = mb_sceneColor;
+
+	mb_sceneColor = mb_sceneColorOther;
+	mb_sceneColorOther = scene;
+}
+
+/*
+** mbWorldView
+**
+** A view of the world is about to be drawn: it covers the target, but for cracks between its surfaces or outside the map.
+*/
+void mbWorldView( void )
+{
+	mb_worldView = qtrue;
+}
+
+/*
+** MB_Underlay
+**
+** A scene of the world begins in the target's other copy, with the last picture under it as its first draw. Loaded as the
+** pass's content it cost the GPU more than most views at 4K; drawn, it is only read where nothing opaque comes over it
+** (the GPU's hidden surface removal): what the scene leaves uncovered shows the last picture as ever.
+*/
+static void MB_Underlay( id<MTLTexture> last )
+{
+	[mb_enc setRenderPipelineState:mb_underlayPipeline];
+	[mb_enc setDepthStencilState:MB_OBJ( MB_DepthStencilState( 0 ) )];
+	[mb_enc setFragmentTexture:last atIndex:0];
+	[mb_enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+	mb_statDraws++;
+}
+
 /*
 ** MB_BeginPass
 **
@@ -998,6 +1051,8 @@ static void MB_InvalidateEncoderState( void )
 static qboolean MB_BeginPass( void )
 {
 	MTLRenderPassDescriptor *pass;
+	qboolean underlay = qfalse;
+	qboolean wantPrivate;
 
 	if ( mb_enc ) {
 		return qtrue;
@@ -1005,12 +1060,40 @@ static qboolean MB_BeginPass( void )
 	if ( !mb_sceneColor ) {
 		return qfalse;
 	}
+	wantPrivate = MB_WantPrivateDepth();
+	if ( ( !mb_temporalOn && wantPrivate != !mb_depthTiles )
+		|| ( mb_sceneDepthOther && ( !mb_depthLeft || ( !mb_depthValid && !mb_stencilValid ) )
+			&& wantPrivate != ( mb_sceneDepthOther.storageMode != MTLStorageModeMemoryless ) ) ) {
+		@autoreleasepool {
+			if ( !mb_temporalOn && wantPrivate != !mb_depthTiles ) {
+				if ( !MB_DepthTarget( qfalse ) && mb_depthMemory && mb_depthTiles ) {
+					return qfalse;
+				}
+			}
+			if ( mb_sceneDepthOther && ( !mb_depthLeft || ( !mb_depthValid && !mb_stencilValid ) )
+				&& wantPrivate != ( mb_sceneDepthOther.storageMode != MTLStorageModeMemoryless ) ) {
+				id<MTLTexture> t = MB_NewDepth( MTLTextureUsageRenderTarget,
+					wantPrivate ? MTLStorageModePrivate : MTLStorageModeMemoryless, @"scene depth (rest of the frame)" );
+
+				if ( t ) {
+					MB_Retire( mb_sceneDepthOther );
+					mb_sceneDepthOther = t;
+				}
+			}
+		}
+	}
 
 	MB_BeginCommandBuffer();
 
 	@autoreleasepool {
+		qboolean useUnderlay = qfalse;
+
 		pass = [MTLRenderPassDescriptor renderPassDescriptor];
 
+		if ( mb_worldView && !mb_framePassed && !mb_temporalEffects && mb_underlayPipeline && mb_sceneColorOther ) {
+			MB_SwapScenes();
+			useUnderlay = qtrue;
+		}
 		pass.colorAttachments[0].texture = mb_sceneColor;
 		pass.colorAttachments[0].storeAction = MTLStoreActionStore;
 		if ( mb_sceneColorDiscard ) {
@@ -1023,6 +1106,9 @@ static qboolean MB_BeginPass( void )
 		} else if ( !mb_sceneColorValid ) {
 			pass.colorAttachments[0].loadAction = MTLLoadActionClear;
 			pass.colorAttachments[0].clearColor = MTLClearColorMake( 0.0, 0.0, 0.0, 1.0 );
+		} else if ( useUnderlay ) {
+			pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+			underlay = qtrue;
 		} else {
 			pass.colorAttachments[0].loadAction = MTLLoadActionLoad;
 		}
@@ -1037,8 +1123,8 @@ static qboolean MB_BeginPass( void )
 		}
 
 		// depth/stencil: a new frame starts cleared (the front end always clears depth before 3D); stored only
-		// when the pass is interrupted (MTLStoreActionUnknown: decided in MB_EndPass)
-		pass.depthAttachment.texture = mb_sceneDepth;
+		// when the pass is interrupted and the attachment has backing memory (MTLStoreActionUnknown: decided in MB_EndPass)
+		pass.depthAttachment.texture = mb_depthLeft ? mb_sceneDepthOther : mb_sceneDepth;
 		pass.depthAttachment.storeAction = MTLStoreActionUnknown;
 		if ( ( mb_pendingClear & MB_DEPTH_BUFFER_BIT ) || !mb_depthValid ) {
 			pass.depthAttachment.loadAction = MTLLoadActionClear;
@@ -1047,9 +1133,9 @@ static qboolean MB_BeginPass( void )
 			pass.depthAttachment.loadAction = MTLLoadActionLoad;
 		}
 
-		pass.stencilAttachment.texture = mb_sceneDepth;
+		pass.stencilAttachment.texture = pass.depthAttachment.texture;
 		pass.stencilAttachment.storeAction = MTLStoreActionUnknown;
-		if ( ( mb_pendingClear & MB_STENCIL_BUFFER_BIT ) || !mb_depthValid ) {
+		if ( ( mb_pendingClear & MB_STENCIL_BUFFER_BIT ) || !mb_stencilValid ) {
 			pass.stencilAttachment.loadAction = MTLLoadActionClear;
 			pass.stencilAttachment.clearStencil = ( mb_pendingClear & MB_STENCIL_BUFFER_BIT ) ? ( mb_pendingClearStencil & 0xff ) : 0;
 		} else {
@@ -1057,6 +1143,9 @@ static qboolean MB_BeginPass( void )
 		}
 
 		mb_enc = [mb_cmd renderCommandEncoderWithDescriptor:pass];
+		if ( !mb_depthLeft && mb_depthTiles && mb_sceneFence && ( mb_sceneFenceArmed || mb_sceneFenceUpdated ) ) {
+			[mb_enc waitForFence:mb_sceneFence beforeStages:MTLRenderStageFragment];
+		}
 		if ( mb_temporalPass ) {
 			mb_enc.label = @"temporal scene";
 		}
@@ -1065,9 +1154,13 @@ static qboolean MB_BeginPass( void )
 	mb_pendingClear = 0;
 	mb_sceneColorValid = qtrue;
 	mb_sceneColorDiscard = qfalse;
+	mb_framePassed = qtrue;
 	mb_statPasses++;
 
 	[mb_enc setFrontFacingWinding:MTLWindingCounterClockwise];
+	if ( underlay ) {
+		MB_Underlay( mb_sceneColorOther );
+	}
 	MB_InvalidateEncoderState();
 	return qtrue;
 }
@@ -1075,18 +1168,29 @@ static qboolean MB_BeginPass( void )
 /*
 ** MB_EndPass
 **
-** keepDepth: the frame continues in another pass (readback), so depth/stencil are stored.
+** keepDepth: the frame continues in another pass (readback or effects), so depth/stencil are stored whenever the
+** active depth attachment has backing memory (private storage).
 */
 static void MB_EndPass( qboolean keepDepth )
 {
+	id<MTLTexture> depth;
+
 	if ( !mb_enc ) {
 		return;
+	}
+	depth = mb_depthLeft ? mb_sceneDepthOther : mb_sceneDepth;
+	if ( !depth || depth.storageMode == MTLStorageModeMemoryless ) {
+		keepDepth = qfalse;
+	}
+	if ( !mb_depthLeft && mb_depthTiles && mb_sceneFence ) {
+		[mb_enc updateFence:mb_sceneFence afterStages:MTLRenderStageFragment];
+		mb_sceneFenceUpdated = qtrue;
 	}
 	[mb_enc setDepthStoreAction:keepDepth ? MTLStoreActionStore : MTLStoreActionDontCare];
 	[mb_enc setStencilStoreAction:keepDepth ? MTLStoreActionStore : MTLStoreActionDontCare];
 	[mb_enc endEncoding];
 	mb_enc = nil;
-	mb_depthValid = keepDepth;
+	mb_depthValid = mb_stencilValid = keepDepth;
 }
 
 // Only used for explicit drains and a missing GPU signal. A timeout alone never
@@ -1161,6 +1265,10 @@ static void MB_DrainCommands( void )
 	MB_CommitUploads();
 	if ( mb_cmd ) {
 		[mb_cmd commit];
+		if ( mb_sceneFenceUpdated ) {
+			mb_sceneFenceArmed = qtrue;
+			mb_sceneFenceUpdated = qfalse;
+		}
 		mb_submitted[mb_frameSlot] = mb_cmd;
 		mb_cmd = nil;
 	}
@@ -2400,37 +2508,89 @@ DEVICE, WINDOW AND FRAME
 =============================================================
 */
 
+static id<MTLTexture> MB_NewDepth( MTLTextureUsage usage, MTLStorageMode storage, NSString *label )
+{
+	MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float_Stencil8
+		width:mb_width height:mb_height mipmapped:NO];
+	id<MTLTexture> t;
+
+	desc.usage = usage;
+	desc.storageMode = storage;
+	t = [mb_device newTextureWithDescriptor:desc];
+	t.label = label;
+	return t;
+}
+
+/*
+** MB_DepthTarget
+**
+** The depth target made, or made again: readable by the effects (the temporal path on) or not (as without it). The old one
+** goes once the frames that use it are done; a new frame clears depth first anyway.
+** Without the effects a frame's depth and stencil are cleared as its pass begins and dropped at its end: they stay in the
+** GPU's tiles, with no memory behind them (5 bytes a pixel, 36 MB at 4K). Two things need it: overdraw's count
+** (MB_ReadbackStart), and a pass with more geometry than the GPU can hold at once, which fails without (mbEndFrame).
+** A fence keeps consecutive scenes' fragment stages ordered without a backing store.
+*/
+static qboolean MB_DepthTarget( qboolean readable )
+{
+	qboolean tiles = !readable && !MB_WantPrivateDepth();
+	id<MTLTexture> t;
+
+	if ( tiles && !mb_sceneFence ) {
+		mb_sceneFence = [mb_device newFence];
+		if ( mb_sceneFence ) {
+			mb_sceneFence.label = @"scenes";
+			mb_sceneFenceArmed = mb_sceneFenceUpdated = qfalse;
+		} else {
+			mb_depthMemory = qtrue;
+			tiles = qfalse;		// without a fence, keep private depth backing for good
+		}
+	}
+	t = MB_NewDepth( MTLTextureUsageRenderTarget | ( readable ? MTLTextureUsageShaderRead : 0 ),
+		tiles ? MTLStorageModeMemoryless : MTLStorageModePrivate, @"scene depth" );
+	if ( !t ) {
+		return qfalse;
+	}
+	if ( mb_sceneDepth ) {
+		MB_Retire( mb_sceneDepth );
+	}
+	mb_sceneDepth = t;
+	mb_depthTiles = tiles;
+	mb_depthValid = mb_stencilValid = qfalse;
+	return qtrue;
+}
+
 /*
 ** MB_CreateSceneTargets
 */
 static qboolean MB_CreateSceneTargets( int width, int height )
 {
-	MTLTextureDescriptor *desc;
+	@autoreleasepool {
+		MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+			width:width height:height mipmapped:NO];
 
-	desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-		width:width height:height mipmapped:NO];
-	desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-	desc.storageMode = MTLStorageModePrivate;
-	mb_sceneColor = [mb_device newTextureWithDescriptor:desc];
-	if ( !mb_sceneColor ) {
-		return qfalse;
+		desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+		desc.storageMode = MTLStorageModePrivate;
+		mb_sceneColor = [mb_device newTextureWithDescriptor:desc];
+		if ( !mb_sceneColor ) {
+			return qfalse;
+		}
+		mb_sceneColor.label = @"scene color";
+		mb_sceneColorOther = [mb_device newTextureWithDescriptor:desc];
+		if ( mb_sceneColorOther ) {
+			mb_sceneColorOther.label = @"scene color (other)";
+		}
+
+		mb_width = width;
+		mb_height = height;
+		if ( !MB_DepthTarget( qfalse ) ) {
+			mb_sceneColor = mb_sceneColorOther = nil;
+			return qfalse;
+		}
 	}
-	mb_sceneColor.label = @"scene color";
-
-	desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float_Stencil8
-		width:width height:height mipmapped:NO];
-	desc.usage = MTLTextureUsageRenderTarget;
-	desc.storageMode = MTLStorageModePrivate;
-	mb_sceneDepth = [mb_device newTextureWithDescriptor:desc];
-	if ( !mb_sceneDepth ) {
-		return qfalse;
-	}
-	mb_sceneDepth.label = @"scene depth";
-
-	mb_width = width;
-	mb_height = height;
 	mb_sceneColorValid = qfalse;
-	mb_depthValid = qfalse;
+	mb_worldView = mb_framePassed = qfalse;
+	mb_depthValid = mb_stencilValid = mb_depthLeft = qfalse;
 	return qtrue;
 }
 
@@ -2472,6 +2632,21 @@ static qboolean MB_CreatePipelines( void )
 		if ( !mb_finalPipeline ) {
 			ri.Printf( PRINT_ALL, "mbInit: final pipeline failed: %s\n", error.localizedDescription.UTF8String );
 			return qfalse;
+		}
+	}
+
+	if ( !mb_underlayPipeline ) {
+		// the last picture as a scene's first draw (every scene loads it if this fails)
+		desc = [MTLRenderPipelineDescriptor new];
+		desc.label = @"underlay";
+		desc.vertexFunction = [mb_library newFunctionWithName:@"mb_final_vs"];
+		desc.fragmentFunction = [mb_library newFunctionWithName:@"mb_underlay_fs"];
+		desc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+		desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
+		desc.stencilAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
+		mb_underlayPipeline = desc.fragmentFunction ? MB_NewRenderPipeline( desc, &error ) : nil;
+		if ( !mb_underlayPipeline ) {
+			ri.Printf( PRINT_WARNING, "Metal: underlay pipeline failed: %s\n", error ? error.localizedDescription.UTF8String : "no function" );
 		}
 	}
 
@@ -2679,34 +2854,39 @@ static qboolean MB_RecentView( void )
 }
 
 /*
-** MB_PostLatePresent
+** MB_LateWindow
 **
-** The frame just committed found no drawable ready: leave its final pass to the drawable thread. Returns qfalse when
-** late presents are off.
+** A frame found no drawable ready: how long its final pass may wait for one, 0 when it won't be shown.
 */
-static qboolean MB_PostLatePresent( uint64_t latency )
+static uint64_t MB_LateWindow( void )
 {
-	id<MTLCommandBuffer> cmd;
-	id<CAMetalDrawable> drawable;
-	uint64_t window;
-
 	if ( !mb_latePresent || ( MB_FastPresent() && !MB_RecentView() ) ) {
-		return qfalse;
+		return 0;
 	}
 	if ( mb_frameInterval > mb_lateMargin ) {
 		// Leave time for the drawable to return before the next slow frame.
-		window = mb_frameInterval - mb_lateMargin;
-	} else {
-		// A short frame can miss a drawable by less than one scene interval.
-		// Only offer a recently skipped scene when the previous one also missed.
-		if ( mb_framesInFlight != 4 || !mb_frameInterval || mb_frameInterval > mb_lateMargin / 3
-			|| mb_hadDrawable[( mb_frameSerial - 1 ) % 4] ) {
-			return qfalse;
-		}
-		// Give recent movement a brief chance to catch the returning
-		// drawable. A newer mouse sample cancels the offer immediately.
-		window = MB_FastPresent() ? mb_frameInterval / 3 : mb_frameInterval;
+		return mb_frameInterval - mb_lateMargin;
 	}
+	// A short frame can miss a drawable by less than one scene interval.
+	// Only offer a recently skipped scene when the previous one also missed.
+	if ( mb_framesInFlight != 4 || !mb_frameInterval || mb_frameInterval > mb_lateMargin / 3
+		|| mb_hadDrawable[( mb_frameSerial - 1 ) % 4] ) {
+		return 0;
+	}
+	// Give recent movement a brief chance to catch the returning
+	// drawable. A newer mouse sample cancels the offer immediately.
+	return MB_FastPresent() ? mb_frameInterval / 3 : mb_frameInterval;
+}
+
+/*
+** MB_PostLatePresent
+**
+** The frame just committed found no drawable ready: leave its final pass to the drawable thread for so long.
+*/
+static qboolean MB_PostLatePresent( uint64_t latency, uint64_t window )
+{
+	id<MTLCommandBuffer> cmd;
+	id<CAMetalDrawable> drawable;
 
 	// Most short-frame offers expire. Reuse a cancelled, untouched buffer
 	// instead of submitting an empty command for every missed drawable.
@@ -3003,6 +3183,7 @@ qboolean mbInit( void *metalLayer )
 	r_metalLatePresent = ri.Cvar_Get( "r_metalLatePresent", "1", CVAR_LATCH );
 	r_metalPipelineCache = ri.Cvar_Get( "r_metalPipelineCache", "1", CVAR_ARCHIVE | CVAR_LATCH );
 	r_metalWakeGPU = ri.Cvar_Get( "r_metalWakeGPU", "1", 0 );
+	r_metalMeasureOverdraw = ri.Cvar_Get( "r_measureOverdraw", "0", CVAR_CHEAT );
 	// vulkan-reloaded's (its vk_output.c): the whole picture's grade (the 3D view, the HUD and the menus), live, in the
 	// final pass every frame has anyway
 	r_contrast = ri.Cvar_Get( "r_contrast", "1", CVAR_ARCHIVE );
@@ -3171,9 +3352,12 @@ void mbShutdown( void )
 	mb_ringSize = mb_ringUsed = 0;
 	mb_encStreams = nil;
 
-	mb_sceneColor = nil;
+	mb_sceneColor = mb_sceneColorOther = nil;
 	mb_sceneDepth = nil;
+	mb_sceneFence = nil;
 	mb_fallbackPipeline = nil;
+	mb_sceneFenceArmed = mb_sceneFenceUpdated = qfalse;
+	mb_depthTiles = mb_depthMemory = mb_depthLeft = qfalse;
 	MB_TemporalFreeTargets();
 	MB_TaaFreeTargets();
 	MB_AoFreeTargets();
@@ -3417,25 +3601,12 @@ void mbEndFrame( void )
 
 	@autoreleasepool {
 		id<CAMetalDrawable> drawable;
-		qboolean late;
+		uint64_t late;		// how long it may still be presented late
 
 		// end the scene pass (or run one for clears that nothing drew after, or to initialize the target)
 		if ( mb_pendingClear || !mb_sceneColorValid ) {
 			MB_BeginPass();
 		}
-		MB_EndPass( qfalse );
-		MB_BeginCommandBuffer();
-		if ( mb_temporalPass || mb_temporalEnded || mb_dofScene ) {
-			// the next frame's scene (one the front end didn't end is shown without its effects)
-			mb_temporalPass = mb_temporalEnded = mb_dofScene = qfalse;
-			mb_temporalObjectOn = qfalse;
-			mb_dirty |= MB_DIRTY_PIPELINE;
-			MB_TemporalTransformChanged();
-		}
-
-		// final pass into the drawable, if one is ready; the grade as it is now (a late present keeps a copy)
-		mb_final.contrast = Com_Clamp( 0.5f, 2.0f, r_contrast->value );
-		mb_final.vibrance = Com_Clamp( 0.0f, 2.0f, r_vibrance->value );
 		if ( mb_latePresent || mb_framesInFlight == 4 ) {
 			// Smoothed interval for late presentation and the four-slot queue.
 			uint64_t now = mach_absolute_time();
@@ -3448,6 +3619,21 @@ void mbEndFrame( void )
 			mb_frameEnd = now;
 		}
 		drawable = MB_TakeDrawable();
+		late = drawable ? 0 : MB_LateWindow();
+		MB_EndPass( qfalse );
+		mb_worldView = mb_framePassed = qfalse;
+		MB_BeginCommandBuffer();
+		if ( mb_temporalPass || mb_temporalEnded || mb_dofScene ) {
+			// the next frame's scene (one the front end didn't end is shown without its effects)
+			mb_temporalPass = mb_temporalEnded = mb_dofScene = qfalse;
+			mb_temporalObjectOn = qfalse;
+			mb_dirty |= MB_DIRTY_PIPELINE;
+			MB_TemporalTransformChanged();
+		}
+
+		// final pass into the drawable, if one is ready; the grade as it is now (a late present keeps a copy)
+		mb_final.contrast = Com_Clamp( 0.5f, 2.0f, r_contrast->value );
+		mb_final.vibrance = Com_Clamp( 0.0f, 2.0f, r_vibrance->value );
 		mb_viewMoved = qfalse;
 		mb_hadDrawable[mb_frameSlot] = drawable != nil;
 		mb_statFrames++;
@@ -3482,10 +3668,21 @@ void mbEndFrame( void )
 		} else {
 			[mb_cmd commit];
 		}
+		if ( mb_sceneFenceUpdated ) {
+			mb_sceneFenceArmed = qtrue;
+			mb_sceneFenceUpdated = qfalse;
+		}
 		mb_lastSubmit = mach_absolute_time();
-		late = !drawable && MB_PostLatePresent( latency );
+		if ( late && !MB_PostLatePresent( latency, late ) ) {
+			late = 0;
+		}
 		if ( latency ) {
 			MB_LatencyCommitted( latency, committed, drawable != nil || late );
+		}
+		if ( mb_depthTiles && mb_submitted[mb_frameSlot].status == MTLCommandBufferStatusError
+			&& mb_submitted[mb_frameSlot].error.code == MTLCommandBufferErrorMemoryless ) {
+			mb_depthMemory = qtrue;		// the slot's last frame had too much geometry
+			ri.Printf( PRINT_WARNING, "Metal: %s\n", mb_submitted[mb_frameSlot].error.localizedDescription.UTF8String );
 		}
 		mb_submitted[mb_frameSlot] = mb_cmd;
 		mb_cmd = nil;
@@ -3512,7 +3709,7 @@ void mbEndFrame( void )
 	// Hand finished readbacks to their callbacks before the next frame's input sampling.
 	{
 		mb_frameSerial++;
-		mb_depthValid = qfalse;		// a new frame starts with depth/stencil cleared, even after a readback
+		mb_depthValid = mb_stencilValid = mb_depthLeft = qfalse;		// a new frame starts with depth/stencil cleared, even after a readback
 		MB_SelectRing( (int)( mb_frameSerial % mb_framesInFlight ) );
 		if ( mb_numRetired ) {
 			MB_ReleaseRetired( mb_frameEvent.signaledValue );
@@ -5829,7 +6026,23 @@ static qboolean MB_ReadbackStart( int format )
 	if ( !mb_sceneColor ) {
 		return qfalse;
 	}
-	if ( mb_pendingClear || ( format == MB_STENCIL_INDEX ? !mb_depthValid : !mb_sceneColorValid ) ) {
+	if ( format == MB_STENCIL_INDEX ) {
+		if ( mb_depthLeft ) {
+			if ( !mb_sceneDepthOther || mb_sceneDepthOther.storageMode == MTLStorageModeMemoryless ) {
+				return qfalse;
+			}
+		} else if ( mb_depthTiles ) {
+			mb_depthMemory = qtrue;
+			if ( !mb_framePassed && !mb_enc ) {
+				if ( !MB_DepthTarget( qfalse ) ) {
+					return qfalse;
+				}
+			} else {
+				return qfalse;		// pass already ran with memoryless depth; private backing starts next frame
+			}
+		}
+	}
+	if ( mb_pendingClear || ( format == MB_STENCIL_INDEX ? !mb_stencilValid : !mb_sceneColorValid ) ) {
 		MB_BeginPass();		// apply the clears (or define the contents) before reading
 	}
 	MB_EndPass( qtrue );
@@ -5875,7 +6088,8 @@ qboolean mbReadPixelsAsync( int x, int y, int width, int height, int format, mbR
 		if ( !blit ) {
 			return qfalse;
 		}
-		[blit copyFromTexture:format == MB_STENCIL_INDEX ? mb_sceneDepth : mb_sceneColor sourceSlice:0 sourceLevel:0
+		[blit copyFromTexture:format == MB_STENCIL_INDEX ? ( mb_depthLeft ? mb_sceneDepthOther : mb_sceneDepth ) : mb_sceneColor
+			sourceSlice:0 sourceLevel:0
 			sourceOrigin:MTLOriginMake( x, mb_height - y - height, 0 ) sourceSize:MTLSizeMake( width, height, 1 )
 			toBuffer:buffer destinationOffset:0 destinationBytesPerRow:width * bpp destinationBytesPerImage:width * height * bpp
 			options:format == MB_STENCIL_INDEX ? MTLBlitOptionStencilFromDepthStencil : MTLBlitOptionNone];
@@ -6023,31 +6237,6 @@ static id<MTLTexture> MB_TemporalTarget( MTLPixelFormat format, int width, int h
 }
 
 /*
-** MB_TemporalDepthTarget
-**
-** The depth target made again, readable by the effects (the temporal path on) or not (as without it): the old one
-** goes once the frames that use it are done. A new frame clears depth first anyway.
-*/
-static qboolean MB_TemporalDepthTarget( qboolean readable )
-{
-	MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float_Stencil8
-		width:mb_width height:mb_height mipmapped:NO];
-	id<MTLTexture> t;
-
-	desc.usage = MTLTextureUsageRenderTarget | ( readable ? MTLTextureUsageShaderRead : 0 );
-	desc.storageMode = MTLStorageModePrivate;
-	t = [mb_device newTextureWithDescriptor:desc];
-	if ( !t ) {
-		return qfalse;
-	}
-	t.label = @"scene depth";
-	MB_Retire( mb_sceneDepth );
-	mb_sceneDepth = t;
-	mb_depthValid = qfalse;
-	return qtrue;
-}
-
-/*
 ** MB_TemporalPipelines
 **
 ** The motion vectors' scene's shaders and pipelines (the anti-aliasing's and the motion blur's: the temporal stage
@@ -6148,13 +6337,24 @@ static void MB_TaaPass( id<MTLTexture> scene, id<MTLTexture> last, id<MTLTexture
 	mb_statPasses++;
 }
 
-// the motion vectors' scene's targets: the scene target's other copy, the motion vectors
+// the motion vectors' scene's target
 static void MB_TemporalFreeTargets( void )
 {
-	MB_Retire( mb_sceneColorOther );
 	MB_Retire( mb_velocity );
-	mb_sceneColorOther = nil;
 	mb_velocity = nil;
+}
+
+// The scene target's other copy: a frame without the effects is drawn into it, or the composite of the motion vectors'
+// effects. The others leave it alone, so with only them on it goes.
+static qboolean MB_SceneOther( qboolean needed )
+{
+	if ( !needed ) {
+		MB_Retire( mb_sceneColorOther );
+		mb_sceneColorOther = nil;
+	} else if ( !mb_sceneColorOther ) {
+		mb_sceneColorOther = MB_TemporalTarget( MTLPixelFormatRGBA8Unorm, mb_width, mb_height, @"scene color (other)" );
+	}
+	return mb_sceneColorOther != nil;
 }
 
 static void MB_TaaFreeTargets( void )
@@ -6499,6 +6699,7 @@ static void MB_DofFreeTargets( void )
 	MB_Retire( mb_sceneDepthOther );
 	mb_dofFocus = mb_dofHalf = mb_dofTiles = mb_dofNeighbor = mb_dofFar = mb_dofNear = mb_dofResult = nil;
 	mb_sceneDepthOther = nil;
+	mb_depthLeft = qfalse;
 	mb_dofResultFailed = qfalse;
 }
 
@@ -6507,8 +6708,9 @@ static void MB_DofFreeTargets( void )
 **
 ** A tile's side is the largest CoC, a share of the height, so that the blur looks the same at any resolution (54
 ** pixels at 1080, 72 at 1440, 108 at 2160; the Vulkan renderer's), and even (its half resolution texels whole). At
-** 1920x1080: the half resolution's color and CoC, background and foreground 3 x 4.1 MB, the depth target's other copy
-** 10.4, the tiles 2 x 3 KB: ~23 MB, and with the motion blur the result (MB_TemporalResolve), 8.3.
+** 1920x1080: the half resolution's color and CoC, background and foreground 3 x 4.1 MB, the tiles 2 x 3 KB: ~12 MB
+** (the depth target's other copy is memoryless unless private backing is needed), and with motion blur the result
+** (MB_TemporalResolve), 8.3 MB.
 */
 static qboolean MB_DofTargets( void )
 {
@@ -6524,7 +6726,8 @@ static qboolean MB_DofTargets( void )
 	mb_dofNeighbor = MB_AoTarget( MTLPixelFormatRG16Float, mb_dofTilesX, mb_dofTilesY, 1, @"dof neighbours" );
 	mb_dofFar = MB_TemporalTarget( MTLPixelFormatRGBA16Float, hw, hh, @"dof background" );
 	mb_dofNear = MB_TemporalTarget( MTLPixelFormatRGBA16Float, hw, hh, @"dof foreground" );
-	mb_sceneDepthOther = MB_TemporalTarget( MTLPixelFormatDepth32Float_Stencil8, mb_width, mb_height, @"scene depth (other)" );
+	mb_sceneDepthOther = MB_NewDepth( MTLTextureUsageRenderTarget,
+		MB_WantPrivateDepth() ? MTLStorageModePrivate : MTLStorageModeMemoryless, @"scene depth (rest of the frame)" );
 	if ( !mb_dofFocus || !mb_dofHalf || !mb_dofTiles || !mb_dofNeighbor || !mb_dofFar || !mb_dofNear || !mb_sceneDepthOther ) {
 		MB_DofFreeTargets();
 		return qfalse;
@@ -6569,7 +6772,7 @@ int mbTemporalEnable( int effects )
 		}
 		mb_temporalEffects &= ~drop;
 		if ( add && !mb_temporalOn ) {
-			if ( !MB_TemporalDepthTarget( qtrue ) ) {
+			if ( !MB_DepthTarget( qtrue ) ) {
 				ri.Printf( PRINT_WARNING, "Metal: no memory for the temporal path's depth target\n" );
 				add = 0;
 			} else {
@@ -6577,9 +6780,8 @@ int mbTemporalEnable( int effects )
 			}
 		}
 		if ( ( add & MB_TEMPORAL_VECTORS ) && !mb_velocity ) {
-			mb_sceneColorOther = MB_TemporalTarget( MTLPixelFormatRGBA8Unorm, mb_width, mb_height, @"scene color (other)" );
 			mb_velocity = MB_TemporalTarget( MTLPixelFormatRG16Float, mb_width, mb_height, @"motion vectors" );
-			if ( !MB_TemporalPipelines() || !mb_sceneColorOther || !mb_velocity ) {
+			if ( !MB_TemporalPipelines() || !mb_velocity || !MB_SceneOther( qtrue ) ) {
 				MB_TemporalFreeTargets();
 				ri.Printf( PRINT_WARNING, "Metal: no memory or pipelines for the motion vectors\n" );
 				add &= ~MB_TEMPORAL_VECTORS;
@@ -6637,9 +6839,10 @@ int mbTemporalEnable( int effects )
 			MB_TemporalFreeTargets();	// no effect left (or made) that draws the scene with the motion vectors
 		}
 		if ( !mb_temporalEffects && mb_temporalOn ) {
-			MB_TemporalDepthTarget( qfalse );	// (if that fails the readable one stays, at no cost)
+			MB_DepthTarget( qfalse );	// (if that fails the readable one stays, at no cost)
 			mb_temporalOn = qfalse;
 		}
+		MB_SceneOther( !mb_temporalEffects || ( mb_temporalEffects & MB_TEMPORAL_VECTORS ) );	// (without it a frame loads the last picture)
 	}
 	ri.Printf( PRINT_DEVELOPER, "Metal: the temporal path %s%s%s%s%s\n", mb_temporalOn ? "on:" : "off",
 		( mb_temporalEffects & MB_TEMPORAL_TAA ) ? " taa" : "", ( mb_temporalEffects & MB_TEMPORAL_AO ) ? " ao" : "",
@@ -6886,21 +7089,48 @@ static void MB_DofGather( id<MTLTexture> sharp, const mbDofUniforms_t *d, int qu
 	}
 }
 
-// the scene's depth stays readable while the frame goes on: its pass gets the depth target's other copy
-static id<MTLTexture> MB_SwapDepth( void )
+// the scene's depth stays readable while the frame goes on: its passes get another target, which starts with
+// depth cleared (and world stencil blitted over when overdraw measurement is active so 2D HUD accumulates on top)
+static id<MTLTexture> MB_LeaveDepth( void )
 {
-	id<MTLTexture> depth = mb_sceneDepth;
+	qboolean copyStencil = mb_stencilValid && mb_sceneDepth && mb_sceneDepthOther && MB_WantPrivateDepth();
 
-	mb_sceneDepth = mb_sceneDepthOther;
-	mb_sceneDepthOther = depth;
-	return depth;
+	mb_depthLeft = qtrue;
+	mb_depthValid = qfalse;
+	mb_stencilValid = qfalse;
+	if ( copyStencil ) {
+		@autoreleasepool {
+			if ( mb_sceneDepthOther.storageMode == MTLStorageModeMemoryless ) {
+				id<MTLTexture> t = MB_NewDepth( MTLTextureUsageRenderTarget, MTLStorageModePrivate,
+					@"scene depth (rest of the frame)" );
+
+				if ( t ) {
+					MB_Retire( mb_sceneDepthOther );
+					mb_sceneDepthOther = t;
+				}
+			}
+			if ( mb_sceneDepthOther.storageMode != MTLStorageModeMemoryless ) {
+				id<MTLBlitCommandEncoder> blit = [mb_cmd blitCommandEncoder];
+
+				if ( blit ) {
+					[blit copyFromTexture:mb_sceneDepth sourceSlice:0 sourceLevel:0
+						sourceOrigin:MTLOriginMake( 0, 0, 0 ) sourceSize:MTLSizeMake( mb_width, mb_height, 1 )
+						toTexture:mb_sceneDepthOther destinationSlice:0 destinationLevel:0
+						destinationOrigin:MTLOriginMake( 0, 0, 0 )];
+					[blit endEncoding];
+					mb_stencilValid = qtrue;
+				}
+			}
+		}
+	}
+	return mb_sceneDepth;
 }
 
 /*
 ** MB_DofApply
 **
 ** In the pass the frame goes on in (the scene target, after the composite or as it was drawn): the depth of field where
-** it changes a pixel, in the tiles a blur reaches, the scissor the main view. depth: the scene's (MB_SwapDepth);
+** it changes a pixel, in the tiles a blur reaches, the scissor the main view. depth: the scene's (MB_LeaveDepth);
 ** sharp: the anti-aliasing's result, or nil for what the target holds.
 */
 static void MB_DofApply( id<MTLTexture> depth, id<MTLTexture> sharp, const mbDofUniforms_t *d )
@@ -7056,7 +7286,7 @@ static void MB_TemporalResolve( const mbTemporalEffects_t *effects )
 	mb_sceneColorDiscard = qtrue;
 	mb_depthValid = qfalse;
 	if ( dof && !dofComposite ) {
-		depth = MB_SwapDepth();
+		depth = MB_LeaveDepth();
 	}
 	if ( !MB_BeginPass() ) {
 		return;
@@ -7102,10 +7332,10 @@ static void MB_TemporalResolve( const mbTemporalEffects_t *effects )
 ** MB_DofScene
 **
 ** The depth of field of a scene drawn without the motion vectors (the depth of field alone, or with the ambient
-** occlusion): the scene pass ends with depth stored (stencil not: nothing reads it after), the depth of field's passes
-** run from the scene target, and the frame goes on in it in a new pass that loads it, depth and stencil cleared, its
-** first draw the depth of field where it blurs (MB_DofApply). Nothing when the main view wasn't drawn (or another effect's
-** r_temporalShow is on).
+** occlusion): the scene pass ends with depth stored (and stencil when r_measureOverdraw is on), the depth of field's
+** passes run from the scene target, and the frame goes on in it in a new pass that loads it (depth cleared, stencil
+** preserved when measuring overdraw), its first draw the depth of field where it blurs (MB_DofApply). Nothing when the
+** main view wasn't drawn (or another effect's r_temporalShow is on).
 */
 static void MB_DofScene( const mbTemporalEffects_t *effects )
 {
@@ -7124,10 +7354,13 @@ static void MB_DofScene( const mbTemporalEffects_t *effects )
 		return;		// nothing drawn: no depth to read
 	}
 	if ( mb_enc ) {
+		qboolean keepStencil = r_metalMeasureOverdraw && r_metalMeasureOverdraw->integer ? qtrue : qfalse;
+
 		[mb_enc setDepthStoreAction:MTLStoreActionStore];
-		[mb_enc setStencilStoreAction:MTLStoreActionDontCare];
+		[mb_enc setStencilStoreAction:keepStencil ? MTLStoreActionStore : MTLStoreActionDontCare];
 		[mb_enc endEncoding];
 		mb_enc = nil;
+		mb_stencilValid = keepStencil;
 	}
 	mb_depthValid = qfalse;
 	mb_temporalEnded = qtrue;
@@ -7144,7 +7377,7 @@ static void MB_DofScene( const mbTemporalEffects_t *effects )
 		MB_DofGather( nil, &d, effects->dofQuality, qfalse );
 	}
 
-	depth = MB_SwapDepth();
+	depth = MB_LeaveDepth();
 	if ( !MB_BeginPass() ) {
 		return;
 	}
@@ -7158,9 +7391,10 @@ static void MB_DofScene( const mbTemporalEffects_t *effects )
 /*
 ** mbTemporalEndScene
 **
-** The scene pass ends with depth and the motion vectors stored (stencil not: nothing reads it after), the effects
-** run, and the frame goes on in a new pass with depth and stencil cleared (as after mbFrameBlur: a 3D view drawn after
-** this clears them first, and a 2D draw passes the depth test against a cleared depth buffer as against any).
+** The scene pass ends with depth and the motion vectors stored (and stencil when r_measureOverdraw is on), the effects
+** run, and the frame goes on in a new pass with depth cleared (stencil preserved when measuring overdraw; as after
+** mbFrameBlur: a 3D view drawn after this clears them first, and a 2D draw passes the depth test against a cleared
+** depth buffer as against any).
 */
 void mbTemporalEndScene( const mbTemporalEffects_t *effects )
 {
@@ -7178,10 +7412,13 @@ void mbTemporalEndScene( const mbTemporalEffects_t *effects )
 	}
 	drawn = mb_velocityValid;
 	if ( mb_enc ) {
+		qboolean keepStencil = r_metalMeasureOverdraw && r_metalMeasureOverdraw->integer ? qtrue : qfalse;
+
 		[mb_enc setDepthStoreAction:MTLStoreActionStore];
-		[mb_enc setStencilStoreAction:MTLStoreActionDontCare];
+		[mb_enc setStencilStoreAction:keepStencil ? MTLStoreActionStore : MTLStoreActionDontCare];
 		[mb_enc endEncoding];
 		mb_enc = nil;
+		mb_stencilValid = keepStencil;
 	}
 	mb_depthValid = qfalse;
 	mb_temporalPass = qfalse;

@@ -568,6 +568,7 @@ void RB_BeginDrawingView (void) {
 				mbClearColor(0.5, 0.5, 1.0, 1.0);
 			}
 		}
+		mbWorldView();
 	}
 	mbClear( clearBits );
 
