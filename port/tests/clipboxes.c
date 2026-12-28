@@ -34,13 +34,17 @@ static void trace(trace_t *out, const vec3_t start, const vec3_t end, const vec3
 static void check(float x, float endX, float minY, float maxY, int flags, int mask, int expected)
 {
     vec3_t start = {0}, end = {endX, 0, 0}, mins = {-16, minY, 0}, maxs = {16, maxY, 94};
-    trace_t hit = {.fraction = 1};
     remote.netLerpOrigin[0] = x;
     remote.currentState.eFlags = flags;
-    boxes = traces = 0;
-    CG_ClipMoveToEntities(start, mins, maxs, end, -1, mask, &hit, qtrue);
-    assert(boxes == expected && traces == expected);
-    assert(expected ? hit.entityNum == 7 && hit.fraction == 0.5f : hit.fraction == 1);
+    for (int soa = 0; soa < 2; soa++) { // one by one, and four at a time
+        trace_t hit = {.fraction = 1};
+        cg_solidSoAEnabled = soa;
+        CG_InvalidateSolidSoA();
+        boxes = traces = 0;
+        CG_ClipMoveToEntities(start, mins, maxs, end, -1, mask, &hit, qtrue);
+        assert(boxes == expected && traces == expected);
+        assert(expected ? hit.entityNum == 7 && hit.fraction == 0.5f : hit.fraction == 1);
+    }
 }
 
 // Our own movement: the other player where the server will have them, beside us when that is inside us
@@ -74,8 +78,11 @@ int main(void)
     check(32, 0, -16, 16, 0, CONTENTS_BBOX, 1);
     check(0, 0, -16, 16, 0, CONTENTS_SOLID, 0);
     check(500, 0, -16, 16, EF_LINKANGLES, CONTENTS_BBOX, 1);
-    check(500, 0, -8, 16, 0, CONTENTS_BBOX, 1);
-    check(500, 0, -8, 8, 0, CONTENTS_BBOX, 1);
+    check(500, 0, -8, 16, 0, CONTENTS_BBOX, 0);
+    check(500, 0, -8, 8, 0, CONTENTS_BBOX, 0);
+    remote.netLerpOrigin[1] = 28; // past our box, within the capsule: its radius is the box's half width in X
+    check(0, 0, -8, 8, 0, CONTENTS_BBOX, 1);
+    remote.netLerpOrigin[1] = 0;
     // (half width 16 here, ours and theirs, and an eighth between)
     move(20, 0, 70, 0, qtrue, 0, 0, 0);         // not where the snapshots had them any more
     move(100, 0, 36, 0, qtrue, 1, 36, 0);       // they will be there
@@ -90,5 +97,5 @@ int main(void)
     move(20, 0, 10, 0, qtrue, 0, 0, 0);         // inside us: put beside us first
     move(20, 0, 32.125f, 0, qfalse, 1, 20, 0);
     down = qfalse;
-    puts("Entity sweeps, masks, network origins, players our own movement meets, rotated boxes and capsule fallback passed");
+    puts("Entity sweeps, masks, network origins, players our own movement meets, rotated boxes and wide capsules passed");
 }

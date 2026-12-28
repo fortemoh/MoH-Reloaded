@@ -722,17 +722,18 @@ void CG_ClipMoveToEntities(
     centity_t     *cent;
     qboolean       met;
 
-    // A centered sweep can reject distant unrotated boxes before building a
-    // temporary model. Leave room for clip epsilon and coordinate rounding.
-    // A capsule uses its X half-width as radius, including on the Y axis.
+    // A sweep can reject distant unrotated boxes before building a temporary
+    // model. Leave room for clip epsilon and coordinate rounding. Only a
+    // centered one, our body's, meets a player where the server will have them.
     const qboolean centered = mins && maxs && mins[0] == -maxs[0] && mins[1] == -maxs[1]
                               && (!cylinder || maxs[0] <= maxs[1]);
+    const float overhang = mins && maxs ? CG_CapsuleOverhang(mins, maxs, cylinder) : 0.0f;
     const float x0 = Q_min(start[0], end[0]), x1 = Q_max(start[0], end[0]);
-    const float y0 = Q_min(start[1], end[1]), y1 = Q_max(start[1], end[1]);
+    const float y0 = Q_min(start[1], end[1]) - overhang, y1 = Q_max(start[1], end[1]) + overhang;
 
-    if (cg_solidSoAEnabled && centered) {
+    if (cg_solidSoAEnabled && mins && maxs) {
         const float margin = 2.0f;
-        const float xyPad  = cg_moveTime ? 258.0f : margin;
+        const float xyPad  = centered && cg_moveTime ? 258.0f : margin;
         const float z0     = Q_min(start[2], end[2]);
         const float z1     = Q_max(start[2], end[2]);
         float       tx0, tx1, ty0, ty1, tz0, tz1;
@@ -815,7 +816,7 @@ void CG_ClipMoveToEntities(
                     if (!cg_solidSoA.hasLinkAngles[idx]) {
                         const float *o = cg_solidSoA.orig[idx];
                         float        gap;
-                        if (cg_moveTime && fabs(start[0] - o[0]) < 256.0f && fabs(start[1] - o[1]) < 256.0f
+                        if (centered && cg_moveTime && fabs(start[0] - o[0]) < 256.0f && fabs(start[1] - o[1]) < 256.0f
                             && CG_MoveMeets(cent, start, mins, maxs, sbmins, sbmaxs, origin)) {
                             met         = qtrue;
                             cg_moveNear = qtrue;
@@ -880,12 +881,12 @@ void CG_ClipMoveToEntities(
                 continue;
             }
             IntegerToBoundingBox(ent->solid, bmins, bmaxs);
-            if (centered && !(ent->eFlags & EF_LINKANGLES)) {
+            if (mins && maxs && !(ent->eFlags & EF_LINKANGLES)) {
                 const float *o = cent->netLerpOrigin;
                 float gap;
                 // Added: our own movement meets a player where the server will have them. No
                 // one gets further than this from the stock position in the time predicted
-                if (cg_moveTime && fabs(start[0] - o[0]) < 256.0f && fabs(start[1] - o[1]) < 256.0f
+                if (centered && cg_moveTime && fabs(start[0] - o[0]) < 256.0f && fabs(start[1] - o[1]) < 256.0f
                     && CG_MoveMeets(cent, start, mins, maxs, bmins, bmaxs, origin)) {
                     met         = qtrue;
                     cg_moveNear = qtrue;

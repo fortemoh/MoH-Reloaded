@@ -1462,13 +1462,11 @@ static qboolean CM_MissesInlineBounds( const cmodel_t *model, const vec3_t start
 		|| ( cylinder && !useSphere ) ) {
 		return qfalse;
 	}
-	if ( useSphere && !( sp->radius + fabs( sp->offset[0] ) <= maxs[0]
-						&& sp->radius + fabs( sp->offset[1] ) <= maxs[1] ) ) {
-		return qfalse;
-	}
 	for ( int i = 0; i < 2; ++i ) {
-		if ( Q_min( start[i], end[i] ) + mins[i] > model->maxs[i] + margin
-			|| Q_max( start[i], end[i] ) + maxs[i] < model->mins[i] - margin ) {
+		// a capsule can be wider than its box, and reach past it on a tilted model
+		const float reach = useSphere ? Q_max( maxs[i], sp->radius + fabs( sp->offset[i] ) ) : maxs[i];
+		if ( Q_min( start[i], end[i] ) - reach > model->maxs[i] + margin
+			|| Q_max( start[i], end[i] ) + reach < model->mins[i] - margin ) {
 			return qtrue;
 		}
 	}
