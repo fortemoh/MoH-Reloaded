@@ -105,21 +105,6 @@ int Com_Filter(const char *filter, const char *name, int casesensitive)
     return 0;
 }
 
-char *CopyString(const char *in)
-{
-    return strdup(in);
-}
-
-void *Z_TagMalloc(int size, int tag)
-{
-    return malloc(size);
-}
-
-void Z_Free(void *ptr)
-{
-    free(ptr);
-}
-
 long FS_ReadFile(const char *qpath, void **buffer)
 {
     return -1;

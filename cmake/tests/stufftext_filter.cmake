@@ -5,6 +5,7 @@
 
 add_executable(test_stufftext_filter
     ${SOURCE_DIR}/cgame/tests/test_stufftext_filter.cpp
+    ${SOURCE_DIR}/qcommon/tests/test_zone.c
     ${SOURCE_DIR}/qcommon/cmd.c
     ${SOURCE_DIR}/qcommon/q_shared.c
 )
