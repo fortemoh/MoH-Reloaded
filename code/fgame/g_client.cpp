@@ -899,6 +899,10 @@ const char *G_ClientConnect(int clientNum, qboolean firstTime, qboolean differen
     gentity_t *ent;
     char       userinfo[MAX_INFO_STRING];
 
+    if (firstTime) {
+        level.CancelVoteForClient(clientNum);
+    }
+
     // Added in OPM
     G_BotShift(clientNum);
 
@@ -1090,7 +1094,11 @@ server system housekeeping.
 void G_ClientDisconnect(gentity_t *ent)
 {
     try {
-        if (!ent || (!ent->client) || (!ent->entity)) {
+        if (!ent) {
+            return;
+        }
+        level.CancelVoteForClient(ent - g_entities);
+        if (!ent->client || !ent->entity) {
             return;
         }
 

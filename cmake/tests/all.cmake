@@ -39,6 +39,9 @@ add_test(NAME test_send_queue COMMAND test_send_queue)
 add_executable(test_sector ${SOURCE_DIR}/server/tests/test_sector.c)
 add_test(NAME test_sector COMMAND test_sector)
 
+add_executable(test_vote_state ${SOURCE_DIR}/fgame/tests/test_vote_state.cpp)
+add_test(NAME test_vote_state COMMAND test_vote_state)
+
 if(BUILD_GAME_LIBRARIES)
     add_executable(test_module_api ${SOURCE_DIR}/qcommon/tests/test_module_api.cpp)
     target_compile_definitions(test_module_api PRIVATE DEDICATED USE_RENDERER_DLOPEN)

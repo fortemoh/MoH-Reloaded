@@ -404,9 +404,7 @@ static void SV_Kick_f( void ) {
 		return;
 	}
 
-    SV_KickClientForReason(cl, reason);
-	
-	cl->lastPacketTime = svs.time;	// in case there is a funny zombie
+	SV_KickClientForReason( cl, reason );
 }
 /*
 ==================
@@ -465,19 +463,12 @@ static void SV_KickNum_f( void ) {
 	if ( !cl ) {
 		return;
 	}
-	if( cl->netchan.remoteAddress.type == NA_LOOPBACK ) {
-		Com_Printf("Cannot kick host player\n");
-		return;
-	}
-
 	// Check if there's a reason provided
 	if ( Cmd_Argc() >= 3 ) {
 		reason = Cmd_ArgsFrom(2);
 	}
 
-    SV_KickClientForReason(cl, reason);
-	
-	cl->lastPacketTime = svs.time;	// in case there is a funny zombie
+	SV_KickClientForReason( cl, reason );
 }
 
 #ifndef STANDALONE

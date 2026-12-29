@@ -817,8 +817,7 @@ void Level::Init(void)
 
     m_numArenas = 1;
 
-    m_voteTime     = 0;
-    m_nextVoteTime = 0;
+    m_vote         = {};
     m_voteYes      = 0;
     m_voteNo       = 0;
     m_numVoters    = 0;
@@ -1974,6 +1973,13 @@ bool Level::GetVoteOptionSubName(int index, int listIndex, str *outName)
     return m_voteOptions.GetVoteOptionSubName(index, listIndex, outName);
 }
 
+void Level::CancelVoteForClient(int slot)
+{
+    if (m_vote.CancelForClient(slot) && g_protocol >= protocol_e::PROTOCOL_MOHTA_MIN) {
+        gi.setConfigstring(CS_VOTE_TIME, "");
+    }
+}
+
 void Level::CheckVote(void)
 {
     gentity_t *ent;
@@ -1981,10 +1987,8 @@ void Level::CheckVote(void)
     int        numVoters;
     int        oldVoteYes, oldVoteNo, oldNumVoters;
 
-    if (m_nextVoteTime && m_nextVoteTime < inttime) {
-        m_nextVoteTime = 0;
-
-        gi.SendConsoleCommand(va("%s\n", m_voteString.c_str()));
+    if (m_vote.Due(inttime)) {
+        m_vote.Execute(gi, va("%s\n", m_voteString.c_str()));
 
         if (sv_sprinton->integer == 1) {
             if (sv_runspeed->integer == 250) {
@@ -1997,7 +2001,7 @@ void Level::CheckVote(void)
         SetupMaplist();
     }
 
-    if (!m_voteTime) {
+    if (!m_vote.startTime) {
         return;
     }
 
@@ -2039,7 +2043,7 @@ void Level::CheckVote(void)
 
     level.m_numVoters = numVoters;
 
-    const bool timedOut = (svsFloatTime - svsStartFloatTime) * 1000 - m_voteTime >= 30000;
+    const bool timedOut = (svsFloatTime - svsStartFloatTime) * 1000 - m_vote.startTime >= 30000;
 
     if (g_protocol < protocol_e::PROTOCOL_MOHTA_MIN) {
         // Changed in 2.0
@@ -2047,28 +2051,26 @@ void Level::CheckVote(void)
         //  and clients aren't sent how it stands
         if (!timedOut && m_voteYes > m_numVoters / 2) {
             dmManager.PrintAllClients("Vote passed.\n");
-            gi.SendConsoleCommand(va("%s\n", m_voteString.c_str()));
-            m_voteTime = 0;
+            m_vote.Execute(gi, va("%s\n", m_voteString.c_str()));
         } else if (timedOut || m_voteNo >= m_numVoters / 2) {
             dmManager.PrintAllClients("Vote failed.\n");
-            m_voteTime = 0;
+            m_vote = {};
         }
         return;
     }
 
     if (timedOut) {
         G_PrintToAllClients(va("%s: %s\n", gi.CL_LV_ConvertString("Vote Failed"), m_voteName.c_str()));
-        m_voteTime = 0;
+        m_vote = {};
         gi.setConfigstring(CS_VOTE_TIME, "");
     } else if (m_voteYes > m_numVoters / 2) {
         // Pass arguments to console
+        m_vote.Schedule(inttime);
         G_PrintToAllClients(va("%s: %s\n", gi.CL_LV_ConvertString("Vote Passed"), m_voteName.c_str()));
-        m_nextVoteTime = level.inttime + 3000;
-        m_voteTime     = 0;
         gi.setConfigstring(CS_VOTE_TIME, "");
     } else if (m_voteNo > m_numVoters / 2 || m_voteYes + m_voteNo >= m_numVoters) {
         G_PrintToAllClients(va("%s: %s\n", gi.CL_LV_ConvertString("Vote Failed"), m_voteName.c_str()));
-        m_voteTime = 0;
+        m_vote = {};
         gi.setConfigstring(CS_VOTE_TIME, "");
     } else {
         if (oldVoteYes != level.m_voteYes) {

@@ -10315,6 +10315,32 @@ static bool ParseVoteFloat(const char *text, float *out)
     return true;
 }
 
+static bool IsVoteKickCommand(const char *command)
+{
+    char   token[32];
+    size_t len = 0;
+
+    if (!command) {
+        return false;
+    }
+    while (*command && (unsigned char)*command <= ' ') {
+        command++;
+    }
+    while (*command && (unsigned char)*command > ' ' && len + 1 < sizeof(token)) {
+        token[len++] = *command++;
+    }
+    while (*command && (unsigned char)*command <= ' ') {
+        command++;
+    }
+    if (*command != '\0') {
+        return false;
+    }
+    token[len] = '\0';
+
+    return !Q_stricmp(token, "kick") || !Q_stricmp(token, "clientkick") || !Q_stricmp(token, "kicknum")
+        || !Q_stricmp(token, "clientkickr") || !Q_stricmp(token, "kickr");
+}
+
 static bool IsValidVoteMapName(const char *text)
 {
     char        map[MAX_QPATH];
@@ -10368,7 +10394,7 @@ void Player::CallVote(Event *ev)
         return;
     }
 
-    if (level.m_voteTime != 0.0f || level.m_nextVoteTime) {
+    if (level.m_vote.Pending()) {
         HUDPrint(va("%s\n", gi.LV_ConvertString("A vote is already in progress.")));
         return;
     }
@@ -10424,6 +10450,7 @@ void Player::CallVote(Event *ev)
     }
 #endif
 
+    int  kickClient = -1;
     long voteIndexLong;
     arg1 = ev->GetString(1);
     if (ev->NumArgs() > 1) {
@@ -10481,6 +10508,7 @@ void Player::CallVote(Event *ev)
                 return;
             }
 
+            kickClient = i;
             level.m_voteString = va("clientkick %d", i);
             level.m_voteName   = va("kick %s", ent->client->pers.netname);
         } else if (!Q_stricmp(arg1.c_str(), "clientkick")) {
@@ -10503,6 +10531,7 @@ void Player::CallVote(Event *ev)
                 return;
             }
 
+            kickClient = (int)clientNum;
             level.m_voteString = va("clientkick %ld", clientNum);
             level.m_voteName   = level.m_voteString;
         } else if (!Q_stricmp(arg1.c_str(), "g_gametype")) {
@@ -10671,6 +10700,9 @@ void Player::CallVote(Event *ev)
                 return;
             }
 
+            if (IsVoteKickCommand(voteOptionCommand.c_str())) {
+                kickClient = optionClientNum;
+            }
             level.m_voteString = va("%s %i", voteOptionCommand.c_str(), optionClientNum);
             level.m_voteName   = va(
                 "%s #%i: %s", gi.LV_ConvertString(voteOptionName.c_str()), optionClientNum, ent->client->pers.netname
@@ -10688,6 +10720,7 @@ void Player::CallVote(Event *ev)
         }
     }
 
+    level.m_vote = {int((level.svsFloatTime - level.svsStartFloatTime) * 1000), 0, kickClient};
     G_PrintfClient(edict, "called a vote (%s)\n", level.m_voteName.c_str());
     if (g_protocol >= protocol_e::PROTOCOL_MOHTA_MIN) {
         G_PrintToAllClients(va("%s %s.\n", client->pers.netname, gi.LV_ConvertString("called a vote")));
@@ -10697,7 +10730,6 @@ void Player::CallVote(Event *ev)
         );
     }
 
-    level.m_voteTime = (level.svsFloatTime - level.svsStartFloatTime) * 1000;
     level.m_voteYes  = 1;
     level.m_voteNo   = 0;
 
@@ -10726,7 +10758,7 @@ void Player::CallVote(Event *ev)
         //
         // clients below version 2.0 don't support vote cs
         //
-        gi.setConfigstring(CS_VOTE_TIME, va("%i", level.m_voteTime));
+        gi.setConfigstring(CS_VOTE_TIME, va("%i", level.m_vote.startTime));
         gi.setConfigstring(CS_VOTE_STRING, level.m_voteName.c_str());
         gi.setConfigstring(CS_VOTE_YES, va("%i", level.m_voteYes));
         gi.setConfigstring(CS_VOTE_NO, va("%i", level.m_voteNo));
@@ -10738,7 +10770,7 @@ void Player::Vote(Event *ev)
 {
     str arg1;
 
-    if (level.m_voteTime == 0.0f) {
+    if (!level.m_vote.startTime) {
         HUDPrint(gi.LV_ConvertString("No vote in progress."));
         return;
     }
