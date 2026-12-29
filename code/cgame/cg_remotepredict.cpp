@@ -236,7 +236,8 @@ static int    s_frameCount;
 
 void CG_RP_RegisterCvars(void)
 {
-    cg_remotePrediction = cgi.Cvar_Get("cg_remotePrediction", "1", CVAR_ARCHIVE);
+    // in the userinfo for the server's g_clickTime: who leads by eye keeps the timing they know
+    cg_remotePrediction = cgi.Cvar_Get("cg_remotePrediction", "1", CVAR_ARCHIVE | CVAR_USERINFO);
     // the most ping compensated for, ms (0: all of it); the rest of the lead, the
     // interpolation buffer and the wait for the server frame, is always in
     cg_remotePredictionMaxLead = cgi.Cvar_Get("cg_remotePredictionMaxLead", "0", CVAR_ARCHIVE);
@@ -934,7 +935,8 @@ Drawing
 static float CG_RP_Lead(void)
 {
     const int max  = cg_remotePredictionMaxLead->integer;
-    float     lead = RP_ClickMean(&s_clickLead);
+    // with the server's g_clickTime a click is as old as the aim, else it waits for the frame too
+    float lead = cgs.clickTime ? RP_AimMean(&s_clickLead) : RP_ClickMean(&s_clickLead);
 
     if (lead < 0) {
         lead = RP_LeadMean(&s_lead, s_server.frameMsec);

@@ -371,6 +371,12 @@ public:
     Vector m_clockOrigin;
     Vector m_clockVelocity;
     int    m_clockViewheight = 0;
+    // The click since the last server frame (ClickShot)
+    int    m_clickTime = 0; // its command's time, 0 without one
+    Vector m_clickAng;
+    Vector m_clickOfs;    // the eyes from the body
+    Vector m_clickBody;   // where that command had them
+    Vector m_frameOrigin; // where the last server frame left them (OriginAgo)
     float m_fLastInvulnerableTime;
     int   m_iInvulnerableTimeRemaining;
     float m_fInvulnerableTimeElapsed;
@@ -616,6 +622,10 @@ public:
     void     UpdateSmoothTrajectory(void);
     void     RefreshClockEyePos(int clock, int frameMsec, bool ranStep);
     void     MoveOnServerClock(int frameMsec, bool lastTick);
+    void     NoteClick(void);
+    void     NoteClickBody(int commandTime, const Vector& body);
+    int      ClickShot(Vector& pos, Vector& forward, Vector& right, Vector& up) const;
+    Vector   OriginAgo(int ago) const;
     bool     LeftMoveClock(void) const;
     void     SetMoveSpeed(usercmd_t *ucmd, bool onGround);
     void     ClientMove(usercmd_t *ucmd);

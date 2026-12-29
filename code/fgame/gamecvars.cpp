@@ -527,6 +527,9 @@ void CVAR_Init(void)
 
     g_smoothClients = gi.Cvar_Get("g_smoothClients", "1", 0);
     g_evenMoves     = gi.Cvar_Get("g_evenMoves", "1", CVAR_SERVERINFO);
+    // Not a setting: tells clients that a click's shot is judged as of the click (Player::ClickShot),
+    // which they draw the others for (CG_RP_Lead)
+    gi.Cvar_Get("g_clickTime", "1", CVAR_SERVERINFO | CVAR_ROM);
     pmove_fixed     = gi.Cvar_Get("pmove_fixed", "0", CVAR_SYSTEMINFO);
     pmove_msec      = gi.Cvar_Get("pmove_msec", "0", CVAR_SYSTEMINFO);
 

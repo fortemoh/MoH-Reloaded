@@ -2778,17 +2778,18 @@ void RP_ClickFrame(rpClickLead_t *l, int time, float fraction, int interval, int
 }
 
 // Recompute only when an acknowledgement changes the sample set.
-static float RP_FilterClickLead(const rpClickLead_t *l)
+static float RP_FilterClickLead(const float *delays, const float *weights, int n)
 {
-    int   n = l->count;
-    float median = RP_Median(l->mean, n);
+    float median = RP_Median(delays, n);
     float sum = 0, weight = 0;
 
     // commands that were held up (a hitch, lost packets) are not what the next ones are
     for (int i = 0; i < n; i++) {
-        if (fabsf(l->mean[i] - median) <= 60) {
-            sum += l->mean[i] * l->weight[i];
-            weight += l->weight[i];
+        if (fabsf(delays[i] - median) <= 60) {
+            const float share = weights ? weights[i] : 1;
+
+            sum += delays[i] * share;
+            weight += share;
         }
     }
     return weight > 0 ? sum / weight : -1;
@@ -2796,7 +2797,7 @@ static float RP_FilterClickLead(const rpClickLead_t *l)
 
 void RP_ClickAck(rpClickLead_t *l, int serverTime, int commandTime)
 {
-    float sum = 0, weight = 0;
+    float sum = 0, weight = 0, aim = 0;
     // a snapshot between the one before and this one was lost or not sent: each
     // of these commands was run in this one's server frame or in one before it,
     // and which is not known. This one's time would be too long for some
@@ -2818,18 +2819,21 @@ void RP_ClickAck(rpClickLead_t *l, int serverTime, int commandTime)
         if (!gap && lead > 0 && lead < 1000) {
             sum += lead * c->msec;
             weight += c->msec;
+            aim = (float)(serverTime - c->picture);
         }
         l->tail = (l->tail + 1) % RP_CLICKS;
     }
     if (weight > 0) {
         l->mean[l->next]   = sum / weight;
         l->weight[l->next] = weight;
+        l->aim[l->next]    = aim;
         l->next            = (l->next + 1) % 64;
         if (l->count < 64) {
             l->count++;
         }
         if (l->count >= 4) {
-            l->filtered = RP_FilterClickLead(l);
+            l->filtered    = RP_FilterClickLead(l->mean, l->weight, l->count);
+            l->filteredAim = RP_FilterClickLead(l->aim, NULL, l->count); // each frame has one
         }
     }
 }
@@ -2837,4 +2841,9 @@ void RP_ClickAck(rpClickLead_t *l, int serverTime, int commandTime)
 float RP_ClickMean(const rpClickLead_t *l)
 {
     return l->count < 4 ? -1 : l->filtered;
+}
+
+float RP_AimMean(const rpClickLead_t *l)
+{
+    return l->count < 4 ? -1 : l->filteredAim;
 }
