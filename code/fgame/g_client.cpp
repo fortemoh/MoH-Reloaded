@@ -819,9 +819,9 @@ void G_ClientUserinfoChanged(gentity_t *ent, const char *u)
 
         s = Info_ValueForKey(u, "fov");
 
-        fov = atof(s);
+        fov = strtof(s, NULL);
 
-        if (fov < 80.0f) {
+        if (!isfinite(fov) || fov < 80.0f) {
             fov = 80.0f;
         } else if (fov > 160.0f) {
             fov = 160.0f;

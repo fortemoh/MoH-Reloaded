@@ -2088,23 +2088,32 @@ void Level::CheckVote(void)
 void Level::SetupMaplist()
 {
     const char *p;
-    const char  delim[2] = {';', 0};
-    cvar_t     *maplistVar;
-    int         gameTypeNum;
+    const char  delim[2]    = {';', 0};
+    cvar_t     *maplistVar  = NULL;
+    int         gameTypeNum = 0;
     char        buffer[1024];
-    char        gameTypeBuffer[12];
-
-    if (!strstr(m_voteString.c_str(), "g_gametype")) {
-        return;
-    }
 
     Q_strncpyz(buffer, m_voteString.c_str(), sizeof(buffer));
 
     for (p = strtok(buffer, delim); p; p = strtok(NULL, delim)) {
-        if (strstr(p, "g_gametype")) {
-            gameTypeBuffer[0] = p[strlen(p) - 1];
-            gameTypeBuffer[1] = 0;
-            gameTypeNum       = atoi(gameTypeBuffer);
+        while (*p == ' ' || *p == '\t') {
+            p++;
+        }
+        if (!Q_stricmpn(p, "set", 3)) {
+            const char *afterSet = p + 3;
+            if (*afterSet == 'a' || *afterSet == 'A' || *afterSet == 's' || *afterSet == 'S'
+                || *afterSet == 'u' || *afterSet == 'U') {
+                afterSet++;
+            }
+            if (*afterSet == ' ' || *afterSet == '\t') {
+                p = afterSet;
+                while (*p == ' ' || *p == '\t') {
+                    p++;
+                }
+            }
+        }
+        if (!Q_stricmpn(p, "g_gametype", 10) && (p[10] == ' ' || p[10] == '\t')) {
+            gameTypeNum = atoi(p + 11);
         }
     }
 
@@ -2133,9 +2142,13 @@ void Level::SetupMaplist()
         gi.ExecuteConsoleCommand(EXEC_NOW, "exec maplist_lib.cfg");
         maplistVar = gi.Cvar_Get("ui_maplist_lib", "", 0);
         break;
+    default:
+        return;
     }
 
-    gi.cvar_set("sv_maplist", maplistVar->string);
+    if (maplistVar) {
+        gi.cvar_set("sv_maplist", maplistVar->string);
+    }
 }
 
 void Level::GetAlarm(Event *ev)
