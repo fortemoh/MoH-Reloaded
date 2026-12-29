@@ -159,6 +159,12 @@ not have future snapshot_t executed before it is executed
 void SV_AddServerCommand( client_t *client, const char *cmd ) {
 	int		index, i;
 
+	// If this client already hit a reliable-command overflow, drop further
+	// commands until SV_CheckTimeouts disconnects it at a safe point.
+	if ( client->overflowed ) {
+		return;
+	}
+
 	if ( com_protocol->integer >= PROTOCOL_MOHTA_MIN ) {
 		// Added in 2.0
 		//  Requires spearhead clients.
@@ -184,14 +190,14 @@ void SV_AddServerCommand( client_t *client, const char *cmd ) {
 	if( client->state < CS_PRIMED )
 		return;
 
-	client->reliableSequence++;
-	// if we would be losing an old command that hasn't been acknowledged,
-	// we must drop the connection
-	// we check == instead of >= so a broadcast print added by SV_DropClient()
-	// doesn't cause a recursive drop client
-	if ( client->reliableSequence - client->reliableAcknowledge == MAX_RELIABLE_COMMANDS + 1 ) {
-		if ( client->gamestateMessageNum == -1 )  {
-			// invalid game state message 
+	// If we would lose an old command that hasn't been acknowledged, flag the
+	// client to be dropped in SV_CheckTimeouts (safe point outside game code,
+	// preventing use-after-free when SV_AddServerCommand runs inside a client
+	// command handler). Check before incrementing so reliableSequence never
+	// advances past populated slots.
+	if ( (unsigned)client->reliableSequence - (unsigned)client->reliableAcknowledge >= MAX_RELIABLE_COMMANDS - 1 ) {
+		if ( client->gamestateMessageNum == -1 ) {
+			// invalid game state message
 			// this can occur in SV_DropClient() to avoid calling it more than once
 			return;
 		}
@@ -201,9 +207,11 @@ void SV_AddServerCommand( client_t *client, const char *cmd ) {
 			Com_Printf( "cmd %5d: %s\n", i, client->reliableCommands[ i & (MAX_RELIABLE_COMMANDS-1) ] );
 		}
 		Com_Printf( "cmd %5d: %s\n", i, cmd );
-		SV_DropClient( client, "Server command overflow" );
+		Com_Printf( "Server command overflow for client %d, dropping\n", (int)( client - svs.clients ) );
+		client->overflowed = qtrue;
 		return;
 	}
+	client->reliableSequence++;
 	index = client->reliableSequence & ( MAX_RELIABLE_COMMANDS - 1 );
 	Q_strncpyz( client->reliableCommands[ index ], cmd, sizeof( client->reliableCommands[ index ] ) );
 }
@@ -339,6 +347,10 @@ static bucketPool_t connectionlessPool = { buckets, MAX_BUCKETS, bucketHashes, 0
 static leakyBucket_t queryBuckets[ MAX_QUERY_BUCKETS ];
 static leakyBucket_t *queryBucketHashes[ MAX_HASHES ];
 static bucketPool_t queryPool = { queryBuckets, MAX_QUERY_BUCKETS, queryBucketHashes, 0 };
+
+static leakyBucket_t connectBuckets[ MAX_QUERY_BUCKETS ];
+static leakyBucket_t *connectBucketHashes[ MAX_HASHES ];
+static bucketPool_t connectPool = { connectBuckets, MAX_QUERY_BUCKETS, connectBucketHashes, 0 };
 
 leakyBucket_t outboundLeakyBucket;
 
@@ -509,6 +521,12 @@ connectionless packets such as getchallenge
 */
 qboolean SVC_RateLimitQueryAddress( netadr_t from, int burst, int period ) {
 	leakyBucket_t *bucket = SVC_BucketForAddress( &queryPool, from, burst, period );
+
+	return SVC_RateLimit( bucket, burst, period );
+}
+
+static qboolean SVC_RateLimitConnectAddress( netadr_t from, int burst, int period ) {
+	leakyBucket_t *bucket = SVC_BucketForAddress( &connectPool, from, burst, period );
 
 	return SVC_RateLimit( bucket, burst, period );
 }
@@ -792,7 +810,12 @@ void SV_ConnectionlessPacket( netadr_t from, msg_t *msg ) {
 
 	MSG_ReadByte( msg );		// skip the direction byte
 
-	if (!Q_strncmp("connect", (char *) &msg->data[5], 7)) {
+	if ( msg->cursize >= 12 && !Q_strncmp("connect", (char *) &msg->data[5], 7) ) {
+		if ( !NET_IsLocalAddress( from ) && SVC_RateLimitConnectAddress( from, 10, 1000 ) ) {
+			Com_DPrintf( "SV_ConnectionlessPacket: connect rate limit from %s exceeded\n",
+				NET_AdrToString( from ) );
+			return;
+		}
 		Huff_Decompress(msg, 13);
 	}
 
@@ -809,8 +832,15 @@ void SV_ConnectionlessPacket( netadr_t from, msg_t *msg ) {
 	} else if (!Q_stricmp(c, "getchallenge")) {
 		SV_GetChallenge(from);
 	} else if (!Q_stricmp(c, "connect")) {
+		if ( !NET_IsLocalAddress( from ) && ( msg->cursize < 12 || Q_strncmp("connect", (char *) &msg->data[5], 7) )
+			&& SVC_RateLimitConnectAddress( from, 10, 1000 ) ) {
+			return;
+		}
 		SV_DirectConnect( from );
 	} else if (!Q_stricmp(c, "authorizeThis")) {
+		if ( !NET_IsLocalAddress( from ) && SVC_RateLimitAddress( from, 10, 1000 ) ) {
+			return;
+		}
 		SV_GamespyAuthorize( from, Cmd_Argv(1) );
 	} else if (!Q_stricmp(c, "rcon")) {
 		SVC_RemoteCommand( from, msg );
@@ -862,16 +892,15 @@ void SV_PacketEvent( netadr_t from, msg_t *msg ) {
 			continue;
 		}
 
-		// the IP port can't be used to differentiate them, because
-		// some address translating routers periodically change UDP
-		// port assignments
-		if (cl->netchan.remoteAddress.port != from.port) {
-			Com_Printf( "SV_PacketEvent: fixing up a translated port\n" );
-			cl->netchan.remoteAddress.port = from.port;
-		}
-
-		// make sure it is a valid, in sequence packet
+		// make sure it is a valid, in sequence packet before fixing up a
+		// translated NAT port, so a spoofed packet cannot hijack the client's
+		// destination port
 		if (SV_Netchan_Process(cl, msg)) {
+			if (cl->netchan.remoteAddress.port != from.port) {
+				Com_Printf( "SV_PacketEvent: fixing up a translated port\n" );
+				cl->netchan.remoteAddress.port = from.port;
+			}
+
 			// zombie clients still need to do the Netchan_Process
 			// to make sure they don't need to retransmit the final
 			// reliable message, but they don't do any other processing
@@ -882,10 +911,12 @@ void SV_PacketEvent( netadr_t from, msg_t *msg ) {
 		}
 		return;
 	}
-	
+
 	// if we received a sequenced packet from an address we don't recognize,
-	// send an out of band disconnect packet to it
-	NET_OutOfBandPrint(NS_SERVER, from, "disconnect" );
+	// send an out of band disconnect packet to it (rate-limited against reflection)
+	if ( !SVC_RateLimitAddress( from, 10, 1000 ) && !SVC_RateLimit( &outboundLeakyBucket, 10, 100 ) ) {
+		NET_OutOfBandPrint(NS_SERVER, from, "disconnect" );
+	}
 }
 
 
@@ -966,6 +997,14 @@ static void SV_CheckTimeouts( void ) {
 	zombiepoint = svs.time - 1000 * sv_zombietime->integer;
 
 	for (i=0,cl=svs.clients ; i < sv_maxclients->integer ; i++,cl++) {
+		if ( cl->overflowed && cl->state != CS_ZOMBIE && cl->state != CS_FREE ) {
+			SV_DropClient( cl, "Server command overflow" );
+			cl->lastPacketTime = svs.time;
+			continue;
+		}
+
+		SV_ApplyPendingUserinfo( cl );
+
 		// message times may be wrong across a changelevel
 		if (cl->lastPacketTime > svs.time) {
 			cl->lastPacketTime = svs.time;

@@ -154,7 +154,7 @@ static void basic_callback(char *outbuf, int maxlen, void *userdata)
 
 static void info_callback(char *outbuf, int maxlen, void *userdata)
 {
-    char         infostring[1024];
+    char         infostring[MAX_INFO_STRING];
     qboolean     allowlean = qfalse;
     unsigned int numBots;
 
@@ -209,7 +209,7 @@ static void info_callback(char *outbuf, int maxlen, void *userdata)
 
 static void rules_callback(char *outbuf, int maxlen, void *userdata)
 {
-    char infostring[1024];
+    char infostring[MAX_INFO_STRING];
 
     infostring[0] = 0;
 
@@ -340,7 +340,7 @@ qboolean SV_InitGamespy()
     int         qport;
     qr_t        qr;
 
-    if (com_target_game->integer > ARRAY_LEN(SECRET_GS_KEYS)) {
+    if (com_target_game->integer < 0 || com_target_game->integer >= (int)ARRAY_LEN(SECRET_GS_KEYS)) {
         Com_Error(ERR_DROP, "Invalid target game %d for GameSpy", com_target_game->integer);
         return qfalse;
     }
@@ -434,11 +434,14 @@ void AuthenticateCallback(int gameid, int localid, int authenticated, char *errm
     challenge_t *challenge;
     qboolean     valid = qfalse;
 
-    if (instance || !Q_stricmp(errmsg, "CD Key in use") || !Q_stricmp(errmsg, "Validation Timeout")) {
+    if (authenticated || (errmsg && (!Q_stricmp(errmsg, "CD Key in use") || !Q_stricmp(errmsg, "Validation Timeout")))) {
         valid = qtrue;
     }
 
     challenge = FindChallengeById(localid);
+    if (!challenge) {
+        return;
+    }
     if (valid) {
         challenge->cdkeyState = CDKS_AUTHENTICATED;
         challenge->pingTime   = svs.time;
@@ -446,10 +449,6 @@ void AuthenticateCallback(int gameid, int localid, int authenticated, char *errm
         NET_OutOfBandPrint(NS_SERVER, challenge->adr, "challengeResponse %i", challenge->challenge);
     } else {
         char buf[32];
-
-        if (!challenge) {
-            return;
-        }
 
         Com_sprintf(
             buf,
@@ -463,7 +462,7 @@ void AuthenticateCallback(int gameid, int localid, int authenticated, char *errm
         Com_Printf("%s failed cdkey authorization\n", buf);
         challenge->cdkeyState = CDKS_FAILED;
         // tell the client about the reason
-        NET_OutOfBandPrint(NS_SERVER, challenge->adr, "droperror\nServer rejected connection:\n%s", errmsg);
+        NET_OutOfBandPrint(NS_SERVER, challenge->adr, "droperror\nServer rejected connection:\n%s", errmsg ? errmsg : "Invalid CD Key");
     }
 }
 
@@ -472,7 +471,13 @@ void RefreshAuthCallback(int gameid, int localid, int hint, char *challenge, voi
 void SV_GamespyAuthorize(netadr_t from, const char *response)
 {
     char         buf[64];
-    challenge_t *challenge = FindExistingChallenge(from);
+    challenge_t *challenge;
+
+    if (!response || strlen(response) > 128) {
+        return;
+    }
+
+    challenge = FindExistingChallenge(from);
     if (!challenge) {
         return;
     }

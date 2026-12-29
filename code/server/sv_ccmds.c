@@ -1383,6 +1383,18 @@ static void SV_Status_f(void) {
 SV_ConSay_f
 ==================
 */
+static char *SV_StripQuotes(char *p) {
+	if ( *p == '"' && p[1] ) {
+		size_t len;
+		p++;
+		len = strlen( p );
+		if ( len > 0 && p[len - 1] == '"' ) {
+			p[len - 1] = 0;
+		}
+	}
+	return p;
+}
+
 static void SV_ConSay_f(void) {
 	char	*p;
 	char	text[1024];
@@ -1398,12 +1410,7 @@ static void SV_ConSay_f(void) {
 	}
 
 	Q_strncpyz (text, "console: ", sizeof(text));
-	p = Cmd_Args();
-
-	if ( *p == '"' ) {
-		p++;
-		p[strlen(p)-1] = 0;
-	}
+	p = SV_StripQuotes( Cmd_Args() );
 
 	Q_strcat(text, sizeof(text), p);
 
@@ -1438,12 +1445,7 @@ static void SV_ConTell_f(void) {
 	}
 
 	Q_strncpyz(text, "(private) console: ", sizeof(text));
-	p = Cmd_ArgsFrom(2);
-
-	if ( *p == '"' ) {
-		p++;
-		p[strlen(p)-1] = 0;
-	}
+	p = SV_StripQuotes( Cmd_ArgsFrom(2) );
 
 	Q_strcat(text, sizeof(text), p);
 
@@ -1504,12 +1506,7 @@ static void SV_ConSayto_f(void) {
 	}
 
 	Q_strncpyz(text, "(private) console: ", sizeof(text));
-	p = Cmd_ArgsFrom(2);
-
-	if ( *p == '"' ) {
-		p++;
-		p[strlen(p)-1] = 0;
-	}
+	p = SV_StripQuotes( Cmd_ArgsFrom(2) );
 
 	Q_strcat(text, sizeof(text), p);
 

@@ -292,6 +292,10 @@ challenge_t* FindChallenge(netadr_t from, qboolean connecting) {
 		// this is the first time this client has asked for a challenge
 		challenge = &svs.challenges[oldest];
 
+		if (!challenge->connected && challenge->cdkeyState >= CDKS_AUTHENTICATING) {
+			SV_GamespyClientDisconnect(challenge->gamespyId);
+		}
+
 		challenge->adr = from;
 		challenge->firstTime = svs.time;
 		challenge->time = svs.time;
@@ -354,6 +358,14 @@ qboolean SV_IsDemoClient(const char *userinfo)
 	return version == protocol_version_demo;
 }
 
+static void SV_RemoveInfoKeyAll( char *userinfo, const char *key ) {
+	size_t before;
+	do {
+		before = strlen( userinfo );
+		Info_RemoveKey( userinfo, key );
+	} while ( strlen( userinfo ) < before );
+}
+
 /*
 ==================
 SV_DirectConnect
@@ -380,11 +392,17 @@ void SV_DirectConnect( netadr_t from ) {
 #ifdef LEGACY_PROTOCOL
 	qboolean	compat = qfalse;
 #endif
-	challenge_t* ch;
-	char        banReason[MAX_REASON_LENGTH];
+	challenge_t *challengeptr = NULL;
+	char         banReason[MAX_REASON_LENGTH];
+	qboolean     wasActive = qfalse;
 
 	Q_strncpyz( userinfo, Cmd_Argv(1), sizeof(userinfo) );
 	Com_DPrintf ("SVC_DirectConnect ()\n>>>%s<<<\n", userinfo);
+
+	if ( userinfo[0] && userinfo[0] != '\\' ) {
+		NET_OutOfBandPrint(NS_SERVER, from, "droperror\nInvalid userinfo\n");
+		return;
+	}
 	
 	// Check whether this client is banned.
 	if(SV_IsBanned(&from, qfalse, banReason, sizeof(banReason)))
@@ -467,6 +485,10 @@ void SV_DirectConnect( netadr_t from ) {
 		}
 	}
 	
+	// Remove any client-supplied ip keys (including empty/duplicate entries)
+	// before checking length and stamping the authoritative address.
+	SV_RemoveInfoKeyAll( userinfo, "ip" );
+
 	// don't let "ip" overflow userinfo string
 	if ( NET_IsLocalAddress (from) )
 		ip = "localhost";
@@ -485,7 +507,6 @@ void SV_DirectConnect( netadr_t from ) {
 	if (!NET_IsLocalAddress(from))
 	{
 		int ping;
-		challenge_t *challengeptr;
 
 		for (i=0; i<MAX_CHALLENGES; i++)
 		{
@@ -529,7 +550,6 @@ void SV_DirectConnect( netadr_t from ) {
 		}
 
 		Com_Printf("Client %i connecting with %i challenge ping\n", i, ping);
-		challengeptr->connected = qtrue;
 	}
 
 	newcl = &temp;
@@ -545,6 +565,14 @@ void SV_DirectConnect( netadr_t from ) {
 			|| from.port == cl->netchan.remoteAddress.port ) ) {
 			Com_Printf ("%s:reconnect\n", NET_AdrToString (from));
 			newcl = cl;
+			wasActive = ( newcl->state >= CS_CONNECTED );
+			if ( wasActive && ( !challengeptr || newcl->gamespyId != challengeptr->gamespyId ) ) {
+				SV_GamespyClientDisconnect( newcl->gamespyId );
+			}
+
+			// Free the old slot's download handle, download blocks and netchan queue
+			// before overwriting it below, so a reconnect cannot leak them.
+			SV_FreeClient( newcl );
 
 			// this doesn't work because it nukes the players userinfo
 
@@ -641,6 +669,12 @@ gotnewcl:
 	// get the game a chance to reject this connection or modify the userinfo
 	denied = ge->ClientConnect( clientNum, qtrue, qfalse );
 	if ( denied ) {
+		if ( wasActive ) {
+			ge->ClientDisconnect( ent );
+		}
+		if ( challengeptr ) {
+			challengeptr->connected = qfalse;
+		}
 		NET_OutOfBandPrint(NS_SERVER, from, "droperror\nServer rejected connection:\n%s", denied );
 		Com_DPrintf ( "Game rejected a connection: %s.\n", denied );
 		return;
@@ -650,18 +684,9 @@ gotnewcl:
     //  Show the IP address of the client that is connecting
     Com_Printf("Client %i (IP: %s) is connecting\n", clientNum, ip);
 
-	for (i=0; i<MAX_CHALLENGES; i++)
-	{
-		if (NET_CompareAdr(from, svs.challenges[i].adr))
-		{
-			if(challenge == svs.challenges[i].challenge)
-				break;
-		}
-	}
-
-	ch = &svs.challenges[i];
-	if (ch) {
-		newcl->gamespyId = ch->gamespyId;
+	if ( challengeptr ) {
+		challengeptr->connected = qtrue;
+		newcl->gamespyId = challengeptr->gamespyId;
 	}
 
 	SV_UserinfoChanged( newcl );
@@ -744,6 +769,9 @@ void SV_DropClient( client_t *drop, const char *reason ) {
 	if ( drop->state == CS_ZOMBIE ) {
 		return;		// already dropped
 	}
+
+	drop->overflowed = qfalse;
+	drop->userinfoPending = qfalse;
 
 	if ( !isBot ) {
 		// see if we already have a challenge for this ip
@@ -1007,6 +1035,11 @@ static void SV_DoneDownload_f( client_t *cl ) {
 	if ( cl->state == CS_ACTIVE )
 		return;
 
+	if ( cl->lastDoneDlTime && (unsigned)( svs.time - cl->lastDoneDlTime ) < 1000 ) {
+		return;
+	}
+	cl->lastDoneDlTime = svs.time ? svs.time : 1;
+
 	Com_DPrintf( "clientDownload: %s Done\n", cl->name);
 	// resend the game state to update any clients that entered during the download
 	cl->lastGamestateResendTime = 0;
@@ -1051,6 +1084,9 @@ SV_BeginDownload_f
 ==================
 */
 static void SV_BeginDownload_f( client_t *cl ) {
+	if ( cl->state == CS_ACTIVE ) {
+		return;
+	}
 
 	// Kill any existing download
 	SV_CloseDownload( cl );
@@ -1384,6 +1420,9 @@ static void SV_VerifyPaks_f( client_t *cl ) {
 	// ui and cgame that we think should be loaded based on the pure setting
 	//
 	if ( sv_pure->integer != 0 ) {
+		if ( cl->gotCP && cl->pureAuthentic ) {
+			return;
+		}
 
 		nChkSum1 = nChkSum2 = 0;
 		/*
@@ -1453,6 +1492,11 @@ static void SV_VerifyPaks_f( client_t *cl ) {
 
 			// store number to compare against (minus one cause the last is the number of checksums)
 			nClientPaks = i - 1;
+
+			if ( nClientPaks < 0 ) {
+				bGood = qfalse;
+				break;
+			}
 
 			// make sure none of the client check sums are the same
 			// so the client can't send 5 the same checksums
@@ -1559,8 +1603,8 @@ void SV_UserinfoChanged( client_t *cl ) {
     // Added in OPM
 	Q_strncpyz( oldname, cl->name, sizeof(oldname) );
 
-	// name for C code
-	Q_strncpyz( cl->name, Info_ValueForKey (cl->userinfo, "name"), sizeof(cl->name) );
+	// name for C code (sanitized so newlines/quotes cannot forge logs or status lines)
+	Com_SanitizeName( Info_ValueForKey( cl->userinfo, "name" ), cl->name, sizeof(cl->name) );
 
     //
     // Added in OPM
@@ -1646,19 +1690,25 @@ void SV_UserinfoChanged( client_t *cl ) {
 	else
 		ip = (char*)NET_AdrToString( cl->netchan.remoteAddress );
 
-	val = Info_ValueForKey( cl->userinfo, "ip" );
-	if( val[0] )
-		len = strlen( ip ) - strlen( val ) + strlen( cl->userinfo );
-	else
-		len = strlen( ip ) + 4 + strlen( cl->userinfo );
+	// Remove any client-supplied ip keys (including empty/duplicate entries) before
+	// stamping the authoritative address so a crafted userinfo cannot leave a spoofed ip.
+	SV_RemoveInfoKeyAll( cl->userinfo, "ip" );
 
-	if( len >= MAX_INFO_STRING )
+	len = strlen( ip ) + 4 + strlen( cl->userinfo );
+	if ( ( cl->userinfo[0] && cl->userinfo[0] != '\\' ) || len >= MAX_INFO_STRING ) {
 		SV_DropClient( cl, "userinfo string length exceeded" );
-	else
+	} else {
 		Info_SetValueForKey( cl->userinfo, "ip", ip );
-
+	}
 }
 
+static void SV_ApplyUserinfoNow( client_t *cl, const char *userinfo ) {
+	Q_strncpyz( cl->userinfo, userinfo, sizeof(cl->userinfo) );
+	SV_UserinfoChanged( cl );
+	if ( cl->state >= CS_CONNECTED ) {
+		ge->ClientUserinfoChanged( ( gentity_t * )SV_GentityNum( cl - svs.clients ), cl->userinfo );
+	}
+}
 
 /*
 ==================
@@ -1666,11 +1716,36 @@ SV_UpdateUserinfo_f
 ==================
 */
 static void SV_UpdateUserinfo_f( client_t *cl ) {
-	Q_strncpyz( cl->userinfo, Cmd_Argv(1), sizeof(cl->userinfo) );
+	const char *userinfo = Cmd_Argv(1);
 
-	SV_UserinfoChanged( cl );
-	// call prog code to allow overrides
-	ge->ClientUserinfoChanged( ( gentity_t * )SV_GentityNum( cl - svs.clients ), cl->userinfo );
+	if ( userinfo[0] && userinfo[0] != '\\' ) {
+		return;
+	}
+
+	// Coalesce rapid updates without overwriting live cl->userinfo before
+	// SV_UserinfoChanged re-stamps the authoritative "ip" key.
+	if ( cl->nextUserinfoTime != 0 && ( svs.time - cl->nextUserinfoTime ) < 0 ) {
+		Q_strncpyz( cl->pendingUserinfo, userinfo, sizeof(cl->pendingUserinfo) );
+		cl->userinfoPending = qtrue;
+		return;
+	}
+	cl->nextUserinfoTime = svs.time + 200;
+	cl->userinfoPending = qfalse;
+
+	SV_ApplyUserinfoNow( cl, userinfo );
+}
+
+void SV_ApplyPendingUserinfo( client_t *cl ) {
+	if ( !cl->userinfoPending || cl->state < CS_CONNECTED ) {
+		return;
+	}
+	if ( cl->nextUserinfoTime != 0 && ( svs.time - cl->nextUserinfoTime ) < 0 ) {
+		return;
+	}
+	cl->nextUserinfoTime = svs.time + 200;
+	cl->userinfoPending = qfalse;
+
+	SV_ApplyUserinfoNow( cl, cl->pendingUserinfo );
 }
 
 
@@ -1920,6 +1995,12 @@ static void SV_UserMove( client_t *cl, msg_t *msg, qboolean delta ) {
 	key ^= MSG_HashKey(cl->reliableCommands[ cl->reliableAcknowledge & (MAX_RELIABLE_COMMANDS-1) ], 32);
 
 	MSG_ReadDeltaEyeInfo( msg, &cl->lastEyeinfo, &cl->lastEyeinfo );
+	if ( !isfinite( cl->lastEyeinfo.angles[0] ) ) {
+		cl->lastEyeinfo.angles[0] = 0.0f;
+	}
+	if ( !isfinite( cl->lastEyeinfo.angles[1] ) ) {
+		cl->lastEyeinfo.angles[1] = 0.0f;
+	}
 
 	Com_Memset( &nullcmd, 0, sizeof(nullcmd) );
 	oldcmd = &nullcmd;
@@ -1948,8 +2029,12 @@ static void SV_UserMove( client_t *cl, msg_t *msg, qboolean delta ) {
 		if (cl->state == CS_ACTIVE)
 		{
 			// we didn't get a cp yet, don't assume anything and just send the gamestate all over again
-			Com_DPrintf( "%s: didn't get cp command, resending gamestate\n", cl->name);
-			SV_SendClientGameState( cl );
+			int sinceResend = svs.time - cl->lastGamestateResendTime;
+			if ( cl->lastGamestateResendTime == 0 || sinceResend >= 1000 || sinceResend < 0 ) {
+				cl->lastGamestateResendTime = svs.time;
+				Com_DPrintf( "%s: didn't get cp command, resending gamestate\n", cl->name);
+				SV_SendClientGameState( cl );
+			}
 		}
 		return;
 	}			
@@ -2036,6 +2121,9 @@ void SV_UserVoip(client_t *cl, msg_t *msg, qboolean ignoreData)
 
 	if (msg->readcount > msg->cursize)
 		return;   // short/invalid packet, bail.
+
+	if (packetsize < 0)
+		return;
 
 	if (packetsize > sizeof (encoded)) {  // overlarge packet?
 		int bytesleft = packetsize;
@@ -2124,6 +2212,10 @@ void SV_ExecuteClientMessage( client_t *cl, msg_t *msg ) {
 	int			c;
 	int			serverId;
 
+	if ( cl->overflowed ) {
+		return;
+	}
+
 	MSG_Bitstream(msg);
 
 	serverId = MSG_ReadLong( msg );
@@ -2139,19 +2231,22 @@ void SV_ExecuteClientMessage( client_t *cl, msg_t *msg ) {
 		return;
 	}
 
-	cl->reliableAcknowledge = MSG_ReadLong( msg );
+	{
+		int reliableAck = MSG_ReadLong( msg );
 
-	// NOTE: when the client message is fux0red the acknowledgement numbers
-	// can be out of range, this could cause the server to send thousands of server
-	// commands which the server thinks are not yet acknowledged in SV_UpdateServerCommandsToClient
-	if ((cl->reliableSequence - cl->reliableAcknowledge >= MAX_RELIABLE_COMMANDS) || (cl->reliableSequence - cl->reliableAcknowledge < 0)) {
-		// usually only hackers create messages like this
-		// it is more annoying for them to let them hanging
+		// NOTE: when the client message is fux0red the acknowledgement numbers
+		// can be out of range, this could cause the server to send thousands of server
+		// commands which the server thinks are not yet acknowledged in SV_UpdateServerCommandsToClient
+		if ( reliableAck < 0 || (unsigned)cl->reliableSequence - (unsigned)reliableAck >= MAX_RELIABLE_COMMANDS ) {
+			// usually only hackers create messages like this
+			// it is more annoying for them to let them hanging
 #ifndef NDEBUG
-		SV_DropClient( cl, "DEBUG: illegible client message" );
+			SV_DropClient( cl, "DEBUG: illegible client message" );
 #endif
-		cl->reliableAcknowledge = cl->reliableSequence;
-		return;
+			cl->reliableAcknowledge = cl->reliableSequence;
+			return;
+		}
+		cl->reliableAcknowledge = reliableAck;
 	}
 	// if this is a usercmd from a previous gamestate,
 	// ignore it or retransmit the current gamestate
@@ -2206,8 +2301,8 @@ void SV_ExecuteClientMessage( client_t *cl, msg_t *msg ) {
 		if ( !SV_ClientCommand( cl, msg ) ) {
 			return;	// we couldn't execute it because of the flood protection
 		}
-		if (cl->state == CS_ZOMBIE) {
-			return;	// disconnect command
+		if (cl->state == CS_ZOMBIE || cl->overflowed) {
+			return;	// disconnect or deferred reliable-command overflow
 		}
 	} while ( 1 );
 
@@ -2269,5 +2364,5 @@ unsigned int SV_Client_GetNumPendingCommands(client_t *cl)
 
 unsigned int SV_Client_GetMaxPendingCommands(client_t *cl)
 {
-	return MAX_RELIABLE_COMMANDS;
+	return MAX_RELIABLE_COMMANDS - 1;
 }
