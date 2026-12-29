@@ -153,6 +153,20 @@ static client_t *SV_GetPlayerByNum( void ) {
 
 /*
 ==================
+SV_DropCheats
+
+cheats don't come along from the menu, or from the campaign to multiplayer
+(before the new game type is taken)
+==================
+*/
+static void SV_DropCheats( void ) {
+	if( !com_sv_running->integer || ( g_gametype->integer == GT_SINGLE_PLAYER && g_gametype->latchedString ) ) {
+		Cvar_Set( "cheats", "0" );
+	}
+}
+
+/*
+==================
 SV_Map_f
 
 Restart the server on a different map
@@ -216,6 +230,8 @@ static void SV_Map_f( void ) {
 		Cvar_Set( "sv_maxclients", "1" );
 	}
 
+	SV_DropCheats();
+
 	Cvar_Get( "g_gametype", "0", CVAR_LATCH | CVAR_SERVERINFO );
 	// FIXME
 	// Commenting out this line below as this sets sv_maxclients
@@ -228,20 +244,9 @@ static void SV_Map_f( void ) {
 		return;
 	}
 
-	if( !developer->integer )
-	{
-		if( svs.iNumClients == 1 )
-		{
-			Cvar_Set( "cheats", "1" );
-		}
-		else if( strstr( cmd, "devmap" ) )
-		{
-			Cvar_Set( "cheats", " 1" );
-		}
-		else
-		{
-			Cvar_Set( "cheats", "0" );
-		}
+	// Changed in Reloaded: on for the campaign and devmap, whatever ran before
+	if( !Q_stricmpn( cmd, "sp", 2 ) || strstr( cmd, "devmap" ) ) {
+		Cvar_Set( "cheats", "1" );
 	}
 
 	Cvar_SaveGameRestart_f();
@@ -304,6 +309,8 @@ static void SV_GameMap_f( void ) {
 	if( bTransition ) {
 		SV_ArchivePersistantFile( qfalse );
 	}
+
+	SV_DropCheats();
 
 	SV_SpawnServer( map, qfalse, qfalse, bTransition );
 
@@ -1720,6 +1727,8 @@ void SV_ReloadMap_f(void)
 		SV_ArchivePersistantFile(qfalse);
 	}
 
+	SV_DropCheats();
+
 	SV_SpawnServer(svs.mapName, qfalse, qfalse, bTransition);
 
 	if (g_gametype->integer == GT_SINGLE_PLAYER) {
@@ -2324,13 +2333,7 @@ void SV_Loadgame_f(void)
 	Cvar_Get("g_gametype", "0", CVAR_LATCH | CVAR_SERVERINFO);
 	Cvar_Get("sv_maxclients", "0", CVAR_LATCH | CVAR_SERVERINFO);
 
-	if (!developer->integer) {
-		if (svs.iNumClients == 1) {
-			Cvar_Set("cheats", "1");
-		} else {
-			Cvar_Set("cheats", "0");
-		}
-	}
+	Cvar_Set("cheats", "1");
 
 	if (sv.state == SS_LOADING || sv.state == SS_LOADING2) {
 		Com_Printf("Can't load game when loading\n");

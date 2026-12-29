@@ -478,6 +478,8 @@ void CL_SystemInfoChanged( void ) {
 	s = Info_ValueForKey( systemInfo, "cheats" );
 	cl_connectedToCheatServer = atoi( s );
 	if ( !cl_connectedToCheatServer ) {
+		if ( !com_sv_running->integer )
+			Cvar_Set( "cheats", "0" ); // the server may not send it
 		Cvar_SetCheatState();
 	}
 
