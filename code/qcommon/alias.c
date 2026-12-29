@@ -91,7 +91,7 @@ AliasList_t *AliasList_New(const char *name)
     list->dirty       = qfalse;
 
     if (name) {
-        strncpy(list->name, name, sizeof(list->name));
+        Q_strncpyz(list->name, name, sizeof(list->name));
     } else {
         list->name[0] = 0;
     }

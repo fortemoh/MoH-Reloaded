@@ -550,7 +550,8 @@ void NET_SendLoopPacket (netsrc_t sock, size_t length, const void *data, netadr_
 	loopback_t	*loop;
 
 	if ( length > sizeof( loop->msgs[0].data ) ) {
-		Com_Error( ERR_DROP, "NET_SendLoopPacket: length %zu exceeds MAX_PACKETLEN", length );
+		Com_Printf( "NET_SendLoopPacket: oversize packet (%zu)\n", length );
+		return;
 	}
 
 	loop = &loopbacks[sock^1];
@@ -706,6 +707,9 @@ void QDECL NET_OutOfBandData( netsrc_t sock, netadr_t adr, byte *format, int len
         string[4] = 2;
 	}
 
+	if ( len < 0 || len > (int)sizeof(string) - (4+1) ) {
+		return;
+	}
 	for(i=0;i<len;i++) {
 		string[i+(4+1)] = format[i];
 	}
@@ -713,7 +717,10 @@ void QDECL NET_OutOfBandData( netsrc_t sock, netadr_t adr, byte *format, int len
 	mbuf.data = string;
 	mbuf.maxsize = sizeof(string);
 	mbuf.cursize = len+(4+1);
-	Huff_Compress( &mbuf, (12+1));
+	if ( !Huff_Compress( &mbuf, (12+1)) ) {
+		Com_DPrintf( "NET_OutOfBandData: compression overflow (%d bytes)\n", len );
+		return;
+	}
 	// send the datagram
 	NET_SendPacket( sock, mbuf.cursize, mbuf.data, adr );
 }

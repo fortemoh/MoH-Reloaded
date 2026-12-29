@@ -778,7 +778,10 @@ Qpath may have either forward or backwards slashes
 */
 char *FS_BaseDir_BuildOSPath( const char *base, const char *qpath ) {
 	char *ospath = FS_BuildOSPath(base, qpath, "");
-	ospath[strlen(ospath) - 1] = '\0';
+	size_t len = strlen(ospath);
+	if (len > 0) {
+		ospath[len - 1] = '\0';
+	}
 
 	return ospath;
 }
@@ -2446,6 +2449,7 @@ static pack_t *FS_LoadZipFile( const char *zipfile, const char *basename )
 			unzClose(uf);
 			return NULL;
 		}
+		filename_inzip[sizeof(filename_inzip) - 1] = '\0';
 		len += strlen(filename_inzip) + 1;
 		if (entryIdx + 1 < gi.number_entry && unzGoToNextFile(uf) != UNZ_OK) {
 			unzClose(uf);
@@ -2503,6 +2507,7 @@ static pack_t *FS_LoadZipFile( const char *zipfile, const char *basename )
 			unzClose(uf);
 			return NULL;
 		}
+		filename_inzip[sizeof(filename_inzip) - 1] = '\0';
 		if (file_info.uncompressed_size > 0) {
 			fs_headerLongs[fs_numHeaderLongs++] = LittleLong(file_info.crc);
 		}

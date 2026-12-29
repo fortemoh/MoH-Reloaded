@@ -995,11 +995,19 @@ const char *TikiScript::GetString(qboolean crossline)
     token_p   = i->token;
     while (i->script_p < i->end_p && *i->script_p != '"') {
         if (*i->script_p == TOKENEOL) {
+            *token_p = 0;
             TIKI_DPrintf("Line %i is incomplete while reading string in file %s\n", i->line, i->filename);
             *token_p = 0;
             return i->token;
         }
 
+        if (token_p >= &i->token[TIKI_MAXTOKEN - 1]) {
+            TIKI_DPrintf("String too large on line %i in file %s\n", i->line, i->filename);
+            while (i->script_p < i->end_p && *i->script_p != '"' && *i->script_p != TOKENEOL) {
+                i->script_p++;
+            }
+            break;
+        }
         if ((*i->script_p == '\\') && (i->script_p < (i->end_p - 1))) {
             i->script_p++;
             switch (*i->script_p) {
@@ -1034,14 +1042,6 @@ const char *TikiScript::GetString(qboolean crossline)
                 startline,
                 i->filename
             );
-            break;
-        }
-
-        if (token_p >= &i->token[TIKI_MAXTOKEN - 1]) {
-            TIKI_DPrintf("String too large on line %i in file %s\n", i->line, i->filename);
-            while (i->script_p < i->end_p && *i->script_p != '"' && *i->script_p != TOKENEOL) {
-                i->script_p++;
-            }
             break;
         }
     }

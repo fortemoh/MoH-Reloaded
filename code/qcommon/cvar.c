@@ -498,8 +498,10 @@ cvar_t *Cvar_Get( const char *var_name, const char *var_value, int flags ) {
 
 	if(index >= MAX_CVARS)
 	{
-		if(!com_errorEntered)
-			Com_Error(ERR_FATAL, "Error: Too many cvars, cannot create a new one!");
+		if(!com_errorEntered) {
+			int errLevel = (flags & (CVAR_SERVER_CREATED | CVAR_USER_CREATED)) ? ERR_DROP : ERR_FATAL;
+			Com_Error(errLevel, "Error: Too many cvars, cannot create a new one!");
+		}
 
 		return NULL;
 	}
@@ -952,7 +954,7 @@ void Cvar_Set_f( void ) {
 	if( !v ) {
 		return;
 	}
-	switch( cmd[3] ) {
+	switch( tolower( (unsigned char)cmd[3] ) ) {
 		case 'a':
 			if( !( v->flags & CVAR_ARCHIVE ) ) {
 				v->flags |= CVAR_ARCHIVE;

@@ -306,22 +306,6 @@ void Huff_addRef(huff_t* huff, byte ch) {
 }
 
 /* Get a symbol */
-int Huff_Receive (node_t *node, int *ch, byte *fin) {
-	while (node && node->symbol == INTERNAL_NODE) {
-		if (get_bit(fin)) {
-			node = node->right;
-		} else {
-			node = node->left;
-		}
-	}
-	if (!node) {
-		return 0;
-//		Com_Error(ERR_DROP, "Illegal tree!");
-	}
-	return (*ch = node->symbol);
-}
-
-/* Get a symbol */
 void Huff_offsetReceive (node_t *node, int *ch, byte *fin, int *offset, int maxoffset) {
 	int b = *offset;
 	if ( b < 0 || maxoffset < 0 ) {
@@ -376,10 +360,14 @@ static void send(node_t *node, node_t *child, byte *fout, int maxoffset) {
 /* Send a symbol */
 void Huff_transmit (huff_t *huff, int ch, byte *fout, int maxoffset) {
 	int i;
-	if (huff->loc[ch] == NULL) { 
+	if (huff->loc[ch] == NULL) {
 		/* node_t hasn't been transmitted, send a NYT, then the symbol */
 		Huff_transmit(huff, NYT, fout, maxoffset);
 		for (i = 7; i >= 0; i--) {
+			if (bloc >= maxoffset) {
+				bloc = maxoffset + 1;
+				return;
+			}
 			add_bit((char)((ch >> i) & 0x1), fout);
 		}
 	} else {
@@ -518,24 +506,20 @@ void Huff_Decompress(msg_t *mbuf, int offset) {
 	int			ch, i, j;
 	size_t		cch;
 	int			size;	// signed, as ioq3's: a packet shorter than offset must return below
-	int			maxbits;
+	int			bitpos, maxbits;
 	byte		seq[65536];
 	byte*		buffer;
 	huff_t		huff;
 
-	if ( offset < 0 || (size_t)offset > mbuf->maxsize || (size_t)offset > mbuf->cursize ) {
+	if ( offset < 0 || (size_t)offset >= mbuf->maxsize || (size_t)offset > mbuf->cursize || mbuf->cursize - (size_t)offset < 2 ) {
 		return;
 	}
 
-	size = (int)(mbuf->cursize - offset);
+	size = (int)(mbuf->cursize - (size_t)offset);
 	buffer = mbuf->data + offset;
 
-	if ( size < 2 ) {
-		return;
-	}
-
 	Com_Memset(&huff, 0, sizeof(huff_t));
-	// Initialize the tree & list with the NYT node 
+	// Initialize the tree & list with the NYT node
 	huff.tree = huff.lhead = huff.ltail = huff.loc[NYT] = &(huff.nodeList[huff.blocNode++]);
 	huff.tree->symbol = NYT;
 	huff.tree->weight = 0;
@@ -544,61 +528,73 @@ void Huff_Decompress(msg_t *mbuf, int offset) {
 
 	cch = (size_t)buffer[0]*256 + buffer[1];
 	// don't overflow with bad messages
-	if ( cch > mbuf->maxsize - offset ) {
-		cch = mbuf->maxsize - offset;
+	if ( cch > (size_t)(mbuf->maxsize - offset) ) {
+		cch = (size_t)(mbuf->maxsize - offset);
 	}
 	if ( cch > sizeof(seq) ) {
 		cch = sizeof(seq);
 	}
-	bloc = 16;
+	bitpos = 16;
 	maxbits = size << 3;
 
 	for ( j = 0; (size_t)j < cch; j++ ) {
 		ch = 0;
-		// don't overflow reading from the messages
-		if ( bloc >= maxbits ) {
+		if ( bitpos >= maxbits ) {
 			break;
 		}
-		Huff_offsetReceive(huff.tree, &ch, buffer, &bloc, maxbits);				/* Get a character */
-		if ( bloc > maxbits ) {
+		Huff_offsetReceive(huff.tree, &ch, buffer, &bitpos, maxbits);
+		if ( bitpos > maxbits ) {
 			break;
 		}
 		if ( ch == NYT ) {								/* We got a NYT, get the symbol associated with it */
-			if ( bloc + 8 > maxbits ) {
+			if ( bitpos + 8 > maxbits ) {
 				break;
 			}
+			bloc = bitpos;
 			ch = 0;
 			for ( i = 0; i < 8; i++ ) {
 				ch = (ch<<1) + get_bit(buffer);
 			}
+			bitpos = bloc;
 		}
-    
+
 		seq[j] = (byte)ch;								/* Write symbol */
 
 		Huff_addRef(&huff, (byte)ch);								/* Increment node */
 	}
-	mbuf->cursize = (size_t)j + offset;
+	mbuf->cursize = (size_t)j + (size_t)offset;
 	Com_Memcpy(mbuf->data + offset, seq, (size_t)j);
 }
 
 extern 	int oldsize;
 
-void Huff_Compress(msg_t *mbuf, int offset) {
+qboolean Huff_Compress(msg_t *mbuf, int offset) {
 	int			i, ch;
-	size_t		size;
+	int			size, maxout, maxbits, outlen;
 	byte		seq[65536];
 	byte*		buffer;
 	huff_t		huff;
 
-	if ( offset < 0 || (size_t)offset > mbuf->maxsize || (size_t)offset >= mbuf->cursize ) {
-		return;
+	if ( offset < 0 || (size_t)offset > mbuf->cursize || (size_t)offset > mbuf->maxsize ) {
+		return qfalse;
+	}
+	if ( mbuf->cursize == (size_t)offset ) {
+		return qtrue;
 	}
 
-	size = mbuf->cursize - (size_t)offset;
+	if ( mbuf->cursize - (size_t)offset > 0xffff ) {
+		return qfalse;
+	}
+	size = (int)(mbuf->cursize - (size_t)offset);
 	buffer = mbuf->data + offset;
 
-	if ( size == 0 || size > sizeof(seq) - 2 ) {
-		return;
+	if ( mbuf->maxsize - (size_t)offset > sizeof(seq) ) {
+		maxout = (int)sizeof(seq);
+	} else {
+		maxout = (int)(mbuf->maxsize - (size_t)offset);
+	}
+	if ( maxout < 3 ) {
+		return qfalse;
 	}
 
 	Com_Memset(&huff, 0, sizeof(huff_t));
@@ -613,17 +609,26 @@ void Huff_Compress(msg_t *mbuf, int offset) {
 	seq[1] = (byte)(size&0xff);
 
 	bloc = 16;
+	maxbits = (maxout - 1) << 3;
 
 	for (i=0; i<size; i++ ) {
 		ch = buffer[i];
-		Huff_transmit(&huff, ch, seq, size<<3);						/* Transmit symbol */
+		Huff_transmit(&huff, ch, seq, maxbits);						/* Transmit symbol */
+		if (bloc > maxbits) {
+			return qfalse;
+		}
 		Huff_addRef(&huff, (byte)ch);								/* Do update */
 	}
 
+	if ( (bloc & 7) == 0 ) {
+		seq[bloc >> 3] = 0;
+	}
 	bloc += 8;												// next byte
+	outlen = bloc >> 3;
 
-	mbuf->cursize = (bloc>>3) + offset;
-	Com_Memcpy(mbuf->data+offset, seq, (bloc>>3));
+	mbuf->cursize = outlen + offset;
+	Com_Memcpy(mbuf->data+offset, seq, outlen);
+	return qtrue;
 }
 
 void Huff_InitTree(huff_t *tree) {

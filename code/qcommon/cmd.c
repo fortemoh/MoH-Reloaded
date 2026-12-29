@@ -64,9 +64,15 @@ void Cmd_Wait_f( void ) {
 		cmd_wait = atoi( Cmd_Argv( 1 ) );
 		if ( cmd_wait < 0 )
 			cmd_wait = 1; // ignore the argument
+		else if ( cmd_wait > 10000 )
+			cmd_wait = 10000;
 	} else {
 		cmd_wait = 1;
 	}
+}
+
+void Cbuf_ResetWait( void ) {
+	cmd_wait = 0;
 }
 
 
@@ -435,13 +441,13 @@ void Cmd_Alias_f( void )
 	for( i = 2; i < c; i++ )
 	{
 		s = Cmd_Argv( i );
-		strcat( cmd, s );
+		Q_strcat( cmd, sizeof( cmd ) - 1, s );
 		if( i != c - 1 ) {
-			strcat( cmd, " " );
+			Q_strcat( cmd, sizeof( cmd ) - 1, " " );
 		}
 	}
 
-	strcat( cmd, "\n" );
+	Q_strcat( cmd, sizeof( cmd ), "\n" );
 	a->value = CopyString( cmd );
 
 	// save the alias to config file
@@ -463,10 +469,13 @@ void Cmd_WriteAliases( fileHandle_t f )
 
 	for( a = cmd_alias; a != NULL; a = a->next )
 	{
-		strcpy( tempbuf, a->value );
+		size_t len;
 
-		// remove the line ending
-		tempbuf[ strlen( tempbuf ) - 1 ] = 0;
+		Q_strncpyz( tempbuf, a->value, sizeof( tempbuf ) );
+		len = strlen( tempbuf );
+		if ( len > 0 && tempbuf[ len - 1 ] == '\n' ) {
+			tempbuf[ len - 1 ] = 0;
+		}
 		Com_sprintf( buffer, sizeof( buffer ), "alias %s \"%s\"\n", a->name, tempbuf );
 
 		// save the alias to file
@@ -545,9 +554,9 @@ char	*Cmd_Args( void ) {
 
 	cmd_args[0] = 0;
 	for ( i = 1 ; i < cmd_argc ; i++ ) {
-		strcat( cmd_args, cmd_argv[i] );
+		Q_strcat( cmd_args, sizeof( cmd_args ), cmd_argv[i] );
 		if ( i != cmd_argc-1 ) {
-			strcat( cmd_args, " " );
+			Q_strcat( cmd_args, sizeof( cmd_args ), " " );
 		}
 	}
 
@@ -569,9 +578,9 @@ char *Cmd_ArgsFrom( int arg ) {
 	if (arg < 0)
 		arg = 0;
 	for ( i = arg ; i < cmd_argc ; i++ ) {
-		strcat( cmd_args, cmd_argv[i] );
+		Q_strcat( cmd_args, sizeof( cmd_args ), cmd_argv[i] );
 		if ( i != cmd_argc-1 ) {
-			strcat( cmd_args, " " );
+			Q_strcat( cmd_args, sizeof( cmd_args ), " " );
 		}
 	}
 
@@ -661,7 +670,7 @@ static void Cmd_TokenizeString2( const char *text_in, qboolean ignoreQuotes ) {
 	
 	Q_strncpyz( cmd_cmd, text_in, sizeof(cmd_cmd) );
 
-	text = text_in;
+	text = cmd_cmd;
 	textOut = cmd_tokenized;
 
 	while ( 1 ) {
@@ -775,6 +784,30 @@ cmd_function_t *Cmd_FindCommand( const char *cmd_name )
 		if( !Q_stricmp( cmd_name, cmd->name ) )
 			return cmd;
 	return NULL;
+}
+
+/*
+============
+Cmd_Exists
+
+True if a registered command or alias exists with this name. Cmd_ExecuteString
+resolves commands and aliases before cvars, so the cgame stufftext filter uses
+this to refuse any cvar or whitelisted variable shadowed by a command or alias.
+============
+*/
+qboolean Cmd_Exists( const char *cmd_name )
+{
+	cmdalias_t *a;
+
+	if ( Cmd_FindCommand( cmd_name ) ) {
+		return qtrue;
+	}
+	for ( a = cmd_alias; a; a = a->next ) {
+		if ( !Q_stricmp( cmd_name, a->name ) ) {
+			return qtrue;
+		}
+	}
+	return qfalse;
 }
 
 /*

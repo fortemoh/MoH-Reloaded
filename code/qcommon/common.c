@@ -1287,7 +1287,8 @@ Returns last event time
 int Com_EventLoop( void ) {
 	sysEvent_t	ev;
 	netadr_t	evFrom;
-	byte		bufData[MAX_MSGLEN];
+	// +4 reserves room for the sequence number Netchan_Process prepends on reassembly
+	byte		bufData[MAX_MSGLEN + 4];
 	msg_t		buf;
 
 	MSG_Init( &buf, bufData, sizeof( bufData ) );
@@ -2107,10 +2108,9 @@ void Com_WriteConfigToFile( const char *filename ) {
 	fileHandle_t	f;
 	char			szFullName[ 256 ];
 
-	memcpy( szFullName, "configs/", 9 );
-	strcat( szFullName, filename );
+	Com_sprintf( szFullName, sizeof( szFullName ), "configs/%s", filename );
 	COM_StripExtension( szFullName, szFullName, sizeof( szFullName ) );
-	strcat( szFullName, ".cfg" );
+	COM_DefaultExtension( szFullName, sizeof( szFullName ), ".cfg" );
 
 	f = FS_FOpenFileWrite_HomeConfig( szFullName );
 	if ( !f ) {

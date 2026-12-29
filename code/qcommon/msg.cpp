@@ -3282,7 +3282,7 @@ void MSG_ReadDeltaEntity( msg_t *msg, entityState_t *from, entityState_t *to,
 
 	// su44: trying to find the cause of "unrecognized entity field type" error.
 	// Number of changed fields (lc) should never be larger than total field count....
-	if(numFields < (size_t)lc || numFields > 256) {
+	if ( lc < 0 || (size_t)lc > numFields || numFields > 256 ) {
 		Com_Error( ERR_DROP, "MSG_ReadDeltaEntity: number of changed fields (%i) is higher than total field count (%zu)\n",
 			lc, numFields);
 	}
@@ -4090,7 +4090,12 @@ float MSG_ReadServerFrameTime_ver_15(msg_t* msg) {
 }
 
 float MSG_ReadServerFrameTime_ver_6(msg_t* msg, gameState_t* gameState) {
-    return 1.f / atof(Info_ValueForKey(gameState->stringData + gameState->stringOffsets[CS_SERVERINFO], "sv_fps"));
+    const char *val   = Info_ValueForKey(gameState->stringData + gameState->stringOffsets[CS_SERVERINFO], "sv_fps");
+    float       svFps = strtof(val, NULL);
+    if (!isfinite(svFps) || svFps <= 0.0f || !isfinite(1.f / svFps)) {
+        svFps = 20.0f;
+    }
+    return 1.f / svFps;
 }
 
 float MSG_ReadServerFrameTime(msg_t* msg, gameState_t* gameState) {
