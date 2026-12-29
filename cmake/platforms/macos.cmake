@@ -45,7 +45,7 @@ function(finish_macos_app)
         COMMAND ${CMAKE_COMMAND} -E make_directory ${RESOURCES_DIR}
         COMMAND ${CMAKE_COMMAND} -E copy ${MACOS_ICON_PATH} ${RESOURCES_DIR})
 
-    # Seal the installed bundle with an ad-hoc signature, and check the seal (game.dylib and cgame.dylib inside it,
+    # Seal the installed bundle with an ad-hoc signature, and check the seal (game.v16.dylib and cgame.dylib inside it,
     # basegame.cmake). No hardened runtime: its library validation refuses ad-hoc-signed libraries (no team ID),
     # which the app's own are. (Upstream's Developer ID signing, APPLE_CERTIFICATE_ID, is gone: it signed each
     # target before the install put the dylibs in the bundle, and nothing here ever set it.)

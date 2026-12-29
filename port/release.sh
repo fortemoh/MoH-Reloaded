@@ -1,10 +1,10 @@
 #!/bin/bash
 # The release zips, ad-hoc signed (no Developer ID, no notarization). The game's, mohreloaded-<version>-mac.zip, from
-# an installed build, with the sealed mohreloaded.app (game.dylib and cgame.dylib inside it), MoHAA Launcher's
+# an installed build, with the sealed mohreloaded.app (game.v<API>.dylib and cgame.dylib inside it), MoHAA Launcher's
 # mohlauncher.app (launcher/macos, built here), COPYING.txt, the licenses of the libraries built into it, the install
 # text (port/release/INSTALL.txt) and the source commit. The dedicated server's, mohreloaded-server-<version>-mac.zip,
 # when the install has it (CI configures with -DBUILD_SERVER=ON; port/build.sh doesn't): mohreloaded-server and the
-# game.dylib installed beside it (cmake/basegame.cmake), each signed ad hoc, COPYING.txt and port/release/INSTALL-server.txt (zlib and Recast & Detour,
+# game.v<API>.dylib installed beside it (cmake/basegame.cmake), each signed ad hoc, COPYING.txt and port/release/INSTALL-server.txt (zlib and Recast & Detour,
 # the libraries in those two, ask for no notice there). Never game data.
 #   port/release.sh [install dir] [output dir]
 # The install dir is the one that holds mohreloaded.app: `cmake --install`'s <prefix>/lib/mohreloaded (CI,
@@ -32,7 +32,12 @@ LICENSES=(
 
 die() { echo "release.sh: $*" >&2; exit 1; }
 
-for f in "$APP" "$APP/Contents/MacOS/game.dylib" "$APP/Contents/MacOS/cgame.dylib"; do
+GAME_API_LINES="$(sed -nE 's/^#define[[:space:]]+GAME_API_VERSION[[:space:]]+([0-9]+)[[:space:]]*$/\1/p' "$ROOT/code/qcommon/module_api.h")"
+[ -n "$GAME_API_LINES" ] && [ "$(printf '%s\n' "$GAME_API_LINES" | wc -l | tr -d ' ')" -eq 1 ] \
+	|| die "expected a single GAME_API_VERSION definition in code/qcommon/module_api.h"
+GAME_LIB="game.v${GAME_API_LINES}.dylib"
+
+for f in "$APP" "$APP/Contents/MacOS/$GAME_LIB" "$APP/Contents/MacOS/cgame.dylib"; do
 	[ -e "$f" ] || die "$f is missing"
 done
 codesign --verify --deep --strict "$APP" || die "mohreloaded.app's seal doesn't verify"
@@ -107,10 +112,10 @@ ZIP="$OUT/$NAME.zip"
 rm -rf "$STAGE" "$ZIP" "$ZIP.sha256"
 mkdir -p "$STAGE"
 ditto "$SERVER" "$STAGE/mohreloaded-server"
-[ -e "$INSTALL/game.dylib" ] || die "no game.dylib beside mohreloaded-server in $INSTALL"
-ditto "$INSTALL/game.dylib" "$STAGE/game.dylib"
+[ -e "$INSTALL/$GAME_LIB" ] || die "no $GAME_LIB beside mohreloaded-server in $INSTALL"
+ditto "$INSTALL/$GAME_LIB" "$STAGE/$GAME_LIB"
 # outside the app's seal: each its own ad-hoc signature (arm64 runs nothing unsigned)
-codesign --force --sign - "$STAGE/mohreloaded-server" "$STAGE/game.dylib"
+codesign --force --sign - "$STAGE/mohreloaded-server" "$STAGE/$GAME_LIB"
 cp "$ROOT/COPYING.txt" "$STAGE/"
 sed -e "s/@VERSION@/$VERSION/g" -e "s/@COMMIT@/$COMMIT/g" "$ROOT/port/release/INSTALL-server.txt" > "$STAGE/INSTALL.txt"
 ! grep -q '@[A-Z]*@' "$STAGE/INSTALL.txt" || die "the server's INSTALL.txt has an unfilled placeholder"
@@ -123,7 +128,7 @@ rm -rf "$CHECK"
 mkdir -p "$CHECK"
 ditto -x -k "$ZIP" "$CHECK"
 codesign --verify --strict "$CHECK/$NAME/mohreloaded-server" || die "mohreloaded-server unzipped: its signature doesn't verify"
-codesign --verify --strict "$CHECK/$NAME/game.dylib" || die "the server's game.dylib unzipped: its signature doesn't verify"
+codesign --verify --strict "$CHECK/$NAME/$GAME_LIB" || die "the server's $GAME_LIB unzipped: its signature doesn't verify"
 diff <(cd "$STAGE" && find . | sort) <(cd "$CHECK/$NAME" && find . | sort) || die "the server unzipped: the files differ"
 [ -x "$CHECK/$NAME/mohreloaded-server" ] || die "the server unzipped: not executable"
 rm -rf "$CHECK" "$STAGE"

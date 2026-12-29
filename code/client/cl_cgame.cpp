@@ -628,9 +628,9 @@ CL_InitCGameDLL
 */
 void CL_InitCGameDLL( clientGameImport_t *cgi, clientGameExport_t **cge ) {
 
-	*cge = ( clientGameExport_t * )Sys_GetCGameAPI( cgi );
+	*cge = ( clientGameExport_t * )Sys_GetCGameAPI( sizeof( *cgi ) );
 	if( !*cge ) {
-		Com_Error( ERR_DROP, "CL_InitCGameImport failed" );
+		Com_Error( ERR_DROP, "Could not load the client game module for API %i. Install the matching cgame library.", CGAME_IMPORT_API_VERSION );
 	}
 
 	memset( cgi, 0, sizeof( clientGameImport_t ) );

@@ -4623,11 +4623,11 @@ int		FS_FTell( fileHandle_t f ) {
 	return pos;
 }
 
-void	FS_Flush( fileHandle_t f ) {
+int	FS_Flush( fileHandle_t f ) {
 	if ( f <= 0 || f >= MAX_FILE_HANDLES || fsh[f].memData || !fsh[f].handleFiles.file.o ) {
-		return;
+		return EOF;
 	}
-	fflush(fsh[f].handleFiles.file.o);
+	return fflush( fsh[f].handleFiles.file.o );
 }
 
 void	FS_FilenameCompletion( const char *dir, const char *ext,

@@ -1601,15 +1601,19 @@ refexport_t *GetRefAPI ( int apiVersion, refimport_t *rimp ) {
 
 	static refexport_t	re;
 
-	ri = *rimp;
-
-	Com_Memset( &re, 0, sizeof( re ) );
-
-	if ( apiVersion != REF_API_VERSION ) {
-		ri.Printf(PRINT_ALL, "Mismatched REF_API_VERSION: expected %i, got %i\n", 
-			REF_API_VERSION, apiVersion );
+	if ( !rimp ) {
 		return NULL;
 	}
+	if ( apiVersion != REF_API_VERSION ) {
+		if ( rimp->Printf ) {
+			rimp->Printf(PRINT_ALL, "Mismatched REF_API_VERSION: expected %i, got %i\n",
+				REF_API_VERSION, apiVersion );
+		}
+		return NULL;
+	}
+
+	ri = *rimp;
+	Com_Memset( &re, 0, sizeof( re ) );
 
 	R_Init();
 

@@ -65,7 +65,7 @@ set(UI_SOURCES_BASEGAME ${UI_SOURCES} ${GAME_MODULE_SHARED_SOURCES})
 
 if(BUILD_GAME_LIBRARIES)
     # macOS: the game modules go inside the app (Contents/MacOS, where Sys_LoadDll looks first), sealed with it
-    # (finish_macos_app); a dedicated server (BUILD_SERVER) gets its own game.dylib beside it
+    # (finish_macos_app); a dedicated server (BUILD_SERVER) gets its own game.v<API>.dylib beside it
     set(GAME_MODULES_INSTALL_DIR ${INSTALL_LIBDIR_FULL})
     if(APPLE AND BUILD_MACOS_APP AND BUILD_CLIENT)
         set(GAME_MODULES_INSTALL_DIR ${INSTALL_BINDIR_FULL}/${CLIENT_BINARY}.app/Contents/MacOS)
@@ -90,11 +90,24 @@ if(BUILD_GAME_LIBRARIES)
         add_library(                ${CGAME_MODULE_BINARY_BASEGAME} SHARED ${CGAME_SOURCES_BASEGAME} ${BG_SOURCES} ${CGAME_BINARY_SOURCES})
         target_compile_definitions( ${CGAME_MODULE_BINARY_BASEGAME} PRIVATE CGAME_DLL)
         target_link_libraries(      ${CGAME_MODULE_BINARY_BASEGAME} PRIVATE ${COMMON_LIBRARIES})
-        set_target_properties(      ${CGAME_MODULE_BINARY_BASEGAME} PROPERTIES OUTPUT_NAME ${CGAME_MODULE_BINARY})
+        set_target_properties(      ${CGAME_MODULE_BINARY_BASEGAME} PROPERTIES
+                                    OUTPUT_NAME ${CGAME_MODULE_BINARY}
+                                    C_VISIBILITY_PRESET hidden
+                                    CXX_VISIBILITY_PRESET hidden
+                                    VISIBILITY_INLINES_HIDDEN ON)
         set_output_dirs(            ${CGAME_MODULE_BINARY_BASEGAME} SUBDIRECTORY ${BASEGAME})
 
         INSTALL(TARGETS ${CGAME_MODULE_BINARY_BASEGAME} DESTINATION ${GAME_MODULES_INSTALL_DIR})
     endif()
+
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${SOURCE_DIR}/qcommon/module_api.h")
+    file(STRINGS "${SOURCE_DIR}/qcommon/module_api.h" _game_api_lines REGEX "^#define[ \t]+GAME_API_VERSION[ \t]+[0-9]+[ \t]*$")
+    list(LENGTH _game_api_lines _game_api_count)
+    if(NOT _game_api_count EQUAL 1)
+        message(FATAL_ERROR "Expected a single GAME_API_VERSION definition in ${SOURCE_DIR}/qcommon/module_api.h")
+    endif()
+    list(GET _game_api_lines 0 _game_api_line)
+    string(REGEX REPLACE "^#define[ \t]+GAME_API_VERSION[ \t]+([0-9]+)[ \t]*$" "\\1" GAME_API_VERSION "${_game_api_line}")
 
     add_library(                ${GAME_MODULE_BINARY_BASEGAME} SHARED ${GAME_SOURCES_BASEGAME} ${BG_SOURCES} ${GAME_BINARY_SOURCES})
     target_compile_definitions( ${GAME_MODULE_BINARY_BASEGAME} PRIVATE GAME_DLL WITH_SCRIPT_ENGINE ARCHIVE_SUPPORTED)
@@ -104,7 +117,11 @@ if(BUILD_GAME_LIBRARIES)
     endif()
     target_link_libraries(      ${GAME_MODULE_BINARY_BASEGAME} PRIVATE RecastNavigation::Detour RecastNavigation::DetourCrowd RecastNavigation::Recast)
     target_link_libraries(      ${GAME_MODULE_BINARY_BASEGAME} PRIVATE ${COMMON_LIBRARIES})
-    set_target_properties(      ${GAME_MODULE_BINARY_BASEGAME} PROPERTIES OUTPUT_NAME ${GAME_MODULE_BINARY})
+    set_target_properties(      ${GAME_MODULE_BINARY_BASEGAME} PROPERTIES
+                                OUTPUT_NAME ${GAME_MODULE_BINARY}.v${GAME_API_VERSION}
+                                C_VISIBILITY_PRESET hidden
+                                CXX_VISIBILITY_PRESET hidden
+                                VISIBILITY_INLINES_HIDDEN ON)
     set_output_dirs(            ${GAME_MODULE_BINARY_BASEGAME} SUBDIRECTORY ${BASEGAME})
 
     INSTALL(TARGETS ${GAME_MODULE_BINARY_BASEGAME} DESTINATION ${GAME_MODULES_INSTALL_DIR})

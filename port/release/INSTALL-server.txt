@@ -8,7 +8,7 @@ main/ (Pak0.pk3 to Pak6.pk3), and mainta/ or maintt/ for Spearhead or Breakthrou
 1. Clear the download's quarantine, once (the server is signed ad hoc, not notarized by Apple):
      xattr -dr com.apple.quarantine ~/Downloads/mohreloaded-server-@VERSION@-mac
 
-2. Copy mohreloaded-server and game.dylib into the game folder, next to main/.
+2. Copy mohreloaded-server and game.v16.dylib into the game folder, next to main/.
 
 3. Start it there, in Terminal, with your server's config in main/ (server.cfg here):
      ./mohreloaded-server +set com_target_game 0 +exec server.cfg    Allied Assault

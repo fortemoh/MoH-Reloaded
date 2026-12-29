@@ -33,7 +33,7 @@ Install
    https://github.com/fortemoh/MoH-Reloaded/blob/metal/docs/markdown/01-intro/01-installation.md#linux-and-macos-users
 
 4. Copy mohreloaded.app and mohlauncher.app into the game folder, next to main/. The game reads its data
-   from the folder that holds the app; game.dylib and cgame.dylib are inside the app (any left beside it
+   from the folder that holds the app; game.v16.dylib and cgame.dylib are inside the app (any left beside it
    by an earlier version aren't used: you can delete them). (If you copied them before step 2, run the
    step 2 command on the game folder instead.)
 

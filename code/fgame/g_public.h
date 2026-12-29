@@ -26,11 +26,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #pragma once
 
 #include "bg_public.h"
-
-// Version 11 is >= 0.05 and <= 1.00
-// Version 12 is >= 1.10
-// Version 15 is >= 2.0
-#define GAME_API_VERSION 15
+#include "../qcommon/module_api.h"
 
 // entity->svFlags
 // the server does not know how to interpret most of the values
@@ -275,7 +271,7 @@ typedef struct gameImport_s {
     void (*FS_FCloseFile)(fileHandle_t fileHandle);
     int (*FS_Tell)(fileHandle_t fileHandle);
     int (*FS_Seek)(fileHandle_t fileHandle, long int offset, int origin);
-    void (*FS_Flush)(fileHandle_t fileHandle);
+    int (*FS_Flush)(fileHandle_t fileHandle);
     int (*FS_FileNewer)(const char *source, const char *destination);
     void (*FS_CanonicalFilename)(char *fileName);
     char **(*FS_ListFiles)(const char *qpath, const char *extension, qboolean wantSubs, int *numFiles);
@@ -609,13 +605,13 @@ extern "C"
 #endif
 
 #ifdef GAME_DLL
-#    ifdef WIN32
+#    ifdef _WIN32
     __declspec(dllexport)
 #    else
 __attribute__((visibility("default")))
 #    endif
 #endif
-        game_export_t *GetGameAPI(game_import_t *import);
+        void *GAME_ENTRY(void *imports, size_t importSize);
 
 #if 0
 //

@@ -556,7 +556,7 @@ static void InitGame(void)
     g_files["global/test_Legs.st"] = g_files["global/test_Torso.st"] = state;
 
     InitImports(in);
-    ge = GetGameAPI(&in);
+    ge = static_cast<game_export_t *>(GAME_ENTRY(&in, sizeof(in)));
     ge->Init(g_serverTime, 1);
     ge->SetMap("maps/dm/test.bsp");
     ge->SpawnEntities(entities, g_serverTime);

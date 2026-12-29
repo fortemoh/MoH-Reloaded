@@ -152,7 +152,7 @@ Change settings in the console (`seta name value`) or at launch (`open mohreload
 - On purpose unlike the original, whose arrow points the wrong way, the damage arrow points at who hits the vehicle you drive, on a server this build hosts.
 - A server receives one command per `cl_movefps` step, as from a stock client at that frame rate.
 - No GUID: this client sends no `cl_guid`, as the original game's clients don't.
-- **A dedicated server** is its own download, `mohreloaded-server-1.0.1-mac.zip`: `mohreloaded-server` and `game.dylib`, to copy into the game folder next to `main` (clear the download's quarantine first, as in step 3). Its `INSTALL.txt` has the commands; the settings are in upstream's [server guide](docs/markdown/02-running/02-running-server.md). It hasn't been played on a Mac yet.
+- **A dedicated server** is its own download, `mohreloaded-server-1.0.1-mac.zip`: `mohreloaded-server` and `game.v16.dylib`, to copy into the game folder next to `main` (clear the download's quarantine first, as in step 3). Its `INSTALL.txt` has the commands; the settings are in upstream's [server guide](docs/markdown/02-running/02-running-server.md). It hasn't been played on a Mac yet.
 
 In full: [`docs/settings.md`](docs/settings.md#online).
 

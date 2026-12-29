@@ -6,7 +6,7 @@
 #    (cvar values and shader keywords kept for old configs and retail data, false positives, upstream code kept
 #    for small diffs); whatever still matches is printed.
 # 2. otool -L and nm -u of the installed game binary: no OpenGL framework, no GL/CGL/NSOpenGL imports.
-# 3. The app's binaries (the game, game.dylib, cgame.dylib): no OpenAL library or framework linked, no al*/alc*
+# 3. The app's binaries (the game, game.v<API>.dylib, cgame.dylib): no OpenAL library or framework linked, no al*/alc*
 #    import or definition; no openal-soft in the bundle.
 # Exit status 0 = clean. Run it after upstream merges too: a merge can bring GL or OpenAL code back.
 set -uo pipefail

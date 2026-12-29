@@ -1377,6 +1377,9 @@ void ArchiveAliases(Archiver& arc)
     }
 }
 
+// Existing saves store the historical game API number, independent of the DLL ABI.
+static const int GAME_SAVE_API_VERSION = 15;
+
 /*
 =================
 LevelArchiveValid
@@ -1391,10 +1394,10 @@ qboolean LevelArchiveValid(Archiver& arc)
     arc.ArchiveInteger(&version);
     arc.ArchiveInteger(&savegame_version);
 
-    if (version < GAME_API_VERSION) {
+    if (version < GAME_SAVE_API_VERSION) {
         gi.Printf("Savegame from an older version (%d) of MOHAA.\n", version);
         return qfalse;
-    } else if (version > GAME_API_VERSION) {
+    } else if (version > GAME_SAVE_API_VERSION) {
         gi.Printf("Savegame from version %d of MOHAA.\n", version);
         return qfalse;
     }
@@ -1451,7 +1454,7 @@ qboolean G_ArchiveLevel(
             arc.Create(filename);
 
             // write out the version number
-            temp = GAME_API_VERSION;
+            temp = GAME_SAVE_API_VERSION;
             arc.ArchiveInteger(&temp);
             temp = SAVEGAME_VERSION;
             arc.ArchiveInteger(&temp);
@@ -1690,9 +1693,12 @@ GetGameAPI
 Gets game imports and returns game exports
 ================
 */
-extern "C" game_export_t *GetGameAPI(game_import_t *import)
+extern "C" void *GAME_ENTRY(void *imports, size_t importSize)
 {
-    gi = *import;
+    if (!imports || importSize != sizeof(gi)) {
+        return NULL;
+    }
+    gi = *static_cast<game_import_t *>(imports);
 
     globals.apiversion = GAME_API_VERSION;
 

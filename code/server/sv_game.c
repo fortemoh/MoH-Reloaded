@@ -1869,7 +1869,7 @@ void SV_InitGameProgs( void ) {
 	import.FS_FCloseFile				= FS_FCloseFile;
 	import.FS_Tell						= FS_FTell;
 	import.FS_Seek						= FS_Seek;
-	import.FS_Flush						= FS_ForceFlush;
+	import.FS_Flush						= FS_Flush;
 	import.FS_FileNewer					= FS_FileNewer;
 	import.FS_CanonicalFilename			= FS_CanonicalFilename;
 	import.FS_ListFiles					= FS_ListFiles;
@@ -1994,10 +1994,10 @@ void SV_InitGameProgs( void ) {
     import.Client_NumPendingCommands	= PF_SV_Client_NumPendingCommands;
     import.Client_MaxPendingCommands	= PF_SV_Client_MaxPendingCommands;
 
-	ge = Sys_GetGameAPI( &import );
+	ge = Sys_GetGameAPI( &import, sizeof( import ) );
 
 	if( !ge ) {
-		Com_Error( ERR_DROP, "failed to load game DLL" );
+		Com_Error( ERR_DROP, "Could not load the game module for API %i. Install the matching game library.", GAME_API_VERSION );
 	}
 
 	if( ge->apiversion != GAME_API_VERSION )

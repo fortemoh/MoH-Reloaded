@@ -411,7 +411,8 @@ const char *ScriptMaster::ConstStrings[] = {
 
 ScriptMaster::~ScriptMaster()
 {
-    Reset(false);
+    // A rejected module has no engine allocator. Full reset would rebuild the string table.
+    CloseGameScript();
 }
 
 static int bLoadForMap(char *psMapsBuffer, const char *name)

@@ -97,22 +97,25 @@ jobs:
       run: |
         set -euo pipefail
         D=install/lib/mohreloaded
+        GAME_API_LINES="$(sed -nE 's/^#define[[:space:]]+GAME_API_VERSION[[:space:]]+([0-9]+)[[:space:]]*$/\1/p' code/qcommon/module_api.h)"
+        [ -n "$GAME_API_LINES" ] && [ "$(printf '%s\n' "$GAME_API_LINES" | wc -l | tr -d ' ')" -eq 1 ]
+        GAME_LIB="game.v${GAME_API_LINES}.dylib"
         # The prefix holds exactly the app, with the game modules inside it, and the dedicated server with its own
-        # game.dylib beside it (cmake/basegame.cmake)
+        # versioned game dylib beside it (cmake/basegame.cmake)
         diff <(cd install && find . -mindepth 1 -not -path './lib/mohreloaded/mohreloaded.app/*' | sort) \
-             <(printf '%s\n' ./lib ./lib/mohreloaded ./lib/mohreloaded/game.dylib ./lib/mohreloaded/mohreloaded-server \
-                 ./lib/mohreloaded/mohreloaded.app)
-        diff <(ls "$D/mohreloaded.app/Contents/MacOS") <(printf '%s\n' cgame.dylib game.dylib mohreloaded)
+             <(printf '%s\n' ./lib ./lib/mohreloaded "./lib/mohreloaded/$GAME_LIB" ./lib/mohreloaded/mohreloaded-server \
+                 ./lib/mohreloaded/mohreloaded.app | sort)
+        diff <(ls "$D/mohreloaded.app/Contents/MacOS") <(printf '%s\n' cgame.dylib "$GAME_LIB" mohreloaded)
         # The whole bundle: no openal-soft since Phase 9g (no Frameworks, no license folder in Resources)
         diff <(cd "$D/mohreloaded.app" && find . -type f | sort) \
-             <(printf '%s\n' ./Contents/Info.plist ./Contents/MacOS/cgame.dylib ./Contents/MacOS/game.dylib \
+             <(printf '%s\n' ./Contents/Info.plist ./Contents/MacOS/cgame.dylib "./Contents/MacOS/$GAME_LIB" \
                  ./Contents/MacOS/mohreloaded ./Contents/Resources/mohreloaded.icns \
                  ./Contents/_CodeSignature/CodeResources | sort)
         codesign --verify --deep --strict --verbose=2 "$D/mohreloaded.app"
         codesign -dv "$D/mohreloaded.app" 2>&1 | grep -E '^(Identifier|Format|Signature)='
         /usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' -c 'Print CFBundleShortVersionString' "$D/mohreloaded.app/Contents/Info.plist"
         # arm64 only, and nothing loaded from outside the system or the app (no Homebrew paths)
-        for f in "$D"/mohreloaded.app/Contents/MacOS/* "$D/mohreloaded-server" "$D/game.dylib"; do
+        for f in "$D"/mohreloaded.app/Contents/MacOS/* "$D/mohreloaded-server" "$D/$GAME_LIB"; do
           [ "$(lipo -archs "$f")" = arm64 ]
           if otool -L "$f" | tail -n +2 | awk '{print $1}' | grep -vE '^(/System/|/usr/lib/|@rpath/)'; then
             echo "$f loads a library from outside the system or the app" >&2; exit 1

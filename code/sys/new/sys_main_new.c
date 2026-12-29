@@ -21,6 +21,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 */
 
 #include "../sys_local.h"
+#include "../../qcommon/module_api.h"
 #include "../win_localization.h"
 #include "../sys_loadlib.h"
 
@@ -216,10 +217,11 @@ void Sys_UnloadGame(void)
 Sys_GetGameAPI
 =================
 */
-void* Sys_GetGameAPI(void* parms)
+void* Sys_GetGameAPI(void* parms, size_t importSize)
 {
-    void* (*GetGameAPI) (void*);
-    const char* gamename = "game" DLL_SUFFIX DLL_EXT;
+    typedef void* (*entry_t)(void*, size_t);
+    // The legacy library needs initialized imports even to unload. Never load it to probe the ABI.
+    const char* gamename = "game.v" XSTRING(GAME_API_VERSION) DLL_SUFFIX DLL_EXT;
 
     if (game_library)
         Com_Error(ERR_FATAL, "Sys_GetGameAPI without calling Sys_UnloadGame");
@@ -229,19 +231,16 @@ void* Sys_GetGameAPI(void* parms)
     //Still couldn't find it.
     if (!game_library) {
         Com_Printf("Sys_GetGameAPI(%s) failed: \"%s\"\n", gamename, Sys_LibraryError());
-        Com_Error(ERR_FATAL, "Couldn't load game");
-    }
-
-    Com_Printf("Sys_GetGameAPI(%s): succeeded ...\n", gamename);
-    GetGameAPI = (void* (*)(void*))Sys_LoadFunction(game_library, "GetGameAPI");
-
-    if (!GetGameAPI)
-    {
-        Sys_UnloadGame();
         return NULL;
     }
 
-    return GetGameAPI(parms);
+    entry_t entry = (entry_t)Sys_LoadFunction(game_library, XSTRING(GAME_ENTRY));
+    void* exports = entry ? entry(parms, importSize) : NULL;
+    if (!exports) {
+        Com_Printf("Incompatible %s (expected %s, %zu-byte imports)\n", gamename, XSTRING(GAME_ENTRY), importSize);
+        Sys_UnloadGame();
+    }
+    return exports;
 }
 
 /*
@@ -265,9 +264,9 @@ void Sys_UnloadCGame(void)
 Sys_GetCGameAPI
 =================
 */
-void* Sys_GetCGameAPI(void* parms)
+void* Sys_GetCGameAPI(size_t importSize)
 {
-    void* (*GetCGameAPI) (void*);
+    typedef void* (*entry_t)(size_t);
     const char* gamename = "cgame" DLL_SUFFIX DLL_EXT;
 
     if (cgame_library)
@@ -278,19 +277,16 @@ void* Sys_GetCGameAPI(void* parms)
     //Still couldn't find it.
     if (!cgame_library) {
         Com_Printf("Sys_GetCGameAPI(%s) failed: \"%s\"\n", gamename, Sys_LibraryError());
-        Com_Error(ERR_FATAL, "Couldn't load game");
-    }
-
-    Com_Printf("Sys_GetCGameAPI(%s): succeeded ...\n", gamename);
-    GetCGameAPI = (void* (*)(void*))Sys_LoadFunction(cgame_library, "GetCGameAPI");
-
-    if (!GetCGameAPI)
-    {
-        Sys_UnloadCGame();
         return NULL;
     }
 
-    return GetCGameAPI(parms);
+    entry_t entry = (entry_t)Sys_LoadFunction(cgame_library, XSTRING(CGAME_ENTRY));
+    void* exports = entry ? entry(importSize) : NULL;
+    if (!exports) {
+        Com_Printf("Incompatible %s (expected %s, %zu-byte imports)\n", gamename, XSTRING(CGAME_ENTRY), importSize);
+        Sys_UnloadCGame();
+    }
+    return exports;
 }
 
 void VM_Forced_Unload_Start(void) {
