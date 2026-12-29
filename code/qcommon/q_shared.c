@@ -208,14 +208,17 @@ COM_GetExtension
 const char *COM_GetExtension( const char *name ) {
 	size_t length, i;
 
-	length = strlen(name)-1;
-	i = length;
+	length = strlen(name);
+	if ( !length ) {
+		return "";
+	}
+	i = length - 1;
 
 	while (name[i] != '.')
 	{
-		i--;
-		if (name[i] == '/' || i == 0)
+		if (i == 0 || name[i] == '/')
 			return ""; // no extension
+		i--;
 	}
 
 	return &name[i+1];
@@ -232,7 +235,11 @@ void COM_StripExtension( const char *in, char *out, int destsize ) {
 
 	Q_strncpyz(out, in, destsize);
 
-	length = strlen(out)-1;
+	length = strlen(out);
+	if ( !length ) {
+		return;
+	}
+	length--;
 	while (length > 0 && out[length] != '.')
 	{
 		length--;
@@ -281,6 +288,11 @@ void COM_DefaultExtension (char *path, int maxSize, const char *extension ) {
 // if path doesn't have a .EXT, append extension
 // (extension should include the .)
 //
+	if ( !path[0] ) {
+		Q_strncpyz( path, extension, maxSize );
+		return;
+	}
+
 	src = path + strlen(path) - 1;
 
 	while (*src != '/' && src != path) {
@@ -528,10 +540,10 @@ char *COM_ParseExt( char **data_p, qboolean allowLineBreaks )
 			if( c == '\"' || !c )
 			{
 				com_token[ len ] = 0;
-				*data_p = ( char * )data;
+				*data_p = ( char * )( c ? data : data - 1 );
 				return com_token;
 			}
-			if( len < MAX_TOKEN_CHARS )
+			if( len < MAX_TOKEN_CHARS - 1 )
 			{
 				com_token[ len ] = c;
 				len++;
@@ -548,7 +560,7 @@ char *COM_ParseExt( char **data_p, qboolean allowLineBreaks )
 		}
 
 		data++;
-		if( len < MAX_TOKEN_CHARS )
+		if( len < MAX_TOKEN_CHARS - 1 )
 		{
 			// handle '\n' correctly
 			if( c == '\\' && *data == 'n' )
@@ -573,11 +585,6 @@ char *COM_ParseExt( char **data_p, qboolean allowLineBreaks )
 			com_lines++;
 	} while( c>32 );
 
-	if( len == MAX_TOKEN_CHARS )
-	{
-		//		Com_Printf ("Token exceeded %i chars, discarded.\n", MAX_TOKEN_CHARS);
-		len = 0;
-	}
 	com_token[ len ] = 0;
 
 	*data_p = ( char * )data;
@@ -738,7 +745,7 @@ skipwhite:
 			c = *data++;
 			if( c == '\\' && *data == '\"' )
 			{
-				if( len < MAX_STRING_CHARS )
+				if( len < MAX_TOKEN_CHARS - 1 )
 				{
 					com_token[ len ] = '\"';
 					len++;
@@ -748,10 +755,10 @@ skipwhite:
 			else if( c == '\"' || !c )
 			{
 				com_token[ len ] = 0;
-				*data_p = data;
+				*data_p = c ? data : data - 1;
 				return com_token;
 			}
-			else if( len < MAX_STRING_CHARS )
+			else if( len < MAX_TOKEN_CHARS - 1 )
 			{
 				if( c == '\\' && *data == 'n' )
 				{
@@ -763,8 +770,6 @@ skipwhite:
 					com_token[ len ] = c;
 				}
 				len++;
-				//            com_token[len] = c;
-				//				len++;
 			}
 		}
 	}
@@ -772,7 +777,7 @@ skipwhite:
 	// parse a regular word
 	do
 	{
-		if( len < MAX_STRING_CHARS )
+		if( len < MAX_TOKEN_CHARS - 1 )
 		{
 			com_token[ len ] = c;
 			len++;
@@ -781,11 +786,6 @@ skipwhite:
 		c = *data;
 	} while( c>32 );
 
-	if( len == MAX_STRING_CHARS )
-	{
-		//		Com_Printf ("Token exceeded %i chars, discarded.\n", MAX_STRING_CHARS);
-		len = 0;
-	}
 	com_token[ len ] = 0;
 
 	*data_p = data;

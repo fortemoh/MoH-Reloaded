@@ -83,6 +83,7 @@ Script::Script(const char *filename /*= 0*/)
     releaseBuffer = false;
     tokenready    = false;
     token[0]      = 0;
+    macroDepth    = 0;
 
     if (filename != 0) {
         LoadFile(filename);
@@ -99,6 +100,7 @@ Script::Script()
     releaseBuffer = false;
     tokenready    = false;
     token[0]      = 0;
+    macroDepth    = 0;
 }
 
 void Script::Close(void)
@@ -114,6 +116,7 @@ void Script::Close(void)
     releaseBuffer = false;
     tokenready    = false;
     token[0]      = 0;
+    macroDepth    = 0;
 
     // Loop Through the macro container and delete (del33t -hehe) them all
     for (int i = 1; i <= macrolist.NumObjects(); i++) {
@@ -626,7 +629,7 @@ void Script::AddMacroDefinition(qboolean crossline)
     str tmpstr;
     tmpstr = GrabNextToken(crossline);
     // Check to see if we need return any defines strings
-    if ((tmpstr != "$include") && (tmpstr[tmpstr.length() - 1] == '$')) {
+    if ((tmpstr != "$include") && tmpstr.length() > 0 && (tmpstr[tmpstr.length() - 1] == '$')) {
         theMacro->macroText = GetMacroString(tmpstr);
     } else {
         theMacro->macroText = tmpstr;
@@ -646,29 +649,35 @@ const char *Script::GetMacroString(const char *theMacroName)
 {
     macro *theMacro = 0; // Initialize this puppy
 
+    if (++macroDepth > 16) {
+        macroDepth = 0;
+        FILE_Error(ERR_DROP, "Macro recursion limit exceeded for %s in file %s\n", theMacroName, filename.c_str());
+        return "";
+    }
+
     for (int i = 1; i <= macrolist.NumObjects(); i++) {
         theMacro = macrolist.ObjectAt(i);
 
         if (!theMacro->macroName.cmp(theMacro->macroName.c_str(), theMacroName)) {
             const char *text = theMacro->macroText.c_str();
+            const char *res;
 
             // If our define value is another define...
             if (text[0] == '$') {
-                return EvaluateMacroString(text);
+                res = EvaluateMacroString(text);
             } else {
-                return text;
+                res = text;
             }
+            macroDepth--;
+            return res;
         }
     }
 
-    char tmpstr[255], *sptr = tmpstr;
-    Q_strncpyz(tmpstr, theMacroName, sizeof(tmpstr));
-    tmpstr[strlen(tmpstr) - 1] = 0;
-    sptr++;
+    macroDepth--;
 
     // We didn't find what we were looking for
     FILE_Error(ERR_DROP, "No Macro Text found for %s in file %s\n", theMacroName, filename.c_str());
-    return 0;
+    return "";
 }
 
 //================================================================
@@ -739,8 +748,10 @@ char *Script::EvaluateMacroString(const char *theMacroString)
             continue;
         }
 
-        *bufferptr = theMacroString[i];
-        bufferptr++;
+        if (bufferptr < buffer + sizeof(buffer) - 1) {
+            *bufferptr = theMacroString[i];
+            bufferptr++;
+        }
     }
 
     Com_sprintf(evalText, sizeof(evalText), "%f", value);
@@ -901,6 +912,16 @@ const char *Script::GetString(qboolean crossline)
 
     startline = line;
     token_p   = token;
+    if (script_p >= end_p) {
+        FILE_Error(
+            ERR_DROP,
+            "End of token file reached prematurely while reading "
+            "string on\n"
+            "line %d in file %s\n",
+            startline,
+            filename.c_str()
+        );
+    }
     while (*script_p != '"') {
         if (*script_p == TOKENEOL) {
             FILE_Error(ERR_DROP, "Line %i is incomplete while reading string in file %s\n", line, filename.c_str());
@@ -944,7 +965,7 @@ const char *Script::GetString(qboolean crossline)
             );
         }
 
-        if (token_p == &token[SCRIPT_MAXTOKEN]) {
+        if (token_p >= &token[SCRIPT_MAXTOKEN - 1]) {
             FILE_Error(ERR_DROP, "String too large on line %i in file %s\n", line, filename.c_str());
         }
     }
@@ -1169,13 +1190,23 @@ void Script::LoadFile(const char *name)
 
 void Script::LoadFile(const char *name, int length, const char *buf)
 {
+    char *copy;
+
     Close();
 
-    // create our own space
-    this->buffer = (const char *)FILE_Malloc(length);
+    if (length < 0 || length >= INT_MAX) {
+        FILE_Error(ERR_DROP, "Script::LoadFile: invalid length (%d) for %s\n", length, name);
+        return;
+    }
+
+    // create our own NUL-terminated space
+    copy         = (char *)FILE_Malloc(length + 1);
+    this->buffer = copy;
     this->length = length;
-    // copy the file over to our space
-    memcpy((void *)this->buffer, buf, length);
+    if (length > 0) {
+        memcpy(copy, buf, length);
+    }
+    copy[length] = '\0';
 
     Parse(buffer, this->length, name);
     releaseBuffer = true;

@@ -162,11 +162,110 @@ static int TestPutBits(int trials)
     return 0;
 }
 
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#elif defined(_MSC_VER)
+__declspec(noinline)
+#endif
+static void PoisonStack(byte fill)
+{
+    volatile byte scrub[65536 + 4096];
+    for (size_t i = 0; i < sizeof(scrub); i++) {
+        scrub[i] = fill;
+    }
+}
+
+static int TestHuffCompress()
+{
+    // Verify byte-aligned output zeroes its trailing padding byte and capacity exhaustion fails explicitly.
+    byte storage[256];
+    byte orig[128];
+
+    for (size_t len = 1; len <= 32; len++) {
+        for (size_t i = 0; i < len; i++) {
+            orig[i] = (byte)(i * 7 + 3);
+        }
+        memset(storage, 0xAA, sizeof(storage));
+        memcpy(storage + 12, orig, len);
+
+        msg_t mbuf;
+        memset(&mbuf, 0, sizeof(mbuf));
+        mbuf.data    = storage;
+        mbuf.maxsize = (int)sizeof(storage);
+        mbuf.cursize = (int)(12 + len);
+
+        PoisonStack(0xAA);
+        if (!Huff_Compress(&mbuf, 12)) {
+            printf("FAIL Huff_Compress unexpectedly failed for len=%zu\n", len);
+            return 1;
+        }
+        if (mbuf.cursize <= 14 || mbuf.cursize > mbuf.maxsize) {
+            printf("FAIL Huff_Compress invalid cursize=%zu for len=%zu\n", mbuf.cursize, len);
+            return 1;
+        }
+
+        // Roundtrip with a second fresh buffer and opposite stack poison to ensure deterministic zeroed padding
+        byte storage2[256];
+        memset(storage2, 0x55, sizeof(storage2));
+        memcpy(storage2 + 12, orig, len);
+
+        msg_t mbuf2;
+        memset(&mbuf2, 0, sizeof(mbuf2));
+        mbuf2.data    = storage2;
+        mbuf2.maxsize = (int)sizeof(storage2);
+        mbuf2.cursize = (int)(12 + len);
+
+        PoisonStack(0x55);
+        if (!Huff_Compress(&mbuf2, 12) || mbuf.cursize != mbuf2.cursize
+            || memcmp(storage + 12, storage2 + 12, (size_t)(mbuf.cursize - 12)) != 0) {
+            printf("FAIL Huff_Compress output depended on uninitialized buffer contents (len=%zu)\n", len);
+            return 1;
+        }
+
+        Huff_Decompress(&mbuf, 12);
+        if (mbuf.cursize != 12 + len || memcmp(storage + 12, orig, len) != 0) {
+            printf("FAIL Huff_Decompress roundtrip mismatch for len=%zu\n", len);
+            return 1;
+        }
+    }
+
+    // Tight maxsize must fail explicitly rather than transmitting truncated compressed output.
+    {
+        byte  smallBuf[16];
+        msg_t mbuf;
+        memset(&mbuf, 0, sizeof(mbuf));
+        memset(smallBuf, 0xCC, sizeof(smallBuf));
+        for (int i = 0; i < 4; i++) {
+            smallBuf[12 + i] = (byte)(0x80 + i);
+        }
+        mbuf.data    = smallBuf;
+        mbuf.maxsize = 15; // only 3 bytes available after offset 12, too small for 4-byte payload + 2-byte header
+        mbuf.cursize = 16;
+        if (Huff_Compress(&mbuf, 12)) {
+            printf("FAIL Huff_Compress succeeded despite capacity exhaustion\n");
+            return 1;
+        }
+        // maxsize <= offset must also fail cleanly without bypassing the clamp
+        mbuf.maxsize = 12;
+        if (Huff_Compress(&mbuf, 12)) {
+            printf("FAIL Huff_Compress succeeded with maxsize == offset\n");
+            return 1;
+        }
+        mbuf.maxsize = 8;
+        if (Huff_Compress(&mbuf, 12)) {
+            printf("FAIL Huff_Compress succeeded with maxsize < offset\n");
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
 int main()
 {
     int tabled = 0;
 
-    if (TestPutBits(20000)) {
+    if (TestPutBits(20000) || TestHuffCompress()) {
         return 1;
     }
 

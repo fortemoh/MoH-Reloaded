@@ -670,6 +670,9 @@ void Sys_SendPacket( int length, const void *data, netadr_t to ) {
 	NetadrToSockadr( &to, (struct sockaddr *) &addr );
 
 	if( usingSocks && to.type == NA_IP ) {
+		if ( length < 0 || length > (int)sizeof(socksBuf) - 10 ) {
+			return;
+		}
 		socksBuf[0] = 0;	// reserved
 		socksBuf[1] = 0;
 		socksBuf[2] = 0;	// fragment (not fragmented)
@@ -1625,7 +1628,8 @@ Called from NET_Sleep which uses select() to determine which sockets have seen a
 
 void NET_Event(fd_set *fdr)
 {
-	byte bufData[MAX_MSGLEN + 1];
+	// +4 reserves room for the sequence number Netchan_Process prepends on reassembly
+	byte bufData[MAX_MSGLEN + 4];
 	netadr_t from = {0};
 	msg_t netmsg;
 	

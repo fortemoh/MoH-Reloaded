@@ -73,6 +73,8 @@ protected:
     qboolean releaseBuffer;
     qboolean hasError;
 
+    int      macroDepth;
+
     qboolean AtComment(void);
     void     CheckOverflow(void);
 

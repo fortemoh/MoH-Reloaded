@@ -52,7 +52,7 @@ AliasList_t *AliasList_New(const char *name)
     list->dirty       = qfalse;
 
     if (name) {
-        strncpy(list->name, name, sizeof(list->name));
+        Q_strncpyz(list->name, name, sizeof(list->name));
     } else {
         list->name[0] = 0;
     }
@@ -333,13 +333,13 @@ qboolean Alias_ListAdd(AliasList_t *list, const char *alias, const char *name, c
 
     if (!ptr) {
         node = AliasListNode_New();
-        strncpy(node->alias_name, alias, sizeof(node->alias_name));
+        Q_strncpyz(node->alias_name, alias, sizeof(node->alias_name));
 
-        for (i = 0; i < MAX_ALIASLIST_NAME_LENGTH; i++) {
-            node->alias_name[i] = tolower(node->alias_name[i]);
+        for (i = 0; node->alias_name[i]; i++) {
+            node->alias_name[i] = tolower((unsigned char)node->alias_name[i]);
         }
 
-        strncpy(node->real_name, name, sizeof(node->real_name));
+        Q_strncpyz(node->real_name, name, sizeof(node->real_name));
         node->stop_flag = 0;
         Alias_ListAddParms(node, parameters);
         list->dirty = qtrue;
@@ -409,7 +409,7 @@ void Alias_ListUpdateDialog(AliasList_t *list, const char *alias)
 
 AliasListNode_t *Alias_ListFindNode(AliasList_t *list, const char *alias)
 {
-    char   convalias[40];
+    char   convalias[MAX_ALIAS_NAME_LENGTH];
     int    index;
     int    l;
     int    r;
@@ -422,9 +422,12 @@ AliasListNode_t *Alias_ListFindNode(AliasList_t *list, const char *alias)
     }
 
     length = strlen(alias);
+    if (length >= sizeof(convalias)) {
+        return NULL;
+    }
 
     for (index = 0; index < length; index++) {
-        convalias[index] = tolower(alias[index]);
+        convalias[index] = tolower((unsigned char)alias[index]);
     }
 
     convalias[length] = 0;
