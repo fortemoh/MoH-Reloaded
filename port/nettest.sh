@@ -36,3 +36,6 @@ clang++ -std=gnu++17 -O2 -g -w "${INC[@]}" "$C/fgame/tests/test_playermove.cpp" 
 
 clang++ -std=gnu++17 -O2 -g -w "${INC[@]}" "$C/fgame/tests/test_vote_state.cpp" -o "$OUT/test_vote_state"
 "$OUT/test_vote_state"
+
+clang -std=gnu17 -O2 -g -w "${INC[@]}" "$C/client/tests/test_rcon.c" -o "$OUT/test_rcon"
+"$OUT/test_rcon"

@@ -25,6 +25,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "../qcommon/q_shared.h"
 #include "../qcommon/qcommon.h"
+#include "cl_rcon.h"
 #include "../cgame/tr_types.h"
 #include "../renderercommon/tr_public.h"
 #include "keys.h"
@@ -183,6 +184,7 @@ typedef struct {
 
 	char		servername[MAX_OSPATH];		// name of server from original connect (used by reconnect)
 	netadr_t	serverAddress;
+	rconRequest_t rconRequest;
 	int			connectTime;				// for connection retransmits
 	int			connectStartTime;
 	int			connectPacketCount;			// for display on connection dialog

@@ -1510,10 +1510,15 @@ void CL_Rcon_f( void ) {
 
 			return;
 		}
-		NET_StringToAdr (rconAddress->string, &to, NA_IP);
+		if ( !NET_StringToAdr( rconAddress->string, &to, NA_IP ) ) {
+			Com_Printf( "Invalid rconAddress.\n" );
+			return;
+		}
 		if (to.port == 0) {
 			to.port = BigShort (PORT_SERVER);
 		}
+		clc.rconRequest.address = to;
+		clc.rconRequest.sentAt = Sys_Milliseconds();
 	}
 
 	NET_SendPacket (NS_CLIENT, strlen(message) + 1, message, to);
@@ -2356,9 +2361,11 @@ void CL_ConnectionlessPacket( netadr_t from, msg_t *msg ) {
 		return;
 	}
 
-	// echo request from server
 	if ( !Q_stricmp(c, "print") ) {
 		if ( !CL_IsServerPacket( from ) ) {
+			if ( clc.state < CA_CONNECTED && CL_IsRconReply( &clc.rconRequest, from, Sys_Milliseconds() ) ) {
+				Com_Printf( "%s", MSG_ReadString( msg ) );
+			}
 			return;
 		}
 		s = MSG_ReadString( msg );
