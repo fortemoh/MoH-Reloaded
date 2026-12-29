@@ -180,6 +180,13 @@ void Player::KillEnt(Event *ev)
     }
 
     ent = G_GetEntity(num);
+    if (!ent) {
+        // Fixed in Reloaded
+        //  As for removeent: nobody has that number
+        gi.SendServerCommand(edict - g_entities, "print \"Entity %d doesn't exist.\n\"", num);
+        return;
+    }
+
     ent->Damage(world, world, ent->max_health + 25, origin, vec_zero, vec_zero, 0, 0, 0);
 }
 
