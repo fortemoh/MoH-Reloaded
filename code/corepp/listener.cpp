@@ -3266,6 +3266,19 @@ qboolean Listener::EventPending(Event& ev)
     return false;
 }
 
+static void ReportInvalidEvent(const Event& ev, const char *classname)
+{
+    const char *name = "<unknown>";
+#ifdef _DEBUG
+    if (ev.name) {
+        name = ev.name;
+    }
+#else
+    (void)ev;
+#endif
+    EVENT_DPrintf("^~^~^ Failed execution of event '%s' for class '%s'\n", name, classname);
+}
+
 /*
 =======================
 PostEventInternal
@@ -3285,11 +3298,7 @@ EventQueueNode *Listener::PostEventInternal(Event *ev, float delay, int flags)
 
     if (!classinfo()->responseLookup[ev->eventnum]) {
         if (!ev->eventnum) {
-#ifdef _DEBUG
-            EVENT_DPrintf("^~^~^ Failed execution of event '%s' for class '%s'\n", ev->name, getClassname());
-#else
-            EVENT_DPrintf("^~^~^ Failed execution of event for class '%s'\n", getClassname());
-#endif
+            ReportInvalidEvent(*ev, getClassname());
         }
 
         delete ev;
@@ -3471,11 +3480,7 @@ ScriptVariable& Listener::ProcessEventReturn(Event *ev)
     static ScriptVariable m_Return;
 
     if (!ev->eventnum) {
-#ifdef _DEBUG
-        EVENT_DPrintf("^~^~^ Failed execution of event '%s' for class '%s'\n", ev->name, c->classname);
-#else
-        EVENT_DPrintf("^~^~^ Failed execution of event for class '%s'\n", c->classname);
-#endif
+        ReportInvalidEvent(*ev, c->classname);
 
         delete ev;
         return m_Return;
@@ -3533,11 +3538,7 @@ bool Listener::ProcessScriptEvent(Event& ev)
     Response            response  = NULL;
 
     if (!ev.eventnum) {
-#ifdef _DEBUG
-        EVENT_DPrintf("^~^~^ Failed execution of event '%s' for class '%s'\n", ev.name, c->classname);
-#else
-        EVENT_DPrintf("^~^~^ Failed execution of event for class '%s'\n", c->classname);
-#endif
+        ReportInvalidEvent(ev, c->classname);
 
         return false;
     }
