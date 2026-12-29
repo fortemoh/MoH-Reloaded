@@ -2059,6 +2059,23 @@ int FS_ScriptRename( const char *oldPath, const char *newPath, qboolean stripGam
 #endif
 }
 
+static bool FS_ScriptCopyStream( fileHandle_t srcHandle, FILE *dstFile, long remaining ) {
+	byte buffer[4096];
+
+	while ( remaining > 0 ) {
+		size_t n = (size_t)remaining < sizeof( buffer ) ? (size_t)remaining : sizeof( buffer );
+		if ( FS_Read( buffer, n, srcHandle ) != n || fwrite( buffer, 1, n, dstFile ) != n ) {
+			break;
+		}
+		remaining -= (long)n;
+	}
+
+	bool complete    = remaining == 0 && FS_Read( buffer, 1, srcHandle ) == 0 && !ferror( dstFile );
+	int  readStatus  = FS_CloseFile( srcHandle );
+	int  writeStatus = fclose( dstFile );
+	return complete && readStatus == 0 && writeStatus == 0;
+}
+
 /*
 ===========
 FS_ScriptCopy
@@ -2070,10 +2087,8 @@ Returns 0 on success, -1 if source open fails, -2 on policy violation,
 int FS_ScriptCopy( const char *srcPath, const char *dstPath, qboolean stripGamedir ) {
 	char             srcQpath[MAX_QPATH], dstQpath[MAX_QPATH];
 	fileHandle_t     srcHandle = 0;
-	FILE            *dstFile = NULL;
-	byte             buffer[4096];
-	size_t           totalCopied = 0;
-	const size_t     maxCopyBytes = 64 * 1024 * 1024;
+	long             remaining = 0;
+	const long       maxCopyBytes = 64 * 1024 * 1024;
 	fsScriptStatus_t st;
 
 	if ( !fs_searchpaths
@@ -2084,43 +2099,105 @@ int FS_ScriptCopy( const char *srcPath, const char *dstPath, qboolean stripGamed
 	if ( !FS_ScriptNormalizeHomePath( dstPath, stripGamedir, qfalse, dstQpath, sizeof( dstQpath ) ) ) {
 		return FS_ScriptRefused( "fcopy destination", dstPath, -2 );
 	}
+	if ( !FS_FilenameCompare( srcQpath, dstQpath ) ) {
+		return -4;
+	}
 
-	st = FS_ScriptOpenReadHandle( srcQpath, "rb", &srcHandle, NULL );
+	st = FS_ScriptOpenReadHandle( srcQpath, "rb", &srcHandle, &remaining );
 	if ( st == FS_SCRIPT_POLICY ) {
 		return FS_ScriptRefused( "fcopy source", srcPath, -2 );
 	}
 	if ( st != FS_SCRIPT_OK || !srcHandle ) {
 		return -1;
 	}
-
-	st = FS_ScriptOpenFileNoFollow( fs_homedatapath->string, fs_gamedir, dstQpath, "wb", qtrue, qfalse, &dstFile, NULL );
-	if ( st == FS_SCRIPT_POLICY ) {
+	if ( remaining < 0 || remaining > maxCopyBytes ) {
 		FS_CloseFile( srcHandle );
-		return FS_ScriptRefused( "fcopy destination", dstPath, -2 );
+		return -4;
 	}
-	if ( st != FS_SCRIPT_OK || !dstFile ) {
+
+#ifndef _WIN32
+	int   dstParentFd = -1;
+	char  resolvedDst[MAX_QPATH], tempLeaf[MAX_QPATH];
+	FILE *dstFile = NULL;
+
+	st = FS_ScriptResolveHomeLeafPosix( dstQpath, qtrue, qtrue, qfalse, &dstParentFd, resolvedDst, sizeof( resolvedDst ) );
+	if ( st != FS_SCRIPT_OK ) {
+		FS_CloseFile( srcHandle );
+		return ( st == FS_SCRIPT_POLICY ) ? FS_ScriptRefused( "fcopy destination", dstPath, -2 ) : -3;
+	}
+
+	// Create a sibling exclusively inside the validated parent directory so a failed copy never modifies destination.
+	for ( int i = 0; i < 16; ++i ) {
+		int len = snprintf( tempLeaf, sizeof( tempLeaf ), "%s.tmp%d", resolvedDst, i );
+		if ( len < 0 || (size_t)len >= sizeof( tempLeaf ) ) {
+			break;
+		}
+		int fd = openat( dstParentFd, tempLeaf, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0666 );
+		if ( fd >= 0 ) {
+			dstFile = fdopen( fd, "wb" );
+			if ( !dstFile ) {
+				close( fd );
+				unlinkat( dstParentFd, tempLeaf, 0 );
+			}
+			break;
+		}
+		if ( errno != EEXIST ) {
+			break;
+		}
+	}
+	if ( !dstFile ) {
+		close( dstParentFd );
 		FS_CloseFile( srcHandle );
 		return -3;
 	}
 
-	while ( 1 ) {
-		size_t n = FS_Read( buffer, sizeof( buffer ), srcHandle );
-		if ( n == 0 ) {
-			break;
-		}
-		totalCopied += n;
-		if ( totalCopied > maxCopyBytes || fwrite( buffer, 1, n, dstFile ) != n ) {
-			FS_CloseFile( srcHandle );
-			fclose( dstFile );
-			return -4;
-		}
+	if ( FS_ScriptCopyStream( srcHandle, dstFile, remaining )
+		&& renameat( dstParentFd, tempLeaf, dstParentFd, resolvedDst ) == 0 ) {
+		close( dstParentFd );
+		return 0;
+	}
+	unlinkat( dstParentFd, tempLeaf, 0 );
+	close( dstParentFd );
+	return -4;
+#else
+	char  dstOspath[MAX_OSPATH], tempQpath[MAX_QPATH], tempOspath[MAX_OSPATH];
+	FILE *dstFile = NULL;
+
+	st = FS_ScriptResolveHomeLeafWin( dstQpath, qtrue, qtrue, qfalse, dstOspath, sizeof( dstOspath ) );
+	if ( st != FS_SCRIPT_OK ) {
+		FS_CloseFile( srcHandle );
+		return ( st == FS_SCRIPT_POLICY ) ? FS_ScriptRefused( "fcopy destination", dstPath, -2 ) : -3;
 	}
 
-	FS_CloseFile( srcHandle );
-	fflush( dstFile );
-	fclose( dstFile );
-	return 0;
+	for ( int i = 0; i < 16; ++i ) {
+		int len = snprintf( tempQpath, sizeof( tempQpath ), "%s.tmp%d", dstQpath, i );
+		if ( len < 0 || (size_t)len >= sizeof( tempQpath ) ) {
+			break;
+		}
+		st = FS_ScriptOpenFileNoFollowWin(
+			fs_homedatapath->string, fs_gamedir, tempQpath, "wb", qtrue, qtrue, &dstFile, NULL, tempOspath, sizeof( tempOspath )
+		);
+		if ( st == FS_SCRIPT_OK || st != FS_SCRIPT_EXISTS ) {
+			break;
+		}
+	}
+	if ( !dstFile ) {
+		FS_CloseFile( srcHandle );
+		return -3;
+	}
+
+	if ( FS_ScriptCopyStream( srcHandle, dstFile, remaining ) ) {
+		DWORD dstAttrs = GetFileAttributesA( dstOspath );
+		if ( ( dstAttrs == INVALID_FILE_ATTRIBUTES || !( dstAttrs & ( FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY ) ) )
+			&& MoveFileExA( tempOspath, dstOspath, MOVEFILE_REPLACE_EXISTING ) ) {
+			return 0;
+		}
+	}
+	remove( tempOspath );
+	return -4;
+#endif
 }
+
 /*
 ===========
 FS_ScriptMkdir

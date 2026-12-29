@@ -703,7 +703,7 @@ void CVAR_Init(void)
         g_obituarylocation = gi.Cvar_Get("g_obituarylocation", "1", 0);
     }
 
-    sv_scriptfiles = gi.Cvar_Get("sv_scriptfiles", "0", 0);
+    sv_scriptfiles = gi.Cvar_Get("sv_scriptfiles", "0", CVAR_ROM);
     sv_maxbots     = gi.Cvar_Get("sv_maxbots", "0", CVAR_LATCH);
     sv_sharedbots  = gi.Cvar_Get("sv_sharedbots", "0", CVAR_LATCH);
     sv_numbots     = gi.Cvar_Get("sv_numbots", "0", 0);

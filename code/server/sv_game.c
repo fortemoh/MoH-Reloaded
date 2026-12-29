@@ -1629,6 +1629,7 @@ void SV_ShutdownGameProgs( void ) {
 	}
 
 	ge->Shutdown();
+	Cbuf_ClearScript();
 	Sys_UnloadGame();
 
 	// Free all memory allocated by the game module
@@ -1782,8 +1783,6 @@ void SV_InitGameProgs( void ) {
 	game_import_t import;
 	const char *err;
 	int i;
-
-	Cbuf_ClearScript();
 
 	import.Printf						= Com_Printf;
 	import.DPrintf						= Com_DPrintf;

@@ -840,6 +840,7 @@ void SV_SpawnServer( const char *server, qboolean loadgame, qboolean restart, qb
 	}
 
 	ge->Cleanup( keep_scripts );
+	Cbuf_ClearScript();
 	ge->SetTime( svs.startTime, svs.time );
 
 	UI_LoadResource( "*133" );
@@ -930,6 +931,7 @@ void SV_SpawnServer( const char *server, qboolean loadgame, qboolean restart, qb
 		else
 		{
 			ge->Cleanup( keep_scripts );
+			Cbuf_ClearScript();
 			loadgame = qfalse;
 		}
 	}

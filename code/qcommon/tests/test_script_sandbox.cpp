@@ -422,6 +422,15 @@ static void Test_ScriptCommandBuffer(void)
     Expect(!strcmp(Cvar_VariableString("custom_rom"), "1"), "bitset does not force CVAR_ROM");
     Expect(!strcmp(Cvar_VariableString("custom_latch"), "16"), "bitset does not force CVAR_LATCH");
 
+    Cbuf_AddScriptText("wait 500; set scripttest1 stale");
+    Cbuf_ExecuteScript(0);
+    Cbuf_ClearScript();
+    Cbuf_AddScriptText("set scripttest2 fresh");
+    Cbuf_ExecuteScript(0);
+    Expect(!strcmp(Cvar_VariableString("scripttest2"), "fresh"), "new map inherits no wait");
+    Cbuf_ExecuteScript(500);
+    Expect(!strcmp(Cvar_VariableString("scripttest1"), "after_wait"), "old map commands discarded");
+
     // 3. Disallowed commands & bypass tricks MUST be blocked
     Cvar_Set("vstr_payload", "quit");
     static const char *const attacks[] = {
