@@ -55,3 +55,10 @@ if(BUILD_GAME_LIBRARIES)
     endif()
     add_test(NAME test_module_api COMMAND test_module_api ${test_modules})
 endif()
+
+set(TEST_GAME_DATA "" CACHE PATH "Game directory containing main/*.pk3 for offline server tests")
+if(TEST_GAME_DATA AND BUILD_SERVER AND BUILD_GAME_LIBRARIES)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME test_script_io COMMAND ${Python3_EXECUTABLE} ${SOURCE_DIR}/server/tests/test_script_io.py
+        $<TARGET_FILE:${SERVER_BINARY}> "${TEST_GAME_DATA}")
+endif()
