@@ -32,6 +32,10 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 version=$(sed -n 's/^set(PROJECT_VERSION \([0-9][0-9.]*\))$/\1/p' "$root/cmake/identity.cmake")
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "no version in cmake/identity.cmake"
+game_api_lines=$(sed -nE 's/^#define[[:blank:]]+GAME_API_VERSION[[:blank:]]+([0-9]+)[[:blank:]]*$/\1/p' "$root/code/qcommon/module_api.h")
+game_api_count=$(printf '%s\n' "$game_api_lines" | grep -c '^[0-9][0-9]*$' || true)
+[ "$game_api_count" -eq 1 ] || die "expected a single GAME_API_VERSION in code/qcommon/module_api.h"
+game_api=$game_api_lines
 case $platform in
 linux) exe=; lib=.so;;
 windows) exe=.exe; lib=.dll;;
@@ -57,7 +61,7 @@ if [ "$kind" = client ]; then
 	mkdir -p "$stage/licenses/omaha-sound"
 	mv "$stage/OMAHA-SOUND-LICENSES.txt" "$stage/licenses/omaha-sound/"
 else
-	cp "$artifact/mohreloaded-server$exe" "$artifact/game$lib" "$stage/"
+	cp "$artifact/mohreloaded-server$exe" "$artifact/game.v$game_api$lib" "$stage/"
 fi
 cp "$root/COPYING.txt" "$stage/"
 if [ "$platform" = linux ]; then

@@ -1165,8 +1165,12 @@ GetCGameAPI
 The only exported function from this module
 ================
 */
-clientGameExport_t *GetCGameAPI(void)
+void *CGAME_ENTRY(size_t importSize)
 {
+    if (importSize != sizeof(cgi)) {
+        return NULL;
+    }
+
     cge.CG_Init                     = CG_Init;
     cge.CG_DrawActiveFrame          = CG_DrawActiveFrame;
     cge.CG_Shutdown                 = CG_Shutdown;

@@ -799,7 +799,7 @@ long FS_filelength(fileHandle_t f);
 int		FS_FTell( fileHandle_t f );
 // where are we?
 
-void	FS_Flush( fileHandle_t f );
+int	FS_Flush( fileHandle_t f );
 
 void 	QDECL FS_Printf( fileHandle_t f, const char *fmt, ... ) Q_PRINTF_FUNC(2, 3);
 // like fprintf
@@ -1313,10 +1313,10 @@ void	Sys_UnloadDll( void *dllHandle );
 qboolean Sys_DllExtension(const char* name);
 
 void	Sys_UnloadGame( void );
-void	*Sys_GetGameAPI( void *parms );
+void	*Sys_GetGameAPI( void *parms, size_t importSize );
 
 void	Sys_UnloadCGame( void );
-void	*Sys_GetCGameAPI( void *parms );
+void	*Sys_GetCGameAPI( size_t importSize );
 
 void	Sys_UnloadUI( void );
 void	*Sys_GetUIAPI( void );

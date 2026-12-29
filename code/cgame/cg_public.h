@@ -26,6 +26,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #pragma once
 
 #include "../renderercommon/tr_types.h"
+#include "../qcommon/module_api.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -83,8 +84,6 @@ functions imported from the main executable
 
 ==================================================================
 */
-
-#define CGAME_IMPORT_API_VERSION 3
 
 // Added: the status icons the client draws for the cgame (cgi.UI_DrawStatusIcon)
 enum {
@@ -597,13 +596,13 @@ functions exported to the main executable
     } clientGameExport_t;
 
 #ifdef CGAME_DLL
-#    ifdef WIN32
+#    ifdef _WIN32
     __declspec(dllexport)
 #    else
     __attribute__((visibility("default")))
 #    endif
 #endif
-        clientGameExport_t *GetCGameAPI(void);
+        void *CGAME_ENTRY(size_t importSize);
 
 #ifdef __cplusplus
 }

@@ -4537,8 +4537,8 @@ int		FS_FTell( fileHandle_t f ) {
 	return pos;
 }
 
-void	FS_Flush( fileHandle_t f ) {
-	fflush(fsh[f].handleFiles.file.o);
+int	FS_Flush( fileHandle_t f ) {
+	return fflush( FS_FileForHandle( f ) );
 }
 
 void	FS_FilenameCompletion( const char *dir, const char *ext,

@@ -1,4 +1,4 @@
 COPYING.txt
 INSTALL.txt
-game.so
+game.v16.so
 mohreloaded-server

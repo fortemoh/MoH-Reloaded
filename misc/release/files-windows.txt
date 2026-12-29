@@ -2,7 +2,7 @@ COPYING.txt
 INSTALL.txt
 SDL3.dll
 cgame.dll
-game.dll
+game.v16.dll
 licenses
 licenses/SDL3
 licenses/SDL3/LICENSE.txt

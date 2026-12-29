@@ -6,7 +6,7 @@ included: the server needs a retail copy's main/ (Pak0.pk3 to Pak6.pk3), and mai
 Spearhead or Breakthrough. Windows needs the Microsoft Visual C++ 2015-2022 Redistributable (x64):
 https://aka.ms/vs/17/release/vc_redist.x64.exe
 
-1. Copy mohreloaded-server and game.so (Windows: mohreloaded-server.exe and game.dll) into the game
+1. Copy mohreloaded-server and game.v16.so (Windows: mohreloaded-server.exe and game.v16.dll) into the game
    folder, next to main/.
 
 2. Start it there, with your server's config in main/ (server.cfg here):

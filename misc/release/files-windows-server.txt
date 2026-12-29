@@ -1,4 +1,4 @@
 COPYING.txt
 INSTALL.txt
-game.dll
+game.v16.dll
 mohreloaded-server.exe

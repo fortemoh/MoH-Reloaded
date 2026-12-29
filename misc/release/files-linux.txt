@@ -1,7 +1,7 @@
 COPYING.txt
 INSTALL.txt
 cgame.so
-game.so
+game.v16.so
 libSDL3.so.0
 licenses
 licenses/SDL3

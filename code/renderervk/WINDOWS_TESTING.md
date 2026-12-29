@@ -11,7 +11,7 @@ About 30 minutes. Sound can stay on.
 1. Build: the `out-windows-x64` artifact of the commit to test (GitHub,
    pstngh/openmohaa-vulkan, Actions, the "Builds" run of that commit;
    kept 3 days). Unzip it into a new folder: `mohreloaded.exe`,
-   `renderer_vulkan.dll`, `game.dll`, `cgame.dll`...
+   `renderer_vulkan.dll`, `game.v16.dll`, `cgame.dll`...
 2. Game data: the folder of a Medal of Honor: Allied Assault install, the
    one that contains `main\Pak0.pk3` (below `C:\MOHAA`).
 3. The game writes to `%APPDATA%\openmohaa\main` (paste that into the
