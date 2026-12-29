@@ -100,6 +100,16 @@ char *Cvar_VariableString(const char *var_name)
     return (char *)"";
 }
 
+cvar_t *Cvar_FindVar(const char *var_name)
+{
+    return NULL;
+}
+
+qboolean Cvar_IsScriptWritable(const char *var_name)
+{
+    return qfalse;
+}
+
 int Com_Filter(const char *filter, const char *name, int casesensitive)
 {
     return 0;

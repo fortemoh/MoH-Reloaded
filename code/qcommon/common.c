@@ -1823,7 +1823,7 @@ void Com_Init( char *commandLine ) {
 	// override anything from the config files with command line args
 	Com_StartupVariable( "config" );
 
-	config = Cvar_Get( "config", configname, CVAR_NORESTART );
+	config = Cvar_Get( "config", configname, CVAR_NORESTART | CVAR_PROTECTED );
 
 	if( strlen( config->string ) > 1 )
 	{
@@ -2035,7 +2035,7 @@ void Com_Init( char *commandLine ) {
 	Com_Printf ("Altivec support is %s\n", com_altivec->integer ? "enabled" : "disabled");
 #endif
 
-	com_pipefile = Cvar_Get( "com_pipefile", "", CVAR_ARCHIVE|CVAR_LATCH );
+	com_pipefile = Cvar_Get( "com_pipefile", "", CVAR_ARCHIVE|CVAR_LATCH|CVAR_PROTECTED );
 	if( com_pipefile->string[0] )
 	{
 		pipefile = FS_FCreateOpenPipeFile( com_pipefile->string );
@@ -2567,12 +2567,14 @@ void Com_Frame( void ) {
 
 #ifndef DEDICATED
 	Cbuf_Execute(0);
+	Cbuf_ExecuteScript(0);
 	SV_CheckSaveGame();
 #else
 	// Fixed in OPM
 	//   On dedicated servers, the client part that runs buffered commands is never run.
 	//   Therefore, the delta time has to be specified here for wait commands to work
 	Cbuf_Execute(msec);
+	Cbuf_ExecuteScript(msec);
 #endif
 
     if (com_altivec->modified)
@@ -2625,6 +2627,7 @@ void Com_Frame( void ) {
 	}
 	Com_EventLoop();
 	Cbuf_Execute(msec);
+	Cbuf_ExecuteScript(msec);
 
 
 	//

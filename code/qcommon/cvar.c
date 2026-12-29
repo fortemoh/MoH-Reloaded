@@ -23,6 +23,10 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "q_shared.h"
 #include "qcommon.h"
+#include "script_cmd_filter.h"
+#include <errno.h>
+#include <float.h>
+#include <limits.h>
 
 cvar_t		*cvar_vars = NULL;
 cvar_t		*cvar_cheats;
@@ -735,6 +739,58 @@ void Cvar_SetSafe( const char *var_name, const char *value )
 	Cvar_Set( var_name, value );
 }
 
+static qboolean Cvar_IsProtectedVar( const char *var_name, const cvar_t *var )
+{
+	if ( !var_name || !var_name[0] || ScriptCvar_IsSensitiveName( var_name ) ) {
+		return qtrue;
+	}
+	return ( var && ( var->flags & CVAR_PROTECTED ) ) ? qtrue : qfalse;
+}
+
+/*
+============
+Cvar_IsScriptProtected
+
+Returns qtrue if map scripts must not read or modify this cvar.
+============
+*/
+qboolean Cvar_IsScriptProtected( const char *var_name )
+{
+	if ( !var_name || !var_name[0] ) {
+		return qtrue;
+	}
+	return Cvar_IsProtectedVar( var_name, Cvar_FindVar( var_name ) );
+}
+
+/*
+============
+Cvar_IsScriptWritable
+
+Returns qtrue if map scripts may modify this cvar (via setcvar or stuffcmd/stuffsrv).
+Blocks CVAR_PROTECTED, CVAR_ROM, CVAR_INIT, CVAR_LATCH, CVAR_CHEAT, sensitive names,
+and invalid cvar names.
+============
+*/
+qboolean Cvar_IsScriptWritable( const char *var_name )
+{
+	cvar_t *var;
+
+	if ( !var_name || !var_name[0] || !Cvar_ValidateString( var_name ) ) {
+		return qfalse;
+	}
+
+	var = Cvar_FindVar( var_name );
+	if ( Cvar_IsProtectedVar( var_name, var ) ) {
+		return qfalse;
+	}
+
+	if ( var && ( var->flags & ( CVAR_PROTECTED | CVAR_ROM | CVAR_INIT | CVAR_LATCH | CVAR_CHEAT ) ) ) {
+		return qfalse;
+	}
+
+	return qtrue;
+}
+
 /*
 ============
 Cvar_SetLatched
@@ -1033,6 +1089,41 @@ void Cvar_Reset_f( void ) {
 	Cvar_Reset( Cmd_Argv( 1 ) );
 }
 
+static void Cvar_Math_f( const char *cmdName, char op ) {
+	double current;
+	double amount;
+	char   val[64];
+
+	if ( Cmd_Argc() < 3 ) {
+		Com_Printf( "usage: %s <variable> <amount>\n", cmdName );
+		return;
+	}
+
+	amount = atof( Cmd_Argv( 2 ) );
+	if ( !isfinite( amount ) ) {
+		return;
+	}
+	current = (double)Cvar_VariableValue( Cmd_Argv( 1 ) );
+	if ( op == '+' ) {
+		current += amount;
+	} else if ( op == '-' ) {
+		current -= amount;
+	} else {
+		current *= amount;
+	}
+	if ( !isfinite( current ) || current < -(double)FLT_MAX || current > (double)FLT_MAX ) {
+		return;
+	}
+
+	if ( current >= (double)INT_MIN && current <= (double)INT_MAX && (double)(int)current == current ) {
+		Com_sprintf( val, sizeof( val ), "%i", (int)current );
+	} else {
+		Com_sprintf( val, sizeof( val ), "%g", current );
+	}
+
+	Cvar_Set2( Cmd_Argv( 1 ), val, qfalse );
+}
+
 /*
 ============
 Cvar_Add_f
@@ -1041,26 +1132,7 @@ su44: Adds a value to a variable
 ============
 */
 void Cvar_Add_f( void ) {
-	int c;
-	float current;
-	float amount;
-	char val[32];
-
-	if ( Cmd_Argc() < 3 ) {
-		Com_Printf ("usage: add <variable> <amount>\n");
-		return;
-	}
-
-	amount = atof(Cmd_Argv(2));
-	current = Cvar_VariableValue(Cmd_Argv(1)) + amount;
-	c = (int)current;
-	if (current == c) {
-		Com_sprintf(val, 32, "%i", c);
-	} else {
-		Com_sprintf(val, 32, "%f", current);
-	}
-
-	Cvar_Set2(Cmd_Argv(1), val, qfalse);
+	Cvar_Math_f( "add", '+' );
 }
 
 /*
@@ -1069,26 +1141,7 @@ Cvar_Subtract_f
 ============
 */
 void Cvar_Subtract_f( void ) {
-	int c;
-	float current;
-	float amount;
-	char val[32];
-
-	if ( Cmd_Argc() < 3 ) {
-		Com_Printf ("usage: subtract <variable> <amount>\n");
-		return;
-	}
-
-	amount = atof(Cmd_Argv(2));
-	current = Cvar_VariableValue(Cmd_Argv(1)) - amount;
-	c = (int)current;
-	if (current == c) {
-		Com_sprintf(val, 32, "%i", c);
-	} else {
-		Com_sprintf(val, 32, "%f", current);
-	}
-
-	Cvar_Set2(Cmd_Argv(1), val, qfalse);
+	Cvar_Math_f( "subtract", '-' );
 }
 
 /*
@@ -1097,26 +1150,7 @@ Cvar_Scale_f
 ============
 */
 void Cvar_Scale_f( void ) {
-	int c;
-	float current;
-	float amount;
-	char val[32];
-
-	if ( Cmd_Argc() < 3 ) {
-		Com_Printf ("usage: scale <variable> <amount>\n");
-		return;
-	}
-
-	amount = atof(Cmd_Argv(2));
-	current = Cvar_VariableValue(Cmd_Argv(1)) * amount;
-	c = (int)current;
-	if (current == c) {
-		Com_sprintf(val, 32, "%i", c);
-	} else {
-		Com_sprintf(val, 32, "%f", current);
-	}
-
-	Cvar_Set2(Cmd_Argv(1), val, qfalse);
+	Cvar_Math_f( "scale", '*' );
 }
 
 /*
@@ -1125,7 +1159,6 @@ Cvar_Append_f
 ============
 */
 void Cvar_Append_f( void ) {
-	int c;
 	char buffer[1024];
 
 	if ( Cmd_Argc() < 3 ) {
@@ -1139,46 +1172,45 @@ void Cvar_Append_f( void ) {
 
 /*
 ============
-Cvar_Append_f
+Cvar_Bitset_f
 ============
 */
 void Cvar_Bitset_f( void ) {
-	cvar_t* var;
-	const char* name;
-	int bit;
-	char val[32];
+	cvar_t       *var;
+	const char   *name;
+	char         *end;
+	long          bit;
+	unsigned int  bits;
+	char          val[32];
 
-	// Removed in OPM
-	//  Also let clients use bitset
-	/*
-	if (!com_sv_running->integer) {
-		Com_Printf("Server is not running.\n");
-		return;
-	}
-	*/
-
-	if (Cmd_Argc() < 3 || Cmd_Argc() > 4) {
-		//Com_Printf("Usage: bitset cvar bit [value]\n");
-		Com_Printf("Usage: bitset <variable> <bit> [1=add, 0=remove]\n");
+	if ( Cmd_Argc() < 3 || Cmd_Argc() > 4 ) {
+		Com_Printf( "Usage: bitset <variable> <bit> [1=add, 0=remove]\n" );
 		return;
 	}
 
-	name = Cmd_Argv(1);
-	bit = atoi(Cmd_Argv(2));
-	var = Cvar_Get(name, "", 0);
-
-	if (!var->integer && var->string[0] != '0') {
-		Com_Printf("Error: cvar %s does not store an integer\n", name);
+	name = Cmd_Argv( 1 );
+	errno = 0;
+	bit = strtol( Cmd_Argv( 2 ), &end, 10 );
+	if ( !Cmd_Argv( 2 )[0] || errno == ERANGE || *end != '\0' || bit < 0 || bit >= 32 ) {
+		Com_Printf( "Error: bit index must be between 0 and 31\n" );
 		return;
 	}
 
-	if (Cmd_Argc() > 3 && !atoi(Cmd_Argv(3))) {
-		Com_sprintf(val, sizeof(val), "%i", var->integer & ~(1 << bit));
+	var = Cvar_FindVar( name );
+	if ( !var || ( !var->integer && var->string[0] != '0' ) ) {
+		Com_Printf( "Error: cvar %s does not store an integer\n", name );
+		return;
+	}
+
+	bits = (unsigned int)var->integer;
+	if ( Cmd_Argc() > 3 && !atoi( Cmd_Argv( 3 ) ) ) {
+		bits &= ~( 1u << (unsigned int)bit );
 	} else {
-		Com_sprintf(val, sizeof(val), "%i", var->integer | (1 << bit));
+		bits |= ( 1u << (unsigned int)bit );
 	}
 
-	Cvar_Set(name, val);
+	Com_sprintf( val, sizeof( val ), "%i", (int)bits );
+	Cvar_Set2( name, val, qfalse );
 }
 
 /*
@@ -1223,21 +1255,19 @@ void Cvar_WriteVariables(fileHandle_t f)
 
 		if( var->flags & CVAR_ARCHIVE ) {
 			// write the latched value, even if it hasn't taken effect yet
-			if ( var->latchedString ) {
-				if( strlen( var->name ) + strlen( var->latchedString ) + 10 > sizeof( buffer ) ) {
-					Com_Printf( S_COLOR_YELLOW "WARNING: value of variable "
-							"\"%s\" too long to write to file\n", var->name );
-					continue;
-				}
-				Com_sprintf (buffer, sizeof(buffer), "seta %s \"%s\"\n", var->name, var->latchedString);
-			} else {
-				if( strlen( var->name ) + strlen( var->string ) + 10 > sizeof( buffer ) ) {
-					Com_Printf( S_COLOR_YELLOW "WARNING: value of variable "
-							"\"%s\" too long to write to file\n", var->name );
-					continue;
-				}
-				Com_sprintf (buffer, sizeof(buffer), "seta %s \"%s\"\n", var->name, var->string);
+			const char *val = var->latchedString ? var->latchedString : var->string;
+
+			if ( strpbrk( val, "\"\r\n" ) != NULL ) {
+				Com_Printf( S_COLOR_YELLOW "WARNING: value of variable "
+						"\"%s\" contains unsafe characters and was not written to file\n", var->name );
+				continue;
 			}
+			if( strlen( var->name ) + strlen( val ) + 10 > sizeof( buffer ) ) {
+				Com_Printf( S_COLOR_YELLOW "WARNING: value of variable "
+						"\"%s\" too long to write to file\n", var->name );
+				continue;
+			}
+			Com_sprintf (buffer, sizeof(buffer), "seta %s \"%s\"\n", var->name, val);
 			FS_Write( buffer, strlen( buffer ), f );
 		}
 	}

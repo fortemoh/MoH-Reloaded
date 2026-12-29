@@ -1787,6 +1787,8 @@ void SV_InitGameProgs( void ) {
 	const char *err;
 	int i;
 
+	Cbuf_ClearScript();
+
 	import.Printf						= Com_Printf;
 	import.DPrintf						= Com_DPrintf;
 	import.DPrintf2						= Com_DPrintf2;
@@ -1993,6 +1995,19 @@ void SV_InitGameProgs( void ) {
     
     import.Client_NumPendingCommands	= PF_SV_Client_NumPendingCommands;
     import.Client_MaxPendingCommands	= PF_SV_Client_MaxPendingCommands;
+
+    import.SendScriptConsoleCommand		= Cbuf_AddScriptText;
+    import.Cvar_IsScriptProtected		= Cvar_IsScriptProtected;
+    import.Cvar_IsScriptWritable		= Cvar_IsScriptWritable;
+    import.FS_ScriptOpen				= FS_ScriptOpen;
+    import.FS_ScriptExists				= FS_ScriptExists;
+    import.FS_ScriptRemove				= FS_ScriptRemove;
+    import.FS_ScriptRename				= FS_ScriptRename;
+    import.FS_ScriptCopy				= FS_ScriptCopy;
+    import.FS_ScriptMkdir				= FS_ScriptMkdir;
+    import.FS_ScriptRmdir				= FS_ScriptRmdir;
+    import.FS_ScriptReadFile			= FS_ScriptReadFile;
+    import.FS_ScriptListFiles			= FS_ScriptListFiles;
 
 	ge = Sys_GetGameAPI( &import, sizeof( import ) );
 

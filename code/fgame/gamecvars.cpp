@@ -342,8 +342,8 @@ void CVAR_Init(void)
     maxclients  = gi.Cvar_Get("sv_maxclients", "1", 0);
     maxentities = gi.Cvar_Get("maxentities", "1024", CVAR_LATCH);
 
-    password           = gi.Cvar_Get("password", "", CVAR_USERINFO);
-    sv_privatePassword = gi.Cvar_Get("sv_privatePassword", "", CVAR_TEMP);
+    password           = gi.Cvar_Get("password", "", CVAR_USERINFO | CVAR_PROTECTED);
+    sv_privatePassword = gi.Cvar_Get("sv_privatePassword", "", CVAR_TEMP | CVAR_PROTECTED);
     filterban          = gi.Cvar_Get("filterban", "1", 0);
 
     dmflags           = gi.Cvar_Get("dmflags", "0", CVAR_SERVERINFO);

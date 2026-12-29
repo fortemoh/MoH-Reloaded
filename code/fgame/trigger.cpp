@@ -1889,19 +1889,23 @@ void TriggerChangeLevel::ChangeLevel(Event *ev)
         return;
     }
 
+    str mapName   = Director.GetString(map);
+    str targetMap = (spawnspot != STRING_EMPTY) ? (mapName + "$" + Director.GetString(spawnspot)) : mapName;
+
+    if (!G_IsSafeMapName(mapName.c_str()) || !G_IsSafeMapName(targetMap.c_str())) {
+        gi.Printf(S_COLOR_YELLOW "WARNING: trigger_changelevel refused invalid map name\n");
+        return;
+    }
+
     if (spawnflags & VISIBLE) {
         level.intermissiontime = level.time;
         G_FadeOut(1.0);
         G_FadeSound(1.0);
         // Set the next map
-        level.nextmap = Director.GetString(map);
+        level.nextmap = mapName;
     }
 
-    if (spawnspot != STRING_EMPTY) {
-        G_BeginIntermission(Director.GetString(map) + "$" + Director.GetString(spawnspot), TRANS_BSP);
-    } else {
-        G_BeginIntermission(Director.GetString(map), TRANS_BSP);
-    }
+    G_BeginIntermission(targetMap, TRANS_BSP);
 }
 
 const char *TriggerChangeLevel::Map(void)

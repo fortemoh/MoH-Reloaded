@@ -2606,11 +2606,25 @@ void ScriptThread::Pause()
 
 void ScriptThread::Getcvar(Event *ev)
 {
-    str varName = ev->GetString(1);
-    str s       = gi.Cvar_Get(varName.c_str(), "", 0)->string;
+    str     varName = ev->GetString(1);
+    cvar_t *cv;
+
+    if (gi.Cvar_IsScriptProtected(varName.c_str())) {
+        gi.Printf(S_COLOR_YELLOW "WARNING: script getcvar refused for protected cvar \"%s\"\n", varName.c_str());
+        ev->AddString("");
+        return;
+    }
+
+    cv = gi.Cvar_Find(varName.c_str());
+    if (!cv) {
+        ev->AddString("");
+        return;
+    }
+
+    str s = cv->string;
 
     if (strstr(s.c_str(), ".")) {
-        for (size_t i = s.length() - 1; i >= 0; i--) {
+        for (size_t i = s.length(); i-- > 0;) {
             if (s[i] == '0') {
                 s[i] = 0;
             } else {
@@ -3072,12 +3086,43 @@ void ScriptThread::MapEvent(Event *ev)
         return;
     }
 
-    G_BeginIntermission(ev->GetString(1), TRANS_BSP);
+    str mapName = ev->GetString(1);
+    if (!G_IsSafeMapName(mapName.c_str())) {
+        gi.Printf(S_COLOR_YELLOW "WARNING: script map refused invalid map name\n");
+        return;
+    }
+
+    G_BeginIntermission(mapName, TRANS_BSP);
 }
 
 void ScriptThread::SetCvarEvent(Event *ev)
 {
-    gi.cvar_set(ev->GetString(1), ev->GetString(2));
+    str     varName = ev->GetString(1);
+    str     val     = ev->GetString(2);
+    cvar_t *cv;
+
+    if (!gi.Cvar_IsScriptWritable(varName.c_str())) {
+        gi.Printf(S_COLOR_YELLOW "WARNING: script setcvar refused for protected cvar \"%s\"\n", varName.c_str());
+        return;
+    }
+
+    // Prevent newline injection into command/config serialization, and quote injection into archived cvars
+    if (strpbrk(val.c_str(), "\r\n") != NULL) {
+        gi.Printf(S_COLOR_YELLOW "WARNING: script setcvar refused newline in value for \"%s\"\n", varName.c_str());
+        return;
+    }
+
+    cv = gi.Cvar_Find(varName.c_str());
+    if ((!cv || (cv->flags & CVAR_ARCHIVE)) && strchr(val.c_str(), '"') != NULL) {
+        gi.Printf(
+            S_COLOR_YELLOW "WARNING: script setcvar refused quote in %s cvar \"%s\"\n",
+            cv ? "archived" : "unregistered",
+            varName.c_str()
+        );
+        return;
+    }
+
+    gi.cvar_set2(varName.c_str(), val.c_str(), qfalse);
 }
 
 void ScriptThread::EventDebugLine(Event *ev)
@@ -3461,7 +3506,7 @@ void ScriptThread::ServerEvent(Event *ev)
 
 void ScriptThread::StuffCommand(Event *ev)
 {
-    gi.SendConsoleCommand(va("%s\n", ev->GetString(1).c_str()));
+    gi.SendScriptConsoleCommand(ev->GetString(1).c_str());
 }
 
 void ScriptThread::KillEnt(Event *ev)
@@ -4757,7 +4802,7 @@ int ScriptThread::GetThreadState(void)
 
 void ScriptThread::ServerStufftext(Event *ev)
 {
-    gi.SendConsoleCommand(ev->GetString(1));
+    gi.SendScriptConsoleCommand(ev->GetString(1).c_str());
 }
 
 void ScriptThread::RemoveArchivedClass(Event *ev)
@@ -5595,13 +5640,25 @@ void ScriptThread::Conprintf(Event *ev)
     gi.Printf("%s", ev->GetString(1).c_str());
 }
 
+static int s_openOSFiles = 0;
+static int s_openFSFiles = 0;
+static const int MAX_SCRIPT_OPEN_FILES = 32;
+static const int MAX_SCRIPT_READ_BYTES = 16 * 1024 * 1024;
+
+static void ScriptThread_SyncScriptFilesCvar(void)
+{
+    char buf[16];
+    Com_sprintf(buf, sizeof(buf), "%i", s_openOSFiles);
+    gi.cvar_set("sv_scriptfiles", buf);
+}
+
 void ScriptThread::FileOpen(Event *ev)
 {
-    int   numArgs = -1;
-    str   filename;
-    str   accesstype;
-    FILE *f       = NULL;
-    char  buf[16] = {0};
+    int          numArgs = -1;
+    str          filename;
+    str          accesstype;
+    fileHandle_t h       = 0;
+    bool         isWritable;
 
     ScriptDeprecatedAltMethod("fs_open_*");
 
@@ -5611,27 +5668,29 @@ void ScriptThread::FileOpen(Event *ev)
         throw ScriptException("Wrong arguments count for fopen!\n");
     }
 
-    if (scriptfiles->integer == 32) {
+    if (s_openOSFiles >= MAX_SCRIPT_OPEN_FILES) {
         throw ScriptException(
             "Maximum count (32) of opened files is reached. Close at least one of them, to open new file - fopen!\n"
         );
     }
 
-    filename = ev->GetString(1);
-
+    filename   = ev->GetString(1);
     accesstype = ev->GetString(2);
 
-    f = fopen(filename, accesstype);
-
-    if (!f) {
+    h = gi.FS_ScriptOpen(filename.c_str(), accesstype.c_str(), qtrue);
+    if (h < 0) {
+        throw ScriptException("Access denied for \"%s\" - fopen!\n", filename.c_str());
+    }
+    if (h == 0) {
         ev->AddNil();
         return;
     }
 
-    ev->AddListener(new OSFile(f));
+    bool isReadable = strchr(accesstype.c_str(), 'r') != NULL || strchr(accesstype.c_str(), '+') != NULL;
+    isWritable      = strchr(accesstype.c_str(), 'w') != NULL || strchr(accesstype.c_str(), 'a') != NULL
+                   || strchr(accesstype.c_str(), '+') != NULL;
 
-    Com_sprintf(buf, sizeof(buf), "%i", scriptfiles->integer + 1);
-    gi.cvar_set("sv_scriptfiles", buf);
+    ev->AddListener(new OSFile(h, isReadable, isWritable));
 }
 
 void ScriptThread::FileWrite(Event *ev) {}
@@ -5642,8 +5701,6 @@ void ScriptThread::FileClose(Event *ev)
 {
     OSFile *osFile  = NULL;
     int     numArgs = 0;
-    FILE   *f       = NULL;
-    char    buf[16] = {0};
 
     ScriptDeprecatedAltMethod("FSFile->close");
 
@@ -5658,25 +5715,18 @@ void ScriptThread::FileClose(Event *ev)
         throw ScriptException("Not a file!\n");
     }
 
-    f = (FILE *)osFile->getOSFile();
-
-    if (f == NULL) {
+    if (osFile->getHandle() <= 0) {
         throw ScriptException("File handle is NULL for fclose!\n");
     }
 
-    // delete the file object
+    // delete the file object (closes handle and updates counter)
     delete osFile;
-
-    Com_sprintf(buf, sizeof(buf), "%i", scriptfiles->integer - 1);
-    gi.cvar_set("sv_scriptfiles", buf);
 }
 
 void ScriptThread::FileEof(Event *ev)
 {
     OSFile *osFile  = NULL;
     int     numArgs = 0;
-    int     ret     = 0;
-    FILE   *f       = NULL;
 
     ScriptDeprecatedAltMethod("FSFile->seek() and FSFile->tell()");
 
@@ -5691,11 +5741,7 @@ void ScriptThread::FileEof(Event *ev)
         throw ScriptException("Not a file!\n");
     }
 
-    f = (FILE *)osFile->getOSFile();
-
-    ret = feof(f);
-
-    ev->AddInteger(ret);
+    ev->AddInteger(osFile->isEof() ? 1 : 0);
 }
 
 void ScriptThread::FileSeek(Event *ev)
@@ -5704,8 +5750,8 @@ void ScriptThread::FileSeek(Event *ev)
     int      numArgs = 0;
     int      pos     = 0;
     long int offset  = 0;
+    int      origin  = FS_SEEK_SET;
     int      ret     = 0;
-    FILE    *f       = NULL;
 
     ScriptDeprecatedAltMethod("FSFile->seek");
 
@@ -5720,8 +5766,6 @@ void ScriptThread::FileSeek(Event *ev)
         throw ScriptException("Not a file!\n");
     }
 
-    f = (FILE *)osFile->getOSFile();
-
     offset = ev->GetInteger(2);
 
     if (offset < 0) {
@@ -5730,11 +5774,18 @@ void ScriptThread::FileSeek(Event *ev)
 
     pos = ev->GetInteger(3);
 
-    if (pos != 0 && pos != 1 && pos != 2) {
+    if (pos == 0) {
+        origin = FS_SEEK_SET;
+    } else if (pos == 1) {
+        origin = FS_SEEK_CUR;
+    } else if (pos == 2) {
+        origin = FS_SEEK_END;
+    } else {
         throw ScriptException("Wrong file offset start! Should be between 0 - 2! - fseek\n");
     }
 
-    ret = fseek(f, offset, pos);
+    ret = gi.FS_Seek(osFile->getHandle(), offset, origin);
+    osFile->setEof(false);
 
     ev->AddInteger(ret);
 }
@@ -5744,7 +5795,6 @@ void ScriptThread::FileTell(Event *ev)
     OSFile  *osFile  = NULL;
     int      numArgs = 0;
     long int ret     = 0;
-    FILE    *f       = NULL;
 
     ScriptDeprecatedAltMethod("FSFile->tell");
 
@@ -5759,19 +5809,15 @@ void ScriptThread::FileTell(Event *ev)
         throw ScriptException("Not a file!\n");
     }
 
-    f = (FILE *)osFile->getOSFile();
-
-    ret = ftell(f);
+    ret = gi.FS_Tell(osFile->getHandle());
 
     ev->AddInteger(ret);
 }
 
 void ScriptThread::FileRewind(Event *ev)
 {
-    OSFile  *osFile  = NULL;
-    int      numArgs = 0;
-    long int ret     = 0;
-    FILE    *f       = NULL;
+    OSFile *osFile  = NULL;
+    int     numArgs = 0;
 
     ScriptDeprecatedAltMethod("FSFile->seek");
 
@@ -5786,18 +5832,17 @@ void ScriptThread::FileRewind(Event *ev)
         throw ScriptException("Not a file!\n");
     }
 
-    f = (FILE *)osFile->getOSFile();
-
-    rewind(f);
+    gi.FS_Seek(osFile->getHandle(), 0, FS_SEEK_SET);
+    osFile->setEof(false);
+    osFile->setError(false);
 }
 
 void ScriptThread::FilePutc(Event *ev)
 {
     OSFile *osFile  = NULL;
     int     numArgs = 0;
-    int     ret     = 0;
-    FILE   *f       = NULL;
     int     c       = 0;
+    char    ch;
 
     ScriptDeprecatedAltMethod("FSFile->write");
 
@@ -5812,21 +5857,28 @@ void ScriptThread::FilePutc(Event *ev)
         throw ScriptException("Not a file!\n");
     }
 
-    f = (FILE *)osFile->getOSFile();
+    if (!osFile->isWritable()) {
+        osFile->setError(true);
+        ev->AddInteger(EOF);
+        return;
+    }
 
-    c = ev->GetInteger(2);
+    c  = ev->GetInteger(2);
+    ch = (char)c;
 
-    ret = fputc((char)c, f);
+    if (gi.FS_Write(&ch, 1, osFile->getHandle()) != 1) {
+        osFile->setError(true);
+        ev->AddInteger(EOF);
+        return;
+    }
 
-    ev->AddInteger(ret);
+    ev->AddInteger((unsigned char)ch);
 }
 
 void ScriptThread::FilePuts(Event *ev)
 {
     OSFile *osFile  = NULL;
     int     numArgs = 0;
-    int     ret     = 0;
-    FILE   *f       = NULL;
     str     c;
 
     ScriptDeprecatedAltMethod("FSFile->write");
@@ -5842,21 +5894,27 @@ void ScriptThread::FilePuts(Event *ev)
         throw ScriptException("Not a file!\n");
     }
 
-    f = (FILE *)osFile->getOSFile();
+    if (!osFile->isWritable()) {
+        osFile->setError(true);
+        ev->AddInteger(EOF);
+        return;
+    }
 
     c = ev->GetString(2);
-    //gi.Printf("Putting line into a file\n");
-    ret = fputs(c, f);
-    //gi.Printf("Ret val: %i\n", ret);
-    ev->AddInteger(ret);
+    if (c.length() > 0 && gi.FS_Write(c.c_str(), c.length(), osFile->getHandle()) != c.length()) {
+        osFile->setError(true);
+        ev->AddInteger(EOF);
+        return;
+    }
+
+    ev->AddInteger(0);
 }
 
 void ScriptThread::FileGetc(Event *ev)
 {
-    OSFile *osFile  = NULL;
-    int     numArgs = 0;
-    int     ret     = 0;
-    FILE   *f       = NULL;
+    OSFile       *osFile  = NULL;
+    int           numArgs = 0;
+    unsigned char ch      = 0;
 
     ScriptDeprecatedAltMethod("FSFile->read");
 
@@ -5871,11 +5929,19 @@ void ScriptThread::FileGetc(Event *ev)
         throw ScriptException("Not a file!\n");
     }
 
-    f = (FILE *)osFile->getOSFile();
+    if (!osFile->isReadable()) {
+        osFile->setError(true);
+        ev->AddInteger(EOF);
+        return;
+    }
 
-    ret = fgetc(f);
+    if (gi.FS_Read(&ch, 1, osFile->getHandle()) != 1) {
+        osFile->setEof(true);
+        ev->AddInteger(EOF);
+        return;
+    }
 
-    ev->AddInteger(ret);
+    ev->AddInteger((int)ch);
 }
 
 void ScriptThread::FileGets(Event *ev)
@@ -5883,9 +5949,8 @@ void ScriptThread::FileGets(Event *ev)
     OSFile *osFile   = NULL;
     int     numArgs  = 0;
     int     maxCount = 0;
-    FILE   *f        = NULL;
-    char   *c        = NULL;
     char   *buff     = NULL;
+    int     len      = 0;
 
     ScriptDeprecatedAltMethod("FSFile->read");
 
@@ -5900,33 +5965,41 @@ void ScriptThread::FileGets(Event *ev)
         throw ScriptException("Not a file!\n");
     }
 
-    f = (FILE *)osFile->getOSFile();
-
     maxCount = ev->GetInteger(2);
 
-    if (maxCount <= 0) {
+    if (maxCount <= 0 || maxCount > MAX_SCRIPT_READ_BYTES) {
         throw ScriptException("Maximum buffer size should be higher than 0! - fgets\n");
     }
 
-    buff = (char *)gi.Malloc(maxCount + 1);
+    if (!osFile->isReadable()) {
+        osFile->setError(true);
+        ev->AddString("");
+        return;
+    }
+
+    buff = (char *)gi.Malloc((size_t)maxCount + 1);
 
     if (buff == NULL) {
         throw ScriptException(
-            "Failed to allocate memory during fputs scriptCommand text buffer initialization! Try setting maximum "
+            "Failed to allocate memory during fgets scriptCommand text buffer initialization! Try setting maximum "
             "buffer length lower.\n"
         );
-        ev->AddInteger(-1);
     }
 
-    memset(buff, 0, maxCount + 1);
-
-    c = fgets(buff, maxCount, f);
-
-    if (c == NULL) {
-        ev->AddString("");
-    } else {
-        ev->AddString(c);
+    while (len < maxCount - 1) {
+        char ch = 0;
+        if (gi.FS_Read(&ch, 1, osFile->getHandle()) != 1) {
+            osFile->setEof(true);
+            break;
+        }
+        buff[len++] = ch;
+        if (ch == '\n') {
+            break;
+        }
     }
+    buff[len] = '\0';
+
+    ev->AddString(buff);
 
     gi.Free(buff);
 }
@@ -5935,8 +6008,6 @@ void ScriptThread::FileError(Event *ev)
 {
     OSFile *osFile  = NULL;
     int     numArgs = 0;
-    int     ret     = 0;
-    FILE   *f       = NULL;
 
     ScriptDeprecated("ferror");
 
@@ -5951,19 +6022,13 @@ void ScriptThread::FileError(Event *ev)
         throw ScriptException("Not a file!\n");
     }
 
-    f = (FILE *)osFile->getOSFile();
-
-    ret = ferror(f);
-
-    ev->AddInteger(ret);
+    ev->AddInteger(osFile->hasError() ? 1 : 0);
 }
 
 void ScriptThread::FileFlush(Event *ev)
 {
     OSFile *osFile  = NULL;
     int     numArgs = 0;
-    int     ret     = 0;
-    FILE   *f       = NULL;
 
     ScriptDeprecatedAltMethod("FSFile->flush");
 
@@ -5978,18 +6043,18 @@ void ScriptThread::FileFlush(Event *ev)
         throw ScriptException("Not a file!\n");
     }
 
-    f = (FILE *)osFile->getOSFile();
+    if (osFile->isWritable()) {
+        gi.FS_Flush(osFile->getHandle());
+    }
 
-    ret = fflush(f);
-
-    ev->AddInteger(ret);
+    ev->AddInteger(0);
 }
 
 void ScriptThread::FileExists(Event *ev)
 {
-    int   numArgs = 0;
-    FILE *f       = 0;
-    str   filename;
+    int numArgs = 0;
+    int ret     = 0;
+    str filename;
 
     ScriptDeprecatedAltMethod("fs_open_read");
 
@@ -6005,22 +6070,21 @@ void ScriptThread::FileExists(Event *ev)
         throw ScriptException("Empty file name passed to fexists!\n");
     }
 
-    f = fopen(filename, "r");
-    if (f) {
-        fclose(f);
-        ev->AddInteger(1);
-    } else {
-        ev->AddInteger(0);
+    ret = gi.FS_ScriptExists(filename.c_str(), qtrue);
+    if (ret < 0) {
+        throw ScriptException("Access denied for \"%s\" - fexists!\n", filename.c_str());
     }
+
+    ev->AddInteger(ret);
 }
 
 void ScriptThread::FileReadAll(Event *ev)
 {
     OSFile *osFile     = NULL;
     int     numArgs    = 0;
-    FILE   *f          = NULL;
     char   *ret        = NULL;
     long    currentPos = 0;
+    long    endPos     = 0;
     size_t  size       = 0;
     size_t  sizeRead   = 0;
 
@@ -6037,21 +6101,45 @@ void ScriptThread::FileReadAll(Event *ev)
         throw ScriptException("Not a file!\n");
     }
 
-    f = (FILE *)osFile->getOSFile();
+    if (!osFile->isReadable()) {
+        osFile->setError(true);
+        ev->AddInteger(-1);
+        throw ScriptException("Error reading file content - freadall!\n");
+    }
 
-    currentPos = ftell(f);
-    fseek(f, 0, SEEK_END);
-    size = ftell(f);
-    fseek(f, currentPos, SEEK_SET);
+    currentPos = gi.FS_Tell(osFile->getHandle());
+    if (currentPos < 0 || gi.FS_Seek(osFile->getHandle(), 0, FS_SEEK_END) < 0) {
+        osFile->setError(true);
+        ev->AddInteger(-1);
+        throw ScriptException("Error seeking file - freadall!\n");
+    }
+    endPos = gi.FS_Tell(osFile->getHandle());
+    if (gi.FS_Seek(osFile->getHandle(), currentPos, FS_SEEK_SET) < 0) {
+        osFile->setError(true);
+        ev->AddInteger(-1);
+        throw ScriptException("Error seeking file - freadall!\n");
+    }
 
-    ret = (char *)gi.Malloc(sizeof(char) * size + 1);
+    if (endPos < currentPos || (endPos - currentPos) > MAX_SCRIPT_READ_BYTES) {
+        ev->AddInteger(-1);
+        throw ScriptException("Invalid file size for freadall!\n");
+    }
+
+    size = (size_t)(endPos - currentPos);
+    ret  = (char *)gi.Malloc(size + 1);
 
     if (ret == NULL) {
         ev->AddInteger(-1);
         throw ScriptException("Error while allocating memory buffer for file content - freadall!\n");
     }
 
-    sizeRead      = fread(ret, 1, size, f);
+    sizeRead = size > 0 ? gi.FS_Read(ret, size, osFile->getHandle()) : 0;
+    if (sizeRead != size) {
+        gi.Free(ret);
+        osFile->setError(true);
+        ev->AddInteger(-1);
+        throw ScriptException("Error reading file content - freadall!\n");
+    }
     ret[sizeRead] = '\0';
 
     ev->AddString(ret);
@@ -6063,7 +6151,6 @@ void ScriptThread::FileSaveAll(Event *ev)
 {
     OSFile *osFile    = NULL;
     int     numArgs   = 0;
-    FILE   *f         = NULL;
     size_t  sizeWrite = 0;
     str     text;
 
@@ -6080,16 +6167,20 @@ void ScriptThread::FileSaveAll(Event *ev)
         throw ScriptException("Not a file!\n");
     }
 
-    f = (FILE *)osFile->getOSFile();
-
     text = ev->GetString(2);
 
-    if (text.length()) {
+    if (!text.length()) {
         ev->AddInteger(-1);
         throw ScriptException("Text to be written is NULL - fsaveall!\n");
     }
 
-    sizeWrite = fwrite(text, 1, strlen(text), f);
+    if (!osFile->isWritable()) {
+        osFile->setError(true);
+        ev->AddInteger(-1);
+        throw ScriptException("File is not open for writing - fsaveall!\n");
+    }
+
+    sizeWrite = gi.FS_Write(text.c_str(), text.length(), osFile->getHandle());
 
     ev->AddInteger((int)sizeWrite);
 }
@@ -6112,7 +6203,10 @@ void ScriptThread::FileRemove(Event *ev)
         throw ScriptException("Empty file name passed to fremove!\n");
     }
 
-    ret = remove(filename);
+    ret = gi.FS_ScriptRemove(filename.c_str(), qtrue);
+    if (ret == -2) {
+        throw ScriptException("Access denied for \"%s\" - fremove!\n", filename.c_str());
+    }
 
     ev->AddInteger(ret);
 }
@@ -6132,27 +6226,27 @@ void ScriptThread::FileRename(Event *ev)
     oldfilename = ev->GetString(1);
     newfilename = ev->GetString(2);
 
-    if (!oldfilename) {
+    if (!oldfilename.length()) {
         throw ScriptException("Empty old file name passed to frename!\n");
     }
 
-    if (!newfilename) {
+    if (!newfilename.length()) {
         throw ScriptException("Empty new file name passed to frename!\n");
     }
 
-    ret = rename(oldfilename, newfilename);
+    ret = gi.FS_ScriptRename(oldfilename.c_str(), newfilename.c_str(), qtrue);
+    if (ret == -2) {
+        throw ScriptException("Access denied - frename!\n");
+    }
 
     ev->AddInteger(ret);
 }
 
 void ScriptThread::FileCopy(Event *ev)
 {
-    size_t       n       = 0;
-    int          numArgs = 0;
-    unsigned int ret     = 0;
-    str          filename, copyfilename;
-    FILE        *f = NULL, *fCopy = NULL;
-    char         buffer[4096];
+    int numArgs = 0;
+    int ret     = 0;
+    str filename, copyfilename;
 
     numArgs = ev->NumArgs();
 
@@ -6163,42 +6257,31 @@ void ScriptThread::FileCopy(Event *ev)
     filename     = ev->GetString(1);
     copyfilename = ev->GetString(2);
 
-    if (!filename) {
+    if (!filename.length()) {
         throw ScriptException("Empty file name passed to fcopy!\n");
     }
 
-    if (copyfilename) {
+    if (!copyfilename.length()) {
         throw ScriptException("Empty copy file name passed to fcopy!\n");
     }
 
-    f = fopen(filename, "rb");
-
-    if (f == NULL) {
+    ret = gi.FS_ScriptCopy(filename.c_str(), copyfilename.c_str(), qtrue);
+    if (ret == -2) {
+        ev->AddInteger(-1);
+        throw ScriptException("Access denied - fcopy!\n");
+    }
+    if (ret == -1) {
         ev->AddInteger(-1);
         throw ScriptException("Could not open \"%s\" for copying - fcopy!\n", filename.c_str());
     }
-
-    fCopy = fopen(copyfilename, "wb");
-
-    if (fCopy == NULL) {
-        fclose(f);
+    if (ret == -3) {
         ev->AddInteger(-2);
         throw ScriptException("Could not open \"%s\" for copying - fcopy!\n", copyfilename.c_str());
     }
-
-    while ((n = fread(buffer, sizeof(char), sizeof(buffer), f)) > 0) {
-        if (fwrite(buffer, sizeof(char), n, fCopy) != n) {
-            fclose(f);
-            fflush(fCopy);
-            fclose(fCopy);
-            ev->AddInteger(-3);
-            throw ScriptException("There was an error while copying files - fcopy!\n");
-        }
+    if (ret != 0) {
+        ev->AddInteger(-3);
+        throw ScriptException("There was an error while copying files - fcopy!\n");
     }
-
-    fclose(f);
-    fflush(fCopy);
-    fclose(fCopy);
 
     ev->AddInteger(0);
 }
@@ -6208,7 +6291,7 @@ void ScriptThread::FileReadPak(Event *ev)
     str   filename;
     char *content = NULL;
     int   numArgs = 0;
-    int   ret     = 0;
+    long  ret     = 0;
 
     numArgs = ev->NumArgs();
 
@@ -6222,26 +6305,28 @@ void ScriptThread::FileReadPak(Event *ev)
         throw ScriptException("Filename is NULL - freadpak!\n");
     }
 
-    ret = gi.FS_ReadFile(filename, (void **)&content, qtrue);
-
-    if (content == NULL) {
+    ret = gi.FS_ScriptReadFile(filename.c_str(), (void **)&content, MAX_SCRIPT_READ_BYTES);
+    if (ret == -2) {
+        throw ScriptException("Access denied for \"%s\" - freadpak!\n", filename.c_str());
+    }
+    if (ret < 0 || content == NULL) {
         ev->AddInteger(-1);
         throw ScriptException("Error while reading pak file content - freadpak!\n");
     }
 
     ev->AddString(content);
+    gi.FS_FreeFile(content);
 }
 
 void ScriptThread::FileList(Event *ev)
 {
     int             i = 0, numArgs = 0;
-    const char     *path = NULL;
+    str             rawPath;
     str             extension;
     int             wantSubs = 0;
     int             numFiles = 0;
     char          **list     = NULL;
-    ScriptVariable *ref      = new ScriptVariable;
-    ScriptVariable *array    = new ScriptVariable;
+    ScriptVariable  array;
 
     numArgs = ev->NumArgs();
 
@@ -6249,34 +6334,33 @@ void ScriptThread::FileList(Event *ev)
         throw ScriptException("Wrong arguments count for flist!\n");
     }
 
-    path      = ev->GetString(1);
+    rawPath   = ev->GetString(1);
     extension = ev->GetString(2);
     wantSubs  = ev->GetInteger(3);
 
-    list = gi.FS_ListFiles(path, extension, wantSubs, &numFiles);
+    list = gi.FS_ScriptListFiles(rawPath.c_str(), extension.c_str(), wantSubs ? qtrue : qfalse, &numFiles);
+    if (numFiles < 0) {
+        throw ScriptException("Access denied for \"%s\" - flist!\n", rawPath.c_str());
+    }
 
-    if (numFiles == 0) {
+    if (numFiles == 0 || !list) {
         gi.FS_FreeFileList(list);
         return;
     }
 
-    ref->setRefValue(array);
-
     for (i = 0; i < numFiles; i++) {
-        ScriptVariable *indexes = new ScriptVariable;
-        ScriptVariable *values  = new ScriptVariable;
+        ScriptVariable index;
+        ScriptVariable value;
 
-        indexes->setIntValue(i);
-        values->setStringValue(list[i]);
+        index.setIntValue(i);
+        value.setStringValue(list[i]);
 
-        ref->setArrayAt(*indexes, *values);
+        array.setArrayAtRef(index, value);
     }
 
     gi.FS_FreeFileList(list);
 
-    ev->AddValue(*array);
-
-    return;
+    ev->AddValue(array);
 }
 
 void ScriptThread::FileNewDirectory(Event *ev)
@@ -6297,11 +6381,10 @@ void ScriptThread::FileNewDirectory(Event *ev)
         throw ScriptException("Path is NULL - fnewdir!\n");
     }
 
-#ifdef WIN32
-    ret = _mkdir(path);
-#else
-    ret = mkdir(path, 0777);
-#endif
+    ret = gi.FS_ScriptMkdir(path.c_str(), qtrue);
+    if (ret == -2) {
+        throw ScriptException("Access denied for \"%s\" - fnewdir!\n", path.c_str());
+    }
 
     ev->AddInteger(ret);
     return;
@@ -6325,11 +6408,10 @@ void ScriptThread::FileRemoveDirectory(Event *ev)
         throw ScriptException("Path is NULL - fremovedir!\n");
     }
 
-#ifdef WIN32
-    ret = _rmdir(path);
-#else
-    ret = rmdir(path);
-#endif
+    ret = gi.FS_ScriptRmdir(path.c_str(), qtrue);
+    if (ret == -2) {
+        throw ScriptException("Access denied for \"%s\" - fremovedir!\n", path.c_str());
+    }
 
     ev->AddInteger(ret);
     return;
@@ -7425,12 +7507,16 @@ void ScriptThread::IsPlayerBot(Event *ev)
 }
 
 void ScriptThread::FS_ReadContent(Event *ev) {
-    void *buffer;
-    size_t length;
+    void *buffer = NULL;
+    long  ret;
 
     const str path = ev->GetString(1);
 
-    if ((length = gi.FS_ReadFile(path, &buffer, qtrue)) == -1) {
+    ret = gi.FS_ScriptReadFile(path.c_str(), &buffer, MAX_SCRIPT_READ_BYTES);
+    if (ret == -2) {
+        throw ScriptException("Access denied for \"%s\" - fs_read_content!\n", path.c_str());
+    }
+    if (ret < 0 || !buffer) {
         ev->AddNil();
         return;
     }
@@ -7442,51 +7528,88 @@ void ScriptThread::FS_ReadContent(Event *ev) {
 }
 
 void ScriptThread::FS_WriteContent(Event *ev) {
-    const str path = ev->GetString(1);
+    fileHandle_t f;
+
+    const str path    = ev->GetString(1);
     const str content = ev->GetString(2);
 
-    gi.FS_WriteFile(path, content, content.length());
+    f = gi.FS_ScriptOpen(path.c_str(), "wb", qfalse);
+    if (f < 0) {
+        throw ScriptException("Access denied for \"%s\" - fs_write_content!\n", path.c_str());
+    }
+    if (f == 0) {
+        return;
+    }
+
+    if (content.length() > 0) {
+        gi.FS_Write(content.c_str(), content.length(), f);
+    }
+    gi.FS_FCloseFile(f);
 }
 
 void ScriptThread::FS_OpenRead(Event *ev) {
-    FSFile *file;
+    FSFile      *file;
     fileHandle_t f;
 
+    if (s_openFSFiles >= MAX_SCRIPT_OPEN_FILES) {
+        throw ScriptException("Maximum count (32) of opened files is reached - fs_open_read!\n");
+    }
+
     const str path = ev->GetString(1);
-    if (gi.FS_FOpenFile(path, &f, qtrue, qtrue) == -1) {
+    f              = gi.FS_ScriptOpen(path.c_str(), "rb", qfalse);
+    if (f < 0) {
+        throw ScriptException("Access denied for \"%s\" - fs_open_read!\n", path.c_str());
+    }
+    if (f == 0) {
         ev->AddNil();
         return;
     }
 
-    file = new FSFile(f);
+    file = new FSFile(f, false);
     ev->AddListener(file);
 }
 
 void ScriptThread::FS_OpenWrite(Event *ev) {
-    FSFile *file;
+    FSFile      *file;
     fileHandle_t f;
 
+    if (s_openFSFiles >= MAX_SCRIPT_OPEN_FILES) {
+        throw ScriptException("Maximum count (32) of opened files is reached - fs_open_write!\n");
+    }
+
     const str path = ev->GetString(1);
-    if ((f = gi.FS_FOpenFileWrite(path)) == -1) {
+    f              = gi.FS_ScriptOpen(path.c_str(), "wb", qfalse);
+    if (f < 0) {
+        throw ScriptException("Access denied for \"%s\" - fs_open_write!\n", path.c_str());
+    }
+    if (f == 0) {
         ev->AddNil();
         return;
     }
 
-    file = new FSFile(f);
+    file = new FSFile(f, true);
     ev->AddListener(file);
 }
 
 void ScriptThread::FS_OpenAppend(Event *ev) {
-    FSFile *file;
+    FSFile      *file;
     fileHandle_t f;
 
+    if (s_openFSFiles >= MAX_SCRIPT_OPEN_FILES) {
+        throw ScriptException("Maximum count (32) of opened files is reached - fs_open_append!\n");
+    }
+
     const str path = ev->GetString(1);
-    if ((f = gi.FS_FOpenFileAppend(path)) == -1) {
+    f              = gi.FS_ScriptOpen(path.c_str(), "ab", qfalse);
+    if (f < 0) {
+        throw ScriptException("Access denied for \"%s\" - fs_open_append!\n", path.c_str());
+    }
+    if (f == 0) {
         ev->AddNil();
         return;
     }
 
-    file = new FSFile(f);
+    file = new FSFile(f, true);
     ev->AddListener(file);
 }
 
@@ -7495,23 +7618,71 @@ CLASS_DECLARATION(Listener, OSFile, NULL) {
 };
 
 OSFile::OSFile()
-    : file(NULL)
+    : handle(0)
+    , readable(false)
+    , writable(false)
+    , eof(false)
+    , err(false)
 {}
 
-OSFile::OSFile(void *inFile)
-    : file(inFile)
-{}
-
-OSFile::~OSFile()
+OSFile::OSFile(fileHandle_t inHandle, bool inReadable, bool inWritable)
+    : handle(inHandle)
+    , readable(inReadable)
+    , writable(inWritable)
+    , eof(false)
+    , err(false)
 {
-    if (file) {
-        fclose((FILE *)file);
+    if (handle > 0) {
+        s_openOSFiles++;
+        ScriptThread_SyncScriptFilesCvar();
     }
 }
 
-void *OSFile::getOSFile() const
+OSFile::~OSFile()
 {
-    return file;
+    if (handle > 0) {
+        gi.FS_FCloseFile(handle);
+        handle = 0;
+        if (s_openOSFiles > 0) {
+            s_openOSFiles--;
+        }
+        ScriptThread_SyncScriptFilesCvar();
+    }
+}
+
+fileHandle_t OSFile::getHandle() const
+{
+    return handle;
+}
+
+bool OSFile::isReadable() const
+{
+    return readable;
+}
+
+bool OSFile::isWritable() const
+{
+    return writable;
+}
+
+bool OSFile::isEof() const
+{
+    return eof;
+}
+
+bool OSFile::hasError() const
+{
+    return err;
+}
+
+void OSFile::setEof(bool val)
+{
+    eof = val;
+}
+
+void OSFile::setError(bool val)
+{
+    err = val;
 }
 
 Event EV_FSFile_Close
@@ -7588,18 +7759,27 @@ CLASS_DECLARATION(Listener, FSFile, NULL) {
 };
 
 FSFile::FSFile()
-{
-    handle = -1;
-}
-
-FSFile::FSFile(fileHandle_t inFile)
-    : handle(inFile)
+    : handle(0)
+    , writable(false)
 {}
+
+FSFile::FSFile(fileHandle_t inFile, bool inWritable)
+    : handle(inFile)
+    , writable(inWritable)
+{
+    if (handle > 0) {
+        s_openFSFiles++;
+    }
+}
 
 FSFile::~FSFile()
 {
-    if (handle != -1) {
+    if (handle > 0) {
         gi.FS_FCloseFile(handle);
+        handle = 0;
+        if (s_openFSFiles > 0) {
+            s_openFSFiles--;
+        }
     }
 }
 
@@ -7615,7 +7795,7 @@ void FSFile::CloseEvent(Event *ev)
 
 void FSFile::FlushEvent(Event *ev)
 {
-    if (handle == -1) {
+    if (handle <= 0 || !writable) {
         return;
     }
 
@@ -7624,14 +7804,20 @@ void FSFile::FlushEvent(Event *ev)
 
 void FSFile::ReadEvent(Event *ev)
 {
-    const int length  = ev->GetInteger(1);
+    const int length = ev->GetInteger(1);
 
-    if (handle == -1) {
+    if (handle <= 0 || writable || length <= 0 || length > MAX_SCRIPT_READ_BYTES) {
+        ev->AddString("");
         return;
     }
 
-    char     *buffer  = new char[length + 1];
-    const size_t readlen = gi.FS_Read(buffer, length, handle);
+    char        *buffer  = new char[(size_t)length + 1];
+    const size_t readlen = gi.FS_Read(buffer, (size_t)length, handle);
+    if (readlen > (size_t)length) {
+        delete[] buffer;
+        ev->AddString("");
+        return;
+    }
     buffer[readlen] = 0;
 
     ev->AddString(buffer);
@@ -7642,13 +7828,17 @@ void FSFile::ReadEvent(Event *ev)
 void FSFile::WriteEvent(Event *ev)
 {
     const str buffer = ev->GetString(1);
-    const int length = ev->GetInteger(2);
+    int       length = ev->GetInteger(2);
 
-    if (handle == -1) {
+    if (handle <= 0 || !writable || length <= 0) {
         return;
     }
 
-    gi.FS_Write(buffer, length, handle);
+    if ((size_t)length > buffer.length()) {
+        length = (int)buffer.length();
+    }
+
+    gi.FS_Write(buffer.c_str(), (size_t)length, handle);
 }
 
 void FSFile::SeekEvent(Event *ev)
@@ -7656,7 +7846,11 @@ void FSFile::SeekEvent(Event *ev)
     const long offset = ev->GetInteger(1);
     const int  origin = ev->GetInteger(2);
 
-    if (handle == -1) {
+    if (handle <= 0) {
+        return;
+    }
+
+    if (origin != FS_SEEK_CUR && origin != FS_SEEK_END && origin != FS_SEEK_SET) {
         return;
     }
 
@@ -7666,8 +7860,9 @@ void FSFile::SeekEvent(Event *ev)
 void FSFile::TellEvent(Event *ev)
 {
     long offset;
-    
-    if (handle == -1) {
+
+    if (handle <= 0) {
+        ev->AddInteger(-1);
         return;
     }
 

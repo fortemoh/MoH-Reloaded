@@ -23,9 +23,10 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "q_shared.h"
 #include "qcommon.h"
+#include "cmd_split.h"
+#include "script_cmd_filter.h"
 
 #define	MAX_CMD_BUFFER  128*1024
-#define	MAX_CMD_LINE	8192 // was increased for testing purposes
 #define MAX_ALIAS_NAME	32
 #define MAX_ALIAS_COUNT	16
 
@@ -44,6 +45,9 @@ typedef struct cmdalias_s {
 int			cmd_wait;
 cmd_t		cmd_text;
 byte		cmd_text_buf[MAX_CMD_BUFFER];
+static		int			cmd_script_wait;
+static		cmd_t		cmd_script_text;
+static		byte		cmd_script_text_buf[MAX_CMD_BUFFER];
 static		cmdalias_t *cmd_alias;
 int			alias_count;
 
@@ -59,16 +63,22 @@ next frame.  This allows commands like:
 bind g "cmd use rocket ; +attackprimary ; wait ; -attackprimary ; cmd use blaster"
 ============
 */
-void Cmd_Wait_f( void ) {
-	if ( Cmd_Argc() == 2 ) {
-		cmd_wait = atoi( Cmd_Argv( 1 ) );
-		if ( cmd_wait < 0 )
-			cmd_wait = 1; // ignore the argument
-		else if ( cmd_wait > 10000 )
-			cmd_wait = 10000;
-	} else {
-		cmd_wait = 1;
+static int Cmd_ParseWait( void ) {
+	if ( Cmd_Argc() != 2 ) {
+		return 1;
 	}
+	int w = atoi( Cmd_Argv( 1 ) );
+	if ( w < 0 ) {
+		return 1;
+	}
+	if ( w > 10000 ) {
+		return 10000;
+	}
+	return w;
+}
+
+void Cmd_Wait_f( void ) {
+	cmd_wait = Cmd_ParseWait();
 }
 
 void Cbuf_ResetWait( void ) {
@@ -94,6 +104,117 @@ void Cbuf_Init (void)
 	cmd_text.data = cmd_text_buf;
 	cmd_text.maxsize = MAX_CMD_BUFFER;
 	cmd_text.cursize = 0;
+
+	cmd_script_text.data = cmd_script_text_buf;
+	cmd_script_text.maxsize = MAX_CMD_BUFFER;
+	cmd_script_text.cursize = 0;
+	cmd_script_wait = 0;
+}
+
+/*
+============
+Cbuf_ClearScript
+============
+*/
+void Cbuf_ClearScript( void )
+{
+	cmd_script_text.cursize = 0;
+	cmd_script_wait = 0;
+}
+
+static qboolean Cmd_ScriptCvarExists( const char *name )
+{
+	return ( Cvar_FindVar( name ) != NULL && !Cmd_Exists( name ) ) ? qtrue : qfalse;
+}
+
+static void Cmd_ExecuteScriptString( const char *text );
+
+/*
+============
+Cbuf_AddScriptText
+
+Adds map-script console text (stuffcmd / stuffsrv) to an isolated command buffer.
+Refuses any text containing disallowed statements, unclosed block comments, or
+oversized statements, and terminates each accepted call with a newline so separate
+calls cannot splice tokens together.
+============
+*/
+void Cbuf_AddScriptText( const char *text )
+{
+	size_t l;
+
+	if ( !text || !text[0] ) {
+		return;
+	}
+
+	if ( !ScriptCmd_IsTextAllowed( text, Cvar_IsScriptWritable, Cmd_ScriptCvarExists ) ) {
+		Com_Printf( S_COLOR_YELLOW "WARNING: blocked disallowed script console command\n" );
+		return;
+	}
+
+	l = strlen( text );
+	if ( cmd_script_text.cursize + l + 1 >= cmd_script_text.maxsize ) {
+		Com_Printf( "Cbuf_AddScriptText: overflow\n" );
+		return;
+	}
+
+	Com_Memcpy( &cmd_script_text.data[cmd_script_text.cursize], text, l );
+	cmd_script_text.cursize += l;
+	cmd_script_text.data[cmd_script_text.cursize++] = '\n';
+}
+
+static void Cbuf_ExecuteQueue( cmd_t *buf, int *wait, int msec, void (*exec)(const char *) )
+{
+	int       i;
+	char     *text;
+	char      line[MAX_CMD_LINE];
+	cmdScan_t scan = { qfalse, qfalse, 0 };
+
+	while ( buf->cursize ) {
+		if ( *wait ) {
+			if ( *wait == 1 ) {
+				*wait = 0;
+				return;
+			}
+			*wait -= msec;
+			if ( *wait > 0 ) {
+				return;
+			}
+			*wait = 0;
+		}
+
+		text = (char *)buf->data;
+		i = Cmd_StatementLength( text, (int)buf->cursize, &scan );
+		if ( i >= MAX_CMD_LINE - 1 ) {
+			i = MAX_CMD_LINE - 1;
+		}
+
+		Com_Memcpy( line, text, i );
+		line[i] = 0;
+
+		// Remove the statement before execution so commands (e.g. exec) can insert at the front.
+		if ( (size_t)i == buf->cursize ) {
+			buf->cursize = 0;
+		} else {
+			i++;
+			buf->cursize -= i;
+			memmove( text, text + i, buf->cursize );
+		}
+
+		exec( line );
+	}
+}
+
+/*
+============
+Cbuf_ExecuteScript
+
+Executes queued statements from the isolated map-script command buffer.
+============
+*/
+void Cbuf_ExecuteScript( int msec )
+{
+	Cbuf_ExecuteQueue( &cmd_script_text, &cmd_script_wait, msec, Cmd_ExecuteScriptString );
 }
 
 /*
@@ -185,90 +306,8 @@ Cbuf_Execute
 */
 void Cbuf_Execute (int msec)
 {
-	int		i;
-	char	*text;
-	char	line[MAX_CMD_LINE];
-	int		quotes;
-
 	alias_count = 0;
-	
-	// This will keep // style comments all on one line by not breaking on
-	// a semicolon.  It will keep /* ... */ style comments all on one line by not
-	// breaking it for semicolon or newline.
-	qboolean in_star_comment = qfalse;
-	qboolean in_slash_comment = qfalse;
-	while (cmd_text.cursize)
-	{
-		if ( cmd_wait )	{
-			if( cmd_wait == 1 ) {
-				cmd_wait = 0;
-				return;
-			}
-			cmd_wait -= msec;
-			if ( cmd_wait > 0 )
-				return;
-			cmd_wait = 0;
-		}
-
-		// find a \n or ; line break
-		// (the cgame's stufftext filter, CG_IsStatementAllowed, splits a server's text by these same rules: change
-		// both together; port/sftest.sh checks the two against each other)
-		text = (char *)cmd_text.data;
-
-		quotes = 0;
-		for (i=0 ; i< cmd_text.cursize ; i++)
-		{
-			if (text[i] == '"')
-				quotes++;
-
-			if ( !(quotes&1)) {
-				if (i < cmd_text.cursize - 1) {
-					if (! in_star_comment && text[i] == '/' && text[i+1] == '/')
-						in_slash_comment = qtrue;
-					else if (! in_slash_comment && text[i] == '/' && text[i+1] == '*')
-						in_star_comment = qtrue;
-					else if (in_star_comment && text[i] == '*' && text[i+1] == '/') {
-						in_star_comment = qfalse;
-						// If we are in a star comment, then the part after it is valid
-						// Note: This will cause it to NUL out the terminating '/'
-						// but ExecuteString doesn't require it anyway.
-						i++;
-						break;
-					}
-				}
-				if (! in_slash_comment && ! in_star_comment && text[i] == ';')
-					break;
-			}
-			if (! in_star_comment && (text[i] == '\n' || text[i] == '\r')) {
-				in_slash_comment = qfalse;
-				break;
-			}
-		}
-
-		if( i >= (MAX_CMD_LINE - 1)) {
-			i = MAX_CMD_LINE - 1;
-		}
-				
-		Com_Memcpy (line, text, i);
-		line[i] = 0;
-		
-// delete the text from the command buffer and move remaining commands down
-// this is necessary because commands (exec) can insert data at the
-// beginning of the text buffer
-
-		if (i == cmd_text.cursize)
-			cmd_text.cursize = 0;
-		else
-		{
-			i++;
-			cmd_text.cursize -= i;
-			memmove (text, text+i, cmd_text.cursize);
-		}
-
-// execute the command line
-
-		Cmd_ExecuteString (line);		
-	}
+	Cbuf_ExecuteQueue( &cmd_text, &cmd_wait, msec, Cmd_ExecuteString );
 }
 
 
@@ -650,8 +689,8 @@ will point into this temporary buffer.
 */
 // NOTE TTimo define that to track tokenization issues
 //#define TKN_DBG
-// (the cgame's stufftext filter reads a statement's first tokens by these same rules, CG_StatementToken: change
-// both together; port/sftest.sh checks the two against each other)
+// (the cgame and script command filters read statement tokens by these same rules via Cmd_StatementToken in
+// cmd_split.h; test_stufftext_filter and test_script_sandbox in port/sftest.sh check them against this tokenizer)
 static void Cmd_TokenizeString2( const char *text_in, qboolean ignoreQuotes ) {
 	const char	*text;
 	char	*textOut;
@@ -1015,6 +1054,22 @@ const char *Cmd_CompleteCommandByNumber( const char *partial, int number )
 	return NULL;
 }
 
+static cmd_function_t *Cmd_FindAndPromoteCommand( const char *name )
+{
+	cmd_function_t *cmd, **prev;
+
+	for ( prev = &cmd_functions; *prev; prev = &cmd->next ) {
+		cmd = *prev;
+		if ( !Q_stricmp( name, cmd->name ) ) {
+			*prev = cmd->next;
+			cmd->next = cmd_functions;
+			cmd_functions = cmd;
+			return cmd;
+		}
+	}
+	return NULL;
+}
+
 /*
 ============
 Cmd_ExecuteString
@@ -1023,7 +1078,7 @@ A complete command line has been parsed, so try to execute it
 ============
 */
 void	Cmd_ExecuteString( const char *text ) {	
-	cmd_function_t	*cmd, **prev;
+	cmd_function_t	*cmd;
 	cmdalias_t		*a;
 
 	// execute the command line
@@ -1032,25 +1087,11 @@ void	Cmd_ExecuteString( const char *text ) {
 		return;		// no tokens
 	}
 
-	// check registered command functions	
-	for ( prev = &cmd_functions ; *prev ; prev = &cmd->next ) {
-		cmd = *prev;
-		if ( !Q_stricmp( cmd_argv[0],cmd->name ) ) {
-			// rearrange the links so that the command will be
-			// near the head of the list next time it is used
-			*prev = cmd->next;
-			cmd->next = cmd_functions;
-			cmd_functions = cmd;
-
-			// perform the action
-			if ( !cmd->function ) {
-				// let the cgame or game handle it
-				break;
-			} else {
-				cmd->function ();
-			}
-			return;
-		}
+	// check registered command functions
+	cmd = Cmd_FindAndPromoteCommand( cmd_argv[0] );
+	if ( cmd && cmd->function ) {
+		cmd->function ();
+		return;
 	}
 
 	for( a = cmd_alias; a != NULL; a = a->next )
@@ -1085,6 +1126,62 @@ void	Cmd_ExecuteString( const char *text ) {
 	// send it as a server command if we are connected
 	// this will usually result in a chat message
 	CL_ForwardCommandToServer ( text );
+}
+
+/*
+============
+Cmd_ExecuteScriptString
+
+Executes one statement from the isolated map-script buffer. Re-checks the
+allowlist after Cmd_TokenizeString, never expands aliases or vstr/exec,
+and never forwards to the client or server command stream.
+============
+*/
+static void Cmd_ExecuteScriptString( const char *text )
+{
+	cmd_function_t *cmd;
+	const char     *name;
+	const char     *arg1;
+
+	Cmd_TokenizeString( text );
+	if ( !Cmd_Argc() ) {
+		return;
+	}
+
+	name = cmd_argv[0];
+	arg1 = Cmd_Argc() > 1 ? cmd_argv[1] : "";
+
+	if ( !ScriptCmd_IsCallAllowed( name, arg1, Cvar_IsScriptWritable, Cmd_ScriptCvarExists ) ) {
+		Com_Printf( S_COLOR_YELLOW "WARNING: blocked disallowed script console command \"%s\"\n", name );
+		return;
+	}
+
+	// Keep script waits isolated from the main command buffer's cmd_wait
+	if ( !Q_stricmp( name, "wait" ) ) {
+		cmd_script_wait = Cmd_ParseWait();
+		return;
+	}
+
+	// Dispatch ONLY explicitly allowlisted commands to concrete engine callbacks
+	// (never aliases, and never allow a cvar with the same name as a command to invoke cmd_functions).
+	if ( ScriptCmd_IsAllowedCommand( name ) || ScriptCmd_IsAllowedCvarCommand( name ) ) {
+		cmd = Cmd_FindAndPromoteCommand( name );
+		if ( cmd && cmd->function ) {
+			cmd->function();
+			return;
+		}
+
+		// On listen servers "say" has a NULL engine callback and is handled by the game module.
+		if ( !Q_stricmp( name, "say" ) && com_sv_running && com_sv_running->integer ) {
+			SV_GameCommand();
+		}
+		return;
+	}
+
+	// Bare "<cvar> [value]" path: dispatch ONLY to Cvar_Command, never cmd_functions/aliases
+	if ( Cvar_Command() ) {
+		return;
+	}
 }
 
 /*

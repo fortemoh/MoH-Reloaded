@@ -364,13 +364,23 @@ class OSFile : public Listener
 
 public:
     OSFile();
-    OSFile(void *inFile);
+    OSFile(fileHandle_t inHandle, bool inReadable, bool inWritable);
     ~OSFile();
 
-    void *getOSFile() const;
+    fileHandle_t getHandle() const;
+    bool         isReadable() const;
+    bool         isWritable() const;
+    bool         isEof() const;
+    bool         hasError() const;
+    void         setEof(bool val);
+    void         setError(bool val);
 
 private:
-    void *file;
+    fileHandle_t handle;
+    bool         readable;
+    bool         writable;
+    bool         eof;
+    bool         err;
 };
 
 class FSFile : public Listener
@@ -380,7 +390,7 @@ class FSFile : public Listener
 
 public:
     FSFile();
-    FSFile(fileHandle_t inFile);
+    FSFile(fileHandle_t inFile, bool inWritable);
     ~FSFile();
 
     fileHandle_t getHandle() const;
@@ -395,4 +405,5 @@ private:
 
 private:
     fileHandle_t handle;
+    bool         writable;
 };

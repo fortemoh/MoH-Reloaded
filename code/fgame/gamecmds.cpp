@@ -312,8 +312,8 @@ void G_Say(gentity_t *ent, qboolean team, qboolean arg0)
         return;
     }
 
-    if (!ent->entity) {
-        // just in case we're not joined yet.
+    if (!ent || !ent->entity || !ent->client) {
+        // Console / listen-server script invocation (or not joined yet)
         team = false;
     }
 
@@ -321,7 +321,9 @@ void G_Say(gentity_t *ent, qboolean team, qboolean arg0)
         team = false;
     }
 
-    if (team) {
+    if (!ent || !ent->client) {
+        Com_sprintf(text, sizeof(text), "console: ");
+    } else if (team) {
         Com_sprintf(text, sizeof(text), "(%s): ", ent->client->pers.netname);
     } else {
         Com_sprintf(text, sizeof(text), "%s: ", ent->client->pers.netname);
