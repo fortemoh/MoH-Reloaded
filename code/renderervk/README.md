@@ -1237,7 +1237,7 @@ devmap dm/mohdm5
 wait 3000
 finishloadingscreen
 wait 1000
-god
+dog
 notarget
 noclip
 ui_hud 0
@@ -1270,7 +1270,7 @@ What each part is for:
   with "You must run the server with '+set cheats 1'".
 - `tele x y z` and `face pitch yaw roll` (`fgame/player_util.cpp`) put the
   eye at an exact position; `noclip` keeps the player from falling or
-  colliding, `god` and `notarget` keep the AI out of it. `coord` prints the
+  colliding, `dog` (god mode) and `notarget` keep the AI out of it. `coord` prints the
   current position and angles. Spawn points are in the entity lump of the
   BSP (`info_player_*`).
 - `pause` before the screenshot: the renderer takes the screenshot at the

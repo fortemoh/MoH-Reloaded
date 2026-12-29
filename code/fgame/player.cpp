@@ -6250,32 +6250,15 @@ void Player::GodCheat(Event *ev)
 {
     const char *msg;
 
-    if (ev->NumArgs() > 0) {
-        if (ev->GetInteger(1)) {
-            flags |= FL_GODMODE;
-            // Also enable the god mode for the vehicle
-            if (m_pVehicle) {
-                m_pVehicle->flags |= FL_GODMODE;
-            }
-        } else {
-            flags &= ~FL_GODMODE;
-            // Also disable the god mode for the vehicle
-            if (m_pVehicle) {
-                m_pVehicle->flags &= ~FL_GODMODE;
-            }
-        }
+    if (ev->NumArgs() > 0 ? ev->GetInteger(1) : !(flags & FL_GODMODE)) {
+        flags |= FL_GODMODE;
     } else {
-        if (flags & FL_GODMODE) {
-            flags &= ~FL_GODMODE;
-            if (m_pVehicle) {
-                m_pVehicle->flags &= ~FL_GODMODE;
-            }
-        } else {
-            flags |= FL_GODMODE;
-            if (m_pVehicle) {
-                m_pVehicle->flags |= FL_GODMODE;
-            }
-        }
+        flags &= ~FL_GODMODE;
+    }
+
+    // The vehicle has the player's god mode
+    if (m_pVehicle) {
+        m_pVehicle->flags = (m_pVehicle->flags & ~FL_GODMODE) | (flags & FL_GODMODE);
     }
 
     if (ev->isSubclassOf(ConsoleEvent)) {
@@ -6863,7 +6846,7 @@ void Player::DamageFeedback(void)
     // Added in 2.0
     //  Don't show damage when in god mode
     //
-    if (flags & FL_GODMODE) {
+    if (g_target_game >= target_game_e::TG_MOHTA && (flags & FL_GODMODE)) {
         damage_count  = 0;
         damage_blood  = 0;
         damage_alpha  = 0;

@@ -233,7 +233,7 @@ def write_cfg(view, frames, commands=(), speeds=True, framelog=False, extra=()):
         # a large map (m6l1a) has connected; then the measured cap
         cfg = ["set thereisnomonkey 1", "set fixedtime 16", "set com_maxfps 250",
                f"{'spdevmap' if view.sp else 'devmap'} {view.map}", "wait 3000", "finishloadingscreen", "wait 1000",
-               "god", "notarget", "noclip", "ui_hud 0", "cg_drawviewmodel 0", *view.setup,
+               "dog", "notarget", "noclip", "ui_hud 0", "cg_drawviewmodel 0", *view.setup,
                "tele %s %s %s" % view.pos, "face %s %s %s" % view.angles, *commands,
                f"set com_maxfps {measured_cap(view, extra)}",
                "vkinfo", "echo perf_ready", "wait 2000", *start, f"wait {16 * frames}", *end]

@@ -70,7 +70,7 @@ def main():
         cmd, _, rest = line.partition(" ")
         if cmd in ("map", "spmap"):
             out += [f"{'devmap' if cmd == 'map' else 'spdevmap'} {rest}", "wait 3000", "finishloadingscreen", "wait 1000",
-                    "god", "notarget", "noclip", "ui_hud 0", "cg_drawviewmodel 0", "r_showcluster 1"]
+                    "dog", "notarget", "noclip", "ui_hud 0", "cg_drawviewmodel 0", "r_showcluster 1"]
             started = True
         elif cmd == "set":
             out.append(rest)
