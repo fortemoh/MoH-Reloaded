@@ -236,7 +236,8 @@ static int    s_frameCount;
 
 void CG_RP_RegisterCvars(void)
 {
-    cg_remotePrediction = cgi.Cvar_Get("cg_remotePrediction", "1", CVAR_ARCHIVE);
+    // in the userinfo for the server's g_clickTime: who leads by eye keeps the timing they know
+    cg_remotePrediction = cgi.Cvar_Get("cg_remotePrediction", "1", CVAR_ARCHIVE | CVAR_USERINFO);
     // the most ping compensated for, ms (0: all of it); the rest of the lead, the
     // interpolation buffer and the wait for the server frame, is always in
     cg_remotePredictionMaxLead = cgi.Cvar_Get("cg_remotePredictionMaxLead", "0", CVAR_ARCHIVE);
@@ -965,7 +966,8 @@ Drawing
 static float CG_RP_Lead(void)
 {
     const int max  = cg_remotePredictionMaxLead->integer;
-    float     lead = RP_ClickMean(&s_clickLead);
+    // with the server's g_clickTime a click is as old as the aim, else it waits for the frame too
+    float lead = cgs.clickTime ? RP_AimMean(&s_clickLead) : RP_ClickMean(&s_clickLead);
 
     if (lead < 0) {
         lead = RP_LeadMean(&s_lead, s_server.frameMsec);
@@ -2548,6 +2550,36 @@ qboolean CG_RP_PoseModel(centity_t *cent, const refEntity_t *model, refEntity_t 
     return qtrue;
 }
 
+static vec3_t s_look;       // the view of the last picture, without the recoil
+static bool   s_attackDown; // and whether its newest command held the button
+
+// A click's packet goes out before its picture is drawn, with the last picture's aim. The server
+// fires the click with it (g_clickTime), so what the mouse did since is added
+void CG_RP_ClickAngles(vec3_t eyeAngles)
+{
+    usercmd_t cmd;
+
+    if (!cgs.clickTime || !s_frameActive || s_attackDown || !cgi.GetUserCmd(cgi.GetCurrentCmdNumber(), &cmd)
+        || !(cmd.buttons & BUTTON_ATTACKLEFT)) {
+        return;
+    }
+    cgi.GetViewUserCmd(&cmd);
+    for (int i = 0; i < 3; i++) {
+        eyeAngles[i] += AngleSubtract(SHORT2ANGLE(cmd.angles[i]), s_look[i]);
+    }
+}
+
+static void CG_RP_ClickLook(void)
+{
+    usercmd_t cmd;
+
+    s_attackDown = cgi.GetUserCmd(cgi.GetCurrentCmdNumber(), &cmd) && (cmd.buttons & BUTTON_ATTACKLEFT);
+    cgi.GetViewUserCmd(&cmd);
+    for (int i = 0; i < 3; i++) {
+        s_look[i] = SHORT2ANGLE(cmd.angles[i]);
+    }
+}
+
 // The shooter's lead from our own commands: each one made since the last
 // picture with the time of the frame that made it (cl_movefps makes commands
 // in frames of their own between pictures; a late frame makes them itself),
@@ -2632,6 +2664,7 @@ void CG_RP_BeginFrame(void)
     s_place       = cg_remotePredictionPlace->integer != 0;
     s_frameActive = CG_RP_Active();
     s_frameLead   = s_frameActive ? CG_RP_Lead() : -1;
+    CG_RP_ClickLook();
 
     // the client lets neither the time nor its part go back; a new game's does
     s_frameMsec   = (float)Com_Clamp(0, 1000, (float)((double)cg.time + fraction - s_frameMoment));

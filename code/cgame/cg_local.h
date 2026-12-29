@@ -440,6 +440,7 @@ extern "C" {
         int        maxclients;
         int        serverFrameMsec; // parsed sv_fps, independent of the local command rate
         qboolean   evenMoves;       // g_evenMoves: the server runs players' commands at their usual delay
+        qboolean   clickTime;       // g_clickTime: the server judges a click's shot as of the click
         int        cinematic;
         int        mapChecksum;
         qboolean   useMapChecksum;

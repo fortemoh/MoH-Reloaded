@@ -4200,6 +4200,7 @@ void Player::ClientMove(usercmd_t *ucmd)
     m_fLastDeltaTime = level.time;
 
     TouchStuff(&pm);
+    NoteClickBody(ucmd->serverTime, origin);
 }
 
 void Player::VehicleMove(usercmd_t *ucmd)
@@ -4607,6 +4608,10 @@ void Player::ClientThink(void)
         m_vViewAng[0] = current_eyeinfo->angles[0];
         m_vViewAng[1] = current_eyeinfo->angles[1];
         m_vViewAng[2] = 0.0f;
+
+        if (new_buttons & BUTTON_ATTACKLEFT) {
+            NoteClick();
+        }
     }
 
     VectorCopy(m_vViewPos, client->ps.vEyePos);
@@ -4778,6 +4783,7 @@ void Player::RefreshClockEyePos(int clock, int frameMsec, bool ranStep)
                 SetMoveSpeed(&pm.cmd, onGround);
                 Pmove(&pm);
                 onGround = client->ps.groundEntityNum != ENTITYNUM_NONE;
+                NoteClickBody(previewSteps[k].serverTime, Vector(pm.ps->origin));
             }
             eyeBody            = Vector(pm.ps->origin[0], pm.ps->origin[1], pm.ps->origin[2]);
             client->newestMove = client->ps;
@@ -4888,6 +4894,63 @@ bool Player::LeftMoveClock(void) const
 {
     return movecontrol > MOVECONTROL_USER_MOVEANIM || origin != m_clockOrigin
         || velocity != m_clockVelocity || viewheight != m_clockViewheight;
+}
+
+/*
+==============
+ClickShot
+
+Added in Reloaded
+A click waits up to a whole server frame for its shot, while the aim that frame has is new. A client
+can draw the others for one of the two only, so a click's shot is judged as of the click: with its
+own aim, from where its command had them, and with the others back where they were then (OriginAgo).
+Returns how many ms ago that is, by the newest command.
+The frame alone decides whether the gun fires. A held button shoots with the newest aim, as before,
+and so does everybody whose client doesn't draw the others where shots find them.
+==============
+*/
+int Player::ClickShot(Vector& pos, Vector& forward, Vector& right, Vector& up) const
+{
+    if (!m_clickTime) {
+        return 0;
+    }
+
+    pos = m_clickBody + m_clickOfs;
+    AngleVectors(m_clickAng, forward, right, up);
+    return Q_min(last_ucmd.serverTime - m_clickTime, level.intframetime);
+}
+
+void Player::NoteClick(void)
+{
+    if (g_gametype->integer == GT_SINGLE_PLAYER
+        || !atoi(Info_ValueForKey(client->pers.userinfo, "cg_remotePrediction"))) {
+        return;
+    }
+
+    m_clickTime = current_ucmd->serverTime;
+    m_clickAng  = m_vViewAng;
+    m_clickOfs  = m_vViewPos - origin;
+    m_clickBody = origin;
+}
+
+// Their commands up to the click's take the body there
+void Player::NoteClickBody(int commandTime, const Vector& body)
+{
+    if (commandTime <= m_clickTime) {
+        m_clickBody = body;
+    }
+}
+
+// Where they were that long before this server frame, on the way from where the last one left them
+Vector Player::OriginAgo(int ago) const
+{
+    const Vector way = m_frameOrigin - origin;
+
+    // farther than anybody moves in a frame: a spawn or a teleport
+    if (way.lengthSquared() > Square(100)) {
+        return origin;
+    }
+    return origin + way * ((float)ago / level.intframetime);
 }
 
 void Player::Think(void)
@@ -8116,6 +8179,9 @@ void Player::EndFrame(void)
             client->newestMove.commandTime = 0;
         }
     }
+
+    m_frameOrigin = origin;
+    m_clickTime   = 0;
 }
 
 void Player::GotKill(Event *ev)

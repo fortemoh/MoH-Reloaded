@@ -41,6 +41,8 @@ void CG_RP_ServerRestart(void);
 void CG_RP_ModelChanged(int index);
 // once a frame, after CG_ProcessSnapshots: reads the snapshots that came since
 void CG_RP_BeginFrame(void);
+// turns the last picture's eye angles into a click's own for the packet that carries it
+void CG_RP_ClickAngles(vec3_t eyeAngles);
 // after an entity's stock position is worked out: keeps it in netLerpOrigin
 // (for collision) and draws another player where the prediction has them
 void CG_RP_UpdateEntity(centity_t *cent);

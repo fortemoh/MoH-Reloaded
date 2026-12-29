@@ -396,6 +396,8 @@ typedef struct {
     float     weight[64];
     float     filtered;             // valid with at least four samples
     int       count, next;
+    float     aim[64];              // and how long the newest command's aim waited in each
+    float     filteredAim;
 } rpClickLead_t;
 
 void RP_ClickReset(rpClickLead_t *l);
@@ -417,6 +419,8 @@ void RP_ClickFrame(rpClickLead_t *l, int time, float fraction, int interval, int
 void RP_ClickAck(rpClickLead_t *l, int serverTime, int commandTime);
 // the time from the picture to the frame that fires, the mean of the recent snapshots, or -1
 float RP_ClickMean(const rpClickLead_t *l);
+// the same for the newest aim the frame has, which a held button fires with
+float RP_AimMean(const rpClickLead_t *l);
 
 #ifdef __cplusplus
 }

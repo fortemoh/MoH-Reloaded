@@ -312,7 +312,8 @@ float BulletAttack
 	float    bulletthroughwood,
 	float    bulletthroughmetal,
 	Weapon*  weap,
-	float    tracerspeed
+	float    tracerspeed,
+	int      ago = 0 // the players are hit where they were that many ms before this server frame
 	);
 
 void FakeBulletAttack

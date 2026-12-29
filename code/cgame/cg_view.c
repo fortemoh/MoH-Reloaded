@@ -791,6 +791,7 @@ void CG_EyeAngles(vec3_t *o_vAngles)
     (*o_vAngles)[1] = cg.refdefViewAngles[1];
     (*o_vAngles)[2] = cg.refdefViewAngles[2];
     CG_ViewKick_Eyes(*o_vAngles);
+    CG_RP_ClickAngles(*o_vAngles);
 }
 
 float CG_SensitivityScale()

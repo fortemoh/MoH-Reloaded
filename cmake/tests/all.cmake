@@ -21,6 +21,7 @@ include(tests/crate)
 include(tests/ladder)
 include(tests/stufftext_filter)
 include(tests/playermove)
+include(tests/click_shot)
 include(tests/self_predict)
 include(tests/snapshot_own_entity)
 

@@ -1384,6 +1384,26 @@ static void check_click_lead(
     }
     expect_true(RP_ClickMean(&l) > 0, "a lead from our own commands");
     expect_near(RP_ClickMean(&l), truth / weight, tolerance, "the lead of our own commands is what clicks wait");
+    // the aim's own delay by hand: a server frame fires with the view of the newest command it has,
+    // which is the picture drawn before the frame that made that command
+    {
+        double sum = 0;
+        int    n = 0, c = 0, g = 0;
+
+        for (int S = (serverFrame - 50) - 63 * 50; S <= serverFrame - 50; S += 50) {
+            while (c + 1 < cmds && arrival[c + 1] <= S) {
+                c++;
+            }
+            while (g + 1 < frames && frame[g + 1] < made[c] - 0.0001) {
+                g++;
+            }
+            sum += S - picture[g]; // (a frame that only makes commands shows the picture before it)
+            n++;
+        }
+        expect_true(RP_AimMean(&l) > 0, "the aim's delay from our own commands");
+        expect_near(RP_AimMean(&l), sum / n, tolerance > 1 ? 4 : 1.0, "the aim's delay is what the newest view waits");
+        expect_true(RP_AimMean(&l) < RP_ClickMean(&l), "the newest view is younger than the average click");
+    }
 }
 
 // snapshots lost on the way: a picture every 10 ms, its click in the command
@@ -1443,6 +1463,7 @@ static void test_click_lead(void)
 
     RP_ClickReset(&l);
     expect_true(RP_ClickMean(&l) < 0, "no lead before any ack");
+    expect_true(RP_AimMean(&l) < 0, "no aim's delay before any ack");
     for (int cmdFrames = 0; cmdFrames <= 1; cmdFrames++) {
         check_click_lead(1000.0 / 30, 70, 0, cmdFrames, 0.3, 0.05);
         check_click_lead(1000.0 / 60, 70, 0, cmdFrames, 0.3, 0.05);

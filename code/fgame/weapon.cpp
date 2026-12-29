@@ -1480,6 +1480,12 @@ void Weapon::Shoot(Event *ev)
                     ownerPtr                    = turretGun->GetRemoteOwner();
                 }
 
+                // Added in Reloaded: a click's shot is judged as of the click
+                int ago = 0;
+                if (mode == FIRE_PRIMARY && owner && owner->IsSubclassOfPlayer() && !IsSubclassOfTurretGun()) {
+                    ago = static_cast<Player *>(owner.Pointer())->ClickShot(pos, forward, right, up);
+                }
+
                 BulletAttack(
                     pos,
                     vBarrel,
@@ -1500,7 +1506,8 @@ void Weapon::Shoot(Event *ev)
                     bulletthroughwood[mode],
                     bulletthroughmetal[mode],
                     this,
-                    tracerspeed[mode]
+                    tracerspeed[mode],
+                    ago
                 );
             }
             break;

@@ -2155,6 +2155,52 @@ Vector BulletSpread(const Vector& right, const Vector& up, const Vector& spread)
     return right * (radius * cosf(angle) * spread.x) + up * (radius * sinf(angle) * spread.y);
 }
 
+// Puts the players where they were that many ms before this server frame, with 0 where they are
+static void PlacePlayers(int ago)
+{
+    for (int i = 0; i < game.maxclients; i++) {
+        gentity_t *ent = &g_entities[i];
+
+        if (!ent->inuse || !ent->entity || !ent->r.linked) {
+            continue;
+        }
+
+        const Vector place = static_cast<Player *>(ent->entity)->OriginAgo(ago);
+        if (place != ent->s.origin) {
+            place.copyTo(ent->s.origin);
+            gi.linkentity(ent);
+        }
+    }
+}
+
+// A click's bullet finds the players where they were at the click (Player::ClickShot). Who has
+// reached cover since is judged where they are, as anybody is for a held button's
+static trace_t
+BulletAttack_Trace(const Vector& start, const Vector& end, Entity *passent, int mask, const char *reason, int ago)
+{
+    if (ago > 0) {
+        PlacePlayers(ago);
+        const trace_t trace = G_Trace(start, vec_zero, vec_zero, end, passent, mask, false, reason, true);
+        PlacePlayers(0);
+
+        if (!trace.ent || !trace.ent->client) {
+            return trace;
+        }
+
+        // the same spot on them, now
+        const Player *hit   = static_cast<Player *>(trace.ent->entity);
+        const Vector  spot  = Vector(trace.endpos) + hit->origin - hit->OriginAgo(ago);
+        const trace_t cover = G_Trace(start, vec_zero, vec_zero, spot, passent, MASK_SHOT, false, reason, true);
+
+        if (cover.fraction == 1.0f || cover.ent == trace.ent
+            || (cover.surfaceFlags & (SURF_FOLIAGE | SURF_GLASS | SURF_PUDDLE | SURF_PAPER))) {
+            return trace;
+        }
+    }
+
+    return G_Trace(start, vec_zero, vec_zero, end, passent, mask, false, reason, true);
+}
+
 float BulletAttack(
     Vector  start,
     Vector  vBarrel,
@@ -2175,7 +2221,8 @@ float BulletAttack(
     float   bulletthroughwood,
     float   bulletthroughmetal,
     Weapon *weap,
-    float   tracerspeed
+    float   tracerspeed,
+    int     ago
 )
 {
     Vector  vDir;
@@ -2251,26 +2298,15 @@ float BulletAttack(
             while (trace.fraction < 1.0f) {
                 Vector vDeltaTrace;
 
-                trace = G_Trace(
-                    vTraceStart, vec_zero, vec_zero, vTraceEnd, newowner, MASK_SHOT_TRIG, false, "BulletAttack", true
-                );
+                trace = BulletAttack_Trace(vTraceStart, vTraceEnd, newowner, MASK_SHOT_TRIG, "BulletAttack", ago);
 
                 vTmpEnd = trace.endpos;
 
                 if (bThroughThing) {
                     bThroughThing = qfalse;
 
-                    tracethrough = G_Trace(
-                        vTmpEnd,
-                        vec_zero,
-                        vec_zero,
-                        vTraceStart + vDir * -4,
-                        newowner,
-                        MASK_SHOT,
-                        qfalse,
-                        "BulletAttack2",
-                        qtrue
-                    );
+                    tracethrough =
+                        BulletAttack_Trace(vTmpEnd, vTraceStart + vDir * -4, newowner, MASK_SHOT, "BulletAttack2", ago);
 
                     if (!(tracethrough.surfaceFlags & (SURF_FOLIAGE | SURF_GLASS | SURF_PUDDLE | SURF_PAPER))
                         && (!(tracethrough.surfaceFlags & SURF_WOOD) || !bulletthroughwood)
