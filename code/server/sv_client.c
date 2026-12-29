@@ -2333,6 +2333,14 @@ void SV_ExecuteClientMessage( client_t *cl, msg_t *msg ) {
 
 void SV_KickClientForReason(client_t *cl, const char *reason)
 {
+    if (cl->state < CS_CONNECTED) {
+        return;
+    }
+    if (cl->netchan.remoteAddress.type == NA_LOOPBACK) {
+        Com_Printf("Cannot kick host player\n");
+        return;
+    }
+
     if (reason) {
         // Send the kick message to the client
         NET_OutOfBandPrint(NS_SERVER, cl->netchan.remoteAddress, "droperror\nKicked from server for:\n%s", reason
@@ -2351,6 +2359,7 @@ void SV_KickClientForReason(client_t *cl, const char *reason)
 
         SV_DropClient(cl, "was kicked");
     }
+    cl->lastPacketTime = svs.time;
 }
 
 unsigned int SV_Client_GetNumPendingCommands(client_t *cl)
