@@ -48,7 +48,7 @@ static const char *whiteListedVariables[] = {
 //
 // List of variables allowed to be changed by the server
 //
-static const char *whiteListedLocalServerVariables[] = {"ui_hidemouse", "ui_showmouse", "cg_marks_add"};
+static const char *whiteListedLocalServerVariables[] = {"cg_marks_add"};
 
 //
 // List of commands allowed to be executed by the server
@@ -64,6 +64,7 @@ static const char *whiteListedCommands[] = {
     "globalwidgetcommand", // used for mods adding custom HUDs
     "ui_addhud",
     "ui_removehud",
+    "ui_hud",
     "echo", // to print stuff client-side
 
     //
@@ -101,7 +102,9 @@ static const char *whiteListedLocalServerCommands[] = {
     "disconnect",
 
     "showmenu",
-    "hidemenu"
+    "hidemenu",
+    "ui_hidemouse",
+    "ui_showmouse"
 };
 
 /*
@@ -198,6 +201,12 @@ static qboolean CG_IsCommandAllowed(const char *name)
     //
     // Test variables
     //
+    // Cmd_ExecuteString resolves commands and aliases before cvars, so refuse
+    // any bare variable invocation whose name collides with a command or alias.
+    if (cgi.Cmd_Exists && cgi.Cmd_Exists(name)) {
+        return qfalse;
+    }
+
     if (CG_IsVariableAllowed(name)) {
         return qtrue;
     }
@@ -271,6 +280,76 @@ a command to run, or links a widget to a cvar that it then writes, is checked
 as the command or the set would be
 ====================
 */
+// Safe presentation, layout, styling, HUD stat, and sound events allowed over
+// remote globalwidgetcommand. Command-setting events (stuffcommand, hovercommand,
+// mouseawaycommand, checked_command, unchecked_command, showcommand, hidecommand,
+// additem, addconfigstringitem, addpopup), synthetic input/interaction events
+// (*_mouse_*, button_pressed, mouse_entered/exited/moved, autoinc/autodec,
+// listbase_item_*), and widget destruction/lifecycle events (immediateremove,
+// remove, delete, floatingwindow_close_pressed, widget_destroyed, deactivated,
+// Listener script/thread events) are all refused by default.
+static const char *const allowedWidgetEvents[] = {
+    "hide", "enable", "disable", "fadein", "fadesequence",
+    "title", "font", "bgcolor", "fgcolor", "borderstyle", "bordercolor",
+    "shader", "tileshader", "hovershader", "pressedshader",
+    "checked_shader", "unchecked_shader",
+    "leftshader", "rightshader", "thumbshader",
+    "menushader", "selmenushader",
+    "highlight_bgcolor", "highlight_fgcolor",
+    "popup_bgcolor", "popup_fgcolor", "popup_highlight_bgcolor", "popup_highlight_fgcolor",
+    "textalign", "dontlocalize", "shadow", "shape", "drawcache", "outlinedtext",
+    "size", "rect", "align", "anchor", "direction", "stretch", "virtualres",
+    "noparentclip", "noparentadjust", "ordernumber",
+    "flowafter", "flowbefore", "flowbelow", "fitbelow", "fitwidth", "moveif",
+    "bgfill", "fullscreen",
+    "enabledcvar", "scalecvar", "rotatecvar", "alphacvar", "colorcvar", "widthcvar",
+    "linkstring", "linkcvartoshader",
+    "playerstat", "playerstatalpha", "playerstatconfigstring", "maxplayerstat", "itemstat",
+    "statbar", "statbar_shader", "statbar_shader_flash", "statbar_shader_marker",
+    "statbar_tileshader", "statbar_tileshader_flash",
+    "statbar_endangles", "statbar_needlewidth", "statbar_rotatorsize",
+    "rendermodel", "modeloffset", "modelrotateoffset", "modelangles",
+    "modelscale", "modelanim", "modelaspect", "modelstudio",
+    "feed", "boldfont", "fromtop", "team", "icons", "countfont",
+    "setrange", "slidertype", "stepsize", "deleteallitems",
+    "stopsound", "clicksound", "hoversound", "oneshotsound",
+};
+
+static qboolean CG_IsAllowedWidgetEventName(const char *name)
+{
+    size_t i;
+
+    for (i = 0; i < ARRAY_LEN(allowedWidgetEvents); i++) {
+        if (!Q_stricmp(name, allowedWidgetEvents[i])) {
+            return qtrue;
+        }
+    }
+    return qfalse;
+}
+
+static qboolean CG_IsWidgetEventAllowed(const char *tok, const char *p, qboolean allowDelay)
+{
+    char arg[MAX_STRING_CHARS];
+
+    // Listener::CommandDelay posts <event> [args...] after <delay> seconds;
+    // require an explicit target event and validate it with the same rules (no nesting).
+    if (!Q_stricmp(tok, "commanddelay")) {
+        if (!allowDelay) {
+            return qfalse;
+        }
+        if (!CG_StatementToken(&p, arg) || !CG_StatementToken(&p, arg)) {
+            return qfalse;
+        }
+        return CG_IsWidgetEventAllowed(arg, p, qfalse);
+    }
+
+    if (!Q_stricmp(tok, "linkcvar")) {
+        return CG_StatementToken(&p, arg) && CG_IsSetVariableAllowed(arg, 0);
+    }
+
+    return CG_IsAllowedWidgetEventName(tok);
+}
+
 static qboolean CG_IsWidgetCommandAllowed(const char *p)
 {
     char tok[MAX_STRING_CHARS];
@@ -280,25 +359,25 @@ static qboolean CG_IsWidgetCommandAllowed(const char *p)
         return qtrue;
     }
 
-    if (!Q_stricmp(tok, "stuffcommand") || !Q_stricmp(tok, "hovercommand")
-        || !Q_stricmp(tok, "mouseawaycommand") || !Q_stricmp(tok, "checked_command")
-        || !Q_stricmp(tok, "unchecked_command") || !Q_stricmp(tok, "hidecommand")
-        || !Q_stricmp(tok, "showcommand") || !Q_stricmp(tok, "addpopup")) {
-        return qfalse;
-    }
+    return CG_IsWidgetEventAllowed(tok, p, qtrue);
+}
 
-    if (!Q_stricmp(tok, "additem") || !Q_stricmp(tok, "addconfigstringitem")) {
-        if (!CG_StatementToken(&p, tok)) {
-            return qtrue;
-        }
-        if (CG_StatementToken(&p, tok) && tok[0]) {
-            return qfalse;
-        }
+static qboolean CG_IsScreenshotAllowed(const char *p)
+{
+    char tok[MAX_STRING_CHARS];
+
+    if (!CG_StatementToken(&p, tok)) {
         return qtrue;
     }
 
-    if (!Q_stricmp(tok, "linkcvar")) {
-        return CG_StatementToken(&p, tok) && CG_IsSetVariableAllowed(tok, 0);
+    // Reject path separators / traversal / command-injection characters
+    // (prevents overwriting savegames/configs or breaking out of centerprint)
+    // and reject explicit width/height resample arguments over stufftext.
+    if (strpbrk(tok, "/\\:\";\n\r") || strstr(tok, "..")) {
+        return qfalse;
+    }
+    if (CG_StatementToken(&p, tok)) {
+        return qfalse;
     }
 
     return qtrue;
@@ -378,7 +457,7 @@ qboolean CG_IsStatementAllowed(char *cmd)
             char type;
 
             if (Q_stricmp(name, "append")) {
-                type = name[3];
+                type = (char)tolower((unsigned char)name[3]);
             } else {
                 type = 0;
             }
@@ -402,6 +481,10 @@ qboolean CG_IsStatementAllowed(char *cmd)
             }
 
             if (!Q_stricmp(name, "globalwidgetcommand") && !CG_IsWidgetCommandAllowed(p)) {
+                return qfalse;
+            }
+
+            if ((!Q_stricmp(name, "screenshot") || !Q_stricmp(name, "screenshotJPEG")) && !CG_IsScreenshotAllowed(p)) {
                 return qfalse;
             }
         }

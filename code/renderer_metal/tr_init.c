@@ -585,17 +585,29 @@ R_WriteResampledScreenShot
 Resamples a full-screen readback to destWidth x destHeight. Levelshots are the 128*128 case.
 ====================
 */
+#define MAX_SCREENSHOT_SIZE 8192
+
 static void R_WriteResampledScreenShot( byte *source, int width, int height, void *arg ) {
 	screenshotJob_t	*job = arg;
 	byte		*buffer;
 	byte		*src, *dst;
 	int			destwidth = job->destWidth, destheight = job->destHeight;
+	size_t		count;
 	int			x, y;
 	int			r, g, b;
 	float		xScale, yScale;
 	int			xx, yy;
 
-	buffer = ri.Hunk_AllocateTempMemory(destheight * destwidth * 3 + 18);
+	if ( width <= 0 || height <= 0 || destwidth <= 0 || destheight <= 0
+		|| destwidth > MAX_SCREENSHOT_SIZE || destheight > MAX_SCREENSHOT_SIZE ) {
+		return;
+	}
+
+	count = (size_t)destheight * (size_t)destwidth * 3;
+	buffer = ri.Hunk_AllocateTempMemory( (int)(count + 18) );
+	if ( !buffer ) {
+		return;
+	}
 	Com_Memset (buffer, 0, 18);
 	buffer[2]  = 2;		// uncompressed type
 	buffer[12] = destwidth & 255;
@@ -611,15 +623,22 @@ static void R_WriteResampledScreenShot( byte *source, int width, int height, voi
 		for ( x = 0 ; x < destwidth ; x++ ) {
 			r = g = b = 0;
 			for ( yy = 0 ; yy < 3 ; yy++ ) {
+				int sy = (int)((y*3 + yy) * yScale);
+				if ( sy >= height ) {
+					sy = height - 1;
+				}
 				for ( xx = 0 ; xx < 4 ; xx++ ) {
-					src = source + (3 * width) * (int)((y*3 + yy) * yScale) +
-						3 * (int) ((x*4 + xx) * xScale);
+					int sx = (int)((x*4 + xx) * xScale);
+					if ( sx >= width ) {
+						sx = width - 1;
+					}
+					src = source + 3 * (size_t)width * (size_t)sy + 3 * (size_t)sx;
 					r += src[0];
 					g += src[1];
 					b += src[2];
 				}
 			}
-			dst = buffer + 18 + 3 * ( y * destwidth + x );
+			dst = buffer + 18 + 3 * ( (size_t)y * (size_t)destwidth + (size_t)x );
 			dst[0] = b / 12;
 			dst[1] = g / 12;
 			dst[2] = r / 12;
@@ -628,10 +647,10 @@ static void R_WriteResampledScreenShot( byte *source, int width, int height, voi
 
 	// gamma correct
 	if ( glConfig.deviceSupportsGamma ) {
-		R_GammaCorrect( buffer + 18, destheight * destwidth * 3 );
+		R_GammaCorrect( buffer + 18, (int)count );
 	}
 
-	ri.FS_WriteFile( job->fileName, buffer, destheight * destwidth * 3 + 18 );
+	ri.FS_WriteFile( job->fileName, buffer, (int)(count + 18) );
 
 	ri.Hunk_FreeTempMemory( buffer );
 
@@ -714,15 +733,31 @@ void R_ScreenShot_f(void) {
 	if (ri.Cmd_Argc() >= 2 && !silent) {
 		// explicit filename
 		const char* name = ri.Cmd_Argv(1);
+		if (!name[0] || name[0] == '/' || strstr(name, "..") || strpbrk(name, "\\:\";\n\r")) {
+			ri.Printf(PRINT_ALL, "ScreenShot: invalid filename\n");
+			return;
+		}
 		if (strchr(name, '/')) {
+			if (strlen(name) >= sizeof(checkname) || !COM_CompareExtension(name, ".tga")) {
+				ri.Printf(PRINT_ALL, "ScreenShot: invalid filename\n");
+				return;
+			}
 			Q_strncpyz(checkname, name, sizeof(checkname));
 		} else {
-			Com_sprintf(checkname, MAX_OSPATH, "screenshots/%s.tga", ri.Cmd_Argv(1));
+			if (strlen(name) + sizeof("screenshots/.tga") > sizeof(checkname)) {
+				ri.Printf(PRINT_ALL, "ScreenShot: invalid filename\n");
+				return;
+			}
+			Com_sprintf(checkname, sizeof(checkname), "screenshots/%s.tga", name);
 		}
 
 		if (ri.Cmd_Argc() > 2) {
 			width = atoi(ri.Cmd_Argv(2));
 			height = atoi(ri.Cmd_Argv(3));
+			if (width <= 0 || height <= 0 || width > MAX_SCREENSHOT_SIZE || height > MAX_SCREENSHOT_SIZE) {
+				ri.Printf(PRINT_ALL, "ScreenShot: invalid dimensions\n");
+				return;
+			}
 		}
 	} else {
 		// scan for a free filename
@@ -755,7 +790,7 @@ void R_ScreenShot_f(void) {
 		R_TakeScreenshot(0, 0, glConfig.vidWidth, glConfig.vidHeight, checkname, qfalse);
 
 		if (!silent) {
-			char message[64];
+			char message[MAX_OSPATH + 64];
 
 			Com_sprintf(message, sizeof(message), "centerprint \"%s %s\"\n", ri.LV_ConvertString("Wrote"), checkname);
 			ri.Cmd_ExecuteText(EXEC_NOW, message);
@@ -788,7 +823,13 @@ void R_ScreenShotJPEG_f (void) {
 
 	if ( ri.Cmd_Argc() == 2 && !silent ) {
 		// explicit filename
-		Com_sprintf( checkname, MAX_OSPATH, "screenshots/%s.jpg", ri.Cmd_Argv( 1 ) );
+		const char *name = ri.Cmd_Argv( 1 );
+		if ( !name[0] || strstr( name, ".." ) || strpbrk( name, "/\\:\";\n\r" )
+			|| strlen( name ) + sizeof( "screenshots/.jpg" ) > sizeof( checkname ) ) {
+			ri.Printf( PRINT_ALL, "ScreenShot: invalid filename\n" );
+			return;
+		}
+		Com_sprintf( checkname, sizeof( checkname ), "screenshots/%s.jpg", name );
 	} else {
 		// scan for a free filename
 

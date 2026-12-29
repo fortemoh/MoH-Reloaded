@@ -746,7 +746,8 @@ fileHandle_t FS_BaseDir_FOpenFileWrite_HomeConfig( const char *filename );
 fileHandle_t FS_BaseDir_FOpenFileWrite_HomeData( const char *filename );
 fileHandle_t FS_BaseDir_FOpenFileWrite_HomeState( const char *filename );
 long		FS_BaseDir_FOpenFileRead( const char *filename, fileHandle_t *fp );
-void	FS_BaseDir_Rename_HomeData( const char *from, const char *to, qboolean safe );
+qboolean	FS_BaseDir_Rename_HomeData( const char *from, const char *to, qboolean safe );
+void	FS_BaseDir_Remove_HomeData( const char *filename );
 void	FS_CanonicalFilename( char *filename );
 
 long	FS_FOpenFileRead(const char* filename, fileHandle_t* file, qboolean uniqueFILE, qboolean quiet);
@@ -766,6 +767,7 @@ size_t	FS_Read( void *buffer, size_t len, fileHandle_t f );
 // properly handles partial reads and reads from other dlls
 
 void	FS_FCloseFile( fileHandle_t f );
+int		FS_FCloseFileChecked( fileHandle_t f );
 // note: you can't just fclose from another DLL, due to MS libc issues
 
 long		FS_ReadFileEx(const char* qpath, void** buffer, qboolean quiet);

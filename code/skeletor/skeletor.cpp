@@ -541,7 +541,7 @@ void skeletor_c::SetPose(
 
         // Added in 2.0.
         //  Validate the index number
-        if (currentFrame.index < 0 || currentFrame.index > m_Tiki->a->num_anims) {
+        if (currentFrame.index < 0 || currentFrame.index >= m_Tiki->a->num_anims) {
             continue;
         }
 
@@ -2379,9 +2379,9 @@ float skeletor_c::GetCentroidRadius(float *centroid)
     return m_frameRadius;
 }
 
-int skeletor_c::GetMorphWeightFrame(int index, float time, int *data)
+int skeletor_c::GetMorphWeightFrame(int index, float time, int *data, int maxTargets)
 {
-    return GetMorphWeightFrame(data);
+    return GetMorphWeightFrame(data, maxTargets);
 }
 
 float DecodeFrameValue(skanChannelHdr *channelFrames, int desiredFrameNum)
@@ -2422,7 +2422,7 @@ float DecodeFrameValue(skanChannelHdr *channelFrames, int desiredFrameNum)
     return foundFrame->pChannelData[0];
 }
 
-int skeletor_c::GetMorphWeightFrame(int *data)
+int skeletor_c::GetMorphWeightFrame(int *data, int maxTargets)
 {
     int   numTargets;
     int   animChannelNum;
@@ -2433,7 +2433,7 @@ int skeletor_c::GetMorphWeightFrame(int *data)
 
     numTargets = m_morphTargetList.NumChannels();
 
-    if (!numTargets) {
+    if (!numTargets || numTargets > maxTargets) {
         return 0;
     }
 

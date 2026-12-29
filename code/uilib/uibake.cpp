@@ -380,7 +380,7 @@ static void Bake_Fill(byte *mask, int w, int h)
 {
     stbtt__bitmap bm;
 
-    memset(mask, 0, w * h);
+    memset(mask, 0, (size_t)w * (size_t)h);
     if (bake_path.empty()) {
         return;
     }
@@ -1578,18 +1578,18 @@ static void Bake_Layer(uiCanvas_t *cv, const char *text)
 // a shape's texels (on any thread)
 static void Bake_ShapeTexels(const std::vector<std::string>& layers, int w, int h, float scale, std::vector<byte>& out)
 {
-    uiCanvas_t cv;
-    int        i;
+    const size_t pixels = (size_t)w * (size_t)h;
+    uiCanvas_t   cv;
 
-    out.assign(w * h * 4, 0);
+    out.assign(pixels * 4, 0);
     cv.w     = w;
     cv.h     = h;
     cv.scale = scale;
-    cv.px.assign(w * h * 4, 0.0f);
+    cv.px.assign(pixels * 4, 0.0f);
     for (const std::string& l : layers) {
         Bake_Layer(&cv, l.c_str());
     }
-    for (i = 0; i < w * h; i++) {
+    for (size_t i = 0; i < pixels; i++) {
         const float *p = &cv.px[i * 4];
         const float  a = p[3];
 
@@ -1599,17 +1599,17 @@ static void Bake_ShapeTexels(const std::vector<std::string>& layers, int w, int 
         out[i * 4 + 3] = (byte)(Q_min(1.0f, a) * 255.0f + 0.5f);
     }
     // a texel left clear takes the color of one beside it: no dark fringe when drawn turned
-    for (i = 0; i < w * h; i++) {
+    for (size_t i = 0; i < pixels; i++) {
         static const int dx[4] = {1, -1, 0, 0}, dy[4] = {0, 0, 1, -1};
 
         if (out[i * 4 + 3]) {
             continue;
         }
         for (int k = 0; k < 4; k++) {
-            const int x = i % w + dx[k], y = i / w + dy[k];
+            const int x = (int)(i % (size_t)w) + dx[k], y = (int)(i / (size_t)w) + dy[k];
 
-            if (x >= 0 && y >= 0 && x < w && y < h && out[(y * w + x) * 4 + 3]) {
-                memcpy(&out[i * 4], &out[(y * w + x) * 4], 3);
+            if (x >= 0 && y >= 0 && x < w && y < h && out[((size_t)y * (size_t)w + (size_t)x) * 4 + 3]) {
+                memcpy(&out[i * 4], &out[((size_t)y * (size_t)w + (size_t)x) * 4], 3);
                 break;
             }
         }
@@ -1691,6 +1691,9 @@ static qhandle_t Bake_Shape(const std::string& key, const char *image, const cha
 
 void UI_BakeTexels(const char *const *layers, int numLayers, int w, int h, float scale, byte *out)
 {
+    if (w <= 0 || h <= 0 || w > 4096 || h > 4096 || numLayers <= 0) {
+        return;
+    }
     const std::vector<std::string> lines(layers, layers + numLayers);
     std::vector<byte>              t;
 
@@ -1707,7 +1710,7 @@ qhandle_t UI_BakeShape(const char *key, const char *const *layers, int numLayers
     const int   sequence = uii.GetRefSequence();
     std::string k = key;
 
-    if (w <= 0 || h <= 0 || numLayers <= 0) {
+    if (w <= 0 || h <= 0 || w > 4096 || h > 4096 || numLayers <= 0) {
         return 0;
     }
     if (shapeSequence != sequence) {

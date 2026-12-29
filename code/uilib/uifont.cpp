@@ -177,9 +177,12 @@ void UIFont::PrintJustified(
 
         dest = string;
 
-        do {
-            *dest++ = *source++;
-        } while (*source && *source != '\n');
+        while (*source && *source != '\n') {
+            if (dest < string + sizeof(string) - 1) {
+                *dest++ = *source;
+            }
+            source++;
+        }
 
         *dest = 0;
 
@@ -276,9 +279,12 @@ void UIFont::PrintOutlinedJustified(
 
         dest = string;
 
-        do {
-            *dest++ = *source++;
-        } while (*source && *source != '\n');
+        while (*source && *source != '\n') {
+            if (dest < string + sizeof(string) - 1) {
+                *dest++ = *source;
+            }
+            source++;
+        }
 
         *dest = 0;
 

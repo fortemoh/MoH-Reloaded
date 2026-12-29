@@ -161,12 +161,12 @@ public:
     void                             LoadMorphTargetNames(skelHeaderGame_t *modelHeader);
     void                             GetFrame(skelAnimFrame_t *newFrame);
     void                             GetBoneCache(skelBoneCache_t *bones, int numBones) const;
-    int                              GetMorphWeightFrame(int *data);
+    int                              GetMorphWeightFrame(int *data, int maxTargets);
     SkelMat4&                        GetBoneFrame(int boneIndex) const;
     void                             GetFrameBounds(SkelVec3 *, SkelVec3 *);
     float                            GetModelLODRadius();
     bool                             IsBoneOnGround(int boneIndex, float threshold);
-    int                              GetMorphWeightFrame(int index, float time, int *data);
+    int                              GetMorphWeightFrame(int index, float time, int *data, int maxTargets);
     qboolean                         LoadSKB(const char *);
     float                            GetRadius();
     float                            GetCentroidRadius(float *centroid);

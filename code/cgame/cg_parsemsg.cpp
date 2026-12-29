@@ -408,13 +408,16 @@ static void CG_MakeBubbleTrail(const vec3_t i_vStart, const vec3_t i_vEnd, int i
         fMove = fMinMove;
     }
     fDist -= fMove;
-    while (fDist > 0.f) {
+    for (int count = 0; fDist > 0.f && count < 256; count++) {
         VectorMA(vPos, fMove, vDir, vPos);
         sfxManager.MakeEffect_Angles(SFX_WATER_TRAIL_BUBBLE, vPos, vec_zero);
 
         fMove = (16.f + crandom() * 8.f) * alpha;
         if (fMove < fMinMove) {
             fMove = fMinMove;
+        }
+        if (fMove <= 0.f) {
+            break;
         }
         fDist -= fMove;
     }
@@ -1318,6 +1321,17 @@ void CG_MakeVehicleEffect(vec3_t i_vStart, vec3_t i_vEnd, vec3_t i_vDir)
     cgi.R_DebugLine(vFrom, trace.endpos, 1.0, 1.0, 1.0, 1.0);
 }
 
+static bool CG_ReadHudDrawIndex(int *out)
+{
+    int idx = cgi.MSG_ReadByte();
+    if (idx < 0 || idx >= MAX_HUDDRAW_ELEMENTS) {
+        cgi.Error(ERR_DROP, "CG_ParseCGMessage: invalid huddraw index %d", idx);
+        return false;
+    }
+    *out = idx;
+    return true;
+}
+
 void CG_ParseCGMessage_ver_15()
 {
     int    i;
@@ -1600,112 +1614,83 @@ void CG_ParseCGMessage_ver_15()
             break;
 
         case CGM_HUDDRAW_SHADER:
-            iInfo = cgi.MSG_ReadByte();
-            szTmp = cgi.MSG_ReadString();
-            if (iInfo >= 0 && iInfo < MAX_HUDDRAW_ELEMENTS) {
-                Q_strncpyz(
-                    cgi.HudDrawElements[iInfo].shaderName,
-                    szTmp,
-                    sizeof(cgi.HudDrawElements[iInfo].shaderName)
-                );
-                cgi.HudDrawElements[iInfo].string[0]   = 0;
-                cgi.HudDrawElements[iInfo].pFont       = NULL;
-                cgi.HudDrawElements[iInfo].fontName[0] = 0;
-                // set the shader
-                CG_HudDrawShader(iInfo);
+            if (!CG_ReadHudDrawIndex(&iInfo)) {
+                return;
             }
+            Q_strncpyz(
+                cgi.HudDrawElements[iInfo].shaderName,
+                cgi.MSG_ReadString(),
+                sizeof(cgi.HudDrawElements[iInfo].shaderName)
+            );
+            cgi.HudDrawElements[iInfo].string[0]   = 0;
+            cgi.HudDrawElements[iInfo].pFont       = NULL;
+            cgi.HudDrawElements[iInfo].fontName[0] = 0;
+            // set the shader
+            CG_HudDrawShader(iInfo);
             break;
 
         case CGM_HUDDRAW_ALIGN:
-            {
-                int hAlign, vAlign;
-                iInfo  = cgi.MSG_ReadByte();
-                hAlign = cgi.MSG_ReadBits(2);
-                vAlign = cgi.MSG_ReadBits(2);
-                if (iInfo >= 0 && iInfo < MAX_HUDDRAW_ELEMENTS) {
-                    cgi.HudDrawElements[iInfo].iHorizontalAlign = hAlign;
-                    cgi.HudDrawElements[iInfo].iVerticalAlign   = vAlign;
-                }
+            if (!CG_ReadHudDrawIndex(&iInfo)) {
+                return;
             }
+            cgi.HudDrawElements[iInfo].iHorizontalAlign = cgi.MSG_ReadBits(2);
+            cgi.HudDrawElements[iInfo].iVerticalAlign   = cgi.MSG_ReadBits(2);
             break;
 
         case CGM_HUDDRAW_RECT:
-            {
-                int x, y, w, h;
-                iInfo = cgi.MSG_ReadByte();
-                x     = cgi.MSG_ReadShort();
-                y     = cgi.MSG_ReadShort();
-                w     = cgi.MSG_ReadShort();
-                h     = cgi.MSG_ReadShort();
-                if (iInfo >= 0 && iInfo < MAX_HUDDRAW_ELEMENTS) {
-                    cgi.HudDrawElements[iInfo].iX      = x;
-                    cgi.HudDrawElements[iInfo].iY      = y;
-                    cgi.HudDrawElements[iInfo].iWidth  = w;
-                    cgi.HudDrawElements[iInfo].iHeight = h;
-                }
+            if (!CG_ReadHudDrawIndex(&iInfo)) {
+                return;
             }
+            cgi.HudDrawElements[iInfo].iX      = cgi.MSG_ReadShort();
+            cgi.HudDrawElements[iInfo].iY      = cgi.MSG_ReadShort();
+            cgi.HudDrawElements[iInfo].iWidth  = cgi.MSG_ReadShort();
+            cgi.HudDrawElements[iInfo].iHeight = cgi.MSG_ReadShort();
             break;
 
         case CGM_HUDDRAW_VIRTUALSIZE:
-            {
-                qboolean bVirt;
-                iInfo = cgi.MSG_ReadByte();
-                bVirt = cgi.MSG_ReadBits(1);
-                if (iInfo >= 0 && iInfo < MAX_HUDDRAW_ELEMENTS) {
-                    cgi.HudDrawElements[iInfo].bVirtualScreen = bVirt;
-                }
+            if (!CG_ReadHudDrawIndex(&iInfo)) {
+                return;
             }
+            cgi.HudDrawElements[iInfo].bVirtualScreen = cgi.MSG_ReadBits(1);
             break;
 
         case CGM_HUDDRAW_COLOR:
-            {
-                int r, g, b;
-                iInfo = cgi.MSG_ReadByte();
-                r     = cgi.MSG_ReadByte();
-                g     = cgi.MSG_ReadByte();
-                b     = cgi.MSG_ReadByte();
-                if (iInfo >= 0 && iInfo < MAX_HUDDRAW_ELEMENTS) {
-                    cgi.HudDrawElements[iInfo].vColor[0] = r / 255.0;
-                    cgi.HudDrawElements[iInfo].vColor[1] = g / 255.0;
-                    cgi.HudDrawElements[iInfo].vColor[2] = b / 255.0;
-                }
+            if (!CG_ReadHudDrawIndex(&iInfo)) {
+                return;
             }
+            cgi.HudDrawElements[iInfo].vColor[0] = cgi.MSG_ReadByte() / 255.0;
+            cgi.HudDrawElements[iInfo].vColor[1] = cgi.MSG_ReadByte() / 255.0;
+            cgi.HudDrawElements[iInfo].vColor[2] = cgi.MSG_ReadByte() / 255.0;
             break;
 
         case CGM_HUDDRAW_ALPHA:
-            {
-                int a;
-                iInfo = cgi.MSG_ReadByte();
-                a     = cgi.MSG_ReadByte();
-                if (iInfo >= 0 && iInfo < MAX_HUDDRAW_ELEMENTS) {
-                    cgi.HudDrawElements[iInfo].vColor[3] = a / 255.0;
-                }
+            if (!CG_ReadHudDrawIndex(&iInfo)) {
+                return;
             }
+            cgi.HudDrawElements[iInfo].vColor[3] = cgi.MSG_ReadByte() / 255.0;
             break;
 
         case CGM_HUDDRAW_STRING:
-            iInfo = cgi.MSG_ReadByte();
-            szTmp = cgi.MSG_ReadString();
-            if (iInfo >= 0 && iInfo < MAX_HUDDRAW_ELEMENTS) {
-                cgi.HudDrawElements[iInfo].hShader = 0;
-                Q_strncpyz(
-                    cgi.HudDrawElements[iInfo].string, szTmp, sizeof(cgi.HudDrawElements[iInfo].string)
-                );
+            if (!CG_ReadHudDrawIndex(&iInfo)) {
+                return;
             }
+            cgi.HudDrawElements[iInfo].hShader = 0;
+            Q_strncpyz(
+                cgi.HudDrawElements[iInfo].string, cgi.MSG_ReadString(), sizeof(cgi.HudDrawElements[iInfo].string)
+            );
             break;
 
         case CGM_HUDDRAW_FONT:
-            iInfo = cgi.MSG_ReadByte();
-            szTmp = cgi.MSG_ReadString();
-            if (iInfo >= 0 && iInfo < MAX_HUDDRAW_ELEMENTS) {
-                Q_strncpyz(
-                    cgi.HudDrawElements[iInfo].fontName, szTmp, sizeof(cgi.HudDrawElements[iInfo].fontName)
-                );
-                cgi.HudDrawElements[iInfo].hShader       = 0;
-                cgi.HudDrawElements[iInfo].shaderName[0] = 0;
-                // load the font
-                CG_HudDrawFont(iInfo);
+            if (!CG_ReadHudDrawIndex(&iInfo)) {
+                return;
             }
+            Q_strncpyz(
+                cgi.HudDrawElements[iInfo].fontName, cgi.MSG_ReadString(), sizeof(cgi.HudDrawElements[iInfo].fontName)
+            );
+            cgi.HudDrawElements[iInfo].hShader       = 0;
+            cgi.HudDrawElements[iInfo].shaderName[0] = 0;
+            // load the font
+            CG_HudDrawFont(iInfo);
             break;
 
         case CGM_NOTIFY_HIT:
@@ -1777,7 +1762,7 @@ void CG_ParseCGMessage_ver_15()
 
                 VectorSubtract(vEnd, vStart, vForward);
                 fLength = VectorNormalize(vForward);
-                iCount  = fLength / 2.0;
+                iCount  = Q_clamp_int((int)(fLength / 2.0), 0, 256);
 
                 MakeNormalVectors(vForward, vRight, vUp);
 
@@ -2041,112 +2026,83 @@ void CG_ParseCGMessage_ver_6()
             break;
 
         case CGM6_HUDDRAW_SHADER:
-            iInfo = cgi.MSG_ReadByte();
-            szTmp = cgi.MSG_ReadString();
-            if (iInfo >= 0 && iInfo < MAX_HUDDRAW_ELEMENTS) {
-                Q_strncpyz(
-                    cgi.HudDrawElements[iInfo].shaderName,
-                    szTmp,
-                    sizeof(cgi.HudDrawElements[iInfo].shaderName)
-                );
-                cgi.HudDrawElements[iInfo].string[0]   = 0;
-                cgi.HudDrawElements[iInfo].pFont       = NULL;
-                cgi.HudDrawElements[iInfo].fontName[0] = 0;
-                // set the shader
-                CG_HudDrawShader(iInfo);
+            if (!CG_ReadHudDrawIndex(&iInfo)) {
+                return;
             }
+            Q_strncpyz(
+                cgi.HudDrawElements[iInfo].shaderName,
+                cgi.MSG_ReadString(),
+                sizeof(cgi.HudDrawElements[iInfo].shaderName)
+            );
+            cgi.HudDrawElements[iInfo].string[0]   = 0;
+            cgi.HudDrawElements[iInfo].pFont       = NULL;
+            cgi.HudDrawElements[iInfo].fontName[0] = 0;
+            // set the shader
+            CG_HudDrawShader(iInfo);
             break;
 
         case CGM6_HUDDRAW_ALIGN:
-            {
-                int hAlign, vAlign;
-                iInfo  = cgi.MSG_ReadByte();
-                hAlign = cgi.MSG_ReadBits(2);
-                vAlign = cgi.MSG_ReadBits(2);
-                if (iInfo >= 0 && iInfo < MAX_HUDDRAW_ELEMENTS) {
-                    cgi.HudDrawElements[iInfo].iHorizontalAlign = hAlign;
-                    cgi.HudDrawElements[iInfo].iVerticalAlign   = vAlign;
-                }
+            if (!CG_ReadHudDrawIndex(&iInfo)) {
+                return;
             }
+            cgi.HudDrawElements[iInfo].iHorizontalAlign = cgi.MSG_ReadBits(2);
+            cgi.HudDrawElements[iInfo].iVerticalAlign   = cgi.MSG_ReadBits(2);
             break;
 
         case CGM6_HUDDRAW_RECT:
-            {
-                int x, y, w, h;
-                iInfo = cgi.MSG_ReadByte();
-                x     = cgi.MSG_ReadShort();
-                y     = cgi.MSG_ReadShort();
-                w     = cgi.MSG_ReadShort();
-                h     = cgi.MSG_ReadShort();
-                if (iInfo >= 0 && iInfo < MAX_HUDDRAW_ELEMENTS) {
-                    cgi.HudDrawElements[iInfo].iX      = x;
-                    cgi.HudDrawElements[iInfo].iY      = y;
-                    cgi.HudDrawElements[iInfo].iWidth  = w;
-                    cgi.HudDrawElements[iInfo].iHeight = h;
-                }
+            if (!CG_ReadHudDrawIndex(&iInfo)) {
+                return;
             }
+            cgi.HudDrawElements[iInfo].iX      = cgi.MSG_ReadShort();
+            cgi.HudDrawElements[iInfo].iY      = cgi.MSG_ReadShort();
+            cgi.HudDrawElements[iInfo].iWidth  = cgi.MSG_ReadShort();
+            cgi.HudDrawElements[iInfo].iHeight = cgi.MSG_ReadShort();
             break;
 
         case CGM6_HUDDRAW_VIRTUALSIZE:
-            {
-                qboolean bVirt;
-                iInfo = cgi.MSG_ReadByte();
-                bVirt = cgi.MSG_ReadBits(1);
-                if (iInfo >= 0 && iInfo < MAX_HUDDRAW_ELEMENTS) {
-                    cgi.HudDrawElements[iInfo].bVirtualScreen = bVirt;
-                }
+            if (!CG_ReadHudDrawIndex(&iInfo)) {
+                return;
             }
+            cgi.HudDrawElements[iInfo].bVirtualScreen = cgi.MSG_ReadBits(1);
             break;
 
         case CGM6_HUDDRAW_COLOR:
-            {
-                int r, g, b;
-                iInfo = cgi.MSG_ReadByte();
-                r     = cgi.MSG_ReadByte();
-                g     = cgi.MSG_ReadByte();
-                b     = cgi.MSG_ReadByte();
-                if (iInfo >= 0 && iInfo < MAX_HUDDRAW_ELEMENTS) {
-                    cgi.HudDrawElements[iInfo].vColor[0] = r / 255.0;
-                    cgi.HudDrawElements[iInfo].vColor[1] = g / 255.0;
-                    cgi.HudDrawElements[iInfo].vColor[2] = b / 255.0;
-                }
+            if (!CG_ReadHudDrawIndex(&iInfo)) {
+                return;
             }
+            cgi.HudDrawElements[iInfo].vColor[0] = cgi.MSG_ReadByte() / 255.0;
+            cgi.HudDrawElements[iInfo].vColor[1] = cgi.MSG_ReadByte() / 255.0;
+            cgi.HudDrawElements[iInfo].vColor[2] = cgi.MSG_ReadByte() / 255.0;
             break;
 
         case CGM6_HUDDRAW_ALPHA:
-            {
-                int a;
-                iInfo = cgi.MSG_ReadByte();
-                a     = cgi.MSG_ReadByte();
-                if (iInfo >= 0 && iInfo < MAX_HUDDRAW_ELEMENTS) {
-                    cgi.HudDrawElements[iInfo].vColor[3] = a / 255.0;
-                }
+            if (!CG_ReadHudDrawIndex(&iInfo)) {
+                return;
             }
+            cgi.HudDrawElements[iInfo].vColor[3] = cgi.MSG_ReadByte() / 255.0;
             break;
 
         case CGM6_HUDDRAW_STRING:
-            iInfo = cgi.MSG_ReadByte();
-            szTmp = cgi.MSG_ReadString();
-            if (iInfo >= 0 && iInfo < MAX_HUDDRAW_ELEMENTS) {
-                cgi.HudDrawElements[iInfo].hShader = 0;
-                Q_strncpyz(
-                    cgi.HudDrawElements[iInfo].string, szTmp, sizeof(cgi.HudDrawElements[iInfo].string)
-                );
+            if (!CG_ReadHudDrawIndex(&iInfo)) {
+                return;
             }
+            cgi.HudDrawElements[iInfo].hShader = 0;
+            Q_strncpyz(
+                cgi.HudDrawElements[iInfo].string, cgi.MSG_ReadString(), sizeof(cgi.HudDrawElements[iInfo].string)
+            );
             break;
 
         case CGM6_HUDDRAW_FONT:
-            iInfo = cgi.MSG_ReadByte();
-            szTmp = cgi.MSG_ReadString();
-            if (iInfo >= 0 && iInfo < MAX_HUDDRAW_ELEMENTS) {
-                Q_strncpyz(
-                    cgi.HudDrawElements[iInfo].fontName, szTmp, sizeof(cgi.HudDrawElements[iInfo].fontName)
-                );
-                cgi.HudDrawElements[iInfo].hShader       = 0;
-                cgi.HudDrawElements[iInfo].shaderName[0] = 0;
-                // load the font
-                CG_HudDrawFont(iInfo);
+            if (!CG_ReadHudDrawIndex(&iInfo)) {
+                return;
             }
+            Q_strncpyz(
+                cgi.HudDrawElements[iInfo].fontName, cgi.MSG_ReadString(), sizeof(cgi.HudDrawElements[iInfo].fontName)
+            );
+            cgi.HudDrawElements[iInfo].hShader       = 0;
+            cgi.HudDrawElements[iInfo].shaderName[0] = 0;
+            // load the font
+            CG_HudDrawFont(iInfo);
             break;
 
         case CGM6_NOTIFY_HIT:

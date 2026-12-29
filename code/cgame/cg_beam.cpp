@@ -239,12 +239,12 @@ int CreateNewBeamEntity(int owner, float life)
     }
 
     // find the oldest beam and overwrite it.
-    oldest      = -1;
-    oldest_time = 999999999;
+    oldest      = 0;
+    oldest_time = be->beamlist[0].time;
 
     for (i = 0; i < MAX_BEAM_BACKUP; i++) {
         // Check for update time
-        float t = be->beamlist[i].time;
+        int t = be->beamlist[i].time;
 
         if (!t) {
             oldest = i;
@@ -399,7 +399,7 @@ void CG_MultiBeamAddPoints(
     float  length;
     int    i;
 
-    if (ptctr > MAX_SUBPOINTS) {
+    if (numsegments <= 0 || ptctr >= MAX_SUBPOINTS) {
         return;
     }
 
@@ -418,7 +418,7 @@ void CG_MultiBeamAddPoints(
     for (i = 1; i < numsegments; i++) {
         Vector newpt;
 
-        if (ptctr > MAX_SUBPOINTS) {
+        if (ptctr >= MAX_SUBPOINTS) {
             return;
         }
 
@@ -429,7 +429,9 @@ void CG_MultiBeamAddPoints(
 
         subpoints[ptctr++] = newpt;
     }
-    subpoints[ptctr++] = end;
+    if (ptctr < MAX_SUBPOINTS) {
+        subpoints[ptctr++] = end;
+    }
 }
 
 void CG_MultiBeamEnd(
@@ -496,7 +498,7 @@ static void CG_MultiBeamSubdivide(centity_t *cent)
     // Multibeam requires at least 3 points to start with
 
     // Get pt1
-    if (current->currentState.tag_num == ENTITYNUM_NONE) {
+    if (current->currentState.tag_num == ENTITYNUM_NONE || (unsigned)current->currentState.tag_num >= MAX_GENTITIES) {
         cgi.DPrintf("CG_MultiBeamSubdivide : Multi beam entity does not have a child\n");
         return;
     }
@@ -509,7 +511,7 @@ static void CG_MultiBeamSubdivide(centity_t *cent)
         return;
     }
 
-    if (current->currentState.tag_num == ENTITYNUM_NONE) {
+    if (current->currentState.tag_num == ENTITYNUM_NONE || (unsigned)current->currentState.tag_num >= MAX_GENTITIES) {
         cgi.DPrintf("CG_MultiBeamSubdivide : Multi beam entity does not have a child\n");
         return;
     }
@@ -522,7 +524,7 @@ static void CG_MultiBeamSubdivide(centity_t *cent)
         return;
     }
 
-    if (current->currentState.tag_num == ENTITYNUM_NONE) {
+    if (current->currentState.tag_num == ENTITYNUM_NONE || (unsigned)current->currentState.tag_num >= MAX_GENTITIES) {
         cgi.DPrintf("CG_MultiBeamSubdivide : Multi beam entity does not have a child\n");
         return;
     }
@@ -547,12 +549,15 @@ static void CG_MultiBeamSubdivide(centity_t *cent)
         subpoints[ptctr++] = out2;
 
         // end condition
-        if ((current->currentState.tag_num == ENTITYNUM_NONE) || (!current->currentValid)) {
-            CG_Subdivide(out2, out3, pt3, out7, out8, out9);
-            subpoints[ptctr++] = out7;
-            subpoints[ptctr++] = out8;
-            subpoints[ptctr++] = out9;
-            subpoints[ptctr++] = pt3;
+        if ((current->currentState.tag_num == ENTITYNUM_NONE)
+            || ((unsigned)current->currentState.tag_num >= MAX_GENTITIES) || (!current->currentValid)) {
+            if ((ptctr + 4) <= MAX_SUBPOINTS) {
+                CG_Subdivide(out2, out3, pt3, out7, out8, out9);
+                subpoints[ptctr++] = out7;
+                subpoints[ptctr++] = out8;
+                subpoints[ptctr++] = out9;
+                subpoints[ptctr++] = pt3;
+            }
             break;
         }
 
@@ -871,10 +876,16 @@ void CG_CreateModelBeam(beam_t *b, vec3_t org, vec3_t dist, float total_length, 
 
     // Find the length of a single beam
     tiki = cgi.R_Model_GetHandle(b->hModel);
+    if (!tiki || total_length <= 0.0f) {
+        return;
+    }
 
     // Calculate the bounds of the model to get it's length
     cgi.TIKI_CalculateBounds(tiki, 1.0, mins, maxs);
     single_beam_length = maxs[0] - mins[0];
+    if (single_beam_length <= b->overlap) {
+        return;
+    }
 
     // Create the beam entity
     memset(&ent, 0, sizeof(ent));
@@ -887,7 +898,7 @@ void CG_CreateModelBeam(beam_t *b, vec3_t org, vec3_t dist, float total_length, 
 
     t = 0;
 
-    while (t >= 0 && t < 1) {
+    while (t >= 0 && t < 1 && count < 256) {
         float  dot;
         vec3_t pdir;
         float  delta;

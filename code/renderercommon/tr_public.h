@@ -28,7 +28,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 extern "C" {
 #endif
 
-#define	REF_API_VERSION		24	// 15: RegisterImage2D, 16: 2D lists, 17: DrawPolygon2D, 18: RegisterTexture2D, 19: refdef_t viewmodel_fov_x/_y (vulkan's 17-21), 20: no SavePerformanceCounters, SetPerformanceCounters (vulkan's 23), 21: RegisterMask2D, 22: late pass timings in LatencyPoll, 23: ViewInput, 24: fontheader_t::bakedPageScale
+#define	REF_API_VERSION		25	// 15: RegisterImage2D, 16: 2D lists, 17: DrawPolygon2D, 18: RegisterTexture2D, 19: refdef_t viewmodel_fov_x/_y (vulkan's 17-21), 20: no SavePerformanceCounters, SetPerformanceCounters (vulkan's 23), 21: RegisterMask2D, 22: late pass timings in LatencyPoll, 23: ViewInput, 24: fontheader_t::bakedPageScale, 25: morph weight capacity
 
 typedef struct dtiki_s dtiki_t;
 typedef struct skelAnimFrame_s skelAnimFrame_t;
@@ -425,7 +425,7 @@ typedef struct {
     //
     // Skeletor imports
     //
-    int (*SKEL_GetMorphWeightFrame)(void *skeletor, int index, float time, int *data);
+    int (*SKEL_GetMorphWeightFrame)(void *skeletor, int index, float time, int *data, int maxTargets);
     int (*SKEL_GetBoneParent)(void *skeletor, int boneIndex);
 } refimport_t;
 

@@ -43,6 +43,9 @@ void  Cbuf_AddText(const char *text);
 void  Cbuf_Execute(int msec);
 int   Cmd_Argc(void);
 char *Cmd_Argv(int arg);
+void     Cmd_AddCommand(const char *cmd_name, void (*function)(void));
+void     Cmd_RemoveCommand(const char *cmd_name);
+qboolean Cmd_Exists(const char *cmd_name);
 
 // the filter's
 cgs_t              cgs;
@@ -55,7 +58,7 @@ clientGameImport_t cgi;
 //
 struct ranStatement {
     std::string              line; // as Cbuf_Execute cut it
-    std::vector<std::string> argv;
+    std::vector<std::string> argv; // as Cmd_TokenizeString read it
 };
 
 static std::vector<ranStatement> ran;
@@ -66,15 +69,13 @@ int     cvar_modifiedFlags;
 
 void CL_ForwardCommandToServer(const char *string)
 {
-    ranStatement st;
-    int          i, n = Cmd_Argc();
+    ranStatement statement = {string, {}};
+    int          i;
 
-    st.line = string;
-    st.argv.reserve(n);
-    for (i = 0; i < n; i++) {
-        st.argv.push_back(Cmd_Argv(i));
+    for (i = 0; i < Cmd_Argc(); i++) {
+        statement.argv.push_back(Cmd_Argv(i));
     }
-    ran.push_back(std::move(st));
+    ran.push_back(statement);
 }
 
 qboolean CL_GameCommand(void)
@@ -179,33 +180,42 @@ static bool EngineAllows(const char *text)
     ran.pop_back();
 
     for (i = 0; i < ran.size(); i++) {
-        const char *name = ran[i].argv.empty() ? "" : ran[i].argv[0].c_str();
-        const int   argc = (int)ran[i].argv.size();
+        const std::vector<std::string>& argv = ran[i].argv;
+        const char                     *name = argv[0].c_str();
 
         if (!Q_stricmp(name, "set") || !Q_stricmp(name, "setu") || !Q_stricmp(name, "seta") || !Q_stricmp(name, "sets")
             || !Q_stricmp(name, "append")) {
-            if (!CG_IsSetVariableAllowed(argc > 1 ? ran[i].argv[1].c_str() : "", Q_stricmp(name, "append") ? name[3] : 0)) {
+            const char *var  = argv.size() > 1 ? argv[1].c_str() : "";
+            char        type = Q_stricmp(name, "append") ? (char)tolower((unsigned char)name[3]) : 0;
+
+            if (!CG_IsSetVariableAllowed(var, type)) {
                 return false;
             }
         } else if (!CG_IsCommandAllowed(name)) {
             return false;
-        } else if (!Q_stricmp(name, "globalwidgetcommand") && argc >= 3) {
-            const char *ev = ran[i].argv[2].c_str();
-
-            if (!Q_stricmp(ev, "stuffcommand") || !Q_stricmp(ev, "hovercommand")
-                || !Q_stricmp(ev, "mouseawaycommand") || !Q_stricmp(ev, "checked_command")
-                || !Q_stricmp(ev, "unchecked_command") || !Q_stricmp(ev, "hidecommand")
-                || !Q_stricmp(ev, "showcommand") || !Q_stricmp(ev, "addpopup")) {
+        } else if (!Q_stricmp(name, "globalwidgetcommand") && argv.size() > 2) {
+            size_t      evIdx = 2;
+            const char *ev    = argv[evIdx].c_str();
+            if (!Q_stricmp(ev, "commanddelay")) {
+                if (argv.size() <= 4) {
+                    return false;
+                }
+                evIdx = 4;
+                ev    = argv[evIdx].c_str();
+                if (!Q_stricmp(ev, "commanddelay")) {
+                    return false;
+                }
+            }
+            if (!Q_stricmp(ev, "linkcvar")) {
+                if (argv.size() <= evIdx + 1 || !CG_IsSetVariableAllowed(argv[evIdx + 1].c_str(), 0)) {
+                    return false;
+                }
+            } else if (!CG_IsAllowedWidgetEventName(ev)) {
                 return false;
             }
-            if (!Q_stricmp(ev, "additem") || !Q_stricmp(ev, "addconfigstringitem")) {
-                if (argc >= 5 && !ran[i].argv[4].empty()) {
-                    return false;
-                }
-            } else if (!Q_stricmp(ev, "linkcvar")) {
-                if (argc < 4 || !CG_IsSetVariableAllowed(ran[i].argv[3].c_str(), 0)) {
-                    return false;
-                }
+        } else if ((!Q_stricmp(name, "screenshot") || !Q_stricmp(name, "screenshotJPEG")) && argv.size() > 1) {
+            if (argv.size() > 2 || strpbrk(argv[1].c_str(), "/\\:\";\n\r") || strstr(argv[1].c_str(), "..")) {
+                return false;
             }
         }
     }
@@ -240,54 +250,46 @@ static const struct {
     bool        allowed;
 } fixedTexts[] = {
     // ordinary servers' texts
-    {"pushmenu_teamselect",                               true },
-    {"popmenu 0; pushmenu dm_primaryselect",              true },
-    {"wait 100; echo hello",                              true },
-    {"set ui_hud 1",                                      true },
-    {"set r_fastsky 1;set ui_hud 0",                      true },
-    {"set mymodvar 5",                                    true },
-    {"set brandnewvar 5",                                 true },
-    {"mymodvar 7",                                        true },
-    {"tmstart sound/music/mus_04a_suspense.mp3",          true },
-    {"globalwidgetcommand dday1 shader townhallwindow",   true },
-    {"echo \"hello; world\"",                             true },
-    {"echo hello // a note; still the note",              true },
-    {"`stufftext",                                        true },
-    {"+moveup; wait 10; -moveup",                         true },
-    {"",                                                  true },
+    {"pushmenu_teamselect",                                true },
+    {"popmenu 0; pushmenu dm_primaryselect",               true },
+    {"wait 100; echo hello",                               true },
+    {"set ui_hud 1",                                       true },
+    {"set r_fastsky 1;set ui_hud 0",                       true },
+    {"set mymodvar 5",                                     true },
+    {"set brandnewvar 5",                                  true },
+    {"mymodvar 7",                                         true },
+    {"tmstart sound/music/mus_04a_suspense.mp3",           true },
+    {"globalwidgetcommand dday1 shader townhallwindow",    true },
+    {"globalwidgetcommand dday1 linkcvar ui_hud",          true },
+    {"echo \"hello; world\"",                              true },
+    {"echo hello // a note; still the note",               true },
+    {"`stufftext",                                         true },
+    {"+moveup; wait 10; -moveup",                          true },
+    {"",                                                   true },
     // refused
-    {"seta mymodvar 1",                                   false},
-    {"seta r_fullscreen 0",                               false},
-    {"sensitivity 100",                                   false},
-    {"bind w quit",                                       false},
-    {"set ui_hud 1;quit",                                 false},
+    {"seta mymodvar 1",                                    false},
+    {"seta r_fullscreen 0",                                false},
+    {"sensitivity 100",                                    false},
+    {"bind w quit",                                        false},
+    {"set ui_hud 1;quit",                                  false},
+    // a widget given a command, or linked to a cvar a set could not change
+    {"globalwidgetcommand dday1 stuffcommand quit",        false},
+    {"GlobalWidgetCommand dday1 \"StuffCommand\" quit",    false},
+    {"globalwidgetcommand dday1 LinkCvar\"r_fullscreen\"", false},
+    {"globalwidgetcommand dday1 linkcvar",                 false},
     // another command hidden behind a split the filter once missed
-    {"echo /**/quit",                                     false},
-    {"echo hi\rquit",                                     false},
-    {"echo hi /* x */ unbindall",                         false},
-    {"echo \"a\nquit\"",                                  false},
-    {"echo /* left open",                                 false},
-    // globalwidgetcommand events that execute commands or bind protected cvars
-    {"globalwidgetcommand btn stuffcommand quit",         false},
-    {"globalwidgetcommand btn hovercommand quit",         false},
-    {"globalwidgetcommand btn mouseawaycommand quit",     false},
-    {"globalwidgetcommand cb checked_command quit",       false},
-    {"globalwidgetcommand cb unchecked_command quit",     false},
-    {"globalwidgetcommand w hidecommand quit",            false},
-    {"globalwidgetcommand w showcommand quit",            false},
-    {"globalwidgetcommand p addpopup m t command quit",   false},
-    {"globalwidgetcommand lb additem foo quit",           false},
-    {"globalwidgetcommand lb addconfigstringitem 1 quit", false},
-    {"globalwidgetcommand lb additem \"foo\"",            true },
-    {"globalwidgetcommand lb additem \"a\nquit\"",        false},
-    {"globalwidgetcommand w linkcvar sensitivity",        false},
-    {"globalwidgetcommand w linkcvar ui_hud",             true },
+    {"echo /**/quit",                                      false},
+    {"echo hi\rquit",                                      false},
+    {"echo hi /* x */ unbindall",                          false},
+    {"echo \"a\nquit\"",                                   false},
+    {"echo /* left open",                                  false},
 };
 
-static const char *pieces[] = {"echo", "quit", "set", "seta", "SETA", "ui_hud", "r_fullscreen", "brandnew", "mymodvar",
-                               "globalwidgetcommand", "stuffcommand", "hovercommand", "additem", "linkcvar",
-                               "wait", " ",    " ",   "\t",   ";",    "\n",     "\r",           "\"",       "/*",
-                               "*/",   "//",   "/",   "*",    "x",    "{",      "}"};
+static const char *pieces[] = {"echo", "quit", "set",  "seta", "SETA", "ui_hud", "r_fullscreen", "brandnew", "mymodvar",
+                               "wait", " ",    " ",    "\t",   ";",    "\n",     "\r",           "\"",       "/*",
+                               "*/",   "//",   "/",    "*",    "x",    "{",      "}",            "\xa0",     "linkcvar",
+                               "stuffcommand", "hovercommand", "mouse_entered", "commanddelay", "shader",
+                               "globalwidgetcommand"};
 
 static unsigned long long rng = 0x9E3779B97F4A7C15ull;
 
@@ -303,7 +305,7 @@ int main(void)
 {
     const int numPieces = sizeof(pieces) / sizeof(pieces[0]);
     const int numRandom = 1000000;
-    int       i, failed = 0, allowed = 0;
+    int       i, failed = 0, disagree = 0, allowed = 0;
     char      text[MAX_STRING_CHARS];
 
     Cbuf_Init();
@@ -318,8 +320,12 @@ int main(void)
         if (filter != fixedTexts[i].allowed || engine != fixedTexts[i].allowed) {
             printf("FAIL fixed [");
             Printable(fixedTexts[i].text);
-            printf("]: expected %s, the filter %s, the engine's run %s\n", fixedTexts[i].allowed ? "allowed" : "refused",
-                   filter ? "allows" : "refuses", engine ? "allows" : "refuses");
+            printf(
+                "]: expected %s, the filter %s, the engine's run %s\n",
+                fixedTexts[i].allowed ? "allowed" : "refused",
+                filter ? "allows" : "refuses",
+                engine ? "allows" : "refuses"
+            );
             failed++;
         }
     }
@@ -343,16 +349,131 @@ int main(void)
 
         allowed += filter;
         if (filter != engine) {
-            if (failed < 20) {
+            if (disagree < 20) {
                 printf("FAIL random [");
                 Printable(text);
-                printf("]: the filter %s, the engine's run %s\n", filter ? "allows" : "refuses",
-                       engine ? "allows" : "refuses");
+                printf(
+                    "]: the filter %s, the engine's run %s\n",
+                    filter ? "allows" : "refuses",
+                    engine ? "allows" : "refuses"
+                );
             }
-            failed++;
+            disagree++;
         }
     }
-    printf("%d random texts (%d allowed, %d refused): %d where the filter and the engine disagree\n", numRandom, allowed,
-           numRandom - allowed, failed);
-    return failed ? 1 : 0;
+    printf(
+        "%d random texts (%d allowed, %d refused): %d where the filter and the engine disagree\n",
+        numRandom,
+        allowed,
+        numRandom - allowed,
+        disagree
+    );
+
+    // C1: any bare variable (user-created OR whitelisted) whose name shadows a command/alias must be refused,
+    // while intentional whitelisted commands such as ui_hud and local ui_hidemouse/ui_showmouse remain allowed.
+    {
+        cgi.Cmd_Exists = Cmd_Exists;
+        Cmd_AddCommand("mymodvar", NULL);
+        Cmd_AddCommand("r_fastsky", NULL);
+        Cmd_AddCommand("ui_hud", NULL);
+        Cmd_AddCommand("ui_hidemouse", NULL);
+        Cmd_AddCommand("ui_showmouse", NULL);
+
+        if (FilterAllows("mymodvar run anything")) {
+            printf("FAIL C1: the filter allowed a user-created cvar that shadows a command\n");
+            failed++;
+        } else if (FilterAllows("r_fastsky 1")) {
+            printf("FAIL C1: the filter allowed a whitelisted bare variable that shadows a command\n");
+            failed++;
+        } else if (!FilterAllows("set r_fastsky 1")) {
+            printf("FAIL C1: explicit set of whitelisted variable should remain allowed\n");
+            failed++;
+        } else if (!FilterAllows("ui_hud 1")) {
+            printf("FAIL C1: whitelisted ui_hud command should remain allowed\n");
+            failed++;
+        } else {
+            cgs.localServer = qtrue;
+            if (!FilterAllows("ui_hidemouse") || !FilterAllows("ui_showmouse")) {
+                printf("FAIL C1: local ui_hidemouse/ui_showmouse commands should be allowed\n");
+                failed++;
+            } else {
+                printf("C1: command-shadowing and explicit command allowlist checks: OK\n");
+            }
+            cgs.localServer = qfalse;
+        }
+        Cmd_RemoveCommand("mymodvar");
+        Cmd_RemoveCommand("r_fastsky");
+        Cmd_RemoveCommand("ui_hud");
+        Cmd_RemoveCommand("ui_hidemouse");
+        Cmd_RemoveCommand("ui_showmouse");
+    }
+
+    // Widget removal, commanddelay bypasses, and screenshot path/dimension restrictions
+    {
+        static const struct {
+            const char *text;
+            bool        allowed;
+        } extraCases[] = {
+            {"globalwidgetcommand view3d immediateremove",                              false},
+            {"globalwidgetcommand view3d remove",                                       false},
+            {"globalwidgetcommand view3d delete",                                       false},
+            {"globalwidgetcommand hud_compass ImmediateRemove",                         false},
+            {"globalwidgetcommand dm_console floatingwindow_close_pressed",             false},
+            {"globalwidgetcommand view3d commanddelay 0 immediateremove",               false},
+            {"globalwidgetcommand view3d commanddelay 0 stuffcommand \"quit\"",         false},
+            {"globalwidgetcommand view3d commanddelay 0 hovercommand \"quit\"",         false},
+            {"globalwidgetcommand view3d commanddelay 0 linkcvar sensitivity",          false},
+            {"globalwidgetcommand view3d commanddelay 0 commanddelay 0 hide",           false},
+            {"globalwidgetcommand view3d commanddelay 0",                               false},
+            {"globalwidgetcommand btn hovercommand quit",                               false},
+            {"globalwidgetcommand btn mouseawaycommand quit",                           false},
+            {"globalwidgetcommand btn mouse_entered",                                   false},
+            {"globalwidgetcommand btn mouse_exited",                                    false},
+            {"globalwidgetcommand btn left_mouse_down",                                 false},
+            {"globalwidgetcommand btn left_mouse_up",                                   false},
+            {"globalwidgetcommand btn button_pressed",                                  false},
+            {"globalwidgetcommand chk checked_command quit",                            false},
+            {"globalwidgetcommand chk unchecked_command quit",                          false},
+            {"globalwidgetcommand lst additem x quit",                                  false},
+            {"globalwidgetcommand lst addconfigstringitem x quit",                      false},
+            {"globalwidgetcommand mnu addpopup a b c quit",                             false},
+            {"globalwidgetcommand w showcommand immediateremove",                       false},
+            {"globalwidgetcommand w hidecommand immediateremove",                       false},
+            {"globalwidgetcommand w widget_destroyed",                                  false},
+            {"globalwidgetcommand dm_console deactivated",                              false},
+            {"globalwidgetcommand sld autoinc",                                         false},
+            {"globalwidgetcommand myhud commanddelay 1 hide",                           true },
+            {"globalwidgetcommand myhud title \"hi\"",                                  true },
+            {"globalwidgetcommand myhud enable",                                        true },
+            {"globalwidgetcommand myhud fgcolor 1 1 1 1",                               true },
+            {"globalwidgetcommand myhud linkcvar mymodvar",                             true },
+            {"screenshot",                                                              true },
+            {"screenshot silent",                                                       true },
+            {"screenshot myshot",                                                       true },
+            {"screenshot save/quick.sav",                                               false},
+            {"screenshot ../autoexec.cfg",                                              false},
+            {"screenshot \"foo;quit\"",                                                 false},
+            {"screenshot foo 65536 65536",                                              false},
+            {"screenshotJPEG save/x.jpg",                                               false},
+            {"SETA mymodvar 1",                                                         false},
+        };
+        int before = failed;
+        for (size_t k = 0; k < sizeof(extraCases) / sizeof(extraCases[0]); k++) {
+            const bool got = FilterAllows(extraCases[k].text);
+            const bool eng = EngineAllows(extraCases[k].text);
+            if (got != extraCases[k].allowed || eng != extraCases[k].allowed) {
+                printf("FAIL hardening [");
+                Printable(extraCases[k].text);
+                printf("]: expected %s, got filter=%s engine=%s\n", extraCases[k].allowed ? "allowed" : "refused",
+                       got ? "allowed" : "refused", eng ? "allowed" : "refused");
+                failed++;
+            }
+        }
+        if (failed == before) {
+            printf("hardening cases (%zu): OK\n", sizeof(extraCases) / sizeof(extraCases[0]));
+        }
+        cgi.Cmd_Exists = NULL;
+    }
+
+    return failed || disagree ? 1 : 0;
 }

@@ -5002,11 +5002,13 @@ void ClientGameCommandManager::UpdateEmitter(
 
             parent = parent_number;
 
+            int steps = 0;
             // Find the topmost parent
-            while (parent != ENTITYNUM_NONE) {
+            while (parent != ENTITYNUM_NONE && parent >= 0 && parent < MAX_GENTITIES && steps < 16) {
                 pc         = &cg_entities[parent];
                 lastparent = parent;
                 parent     = pc->currentState.parent;
+                steps++;
             }
 
             // The lastparent is the "real" parent
@@ -5901,12 +5903,14 @@ void CG_Emitter(centity_t *cent)
         // Update the emitter time and spawn the tempmodels
         et = emitter->GetEmitTime(cent->currentState.number);
 
-        if (et->last_emit_time > 0) {
-            dtime = cg.time - et->last_emit_time;
-            while (dtime > emitter->spawnRate) {
+        if (et->last_emit_time > 0 && emitter->spawnRate > 0) {
+            int spawned = 0;
+            dtime       = cg.time - et->last_emit_time;
+            while (dtime > emitter->spawnRate && spawned < 32) {
                 dtime -= emitter->spawnRate;
                 commandManager.SpawnEffect(1, emitter);
                 et->last_emit_time = cg.time;
+                spawned++;
             }
         }
     }

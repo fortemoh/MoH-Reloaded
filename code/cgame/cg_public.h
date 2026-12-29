@@ -502,6 +502,8 @@ functions exported to the main executable
         // can reach past them
         qboolean (*CM_InlineModelBounds)(clipHandle_t model, vec3_t mins, vec3_t maxs);
 
+        qboolean (*Cmd_Exists)(const char *cmd_name);
+
     } clientGameImport_t;
 
     /*

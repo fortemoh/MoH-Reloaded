@@ -88,6 +88,10 @@ void CG_UpdateRadarClient(centity_t *ent)
 {
     radarClient_t *radar;
 
+    if (ent->currentState.number < 0 || ent->currentState.number >= MAX_CLIENTS) {
+        return;
+    }
+
     radar = &cg.radars[ent->currentState.number];
     if (!CG_ValidRadarClient(ent)) {
         radar->time = 0;

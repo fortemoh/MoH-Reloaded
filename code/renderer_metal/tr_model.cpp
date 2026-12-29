@@ -922,9 +922,16 @@ void R_AddSkelSurfaces(trRefEntity_t *ent)
     //
     // add morphs
     //
-    added = ri.SKEL_GetMorphWeightFrame(
-        skeletor, ent->e.frameInfo[0].index, ent->e.frameInfo[0].time, &skeletorMorphCache[skeletorMorphCacheIndex]
-    );
+    added = 0;
+    if (skeletorMorphCacheIndex < MAX_SKELMORPH) {
+        added = ri.SKEL_GetMorphWeightFrame(
+            skeletor,
+            ent->e.frameInfo[0].index,
+            ent->e.frameInfo[0].time,
+            &skeletorMorphCache[skeletorMorphCacheIndex],
+            MAX_SKELMORPH - skeletorMorphCacheIndex
+        );
+    }
     ent->e.morphstart = skeletorMorphCacheIndex;
 
     if (added) {
@@ -974,7 +981,7 @@ void R_AddSkelSurfaces(trRefEntity_t *ent)
             if (!(ent->e.customShader) || (ent->e.renderfx & RF_CUSTOMSHADERPASS)) {
                 int iShaderNum = ent->e.skinNum + (*bsurf & 3);
 
-                if (iShaderNum >= dsurf->numskins) {
+                if (iShaderNum < 0 || iShaderNum >= dsurf->numskins) {
                     iShaderNum = 0;
                 }
                 shader = tr.shaders[dsurf->hShader[iShaderNum]];
@@ -986,6 +993,9 @@ void R_AddSkelSurfaces(trRefEntity_t *ent)
                 if ((*bsurf & 0x40) && (dsurf->numskins > 1)) {
                     int iShaderNum = ent->e.skinNum + (*bsurf & 2);
 
+                    if (iShaderNum < 0 || iShaderNum + 1 >= dsurf->numskins) {
+                        iShaderNum = 0;
+                    }
                     R_AddDrawSurf((surfaceType_t *)surface, tr.shaders[dsurf->hShader[iShaderNum]], 0);
                     R_AddDrawSurf((surfaceType_t *)surface, tr.shaders[dsurf->hShader[iShaderNum + 1]], 0);
                 } else {

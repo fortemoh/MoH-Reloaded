@@ -277,6 +277,10 @@ void CG_DrawZoomOverlay()
 
 void CG_HudDrawShader(int iInfo)
 {
+    if (iInfo < 0 || iInfo >= MAX_HUDDRAW_ELEMENTS) {
+        return;
+    }
+
     if (cgi.HudDrawElements[iInfo].shaderName[0]) {
         cgi.HudDrawElements[iInfo].hShader = cgi.R_RegisterShaderNoMip(cgi.HudDrawElements[iInfo].shaderName);
     } else {
@@ -287,6 +291,10 @@ void CG_HudDrawShader(int iInfo)
 
 void CG_HudDrawFont(int iInfo)
 {
+    if (iInfo < 0 || iInfo >= MAX_HUDDRAW_ELEMENTS) {
+        return;
+    }
+
     if (cgi.HudDrawElements[iInfo].fontName[0]) {
         cgi.HudDrawElements[iInfo].pFont = cgi.R_LoadFont(cgi.HudDrawElements[iInfo].fontName);
     } else {
@@ -502,7 +510,10 @@ void CG_DrawPlayerEntInfo()
         return;
     }
 
-    iClientNum    = cg.snap->ps.stats[STAT_INFOCLIENT];
+    iClientNum = cg.snap->ps.stats[STAT_INFOCLIENT];
+    if (iClientNum < 0 || iClientNum >= MAX_CLIENTS) {
+        return;
+    }
     handle        = 0;
     pszClientInfo = CG_ConfigString(iClientNum + CS_PLAYERS);
     pszName       = Info_ValueForKey(pszClientInfo, "name");
@@ -562,7 +573,10 @@ void CG_UpdateAttackerDisplay()
         return;
     }
 
-    iClientNum    = cg.snap->ps.stats[STAT_ATTACKERCLIENT];
+    iClientNum = cg.snap->ps.stats[STAT_ATTACKERCLIENT];
+    if (iClientNum < 0 || iClientNum >= MAX_CLIENTS) {
+        return;
+    }
     pszClientInfo = CG_ConfigString(CS_PLAYERS + iClientNum);
     pszName       = Info_ValueForKey(pszClientInfo, "name");
 
