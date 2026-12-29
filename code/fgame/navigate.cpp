@@ -3419,6 +3419,10 @@ void NavMaster::CreateNode(Event *ev)
     PathNode *node;
     Entity   *ent;
 
+    if (!ai_editmode->integer) {
+        return;
+    }
+
     if (ev->NumArgs() > 0) {
         type       = ev->GetString(1);
         spawnflags = GetNodeTypeFromName(type);
@@ -3444,6 +3448,10 @@ void NavMaster::SetNodeFlags(Event *ev)
     str typelist;
     int spawnflags;
     int i;
+
+    if (!ai_editmode->integer) {
+        return;
+    }
 
     CheckNodeSelected();
 
@@ -3479,6 +3487,10 @@ void NavMaster::SetNodeFlags(Event *ev)
 
 void NavMaster::SetNodeTargetName(Event *ev)
 {
+    if (!ai_editmode->integer) {
+        return;
+    }
+
     CheckNodeSelected();
 
     selectedNode->targetname = ev->GetString(1);
@@ -3488,6 +3500,10 @@ void NavMaster::SetNodeTargetName(Event *ev)
 
 void NavMaster::SetNodeTarget(Event *ev)
 {
+    if (!ai_editmode->integer) {
+        return;
+    }
+
     CheckNodeSelected();
 
     selectedNode->target = ev->GetString(1);
@@ -3499,6 +3515,10 @@ void NavMaster::RemoveNode(Event *ev)
 {
     str targetname;
     int num;
+
+    if (!ai_editmode->integer) {
+        return;
+    }
 
     CheckNodeSelected();
 

@@ -56,7 +56,7 @@ consolecmd_t G_ConsoleCmds[] = {
     {"dumpevents",      G_DumpEventsCmd,      qfalse},
     {"classevents",     G_ClassEventsCmd,     qfalse},
     {"dumpclassevents", G_DumpClassEventsCmd, qfalse},
-    {"dumpallclasses",  G_DumpAllClassesCmd,  qtrue },
+    {"dumpallclasses",  G_DumpAllClassesCmd,  qfalse},
     {"classlist",       G_ClassListCmd,       qfalse},
     {"classtree",       G_ClassTreeCmd,       qfalse},
     {"cam",             G_CameraCmd,          qfalse},
@@ -220,6 +220,9 @@ qboolean G_ProcessClientCommand(gentity_t *ent)
             //
             Listener *master = G_FindMaster(cmd);
             if (master) {
+                if (!allowDev) {
+                    return qfalse;
+                }
                 return master->ProcessEvent(ev);
             }
         }
@@ -325,18 +328,21 @@ void G_Say(gentity_t *ent, qboolean team, qboolean arg0)
     }
 
     if (arg0) {
-        strcat(text, gi.Argv(0));
-        strcat(text, " ");
-        strcat(text, gi.Args());
+        Q_strcat(text, sizeof(text), gi.Argv(0));
+        Q_strcat(text, sizeof(text), " ");
+        Q_strcat(text, sizeof(text), gi.Args());
     } else {
         p = gi.Args();
 
-        if (*p == '"') {
+        if (*p == '"' && p[1]) {
             p++;
-            strcat(text, p);
-            text[strlen(text) - 1] = 0;
+            Q_strcat(text, sizeof(text), p);
+            size_t len = strlen(text);
+            if (len > 0 && text[len - 1] == '"') {
+                text[len - 1] = 0;
+            }
         } else {
-            strcat(text, p);
+            Q_strcat(text, sizeof(text), p);
         }
     }
 
@@ -345,10 +351,10 @@ void G_Say(gentity_t *ent, qboolean team, qboolean arg0)
         text[150] = 0;
     }
 
-    strcat(text, "\n");
+    Q_strcat(text, sizeof(text), "\n");
 
     if (dedicated->integer) {
-        gi.SendServerCommand(0, "print \"%s\"", text);
+        gi.Printf("%s", text);
     }
 
     for (j = 0; j < game.maxclients; j++) {
@@ -357,7 +363,7 @@ void G_Say(gentity_t *ent, qboolean team, qboolean arg0)
             continue;
         }
 
-        gi.SendServerCommand(0, "print \"%s\"", text);
+        gi.SendServerCommand(j, "print \"%s\"", text);
     }
 }
 
