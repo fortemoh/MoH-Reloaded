@@ -194,6 +194,11 @@ typedef struct client_s {
 	int				snapshotMsec;		// requests a snapshot every snapshotMsec unless rate choked
 	int				pureAuthentic;
 	qboolean  gotCP; // TTimo - additional flag to distinguish between a bad pure checksum, and no cp command at all
+	qboolean		overflowed;			// reliable-command overflow; drop at SV_CheckTimeouts
+	int				lastDoneDlTime;		// svs.time of the last accepted "donedl"
+	int				nextUserinfoTime;	// svs.time before which another "userinfo" update is coalesced
+	qboolean		userinfoPending;
+	char			pendingUserinfo[MAX_INFO_STRING];
     netchan_t		netchan;
 	// Added in 2.0
 	// TTimo
@@ -535,6 +540,7 @@ void SV_AuthorizeIpPacket( netadr_t from );
 
 void SV_ExecuteClientMessage( client_t *cl, msg_t *msg );
 void SV_UserinfoChanged( client_t *cl );
+void SV_ApplyPendingUserinfo( client_t *cl );
 
 void SV_ClientEnterWorld( client_t *client, usercmd_t *cmd );
 void SV_FreeClient(client_t *client);

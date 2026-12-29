@@ -478,7 +478,11 @@ void SV_SetUserinfo( int index, const char *val ) {
 	}
 
 	Q_strncpyz( svs.clients[index].userinfo, val, sizeof( svs.clients[ index ].userinfo ) );
-	Q_strncpyz( svs.clients[index].name, Info_ValueForKey( val, "name" ), sizeof(svs.clients[index].name) );
+	if ( val[0] ) {
+		Com_SanitizeName( Info_ValueForKey( val, "name" ), svs.clients[index].name, sizeof(svs.clients[index].name) );
+	} else {
+		svs.clients[index].name[0] = '\0';
+	}
 }
 
 
@@ -1013,7 +1017,7 @@ void SV_SpawnServer( const char *server, qboolean loadgame, qboolean restart, qb
 				}
 				else
 				{
-					SV_DropClient( &svs.clients[ i ], denied );
+					SV_DropClient( &svs.clients[ i ], "disconnected" );
 				}
 			}
 		}

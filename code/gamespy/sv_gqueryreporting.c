@@ -411,10 +411,12 @@ void qr_check_queries(qr_t qrec)
         return;
 #endif
 
-    FD_ZERO(&set);
-    FD_SET(qrec->querysock, &set);
-
     while (queries < QR_MAX_QUERIES_PER_FRAME) {
+        FD_ZERO(&set);
+        FD_SET(qrec->querysock, &set);
+        timeout.tv_sec  = 0;
+        timeout.tv_usec = 0;
+
 #ifdef _WIN32
         error = select(0, &set, NULL, NULL, &timeout);
 #else
@@ -425,8 +427,8 @@ void qr_check_queries(qr_t qrec)
         //else we have data
         saddrlen = sizeof(struct sockaddr_in);
         error = recvfrom(qrec->querysock, indata, INBUF_LEN - 1, 0, (struct sockaddr*)&saddr, &saddrlen);
+        queries++;
         if (gsiSocketIsNotError(error)) {
-            queries++;
             indata[error] = '\0';
 
             Com_Memset(&from, 0, sizeof(from));
@@ -848,6 +850,7 @@ individual queries) and reply to each query */
 static void qr_parse_query(qr_t qrec, char* query, int len, struct sockaddr* sender)
 {
     int querytype;
+    unsigned int sentMask = 0;
     char buffer[MAX_DATA_SIZE] = "";
     char* value;
     char validation[256] = "";
@@ -868,35 +871,27 @@ static void qr_parse_query(qr_t qrec, char* query, int len, struct sockaddr* sen
         qrec->no_query = 0;
 
     for (querytype = qtbasic; querytype <= qtsecure; querytype++) {
-        if ((value = value_for_key(query, queries[querytype])))
+        if ((value = value_for_key(query, queries[querytype]))) {
+            unsigned int want = 0;
+
             switch (querytype) {
             case qtbasic:
-                send_basic(qrec, sender, buffer);
+                want = 1u;
                 break;
             case qtinfo:
-                send_info(qrec, sender, buffer);
+                want = 2u;
                 break;
             case qtrules:
-                send_rules(qrec, sender, buffer);
+                want = 4u;
                 break;
             case qtplayers:
-                send_players(qrec, sender, buffer);
+                want = 8u;
                 break;
             case qtstatus:
-                send_basic(qrec, sender, buffer);
-                send_info(qrec, sender, buffer);
-                send_rules(qrec, sender, buffer);
-                send_players(qrec, sender, buffer);
+                want = 15u;
                 break;
             case qtpackets:
-                /*note: "packets" is NOT a real query type. It is simply here to illustrate how a large query would look if broken into packets */
-                send_basic(qrec, sender, buffer);
-                packet_send(qrec, sender, buffer);
-                send_info(qrec, sender, buffer);
-                packet_send(qrec, sender, buffer);
-                send_rules(qrec, sender, buffer);
-                packet_send(qrec, sender, buffer);
-                send_players(qrec, sender, buffer);
+                // debug-only query type; ignore to prevent UDP amplification
                 break;
             case qtecho:
                 //note: \echo\value is the syntax here
@@ -908,6 +903,18 @@ static void qr_parse_query(qr_t qrec, char* query, int len, struct sockaddr* sen
             case qtunknown:
                 break;
             }
+
+            want &= ~sentMask;
+            sentMask |= want;
+            if (want & 1u)
+                send_basic(qrec, sender, buffer);
+            if (want & 2u)
+                send_info(qrec, sender, buffer);
+            if (want & 4u)
+                send_rules(qrec, sender, buffer);
+            if (want & 8u)
+                send_players(qrec, sender, buffer);
+        }
     }
     send_final(qrec, sender, buffer, validation);
 }

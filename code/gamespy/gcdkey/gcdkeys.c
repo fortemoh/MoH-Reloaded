@@ -237,20 +237,43 @@ void gcd_authenticate_user(int gameid, int localid, unsigned int userip, const c
 		errmsg = goastrdup(badcdkey_t);
 
 	/* First, scan the current list for the same, or similar client */
-	node = &prod->clientq;
-	while ((node = node->next) != NULL)
 	{
-		/* make sure the localid isn't being reused 
-	Change this code if you want to allow multiple users with the same CD Key on the
-	same server */
-		gsclient_t* client = (gsclient_t*)node->object;
-		gassert(client->localid != localid); 
-		if (strcmp(hkey, client->hkey) == 0) 
-		{ /* they appear to be on already!! */
-			errmsg = goastrdup(keyinuse_t);
-			break;
+		int clientCount = 0;
+		gsnode_t *oldestDone = NULL;
+		node = &prod->clientq;
+		while ((node = node->next) != NULL)
+		{
+			gsclient_t* existing = (gsclient_t*)node->object;
+			clientCount++;
+			gassert(existing->localid != localid);
+			if (oldestDone == NULL && existing->state == cs_done)
+			{
+				oldestDone = node;
+			}
+			if (errmsg == NULL && strcmp(hkey, existing->hkey) == 0)
+			{ /* they appear to be on already!! */
+				errmsg = goastrdup(keyinuse_t);
+			}
 		}
-	} 
+		if (clientCount >= 256)
+		{
+			if (oldestDone != NULL)
+			{
+				remove_from_queue(oldestDone, &prod->clientq);
+				free_client_node(oldestDone);
+			}
+			else
+			{
+				if (errmsg != NULL) {
+					gsifree(errmsg);
+				}
+				if (authfn != NULL) {
+					authfn(gameid, localid, 0, "Authentication queue full", instance);
+				}
+				return;
+			}
+		}
+	}
 
 	/* Create a new client */
 	client = (gsclient_t *)gsimalloc(sizeof(gsclient_t));
@@ -260,6 +283,7 @@ void gcd_authenticate_user(int gameid, int localid, unsigned int userip, const c
 	client->instance = instance;
 	client->errmsg = NULL;
 	client->reqstr = NULL;
+	client->reqlen = 0;
 	client->authfn = authfn;
 	client->refreshauthfn = refreshfn;
 	client->reauthq.next = NULL;
@@ -431,19 +455,28 @@ void gcd_think(void)
 	gassert (sock != INVALID_SOCKET);
 	/* First, check for data on the socket and process commands */
 
-	if (localport != (unsigned short)-1) /* don't check if we are getting data from the QR SDK instead */
+	if (localport != (unsigned short)-1 && sock != INVALID_SOCKET
+#ifndef _WIN32
+		&& sock < FD_SETSIZE
+#endif
+	) /* don't check if we are getting data from the QR SDK instead */
 	{
-		FD_ZERO ( &set );
-		FD_SET ( sock, &set );
-		while (1)
+		int packets = 0;
+		while (packets < 32)
 		{
+			FD_ZERO ( &set );
+			FD_SET ( sock, &set );
 			error = select(FD_SETSIZE, &set, NULL, NULL, &timeout);
 			if (gsiSocketIsError(error) || 0 == error)
 				break;
 			/* else we have data */
+			saddrlen = sizeof(saddr);
 			error = recvfrom(sock, indata, INBUF_LEN - 1, 0, (struct sockaddr *)&saddr, &saddrlen);
+			packets++;
 			if (gsiSocketIsNotError(error))
 			{
+				if (saddr.sin_addr.s_addr != valaddr.sin_addr.s_addr || saddr.sin_port != valaddr.sin_port)
+					continue;
 				indata[error] = '\0';
 				cdkey_process_buf(indata, error, (struct sockaddr *)&saddr);
 			}
@@ -506,10 +539,12 @@ void gcd_think(void)
 								client->localid, inet_ntoa(authdata->fromaddr.sin_addr));
 
 							// timed out, delete it
-							remove_from_queue(authnode->next, &client->reauthq);
-							gsifree(authdata);
-							gsifree(authnode->next);
-							authnode->next = NULL;
+							{
+								gsnode_t* expired = authnode->next;
+								remove_from_queue(expired, &client->reauthq);
+								gsifree(authdata);
+								gsifree(expired);
+							}
 						}
 						else
 							authnode = authnode->next;
@@ -703,8 +738,12 @@ static void send_uon(int skey, const char* ignored, const char* proof, struct so
 /* \uon\\skey\32423\seed\\proof\ OR \un\skey\32423\proof\fe6667736f0c8ed7ff5cd9c0e74f OR \uoff\\skey\32423 */
 
 	// seed is ignored by server
-	len = snprintf(outbuf, 255, uonformat,skey, ignored, proof);
-	outbuf[255] = '\0'; // snprintf doesn't null terminate in some cases
+	len = snprintf(outbuf, sizeof(outbuf), uonformat, skey, ignored, proof);
+	if (len < 0)
+		return;
+	if (len >= (int)sizeof(outbuf))
+		len = (int)sizeof(outbuf) - 1;
+	outbuf[len] = '\0';
 	xcode_buf(outbuf, len);
 	sendto(sock, outbuf, len, 0, (struct sockaddr *)fromaddr, sizeof(struct sockaddr_in));
 
@@ -765,7 +804,8 @@ static void process_ison(char *buf, struct sockaddr_in *fromaddr)
 			gassert(node);
 			gassert(reauthdata);
 
-			memcpy(reauthdata->challenge, proofchallenge, 32);
+			memset(reauthdata->challenge, 0, sizeof(reauthdata->challenge));
+			strncpy(reauthdata->challenge, proofchallenge, sizeof(reauthdata->challenge) - 1);
 			memcpy(&reauthdata->fromaddr, fromaddr, sizeof(struct sockaddr_in));
 			reauthdata->sesskey = sesskey;
 			reauthdata->starttime = current_time();
@@ -810,13 +850,25 @@ static void send_auth_req(gsproduct_t *prod, gsclient_t *client, const char *cha
 	client->sttime = current_time();
 	client->ntries = 1;
 /* \auth\\pid\12\ch\efx3232\resp\fe6667736f0c8ed7ff5cd9c0e74f98fd69e4da39560b82f40a628522ed10f0165c1d44a0\ip\2342342\skey\132432 */
-	len = snprintf(buf, BUFSIZE, authformat,
+	len = snprintf(buf, sizeof(buf), authformat,
 			prod->pid, challenge, response, client->ip, client->sesskey);
-	buf[BUFSIZE-1] = '\0'; // sometimes snprintf doesn't null terminate
+	if (len <= 0) {
+		client->state = cs_gotnok;
+		client->errmsg = goastrdup("Bad CD Key");
+		return;
+	}
+	if (len >= (int)sizeof(buf))
+		len = (int)sizeof(buf) - 1;
+	buf[len] = '\0';
 	xcode_buf(buf, len);
 	sendto(sock, buf, len, 0, (struct sockaddr *)&valaddr, sizeof(valaddr));
 	/* save a copy for resends */
 	client->reqstr = (char *)gsimalloc(len);
+	if (!client->reqstr) {
+		client->state = cs_gotnok;
+		client->errmsg = goastrdup("Bad CD Key");
+		return;
+	}
 	memmove(client->reqstr, buf, len);
 	client->reqlen = len;
 }
