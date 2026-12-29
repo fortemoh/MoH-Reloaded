@@ -73,6 +73,10 @@ void CG_PlayerTeamIcon(refEntity_t *pModel, entityState_t *pPlayerState)
 {
     qboolean bInArtillery, bInTeam, bSpecialIcon;
 
+    if (pPlayerState->number < 0 || pPlayerState->number >= MAX_CLIENTS) {
+        return;
+    }
+
     if (cg_protocol < PROTOCOL_MOHTA_MIN) {
         if (pPlayerState->eFlags & EF_ALLIES) {
             cg.clientinfo[pPlayerState->number].team = TEAM_ALLIES;
@@ -251,7 +255,7 @@ void CG_InterpolateAnimParms(entityState_t *state, entityState_t *sNext, refEnti
 
         for (i = 0; i < MAX_FRAMEINFOS; i++) {
             if (sNext->frameInfo[i].weight) {
-                model->frameInfo[i].index = sNext->frameInfo[i].index;
+                model->frameInfo[i].index = Q_clamp_int(sNext->frameInfo[i].index, 0, model->tiki->a->num_anims - 1);
                 if (sNext->frameInfo[i].index == state->frameInfo[i].index && state->frameInfo[i].weight) {
                     model->frameInfo[i].weight =
                         (sNext->frameInfo[i].weight - state->frameInfo[i].weight) * t + state->frameInfo[i].weight;
@@ -260,7 +264,7 @@ void CG_InterpolateAnimParms(entityState_t *state, entityState_t *sNext, refEnti
                         model->frameInfo[i].time =
                             (sNext->frameInfo[i].time - state->frameInfo[i].time) * t + state->frameInfo[i].time;
                     } else {
-                        animLength = cgi.Anim_Time(model->tiki, sNext->frameInfo[i].index);
+                        animLength = cgi.Anim_Time(model->tiki, model->frameInfo[i].index);
                         if (!animLength) {
                             t1 = 0.0;
                         } else {
@@ -275,7 +279,7 @@ void CG_InterpolateAnimParms(entityState_t *state, entityState_t *sNext, refEnti
                         }
                     }
                 } else {
-                    animLength = cgi.Anim_Time(model->tiki, sNext->frameInfo[i].index);
+                    animLength = cgi.Anim_Time(model->tiki, model->frameInfo[i].index);
                     if (!animLength) {
                         t1 = 0.0;
                     } else {
@@ -286,14 +290,14 @@ void CG_InterpolateAnimParms(entityState_t *state, entityState_t *sNext, refEnti
                     model->frameInfo[i].weight = sNext->frameInfo[i].weight;
                 }
             } else if (sNext->frameInfo[i].index == state->frameInfo[i].index) {
-                animLength = cgi.Anim_Time(model->tiki, sNext->frameInfo[i].index);
+                model->frameInfo[i].index = Q_clamp_int(state->frameInfo[i].index, 0, model->tiki->a->num_anims - 1);
+                animLength                = cgi.Anim_Time(model->tiki, model->frameInfo[i].index);
                 if (!animLength) {
                     t1 = 0.0;
                 } else {
                     t1 = (cg.time - cg.snap->serverTime) / 1000.0 + state->frameInfo[i].time;
                 }
 
-                model->frameInfo[i].index  = Q_clamp_int(state->frameInfo[i].index, 0, model->tiki->a->num_anims - 1);
                 model->frameInfo[i].time   = Q_min(animLength, t1);
                 model->frameInfo[i].weight = (1.0 - t) * state->frameInfo[i].weight;
             } else {
@@ -323,7 +327,9 @@ void CG_InterpolateAnimParms(entityState_t *state, entityState_t *sNext, refEnti
             curanim = cgi.Cvar_Get("viewmodelanimslot", "1", 0);
         }
 
-        cgi.Cvar_Set("viewmodelanimclienttime", va("%0.2f", model->frameInfo[curanim->integer].time));
+        if (curanim->integer >= 0 && curanim->integer < MAX_FRAMEINFOS) {
+            cgi.Cvar_Set("viewmodelanimclienttime", va("%0.2f", model->frameInfo[curanim->integer].time));
+        }
     }
 }
 
@@ -1342,9 +1348,13 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
                 // Fixed in OPM
                 //  Added checks to make sure the tag name is valid
                 if (szTagName) {
-                    tiki    = cgi.R_Model_GetHandle(parent->hModel);
+                    tiki = cgi.R_Model_GetHandle(parent->hModel);
+                    if (!tiki) {
+                        return;
+                    }
                     iTagNum = cgi.Tag_NumForName(tiki, szTagName);
                 } else {
+                    tiki    = cgi.R_Model_GetHandle(parent->hModel);
                     iTagNum = 0;
                 }
             } else {
@@ -1352,15 +1362,26 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
                 iTagNum = s1->tag_num;
             }
 
+            if (!tiki) {
+                return;
+            }
+
             CG_AttachEntity(&model, parent, tiki, iTagNum & TAG_MASK, s1->attach_use_angles, attachOffset);
         } else {
             tiki = cg.pPlayerFPSModel;
+            if (!tiki) {
+                return;
+            }
 
             // attach to the first person model
             if (cg.pLastPlayerWorldModel) {
                 szTagName = cgi.Tag_NameForNum(cg.pLastPlayerWorldModel, s1->tag_num & TAG_MASK);
             } else {
                 szTagName = cgi.Tag_NameForNum(tiki, s1->tag_num & TAG_MASK);
+            }
+
+            if (!szTagName) {
+                return;
             }
 
             if (!Q_stricmp(szTagName, "eyes bone")) {

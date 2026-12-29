@@ -410,12 +410,12 @@ qboolean S_IsSoundRegistered(const char *name)
         return qfalse;
     }
 
-    for (i = 0; name[i] && i < MAX_QPATH; i++) {
-        szCacheName[i] = tolower(name[i]);
+    for (i = 0; name[i] && i < MAX_QPATH - 1; i++) {
+        szCacheName[i] = tolower((unsigned char)name[i]);
     }
     szCacheName[i] = 0;
 
-    if (i >= MAX_QPATH) {
+    if (name[i]) {
         Com_Printf("Sound name exceeds MAX_QPATH\n");
         return qfalse;
     }
@@ -447,12 +447,12 @@ sfxHandle_t S_RegisterSound(const char *name, int streamed, qboolean force_load)
         return 0;
     }
 
-    for (i = 0; name[i] && i < MAX_QPATH; i++) {
-        szCacheName[i] = tolower(name[i]);
+    for (i = 0; name[i] && i < MAX_QPATH - 1; i++) {
+        szCacheName[i] = tolower((unsigned char)name[i]);
     }
     szCacheName[i] = 0;
 
-    if (i >= MAX_QPATH) {
+    if (name[i]) {
         Com_Printf("Sound name exceeds MAX_QPATH\n");
         return 0;
     }

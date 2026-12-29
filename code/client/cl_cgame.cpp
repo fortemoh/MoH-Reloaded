@@ -226,7 +226,9 @@ qboolean	CL_GetSnapshot( int snapshotNumber, snapshot_t *snapshot ) {
 
 	// wombat: sounds
 	count = clSnap->number_of_sounds;
-	if (snapshot->number_of_sounds > MAX_SERVER_SOUNDS) {
+	if (count < 0) {
+		count = 0;
+	} else if (count > MAX_SERVER_SOUNDS) {
 		Com_DPrintf("CL_GetSnapshot: truncated %i sounds to %i\n", count, MAX_SERVER_SOUNDS);
 		count = MAX_SERVER_SOUNDS;
 	}
@@ -670,6 +672,7 @@ void CL_InitCGameDLL( clientGameImport_t *cgi, clientGameExport_t **cge ) {
 	cgi->Cmd_Stuff						= Cbuf_AddText;
 	cgi->Cmd_Execute					= Cbuf_ExecuteText;
 	cgi->Cmd_TokenizeString				= Cmd_TokenizeString;
+	cgi->Cmd_Exists						= Cmd_Exists;
 
 	cgi->FS_ReadFile					= FS_ReadFileEx;
 	cgi->FS_FreeFile					= FS_FreeFile;

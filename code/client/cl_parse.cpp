@@ -85,6 +85,17 @@ void CL_DeltaEntity (msg_t *msg, clSnapshot_t *frame, int newnum, entityState_t 
 	if ( state->number == (MAX_GENTITIES-1) ) {
 		return;		// entity was delta removed
 	}
+
+	if ( (unsigned)state->modelindex >= MAX_MODELS ) {
+		state->modelindex = 0;
+	}
+	if ( (unsigned)state->loopSound >= MAX_SOUNDS ) {
+		state->loopSound = 0;
+	}
+	if ( (unsigned)state->parent >= MAX_GENTITIES ) {
+		state->parent = ENTITYNUM_NONE;
+	}
+
 	cl.parseEntitiesNum++;
 	frame->numEntities++;
 }
@@ -330,7 +341,7 @@ void CL_ParseSnapshot( msg_t *msg ) {
 	// read areamask
 	len = MSG_ReadByte( msg );
 	
-	if(len > sizeof(newSnap.areamask))
+	if ( len < 0 || len > (int)sizeof(newSnap.areamask) )
 	{
 		Com_Error (ERR_DROP,"CL_ParseSnapshot: Invalid size %d for areamask.", len);
 		return;
@@ -492,6 +503,13 @@ void CL_SystemInfoChanged( void ) {
 	t = Info_ValueForKey( systemInfo, "sv_referencedPakNames" );
 	FS_PureServerSetReferencedPaks( s, t );
 
+	int serverCreated = 0;
+	for ( cvar_t *cv = Cvar_Next( NULL ); cv; cv = Cvar_Next( cv ) ) {
+		if ( cv->flags & CVAR_SERVER_CREATED ) {
+			serverCreated++;
+		}
+	}
+
 	gameSet = qfalse;
 	// scan through all the variables in the systeminfo and locally set cvars to match
 	s = systemInfo;
@@ -506,7 +524,7 @@ void CL_SystemInfoChanged( void ) {
 		// ehw!
 		if (!Q_stricmp(key, "fs_game"))
 		{
-			if(FS_CheckDirTraversal(value))
+			if (FS_InvalidGameDir(value))
 			{
 				Com_Printf(S_COLOR_YELLOW "WARNING: Server sent invalid fs_game value %s\n", value);
 				continue;
@@ -515,8 +533,14 @@ void CL_SystemInfoChanged( void ) {
 			gameSet = qtrue;
 		}
 
-		if((cvar_flags = Cvar_Flags(key)) == CVAR_NONEXISTENT)
+		if((cvar_flags = Cvar_Flags(key)) == CVAR_NONEXISTENT) {
+			if (serverCreated >= 128) {
+				Com_Printf(S_COLOR_YELLOW "WARNING: server exceeded maximum server-created cvars, ignoring %s\n", key);
+				continue;
+			}
 			Cvar_Get(key, value, CVAR_SERVER_CREATED | CVAR_ROM);
+			serverCreated++;
+		}
 		else
 		{
 			// If this cvar may not be modified by a server discard the value.
@@ -725,6 +749,20 @@ void CL_MSG_ReadDir( vec3_t dir )
 	MSG_ReadDir( cl_currentMSG, dir );
 }
 
+static void CL_AbortDownload( const char *reason, qboolean removeTemp ) {
+	if ( clc.download ) {
+		FS_FCloseFile( clc.download );
+		clc.download = 0;
+		removeTemp = qtrue;
+	}
+	if ( removeTemp && *clc.downloadTempName ) {
+		FS_BaseDir_Remove_HomeData( clc.downloadTempName );
+	}
+	*clc.downloadTempName = *clc.downloadName = 0;
+	Cvar_Set( "cl_downloadName", "" );
+	Com_Error( ERR_DROP, "%s", reason );
+}
+
 /*
 =====================
 CL_ParseDownload
@@ -745,32 +783,50 @@ void CL_ParseDownload ( msg_t *msg ) {
 
 	// read the data
 	block = MSG_ReadShort ( msg );
+	int dlSize = 0;
 
 	if ( !block )
 	{
 		// block zero is special, contains file size
-		clc.downloadSize = MSG_ReadLong ( msg );
+		dlSize = MSG_ReadLong ( msg );
 
-		Cvar_SetValue( "cl_downloadSize", clc.downloadSize );
-
-		if (clc.downloadSize < 0)
+		if (dlSize < 0)
 		{
-			Com_Error( ERR_DROP, "%s", MSG_ReadScrambledString( msg ) );
+			const char *err = MSG_ReadScrambledString( msg );
+			if (clc.downloadBlock == 0) {
+				Cvar_SetValue( "cl_downloadSize", dlSize );
+				CL_AbortDownload( err, qfalse );
+			}
 			return;
 		}
 	}
 
 	size = MSG_ReadShort ( msg );
-	if (size < 0 || size > sizeof(data))
+	if (size < 0 || size > (int)sizeof(data))
 	{
-		Com_Error(ERR_DROP, "CL_ParseDownload: Invalid size %d for download chunk.", size);
+		CL_AbortDownload( va("CL_ParseDownload: Invalid size %d for download chunk.", size), qfalse );
 		return;
 	}
 	
 	MSG_ReadData(msg, data, size);
+	if (msg->readcount > msg->cursize)
+	{
+		CL_AbortDownload( "CL_ParseDownload: truncated download chunk.", qfalse );
+		return;
+	}
 
 	if (clc.downloadBlock != block) {
 		Com_DPrintf( "CL_ParseDownload: Expected block %d, got %d\n", clc.downloadBlock, block);
+		return;
+	}
+
+	if (!block) {
+		clc.downloadSize = (size_t)dlSize;
+		Cvar_SetValue( "cl_downloadSize", dlSize );
+	}
+
+	if ((size_t)size > clc.downloadSize || clc.downloadCount > clc.downloadSize - (size_t)size) {
+		CL_AbortDownload( "CL_ParseDownload: download exceeded declared size.", qfalse );
 		return;
 	}
 
@@ -781,14 +837,18 @@ void CL_ParseDownload ( msg_t *msg ) {
 
 		if (!clc.download) {
 			Com_Printf( "Could not create %s\n", clc.downloadTempName );
+			*clc.downloadTempName = *clc.downloadName = 0;
+			Cvar_Set( "cl_downloadName", "" );
 			CL_AddReliableCommand( "stopdl", qfalse );
 			CL_NextDownload();
 			return;
 		}
 	}
 
-	if (size)
-		FS_Write( data, size, clc.download );
+	if (size && FS_Write( data, size, clc.download ) != (size_t)size) {
+		CL_AbortDownload( "CL_ParseDownload: failed writing download chunk.", qtrue );
+		return;
+	}
 
 	CL_AddReliableCommand( va("nextdl %d", clc.downloadBlock), qfalse );
 	clc.downloadBlock++;
@@ -800,11 +860,19 @@ void CL_ParseDownload ( msg_t *msg ) {
 
 	if (!size) { // A zero length block means EOF
 		if (clc.download) {
-			FS_FCloseFile( clc.download );
+			int closeErr = FS_FCloseFileChecked( clc.download );
 			clc.download = 0;
 
+			if (closeErr != 0 || clc.downloadCount != clc.downloadSize) {
+				CL_AbortDownload( "CL_ParseDownload: incomplete or failed download.", qtrue );
+				return;
+			}
+
 			// rename the file
-			FS_BaseDir_Rename_HomeData ( clc.downloadTempName, clc.downloadName, qfalse );
+			if ( !FS_BaseDir_Rename_HomeData( clc.downloadTempName, clc.downloadName, qfalse ) ) {
+				CL_AbortDownload( "CL_ParseDownload: failed finalizing download.", qtrue );
+				return;
+			}
 		}
 		*clc.downloadTempName = *clc.downloadName = 0;
 		Cvar_Set( "cl_downloadName", "" );

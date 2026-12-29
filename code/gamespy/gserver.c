@@ -186,7 +186,12 @@ void ServerParseKeyVals(GServer server, char *keyvals)
     char *k, *v;
     GKeyValuePair kvpair;
 
-    k = mytok(++keyvals,'\\'); //skip over starting backslash
+    if (!keyvals || !*keyvals)
+        return;
+
+    if (*keyvals == '\\')
+        keyvals++; // skip over starting backslash
+    k = mytok(keyvals, '\\');
     while (k != NULL)
     {
         v = mytok(NULL,'\\');

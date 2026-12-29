@@ -1068,12 +1068,26 @@ fileHandle_t FS_BaseDir_FOpenFileWrite_HomeConfig( const char *filename ) {
 		FS_BaseDir_BuildOSPath(fs_homeconfigpath->string, filename), filename);
 }
 
+static qboolean FS_BaseDirPathFits( const char *base, const char *qpath ) {
+	size_t baseLen, qpathLen;
+
+	if ( !base || !base[0] || !qpath || !qpath[0] ) {
+		return qfalse;
+	}
+	baseLen  = strlen( base );
+	qpathLen = strlen( qpath );
+	return ( qpathLen + 2 < MAX_OSPATH && baseLen + qpathLen + 2 < MAX_OSPATH ) ? qtrue : qfalse;
+}
+
 /*
 ===========
 FS_BaseDir_FOpenFileWrite_HomeData
 ===========
 */
 fileHandle_t FS_BaseDir_FOpenFileWrite_HomeData( const char *filename ) {
+	if ( !fs_homedatapath || !FS_BaseDirPathFits( fs_homedatapath->string, filename ) ) {
+		return 0;
+	}
 	return FS_OSPath_FOpenFileWrite(
 		FS_BaseDir_BuildOSPath(fs_homedatapath->string, filename), filename);
 }
@@ -1151,11 +1165,16 @@ FS_BaseDir_Rename_HomeData
 
 ===========
 */
-void FS_BaseDir_Rename_HomeData( const char *from, const char *to, qboolean safe ) {
+qboolean FS_BaseDir_Rename_HomeData( const char *from, const char *to, qboolean safe ) {
 	char			*from_ospath, *to_ospath;
 
 	if ( !fs_searchpaths ) {
 		Com_Error( ERR_FATAL, "Filesystem call made without initialization\n" );
+	}
+	if ( !fs_homedatapath
+		|| !FS_BaseDirPathFits( fs_homedatapath->string, from )
+		|| !FS_BaseDirPathFits( fs_homedatapath->string, to ) ) {
+		return qfalse;
 	}
 
 	// don't let sound stutter
@@ -1172,7 +1191,19 @@ void FS_BaseDir_Rename_HomeData( const char *from, const char *to, qboolean safe
 		FS_CheckFilenameIsMutable( to_ospath, __func__ );
 	}
 
-	rename(from_ospath, to_ospath);
+#ifdef _WIN32
+	return MoveFileExA( from_ospath, to_ospath, MOVEFILE_REPLACE_EXISTING ) ? qtrue : qfalse;
+#else
+	return rename( from_ospath, to_ospath ) == 0 ? qtrue : qfalse;
+#endif
+}
+
+void FS_BaseDir_Remove_HomeData( const char *filename ) {
+	if ( !fs_searchpaths || !fs_homedatapath || !FS_BaseDirPathFits( fs_homedatapath->string, filename ) ) {
+		return;
+	}
+	FS_CheckFilenameIsMutable( filename, __func__ );
+	remove( FS_BaseDir_BuildOSPath( fs_homedatapath->string, filename ) );
 }
 
 /*
@@ -1185,25 +1216,32 @@ For some reason, other dll's can't just cal fclose()
 on files returned by FS_FOpenFile...
 ==============
 */
-void FS_FCloseFile( fileHandle_t f ) {
+static int FS_CloseFile( fileHandle_t f ) {
+	int status = 0;
 	if ( !fs_searchpaths ) {
 		Com_Error( ERR_FATAL, "Filesystem call made without initialization" );
 	}
 
-	if (fsh[f].zipFile == qtrue) {
-		unzCloseCurrentFile( fsh[f].handleFiles.file.z );
+	if ( fsh[f].zipFile ) {
+		status = unzCloseCurrentFile( fsh[f].handleFiles.file.z );
 		if ( fsh[f].handleFiles.unique ) {
 			unzClose( fsh[f].handleFiles.file.z );
 		}
-		Com_Memset( &fsh[f], 0, sizeof( fsh[f] ) );
-		return;
-	}
-
-	// we didn't find it as a pak, so close it as a unique file
-	if (fsh[f].handleFiles.file.o) {
-		fclose (fsh[f].handleFiles.file.o);
+	} else if ( fsh[f].handleFiles.file.o ) {
+		FILE *file = fsh[f].handleFiles.file.o;
+		int error = ferror( file );
+		status = fclose( file ) || error;
 	}
 	Com_Memset( &fsh[f], 0, sizeof( fsh[f] ) );
+	return status;
+}
+
+int FS_FCloseFileChecked( fileHandle_t f ) {
+	return FS_CloseFile( f );
+}
+
+void FS_FCloseFile( fileHandle_t f ) {
+	FS_CloseFile( f );
 }
 
 /*

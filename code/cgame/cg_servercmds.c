@@ -195,7 +195,11 @@ void CG_ParseServerinfo(void)
 
     spawnpos = strchr(mapname, '$');
     if (spawnpos) {
-        Q_strncpyz(map, mapname, spawnpos - mapname + 1);
+        size_t mapLen = (size_t)(spawnpos - mapname);
+        if (mapLen >= sizeof(map)) {
+            mapLen = sizeof(map) - 1;
+        }
+        Q_strncpyz(map, mapname, mapLen + 1);
     } else {
         Q_strncpyz(map, mapname, sizeof(map));
     }
@@ -403,15 +407,22 @@ static void CG_ServerCommand(qboolean modelOnly)
     }
 
     if (!strcmp(cmd, "stufftext")) {
-        char *cmd = cgi.Argv(1);
-        if (!CG_IsStatementAllowed(cmd)) {
+        char  *text = cgi.Argv(1);
+        char   stuffed[MAX_STRING_CHARS + 3];
+        size_t len = strlen(text);
+        if (!len || len >= MAX_STRING_CHARS || !CG_IsStatementAllowed(text)) {
             // Added in OPM
             //  Don't execute filtered commands
             return;
         }
 
-        cgi.Cmd_Stuff(cmd);
-        cgi.Cmd_Stuff("\n");
+        // Queue atomically with framing newlines so Cbuf_AddText cannot
+        // truncate mid-statement or merge with adjacent buffered text.
+        stuffed[0] = '\n';
+        memcpy(stuffed + 1, text, len);
+        stuffed[len + 1] = '\n';
+        stuffed[len + 2] = '\0';
+        cgi.Cmd_Stuff(stuffed);
         return;
     }
 

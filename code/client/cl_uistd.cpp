@@ -248,27 +248,32 @@ UIFakkLabel::UIFakkLabel()
 
 void UIFakkLabel::LayoutPlayerStat(Event *ev)
 {
-    m_stat = ev->GetInteger(1);
+    int stat = ev->GetInteger(1);
+    m_stat   = (stat >= -1 && stat < MAX_STATS) ? stat : -1;
 }
 
 void UIFakkLabel::LayoutPlayerStatAlpha(Event *ev)
 {
-    m_stat_alpha = ev->GetInteger(1);
+    int stat     = ev->GetInteger(1);
+    m_stat_alpha = (stat >= -1 && stat < MAX_STATS) ? stat : -1;
 }
 
 void UIFakkLabel::LayoutPlayerStatConfigstring(Event *ev)
 {
-    m_stat_configstring = ev->GetInteger(1);
+    int stat            = ev->GetInteger(1);
+    m_stat_configstring = (stat >= -1 && stat < MAX_STATS) ? stat : -1;
 }
 
 void UIFakkLabel::LayoutMaxPlayerStat(Event *ev)
 {
-    m_maxstat = ev->GetInteger(1);
+    int stat  = ev->GetInteger(1);
+    m_maxstat = (stat >= -1 && stat < MAX_STATS) ? stat : -1;
 }
 
 void UIFakkLabel::LayoutItemIndex(Event *ev)
 {
-    m_itemindex = ev->GetInteger(1);
+    int idx     = ev->GetInteger(1);
+    m_itemindex = (idx >= -1 && idx < MAX_ACTIVE_ITEMS) ? idx : -1;
 }
 
 void UIFakkLabel::LayoutStatbar(Event *ev)

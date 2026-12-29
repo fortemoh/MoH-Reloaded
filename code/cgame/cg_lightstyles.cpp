@@ -74,6 +74,9 @@ qboolean CG_LightStyleColor(int style, int realtime, vec4_t color, qboolean clam
 
     // by default we are not at the end
     at_end = qfalse;
+    if (time < 0) {
+        time = 0;
+    }
     if (clamp) {
         if (time >= ls->length) {
             time   = ls->length - 1;
@@ -112,11 +115,14 @@ static qboolean LoadTGA(const char *name, byte **pic, int *width, int *height, q
     byte       *pixbuf;
     int         row, column;
     byte       *buf_p;
+    byte       *buf_end;
     byte       *buffer;
+    long        fileLen;
     TargaHeader targa_header;
     byte       *targa_rgba;
     byte        targa_palette[256 * 4];
     int         i;
+    int         cmapBytes;
 
     *pic      = NULL;
     *hasalpha = false;
@@ -124,63 +130,80 @@ static qboolean LoadTGA(const char *name, byte **pic, int *width, int *height, q
     //
     // load the file
     //
-    cgi.FS_ReadFile(name, (void **)&buffer, qtrue);
-    if (!buffer) {
+    fileLen = cgi.FS_ReadFile(name, (void **)&buffer, qtrue);
+    if (!buffer || fileLen < 18) {
+        if (buffer) {
+            cgi.FS_FreeFile(buffer);
+        }
         cgi.DPrintf("TGA File not found: %s\n", name);
         return false;
     }
 
-    buf_p = buffer;
+    buf_p   = buffer;
+    buf_end = buffer + fileLen;
+
+    auto readLittleShort = [](const byte *p) -> unsigned short {
+        return (unsigned short)p[0] | ((unsigned short)p[1] << 8);
+    };
 
     targa_header.id_length     = *buf_p++;
     targa_header.colormap_type = *buf_p++;
     targa_header.image_type    = *buf_p++;
 
-    targa_header.colormap_index = LittleShort(*((short *)buf_p));
+    targa_header.colormap_index = readLittleShort(buf_p);
     buf_p += 2;
-    targa_header.colormap_length = LittleShort(*((short *)buf_p));
+    targa_header.colormap_length = readLittleShort(buf_p);
     buf_p += 2;
     targa_header.colormap_size = *buf_p++ / 8;
-    targa_header.x_origin      = LittleShort(*((short *)buf_p));
+    targa_header.x_origin      = readLittleShort(buf_p);
     buf_p += 2;
-    targa_header.y_origin = LittleShort(*((short *)buf_p));
+    targa_header.y_origin = readLittleShort(buf_p);
     buf_p += 2;
-    targa_header.width = LittleShort(*((short *)buf_p));
+    targa_header.width = readLittleShort(buf_p);
     buf_p += 2;
-    targa_header.height = LittleShort(*((short *)buf_p));
+    targa_header.height = readLittleShort(buf_p);
     buf_p += 2;
     targa_header.pixel_size = *buf_p++;
     targa_header.attributes = *buf_p++;
 
     if (targa_header.image_type != 1 && targa_header.image_type != 2 && targa_header.image_type != 10) {
         cgi.DPrintf("LoadTGA: Only type 1, 2 and 10 targa RGB images supported\n");
+        cgi.FS_FreeFile(buffer);
         return false;
     }
 
     if ((targa_header.colormap_type != 0 && targa_header.colormap_type != 1)
-        || (targa_header.pixel_size != 32 && targa_header.pixel_size != 24 && targa_header.pixel_size != 8)) {
+        || (targa_header.image_type == 1 && targa_header.pixel_size != 8)
+        || (targa_header.image_type != 1 && targa_header.pixel_size != 32 && targa_header.pixel_size != 24)) {
         cgi.DPrintf("LoadTGA: Only 24, 32 and colormap images supported (no colormaps)\n");
+        cgi.FS_FreeFile(buffer);
         return false;
     }
 
-    columns   = targa_header.width;
-    rows      = targa_header.height;
-    numPixels = columns * rows;
-
-    if (width) {
-        *width = columns;
+    columns = targa_header.width;
+    rows    = targa_header.height;
+    if (columns <= 0 || rows <= 0 || columns > 1024 || rows > 1024) {
+        cgi.FS_FreeFile(buffer);
+        return false;
     }
-    if (height) {
-        *height = rows;
-    }
-
-    targa_rgba = (byte *)cgi.Malloc(numPixels * 4);
-    *pic       = targa_rgba;
-
-    if (targa_header.id_length != 0) {
-        buf_p += targa_header.id_length; // skip TARGA image comment
+    if (targa_header.colormap_length > 256) {
+        cgi.FS_FreeFile(buffer);
+        return false;
     }
 
+    if (targa_header.id_length > buf_end - buf_p) {
+        cgi.FS_FreeFile(buffer);
+        return false;
+    }
+    buf_p += targa_header.id_length; // skip TARGA image comment
+
+    cmapBytes = (targa_header.colormap_size == 4) ? 4 : 3;
+    if ((long)targa_header.colormap_length * cmapBytes > buf_end - buf_p) {
+        cgi.FS_FreeFile(buffer);
+        return false;
+    }
+
+    memset(targa_palette, 0, sizeof(targa_palette));
     for (i = 0; i < targa_header.colormap_length; i++) {
         byte blue  = *buf_p++;
         byte green = *buf_p++;
@@ -200,29 +223,39 @@ static qboolean LoadTGA(const char *name, byte **pic, int *width, int *height, q
         }
     }
 
+    numPixels  = columns * rows;
+    targa_rgba = (byte *)cgi.Malloc((size_t)numPixels * 4);
+    if (!targa_rgba) {
+        cgi.FS_FreeFile(buffer);
+        return false;
+    }
+    memset(targa_rgba, 0, (size_t)numPixels * 4);
+
     if (targa_header.image_type == 1) {
+        if ((long)numPixels > buf_end - buf_p) {
+            goto fail;
+        }
         for (row = rows - 1; row >= 0; row--) {
-            pixbuf = targa_rgba + row * columns;
+            pixbuf = targa_rgba + row * columns * 4;
             for (column = 0; column < columns; column++) {
-                switch (targa_header.pixel_size) {
-                case 8:
-                    *pixbuf++ = targa_palette[*buf_p * 4 + 0];
-                    *pixbuf++ = targa_palette[*buf_p * 4 + 1];
-                    *pixbuf++ = targa_palette[*buf_p * 4 + 2];
-                    *pixbuf++ = targa_palette[*buf_p * 4 + 3];
-                    buf_p++;
-                    break;
-                }
+                byte idx  = *buf_p++;
+                *pixbuf++ = targa_palette[idx * 4 + 0];
+                *pixbuf++ = targa_palette[idx * 4 + 1];
+                *pixbuf++ = targa_palette[idx * 4 + 2];
+                *pixbuf++ = targa_palette[idx * 4 + 3];
             }
         }
     } else if (targa_header.image_type == 2) { // Uncompressed, RGB images
+        int bpp = targa_header.pixel_size / 8;
+        if ((long)numPixels * bpp > buf_end - buf_p) {
+            goto fail;
+        }
         for (row = rows - 1; row >= 0; row--) {
             pixbuf = targa_rgba + row * columns * 4;
             for (column = 0; column < columns; column++) {
                 unsigned char red, green, blue, alphabyte;
                 switch (targa_header.pixel_size) {
                 case 24:
-
                     blue      = *buf_p++;
                     green     = *buf_p++;
                     red       = *buf_p++;
@@ -249,12 +282,19 @@ static qboolean LoadTGA(const char *name, byte **pic, int *width, int *height, q
         }
     } else if (targa_header.image_type == 10) { // Runlength encoded RGB images
         unsigned char red, green, blue, alphabyte, packetHeader, packetSize, j;
+        int           bpp = targa_header.pixel_size / 8;
         for (row = rows - 1; row >= 0; row--) {
             pixbuf = targa_rgba + row * columns * 4;
             for (column = 0; column < columns;) {
+                if (buf_p >= buf_end) {
+                    goto fail;
+                }
                 packetHeader = *buf_p++;
                 packetSize   = 1 + (packetHeader & 0x7f);
                 if (packetHeader & 0x80) { // run-length packet
+                    if (buf_end - buf_p < bpp) {
+                        goto fail;
+                    }
                     switch (targa_header.pixel_size) {
                     case 32:
                         blue      = *buf_p++;
@@ -291,6 +331,9 @@ static qboolean LoadTGA(const char *name, byte **pic, int *width, int *height, q
                         }
                     }
                 } else { // non run-length packet
+                    if (buf_end - buf_p < (long)packetSize * bpp) {
+                        goto fail;
+                    }
                     for (j = 0; j < packetSize; j++) {
                         switch (targa_header.pixel_size) {
                         default:
@@ -333,8 +376,21 @@ static qboolean LoadTGA(const char *name, byte **pic, int *width, int *height, q
         breakOut:;
         }
     }
+
+    if (width) {
+        *width = columns;
+    }
+    if (height) {
+        *height = rows;
+    }
+    *pic = targa_rgba;
     cgi.FS_FreeFile(buffer);
     return true;
+
+fail:
+    cgi.Free(targa_rgba);
+    cgi.FS_FreeFile(buffer);
+    return false;
 }
 
 void createLightstyleFromTGA(int num, const char *filename)
@@ -347,12 +403,19 @@ void createLightstyleFromTGA(int num, const char *filename)
         return;
     }
 
+    if (!data || width <= 0 || height <= 0) {
+        if (data) {
+            cgi.Free(data);
+        }
+        return;
+    }
+
     if (width > MAX_LIGHTSTYLE_LENGTH) {
-        cgi.DPrintf("createLightstyleFromTGA: Light style too large, truncating.\n", filename);
+        cgi.DPrintf("createLightstyleFromTGA: Light style too large, truncating.\n");
         width = MAX_LIGHTSTYLE_LENGTH;
     }
 
-    strncpy(cg_lightstyle[num].name, filename, MAX_LIGHTSTYLE_NAME_LENGTH);
+    Q_strncpyz(cg_lightstyle[num].name, filename, MAX_LIGHTSTYLE_NAME_LENGTH);
     cg_lightstyle[num].hasalpha = hasalpha;
     cg_lightstyle[num].length   = width;
 
@@ -379,14 +442,14 @@ void CG_SetLightStyle(int num, const char *s)
         return;
     }
 
-    len = strlen(s);
-
-    if (!Q_stricmp(&s[len - 4], ".tga")) {
-        createLightstyleFromTGA(num, s);
+    if (!s) {
         return;
     }
 
-    if (!s) {
+    len = strlen(s);
+
+    if (len >= 4 && !Q_stricmp(&s[len - 4], ".tga")) {
+        createLightstyleFromTGA(num, s);
         return;
     }
 
@@ -443,7 +506,7 @@ void CG_SetLightStyle(int num, const char *s)
         t = 0;
         if (r) {
             r++;
-            while ((r[k] >= 'a') && (r[k] <= 'z')) {
+            while (k < MAX_LIGHTSTYLE_LENGTH && (r[k] >= 'a') && (r[k] <= 'z')) {
                 t = (float)(r[k] - 'a') * 127.5f / 12.5;
                 if (t > 255) {
                     t = 255.0f;
@@ -462,7 +525,7 @@ void CG_SetLightStyle(int num, const char *s)
         t = 0;
         if (g) {
             g++;
-            while ((g[k] >= 'a') && (g[k] <= 'z')) {
+            while (k < MAX_LIGHTSTYLE_LENGTH && (g[k] >= 'a') && (g[k] <= 'z')) {
                 t = (float)(g[k] - 'a') * 127.5f / 12.5;
                 if (t > 255) {
                     t = 255.0f;
@@ -481,7 +544,7 @@ void CG_SetLightStyle(int num, const char *s)
         t = 0;
         if (b) {
             b++;
-            while ((b[k] >= 'a') && (b[k] <= 'z')) {
+            while (k < MAX_LIGHTSTYLE_LENGTH && (b[k] >= 'a') && (b[k] <= 'z')) {
                 t = (float)(b[k] - 'a') * 127.5f / 12.5;
                 if (t > 255) {
                     t = 255.0f;
@@ -500,7 +563,7 @@ void CG_SetLightStyle(int num, const char *s)
         t = 255;
         if (a) {
             a++;
-            while ((a[k] >= 'a') && (a[k] <= 'z')) {
+            while (k < MAX_LIGHTSTYLE_LENGTH && (a[k] >= 'a') && (a[k] <= 'z')) {
                 t = (float)(a[k] - 'a') * 127.5f / 25;
                 if (t > 255) {
                     t = 255.0f;

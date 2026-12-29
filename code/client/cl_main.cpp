@@ -894,8 +894,10 @@ void CL_CleanupUserInfo()
     cvar_t *cv;
     cvar_t *next;
 
-    for(cv = Cvar_Next(NULL), next = cv->next; cv; cv = next, next = Cvar_Next(cv)) {
-        if ((cv->flags & CVAR_USER_CREATED) && (cv->flags & CVAR_USERINFO)) {
+    for (cv = Cvar_Next(NULL); cv; cv = next) {
+        next = Cvar_Next(cv);
+        if (((cv->flags & CVAR_USER_CREATED) && (cv->flags & CVAR_USERINFO))
+            || (cv->flags & CVAR_SERVER_CREATED)) {
             Cvar_Unset(cv);
         }
     }
@@ -966,6 +968,8 @@ void CL_Disconnect() {
 	if ( !com_cl_running || !com_cl_running->integer ) {
 		return;
 	}
+
+	Cbuf_ResetWait();
 
 	// shutting down the client so enter full screen ui mode
 	Cvar_Set("r_uiFullScreen", "1");
@@ -1733,7 +1737,7 @@ CL_ConfigString
 ==================
 */
 const char *CL_ConfigString( int index ) {
-	if( index > MAX_CONFIGSTRINGS ) {
+	if( (unsigned)index >= MAX_CONFIGSTRINGS ) {
 		Com_Error( ERR_DROP, "CL_ConfigString: bad index: %i", index );
 	}
 	return &cl.gameState.stringData[ cl.gameState.stringOffsets[ index ] ];
@@ -1828,8 +1832,14 @@ game directory.
 =================
 */
 void CL_BeginDownload( const char *localName, const char *remoteName ) {
-	// the names are the server's: only a pk3, and inside the home directory
-	if ( !COM_CompareExtension( localName, ".pk3" ) || FS_CheckDirTraversal( localName ) ) {
+	// the names are the server's: only a pk3, inside the home directory, and
+	// short enough that neither downloadName nor downloadTempName (".tmp") can
+	// truncate away the ".pk3" extension
+	if ( !COM_CompareExtension( localName, ".pk3" ) || FS_CheckDirTraversal( localName )
+		|| strstr( localName, ".." ) || strchr( localName, ':' )
+		|| strchr( localName, '\\' ) || localName[0] == '/'
+		|| strlen( localName ) + 4 >= sizeof( clc.downloadTempName )
+		|| strlen( localName ) >= sizeof( clc.downloadName ) ) {
 		Com_Error( ERR_DROP, "CL_BeginDownload: Invalid download name %s", localName );
 	}
 
@@ -1955,9 +1965,9 @@ Resend a connect message if the last one has timed out
 =================
 */
 void CL_CheckForResend( void ) {
-	int		port, i;
+	int		port, len;
 	char	info[MAX_INFO_STRING];
-	char	data[MAX_INFO_STRING];
+	char	data[MAX_INFO_STRING + 16];
 
 	// don't send anything if playing back a demo
 	if ( clc.demoplaying ) {
@@ -2024,19 +2034,11 @@ wombat: sending conect here: an example connect string from MOHAA looks like thi
 			Info_SetValueForKey(info, "clientType", "Breakthrough");
 		}
 
-		Q_strncpyz(data, "connect ", sizeof(data));
-    // TTimo adding " " around the userinfo string to avoid truncated userinfo on the server
-    //   (Com_TokenizeString tokenizes around spaces)
-    data[8] = '"';
+		// TTimo adding " " around the userinfo string to avoid truncated userinfo on the server
+		//   (Com_TokenizeString tokenizes around spaces)
+		len = Com_sprintf( data, sizeof(data), "connect \"%s\"", info );
 
-		for(i=0;i<strlen(info);i++) {
-			data[9+i] = info[i];	// + (clc.challenge)&0x3;
-		}
-    data[9+i] = '"';
-		data[10+i] = 0;
-
-    // NOTE TTimo don't forget to set the right data length!
-		NET_OutOfBandData( NS_CLIENT, clc.serverAddress, (byte *) &data[0], i+10 );
+		NET_OutOfBandData( NS_CLIENT, clc.serverAddress, (byte *)data, len );
 		// the most current userinfo has been sent, so watch for any
 		// newer changes to userinfo variables
 		cvar_modifiedFlags &= ~CVAR_USERINFO;
@@ -2246,6 +2248,16 @@ void CL_ServersResponsePacket( const netadr_t* from, msg_t *msg, qboolean extend
 	Com_Printf("%d servers parsed (total %d)\n", numservers, total);
 }
 
+static qboolean CL_IsServerPacket( netadr_t from ) {
+	if ( clc.state < CA_AUTHORIZING ) {
+		return qfalse;
+	}
+	if ( clc.state >= CA_CONNECTED ) {
+		return NET_CompareAdr( from, clc.netchan.remoteAddress );
+	}
+	return NET_CompareBaseAdr( from, clc.serverAddress );
+}
+
 /*
 =================
 CL_ConnectionlessPacket
@@ -2341,12 +2353,19 @@ void CL_ConnectionlessPacket( netadr_t from, msg_t *msg ) {
 
 	// echo request from server
 	if ( !Q_stricmp(c, "echo") ) {
+		if ( !CL_IsServerPacket( from ) ) {
+			return;
+		}
 		NET_OutOfBandPrint(NS_CLIENT, from, "%s", Cmd_Argv(1) );
 		return;
 	}
 
 	// cd check
 	if ( !Q_stricmp(c, "getKey") ) {
+		if ( (clc.state != CA_CONNECTING && clc.state != CA_AUTHORIZING)
+			|| !NET_CompareBaseAdr( from, clc.serverAddress ) ) {
+			return;
+		}
 		clc.state = CA_AUTHORIZING;
 		gcd_compute_response(cl_cdkey, Cmd_Argv(1), cls.gcdResponse, CDResponseMethod_NEWAUTH);
 		NET_OutOfBandPrint(NS_CLIENT, from, "authorizeThis %s", cls.gcdResponse);
@@ -2361,6 +2380,9 @@ void CL_ConnectionlessPacket( netadr_t from, msg_t *msg ) {
 
 	// echo request from server
 	if ( !Q_stricmp(c, "print") ) {
+		if ( !CL_IsServerPacket( from ) ) {
+			return;
+		}
 		s = MSG_ReadString( msg );
 		Q_strncpyz( clc.serverMessage, s, sizeof( clc.serverMessage ) );
 		Com_Printf( "%s", s );
@@ -2375,6 +2397,9 @@ void CL_ConnectionlessPacket( netadr_t from, msg_t *msg ) {
 
 	// wombat: mohaa servers send this to reject clients
 	if ( !Q_stricmp(c, "droperror") ) {
+        if ( !CL_IsServerPacket( from ) ) {
+            return;
+        }
         reason = MSG_ReadString(msg);
         Com_Printf("Server dropped connection. Reason: %s", reason);
 		Cvar_Set("com_errorMessage", reason);
@@ -2385,6 +2410,9 @@ void CL_ConnectionlessPacket( netadr_t from, msg_t *msg ) {
     }
 
     if (!Q_stricmp(c, "wrongver")) {
+        if ( !CL_IsServerPacket( from ) ) {
+            return;
+        }
         reason = MSG_ReadString(msg);
         Cvar_Set("com_errorMessage", va("Server is version %s, you are using %s, from base '%s'", reason, com_target_shortversion->string, Cvar_VariableString("fs_basegame")));
         CL_Disconnect_f();
@@ -2977,8 +3005,8 @@ int CL_RefTIKI_GetLocalFromGlobal(dtiki_t* tiki, int channel) {
 CL_RefSKEL_GetMorphWeightFrame
 ============
 */
-int CL_RefSKEL_GetMorphWeightFrame(void* skeletor, int index, float time, int* data) {
-    return ((skeletor_c*)skeletor)->GetMorphWeightFrame(index, time, data);
+int CL_RefSKEL_GetMorphWeightFrame(void* skeletor, int index, float time, int* data, int maxTargets) {
+    return ((skeletor_c*)skeletor)->GetMorphWeightFrame(index, time, data, maxTargets);
 }
 
 /*
@@ -3458,6 +3486,11 @@ void CL_Init( void ) {
 	Cvar_Get ("password", "", CVAR_USERINFO);
 	Cvar_Get ("dm_playermodel", "american_army", CVAR_USERINFO | CVAR_ARCHIVE );
 	Cvar_Get ("dm_playergermanmodel", "german_wehrmacht_soldier", CVAR_USERINFO | CVAR_ARCHIVE );
+
+	// Register command-bearing cvars at startup so a remote server cannot create
+	// them as CVAR_USER_CREATED via stufftext "set".
+	Cvar_Get ("nextdemo", "", 0);
+	Cvar_Get ("g_lastsave", "", 0);
 
 	//
 	// register our commands

@@ -510,6 +510,8 @@ functions exported to the main executable
         // team's icon, name and health at the screen's middle left
         void (*UI_DrawTargetInfo)(int clientNum, int health);
 
+        qboolean (*Cmd_Exists)(const char *cmd_name);
+
     } clientGameImport_t;
 
     /*

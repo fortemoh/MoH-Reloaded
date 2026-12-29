@@ -582,6 +582,8 @@ static void R_LevelShot( void ) {
 	R_QueueShot( SHOT_LEVELSHOT, 0, 0, checkname, NULL, qtrue );
 }
 
+#define MAX_SCREENSHOT_SIZE 8192
+
 // Keep independent counters so queued captures can't reuse the same
 // name before the asynchronous writer creates the file.
 static void R_ScreenShotFile( shotType_t type, const char *ext, int *next ) {
@@ -590,6 +592,11 @@ static void R_ScreenShotFile( shotType_t type, const char *ext, int *next ) {
 	qboolean silent = !strcmp( arg, "silent" );
 
 	if ( ri.Cmd_Argc() == 2 && !silent ) {
+		if ( !arg[0] || strstr( arg, ".." ) || strpbrk( arg, "/\\:\";\n\r" )
+			|| strlen( arg ) + sizeof( "screenshots/." ) + strlen( ext ) > sizeof( name ) ) {
+			ri.Printf( PRINT_ALL, "ScreenShot: invalid filename\n" );
+			return;
+		}
 		Com_sprintf( name, sizeof( name ), "screenshots/%s.%s", arg, ext );
 	} else {
 		do {
@@ -652,10 +659,22 @@ static void R_ScreenShot_f(void) {
 	}
 
 	name = ri.Cmd_Argv(1);
+	if (!name[0] || name[0] == '/' || strstr(name, "..") || strpbrk(name, "\\:\";\n\r")) {
+		ri.Printf(PRINT_ALL, "ScreenShot: invalid filename\n");
+		return;
+	}
 	if (strchr(name, '/')) {
+		if (strlen(name) >= sizeof(checkname) || !COM_CompareExtension(name, ".tga")) {
+			ri.Printf(PRINT_ALL, "ScreenShot: invalid filename\n");
+			return;
+		}
 		Q_strncpyz(checkname, name, sizeof(checkname));
 	} else {
-		Com_sprintf(checkname, MAX_OSPATH, "screenshots/%s.tga", name);
+		if (strlen(name) + sizeof("screenshots/.tga") > sizeof(checkname)) {
+			ri.Printf(PRINT_ALL, "ScreenShot: invalid filename\n");
+			return;
+		}
+		Com_sprintf(checkname, sizeof(checkname), "screenshots/%s.tga", name);
 	}
 
 	width = 0;
@@ -663,6 +682,10 @@ static void R_ScreenShot_f(void) {
 	if (ri.Cmd_Argc() > 2) {
 		width = atoi(ri.Cmd_Argv(2));
 		height = atoi(ri.Cmd_Argv(3));
+		if (width <= 0 || height <= 0 || width > MAX_SCREENSHOT_SIZE || height > MAX_SCREENSHOT_SIZE) {
+			ri.Printf(PRINT_ALL, "ScreenShot: invalid dimensions\n");
+			return;
+		}
 	}
 
 	if (!width || !height) {
@@ -782,15 +805,23 @@ static byte *R_EncodeTGA( const byte *rgb, int width, int height, size_t *length
 // samples a pixel, a 4:3 grid stretched over the source, as GL1's
 // levelshots and resampled screenshots), gamma corrected
 static byte *R_EncodeResampledTGA( const byte *rgb, int width, int height, int destwidth, int destheight, size_t *length ) {
-	size_t count = (size_t)destwidth * destheight * 3;
-	byte *file = malloc( count + 18 );
-	float xScale = width / (float)( destwidth * 4 );
-	float yScale = height / (float)( destheight * 3 );
+	size_t count;
+	byte *file;
+	float xScale, yScale;
 	int x, y, xx, yy, r, g, b;
 
+	if ( width <= 0 || height <= 0 || destwidth <= 0 || destheight <= 0
+		|| destwidth > MAX_SCREENSHOT_SIZE || destheight > MAX_SCREENSHOT_SIZE ) {
+		return NULL;
+	}
+
+	count = (size_t)destwidth * (size_t)destheight * 3;
+	file = malloc( count + 18 );
 	if ( !file ) {
 		return NULL;
 	}
+	xScale = width / (float)( destwidth * 4 );
+	yScale = height / (float)( destheight * 3 );
 	Com_Memset( file, 0, 18 );
 	file[2] = 2;
 	file[12] = destwidth & 255;
@@ -800,12 +831,21 @@ static byte *R_EncodeResampledTGA( const byte *rgb, int width, int height, int d
 	file[16] = 24;
 	for ( y = 0; y < destheight; y++ ) {
 		for ( x = 0; x < destwidth; x++ ) {
-			byte *dst = file + 18 + 3 * ( y * destwidth + x );
+			byte *dst = file + 18 + 3 * ( (size_t)y * (size_t)destwidth + (size_t)x );
 
 			r = g = b = 0;
 			for ( yy = 0; yy < 3; yy++ ) {
+				int sy = (int)( ( y * 3 + yy ) * yScale );
+				if ( sy >= height ) {
+					sy = height - 1;
+				}
 				for ( xx = 0; xx < 4; xx++ ) {
-					const byte *src = rgb + 3 * width * (int)( ( y * 3 + yy ) * yScale ) + 3 * (int)( ( x * 4 + xx ) * xScale );
+					int sx = (int)( ( x * 4 + xx ) * xScale );
+					const byte *src;
+					if ( sx >= width ) {
+						sx = width - 1;
+					}
+					src = rgb + 3 * (size_t)width * (size_t)sy + 3 * (size_t)sx;
 
 					r += src[0];
 					g += src[1];

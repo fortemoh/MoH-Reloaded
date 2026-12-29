@@ -162,30 +162,45 @@ void CG_Rain(centity_t *cent)
         return;
     }
 
+    auto clampFiniteInt = [](double val, int minVal, int maxVal) -> int {
+        if (!isfinite(val) || val <= (double)minVal) {
+            return minVal;
+        }
+        if (val >= (double)maxVal) {
+            return maxVal;
+        }
+        return (int)val;
+    };
+
     VectorSubtract(vOmaxs, vOmins, vOe);
     fDensity  = cg.rain.density / 200.0;
-    iNumSpawn = (int)(sqrt(vOe[0] * vOe[1]) * fDensity);
-    if (iNumSpawn > MAX_BEAMS) {
-        iNumSpawn = MAX_BEAMS;
-    }
+    iNumSpawn = clampFiniteInt((vOe[0] > 0.0f && vOe[1] > 0.0f) ? sqrt((double)vOe[0] * (double)vOe[1]) * fDensity : 0.0, 0, MAX_BEAMS);
+
+    int rangeX    = clampFiniteInt((double)vOe[0] + 1.0, 1, INT_MAX);
+    int rangeY    = clampFiniteInt((double)vOe[1] + 1.0, 1, INT_MAX);
+    int rangeZ    = clampFiniteInt((double)vOe[2] + 1.0, 1, INT_MAX);
+    int slant     = Q_max(1, cg.rain.slant);
+    int speedVary = Q_max(1, cg.rain.speed_vary);
 
     iRandom = rand();
 
-    if (cg.rain.numshaders) {
+    if (cg.rain.numshaders > 0 && cg.rain.numshaders <= MAX_RAIN_SHADERS) {
         shadername = cg.rain.shader[iRandom % cg.rain.numshaders];
     } else {
         shadername = cg.rain.shader[0];
     }
 
     for (i = 0; i < iNumSpawn; ++i) {
-        vStart[0] = (float)(iRandom % (int)(vOe[0] + 1.0)) + vOmins[0];
+        double denom;
+
+        vStart[0] = (float)(iRandom % rangeX) + vOmins[0];
         iRandom   = ((214013u * iRandom + 2531011) >> 16) & 0x7FFF;
-        vStart[1] = (float)(iRandom % (int)(vOe[1] + 1.0)) + vOmins[1];
+        vStart[1] = (float)(iRandom % rangeY) + vOmins[1];
         if (cg_protocol >= PROTOCOL_MOHTA_MIN) {
             // Fixed in 2.0
             //  Use random height instead of the max height to avoid waiting for it to fall down
             iRandom   = ((214013u * iRandom + 2531011) >> 16) & 0x7FFF;
-            vStart[2] = (float)(iRandom % (int)(vOe[2] + 1.0)) + vOmins[2];
+            vStart[2] = (float)(iRandom % rangeZ) + vOmins[2];
         } else {
             vStart[2] = vOmaxs[2];
         }
@@ -197,19 +212,22 @@ void CG_Rain(centity_t *cent)
             continue;
         }
 
-        vEnd[0] = (float)(iRandom % cg.rain.slant) + vStart[0] + vss_wind_x->value;
+        vEnd[0] = (float)(iRandom % slant) + vStart[0] + vss_wind_x->value;
         iRandom = ((214013u * iRandom + 2531011) >> 16) & 0x7FFF;
-        vEnd[1] = (float)(iRandom % cg.rain.slant) + vStart[1] + vss_wind_y->value;
+        vEnd[1] = (float)(iRandom % slant) + vStart[1] + vss_wind_y->value;
         vEnd[2] = vOmins[2];
 
         // Fixed in 2.0
         //  Use individual particle's origin to determine the life rather than the bounding box
-        iLife = (int)((vStart[2] - vOmins[2]) / ((float)(iRandom % cg.rain.speed_vary) + cg.rain.speed) * 1000.0);
-        if (cg_protocol >= PROTOCOL_MOHTA_MIN && iLife > 10000) {
-            // Fixed in 2.0
-            //  Rain particles must not last longer than 10 seconds
-            iLife = 10000;
+        denom = (double)(iRandom % speedVary) + (double)cg.rain.speed;
+        if (!isfinite(denom) || denom <= 0.0) {
+            denom = 1.0;
         }
+        iLife = clampFiniteInt(
+            ((double)vStart[2] - (double)vOmins[2]) / denom * 1000.0,
+            0,
+            cg_protocol >= PROTOCOL_MOHTA_MIN ? 10000 : INT_MAX
+        );
 
         CG_CreateBeam(
             vStart,

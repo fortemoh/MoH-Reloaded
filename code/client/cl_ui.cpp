@@ -85,7 +85,7 @@ static cvar_t *con_scrollback;
 cvar_t        *ui_debugload;
 cvar_t        *ui_compass_scale;
 
-static char          server_mapname[64];
+static char          server_mapname[MAX_QPATH];
 static Menu         *scoreboard_menu;
 // Added: the scoreboard is up (the Reloaded scoreboard)
 static qboolean      scoreboard_up;
@@ -3783,7 +3783,7 @@ void UI_BeginLoad(const char *pszMapNameIn)
 
     server_loading         = qtrue;
     server_loading_waiting = qfalse;
-    strcpy(server_mapname, pszMapName);
+    Q_strncpyz(server_mapname, pszMapName, sizeof(server_mapname));
 
     if (str::icmp(ui_sCurrentLoadingMenu, server_mapname)) {
         ui_sCurrentLoadingMenu = server_mapname;

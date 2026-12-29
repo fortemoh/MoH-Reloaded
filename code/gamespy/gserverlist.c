@@ -404,21 +404,23 @@ static void ServerListModeChange(GServerList serverlist, GServerListState newsta
 #define SECURE "\\secure\\"
 static GError SendListRequest(GServerList serverlist, GServerListSocket slsocket, char *filter)
 {
-    char data[256], *ptr, result[64];
+    char data[512], *ptr, result[64];
     int len;
     int i;
     char *modifier;
-    
+
     len = recv(slsocket->s, data, sizeof(data) - 1, 0);
-    if (gsiSocketIsError(len)) {
+    if (gsiSocketIsError(len) || len <= 0) {
         return GE_NOCONNECT;
     }
     data[len] = '\0'; //null terminate it
-    
+
     ptr = strstr ( data, SECURE );
     if (!ptr)
         return GE_DATAERROR;
     ptr = ptr + strlen(SECURE);
+    if ((data + len) - ptr < 6)
+        return GE_DATAERROR;
     cengine_gs_encrypt   ( (uchar *) serverlist->seckey, 6, (uchar *)ptr, 6 );
     if (serverlist->encryptdata) {
         // Added in 2.0
@@ -432,14 +434,14 @@ static GError SendListRequest(GServerList serverlist, GServerListSocket slsocket
         // Added in 2.0
         //  Encrypt data
         //validate to the master
-        sprintf(data, "\\gamename\\%s\\gamever\\%s\\location\\0\\validate\\%s\\enctype\\2\\final\\\\queryid\\1.1\\",
-                serverlist->enginename, "2", result); //validate us		
+        snprintf(data, sizeof(data), "\\gamename\\%s\\gamever\\%s\\location\\0\\validate\\%s\\enctype\\2\\final\\\\queryid\\1.1\\",
+                 serverlist->enginename, "2", result); //validate us
     } else {
         //validate to the master
-        sprintf(data, "\\gamename\\%s\\gamever\\%s\\location\\0\\validate\\%s\\final\\\\queryid\\1.1\\",
-                serverlist->enginename, ENGINE_VERSION, result); //validate us	
+        snprintf(data, sizeof(data), "\\gamename\\%s\\gamever\\%s\\location\\0\\validate\\%s\\final\\\\queryid\\1.1\\",
+                 serverlist->enginename, ENGINE_VERSION, result); //validate us
     }
-    
+
     len = send ( slsocket->s, data, strlen(data), 0 );
     if (gsiSocketIsError(len) || len == 0)
         return GE_NOCONNECT;
@@ -448,7 +450,7 @@ static GError SendListRequest(GServerList serverlist, GServerListSocket slsocket
     {
         modifier = "groups";
         serverlist->pistate = pi_fieldcount;
-    } 
+    }
     else if (serverlist->querytype == qt_masterinfo)
     {
         modifier = "info2";
@@ -458,9 +460,9 @@ static GError SendListRequest(GServerList serverlist, GServerListSocket slsocket
         modifier = "cmp";
     //send the list request
     if (filter)
-        sprintf(data, "\\list\\%s\\gamename\\%s\\where\\%s\\final\\", modifier, serverlist->gamename, filter);
+        snprintf(data, sizeof(data), "\\list\\%s\\gamename\\%s\\where\\%s\\final\\", modifier, serverlist->gamename, filter);
     else
-        sprintf(data, "\\list\\%s\\gamename\\%s\\final\\", modifier, serverlist->gamename);
+        snprintf(data, sizeof(data), "\\list\\%s\\gamename\\%s\\final\\", modifier, serverlist->gamename);
     len = send ( slsocket->s, data, strlen(data), 0 );
     if (gsiSocketIsError(len) || len == 0)
         return GE_NOCONNECT;
@@ -795,9 +797,9 @@ static GError ServerListLANList(GServerList serverlist, GServerListSocket slsock
         if (gsiSocketIsError(error) || 0 == error) //no data
             break;
         error = recvfrom(slsocket->s, indata, sizeof(indata) - 1, 0, (struct sockaddr *)&saddr, &saddrlen );
-        if (gsiSocketIsError(error))
-            continue; 
-        indata[sizeof(indata) - 1] = 0;
+        if (gsiSocketIsError(error) || error <= 0)
+            continue;
+        indata[error] = 0;
         //we got data, add the server to the list to update
         if (strstr(indata,"\\final\\") != NULL)
         {
@@ -851,12 +853,12 @@ static int ServerListParseInfoList(GServerList serverlist, char *data, int len)
         offset = CountSlashOffset(data, len, 3); //looking for \fieldcount\N\ --
         if (offset == -1)
             return 0;
-        if (offset < FIELDCOUNT_LENGTH)
+        if (offset <= FIELDCOUNT_LENGTH || (offset - FIELDCOUNT_LENGTH) >= (int)sizeof(tempfield))
             return -1; //the data is incorrect!
         strncpy(tempfield, data + FIELDCOUNT_LENGTH, offset - FIELDCOUNT_LENGTH);
         tempfield[offset - FIELDCOUNT_LENGTH - 1] = 0;
         fieldcount = atoi(tempfield);
-        if (fieldcount > MAX_INFO_FIELDS)
+        if (fieldcount <= 0 || fieldcount > MAX_INFO_FIELDS)
             return -1; //this won't work!
         serverlist->pistate = pi_fields;
         for (i = 0 ; i < fieldcount ; i++)
@@ -867,6 +869,8 @@ static int ServerListParseInfoList(GServerList serverlist, char *data, int len)
         offset = CountSlashOffset(data, len, 2); //looking for \fieldname\ --
         if (offset == -1)
             return 0;
+        if (offset < 2 || (offset - 2) >= (int)sizeof(tempfield))
+            return -1;
         strncpy(tempfield, data + 1, offset - 2); //copy just "fieldname"
         tempfield[offset-2] = 0;
         tempptr = strdup(tempfield);
@@ -952,18 +956,26 @@ static GError ServerListReadList(GServerList serverlist, GServerListSocket slsoc
         slsocket->cryptkey.index = 0;
     } else if (slsocket->cryptkey.index == -1) {
         // Added in 2.0
-        if (slsocket->oldlen > (p[0] ^ 0xEC)) //the key length
+        int keylen = (unsigned char)p[0] ^ 0xEC; // the key length (unsigned)
+        if (keylen == 0) {
+            serverlist->abortupdate = 1;
+            return GE_DATAERROR;
+        }
+        if (slsocket->oldlen > keylen)
         {
             //xor our key into the buffer
-            p[0] ^= 0xEC;
-            len = strlen(serverlist->seckey);
+            p[0] = (char)keylen;
+            len = (int)strlen(serverlist->seckey);
+            if (len > keylen) {
+                len = keylen;
+            }
             for (i = 0 ; i < len ; i++)
             {
                 p[1 + i] ^= serverlist->seckey[i];
             }
             //init the key
-            init_crypt_key((unsigned char *)(p + 1), p[0], &slsocket->cryptkey);
-            p += (p[0] + 1); //advance the data pointer
+            init_crypt_key((unsigned char *)(p + 1), keylen, &slsocket->cryptkey);
+            p += (keylen + 1); //advance the data pointer
             //decrypt any remaining data
             crypt_docrypt(&slsocket->cryptkey, p, slsocket->oldlen - (p - slsocket->data));
         }
@@ -973,7 +985,9 @@ static GError ServerListReadList(GServerList serverlist, GServerListSocket slsoc
     {
         while (p - slsocket->data <= slsocket->oldlen - 6)
         {
-            if (strncmp(p,"\\final\\",7) == 0 || serverlist->abortupdate)
+            int rem = slsocket->oldlen - (int)(p - slsocket->data);
+            if ((rem >= 7 && strncmp(p, "\\final\\", 7) == 0)
+                || serverlist->abortupdate)
             {
                 closesocket(slsocket->s);
                 slsocket->s = INVALID_SOCKET;
@@ -985,6 +999,8 @@ static GError ServerListReadList(GServerList serverlist, GServerListSocket slsoc
                     ServerListModeChange(serverlist, sl_querying);
                 return 0; //get out!!
             }
+            if (rem == 6 && strncmp(p, "\\final", 6) == 0)
+                break; // wait for the 7th byte to confirm or rule out "\final\"
             if (slsocket->oldlen < 6) //no way it could be a full IP, quit
                 break;
             if (serverlist->querytype == qt_grouprooms || serverlist->querytype == qt_masterinfo) {

@@ -442,10 +442,10 @@ void CG_ProcessConfigString(int num, qboolean modelOnly)
             cg.rain.speed = atof(str);
             return;
         case CS_RAIN_SPEEDVARY:
-            cg.rain.speed_vary = atoi(str);
+            cg.rain.speed_vary = Q_max(1, atoi(str));
             return;
         case CS_RAIN_SLANT:
-            cg.rain.slant = atoi(str);
+            cg.rain.slant = Q_max(1, atoi(str));
             return;
         case CS_RAIN_LENGTH:
             cg.rain.length = atof(str);
@@ -462,7 +462,7 @@ void CG_ProcessConfigString(int num, qboolean modelOnly)
                 // Fixed in OPM
                 //  not sure why some maps set a digit at the end...
                 size_t len = strlen(cg.rain.currentShader);
-                if (isdigit(cg.rain.currentShader[len - 1])) {
+                if (len > 0 && isdigit((unsigned char)cg.rain.currentShader[len - 1])) {
                     cg.rain.currentShader[len - 1] = 0;
                 }
             }
@@ -474,7 +474,7 @@ void CG_ProcessConfigString(int num, qboolean modelOnly)
             }
             return;
         case CS_RAIN_NUMSHADERS:
-            cg.rain.numshaders = atoi(str);
+            cg.rain.numshaders = Q_clamp_int(atoi(str), 0, MAX_RAIN_SHADERS);
             if (cg.rain.numshaders) {
                 for (i = 0; i < cg.rain.numshaders; i++) {
                     Com_sprintf(cg.rain.shader[i], sizeof(cg.rain.shader[i]), "%s%i", cg.rain.currentShader, i);
@@ -534,11 +534,12 @@ void CG_ProcessConfigString(int num, qboolean modelOnly)
         }
 
         if (num >= CS_SOUNDS && num < CS_SOUNDS + MAX_SOUNDS) {
-            size_t len = strlen(str);
-            if (len) {
+            if (str[0]) {
                 qboolean streamed;
                 char     buf[1024];
+                size_t   len;
                 Q_strncpyz(buf, str, sizeof(buf));
+                len = strlen(buf);
 
                 streamed     = buf[len - 1] != '0';
                 buf[len - 1] = 0;

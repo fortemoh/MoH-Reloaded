@@ -43,6 +43,9 @@ void  Cbuf_AddText(const char *text);
 void  Cbuf_Execute(int msec);
 int   Cmd_Argc(void);
 char *Cmd_Argv(int arg);
+void     Cmd_AddCommand(const char *cmd_name, void (*function)(void));
+void     Cmd_RemoveCommand(const char *cmd_name);
+qboolean Cmd_Exists(const char *cmd_name);
 
 // the filter's
 cgs_t              cgs;
@@ -182,20 +185,36 @@ static bool EngineAllows(const char *text)
 
         if (!Q_stricmp(name, "set") || !Q_stricmp(name, "setu") || !Q_stricmp(name, "seta") || !Q_stricmp(name, "sets")
             || !Q_stricmp(name, "append")) {
-            const char *var = argv.size() > 1 ? argv[1].c_str() : "";
+            const char *var  = argv.size() > 1 ? argv[1].c_str() : "";
+            char        type = Q_stricmp(name, "append") ? (char)tolower((unsigned char)name[3]) : 0;
 
-            if (!CG_IsSetVariableAllowed(var, Q_stricmp(name, "append") ? name[3] : 0)) {
+            if (!CG_IsSetVariableAllowed(var, type)) {
                 return false;
             }
         } else if (!CG_IsCommandAllowed(name)) {
             return false;
         } else if (!Q_stricmp(name, "globalwidgetcommand") && argv.size() > 2) {
-            // <widget> <event> [args]: no button given a command, no widget linked to a cvar a set could not change
-            if (!Q_stricmp(argv[2].c_str(), "stuffcommand")) {
+            size_t      evIdx = 2;
+            const char *ev    = argv[evIdx].c_str();
+            if (!Q_stricmp(ev, "commanddelay")) {
+                if (argv.size() <= 4) {
+                    return false;
+                }
+                evIdx = 4;
+                ev    = argv[evIdx].c_str();
+                if (!Q_stricmp(ev, "commanddelay")) {
+                    return false;
+                }
+            }
+            if (!Q_stricmp(ev, "linkcvar")) {
+                if (argv.size() <= evIdx + 1 || !CG_IsSetVariableAllowed(argv[evIdx + 1].c_str(), 0)) {
+                    return false;
+                }
+            } else if (!CG_IsAllowedWidgetEventName(ev)) {
                 return false;
             }
-            if (!Q_stricmp(argv[2].c_str(), "linkcvar")
-                && (argv.size() < 4 || !CG_IsSetVariableAllowed(argv[3].c_str(), 0))) {
+        } else if ((!Q_stricmp(name, "screenshot") || !Q_stricmp(name, "screenshotJPEG")) && argv.size() > 1) {
+            if (argv.size() > 2 || strpbrk(argv[1].c_str(), "/\\:\";\n\r") || strstr(argv[1].c_str(), "..")) {
                 return false;
             }
         }
@@ -269,7 +288,8 @@ static const struct {
 static const char *pieces[] = {"echo", "quit", "set",  "seta", "SETA", "ui_hud", "r_fullscreen", "brandnew", "mymodvar",
                                "wait", " ",    " ",    "\t",   ";",    "\n",     "\r",           "\"",       "/*",
                                "*/",   "//",   "/",    "*",    "x",    "{",      "}",            "\xa0",     "linkcvar",
-                               "stuffcommand", "globalwidgetcommand"};
+                               "stuffcommand", "hovercommand", "mouse_entered", "commanddelay", "shader",
+                               "globalwidgetcommand"};
 
 static unsigned long long rng = 0x9E3779B97F4A7C15ull;
 
@@ -348,5 +368,112 @@ int main(void)
         numRandom - allowed,
         disagree
     );
+
+    // C1: any bare variable (user-created OR whitelisted) whose name shadows a command/alias must be refused,
+    // while intentional whitelisted commands such as ui_hud and local ui_hidemouse/ui_showmouse remain allowed.
+    {
+        cgi.Cmd_Exists = Cmd_Exists;
+        Cmd_AddCommand("mymodvar", NULL);
+        Cmd_AddCommand("r_fastsky", NULL);
+        Cmd_AddCommand("ui_hud", NULL);
+        Cmd_AddCommand("ui_hidemouse", NULL);
+        Cmd_AddCommand("ui_showmouse", NULL);
+
+        if (FilterAllows("mymodvar run anything")) {
+            printf("FAIL C1: the filter allowed a user-created cvar that shadows a command\n");
+            failed++;
+        } else if (FilterAllows("r_fastsky 1")) {
+            printf("FAIL C1: the filter allowed a whitelisted bare variable that shadows a command\n");
+            failed++;
+        } else if (!FilterAllows("set r_fastsky 1")) {
+            printf("FAIL C1: explicit set of whitelisted variable should remain allowed\n");
+            failed++;
+        } else if (!FilterAllows("ui_hud 1")) {
+            printf("FAIL C1: whitelisted ui_hud command should remain allowed\n");
+            failed++;
+        } else {
+            cgs.localServer = qtrue;
+            if (!FilterAllows("ui_hidemouse") || !FilterAllows("ui_showmouse")) {
+                printf("FAIL C1: local ui_hidemouse/ui_showmouse commands should be allowed\n");
+                failed++;
+            } else {
+                printf("C1: command-shadowing and explicit command allowlist checks: OK\n");
+            }
+            cgs.localServer = qfalse;
+        }
+        Cmd_RemoveCommand("mymodvar");
+        Cmd_RemoveCommand("r_fastsky");
+        Cmd_RemoveCommand("ui_hud");
+        Cmd_RemoveCommand("ui_hidemouse");
+        Cmd_RemoveCommand("ui_showmouse");
+    }
+
+    // Widget removal, commanddelay bypasses, and screenshot path/dimension restrictions
+    {
+        static const struct {
+            const char *text;
+            bool        allowed;
+        } extraCases[] = {
+            {"globalwidgetcommand view3d immediateremove",                              false},
+            {"globalwidgetcommand view3d remove",                                       false},
+            {"globalwidgetcommand view3d delete",                                       false},
+            {"globalwidgetcommand hud_compass ImmediateRemove",                         false},
+            {"globalwidgetcommand dm_console floatingwindow_close_pressed",             false},
+            {"globalwidgetcommand view3d commanddelay 0 immediateremove",               false},
+            {"globalwidgetcommand view3d commanddelay 0 stuffcommand \"quit\"",         false},
+            {"globalwidgetcommand view3d commanddelay 0 hovercommand \"quit\"",         false},
+            {"globalwidgetcommand view3d commanddelay 0 linkcvar sensitivity",          false},
+            {"globalwidgetcommand view3d commanddelay 0 commanddelay 0 hide",           false},
+            {"globalwidgetcommand view3d commanddelay 0",                               false},
+            {"globalwidgetcommand btn hovercommand quit",                               false},
+            {"globalwidgetcommand btn mouseawaycommand quit",                           false},
+            {"globalwidgetcommand btn mouse_entered",                                   false},
+            {"globalwidgetcommand btn mouse_exited",                                    false},
+            {"globalwidgetcommand btn left_mouse_down",                                 false},
+            {"globalwidgetcommand btn left_mouse_up",                                   false},
+            {"globalwidgetcommand btn button_pressed",                                  false},
+            {"globalwidgetcommand chk checked_command quit",                            false},
+            {"globalwidgetcommand chk unchecked_command quit",                          false},
+            {"globalwidgetcommand lst additem x quit",                                  false},
+            {"globalwidgetcommand lst addconfigstringitem x quit",                      false},
+            {"globalwidgetcommand mnu addpopup a b c quit",                             false},
+            {"globalwidgetcommand w showcommand immediateremove",                       false},
+            {"globalwidgetcommand w hidecommand immediateremove",                       false},
+            {"globalwidgetcommand w widget_destroyed",                                  false},
+            {"globalwidgetcommand dm_console deactivated",                              false},
+            {"globalwidgetcommand sld autoinc",                                         false},
+            {"globalwidgetcommand myhud commanddelay 1 hide",                           true },
+            {"globalwidgetcommand myhud title \"hi\"",                                  true },
+            {"globalwidgetcommand myhud enable",                                        true },
+            {"globalwidgetcommand myhud fgcolor 1 1 1 1",                               true },
+            {"globalwidgetcommand myhud linkcvar mymodvar",                             true },
+            {"screenshot",                                                              true },
+            {"screenshot silent",                                                       true },
+            {"screenshot myshot",                                                       true },
+            {"screenshot save/quick.sav",                                               false},
+            {"screenshot ../autoexec.cfg",                                              false},
+            {"screenshot \"foo;quit\"",                                                 false},
+            {"screenshot foo 65536 65536",                                              false},
+            {"screenshotJPEG save/x.jpg",                                               false},
+            {"SETA mymodvar 1",                                                         false},
+        };
+        int before = failed;
+        for (size_t k = 0; k < sizeof(extraCases) / sizeof(extraCases[0]); k++) {
+            const bool got = FilterAllows(extraCases[k].text);
+            const bool eng = EngineAllows(extraCases[k].text);
+            if (got != extraCases[k].allowed || eng != extraCases[k].allowed) {
+                printf("FAIL hardening [");
+                Printable(extraCases[k].text);
+                printf("]: expected %s, got filter=%s engine=%s\n", extraCases[k].allowed ? "allowed" : "refused",
+                       got ? "allowed" : "refused", eng ? "allowed" : "refused");
+                failed++;
+            }
+        }
+        if (failed == before) {
+            printf("hardening cases (%zu): OK\n", sizeof(extraCases) / sizeof(extraCases[0]));
+        }
+        cgi.Cmd_Exists = NULL;
+    }
+
     return failed || disagree ? 1 : 0;
 }
