@@ -477,6 +477,10 @@ void Cbuf_Execute (int msec);
 // Normally called once per frame, but may be explicitly invoked.
 // Do not call inside a command function, or current args will be destroyed.
 
+void Cbuf_ClearScript( void );
+void Cbuf_AddScriptText( const char *text );
+void Cbuf_ExecuteScript( int msec );
+
 void Cmd_WriteAliases( fileHandle_t f );
 
 //===========================================================================
@@ -614,6 +618,9 @@ const char *Cvar_CompleteVariableByNumber( const char *partial, int number );
 
 int	Cvar_Flags(const char *var_name);
 // returns CVAR_NONEXISTENT if cvar doesn't exist or the flags of that particular CVAR.
+
+qboolean Cvar_IsScriptProtected( const char *var_name );
+qboolean Cvar_IsScriptWritable( const char *var_name );
 
 void	Cvar_CommandCompletion( void(*callback)(const char *s) );
 // callback with each valid string
@@ -848,6 +855,18 @@ qboolean FS_ComparePaks( char *neededpaks, int len, qboolean dlstring );
 
 void FS_Remove( const char *osPath );
 void FS_Remove_HomeData( const char *homePath );
+
+// Sandboxed filesystem helpers for map scripts (scriptthread.cpp).
+// Return -2 (or -1 for FS_ScriptOpen / *numfiles = -1 for FS_ScriptListFiles) on policy violation so scripts receive a script error.
+fileHandle_t FS_ScriptOpen( const char *path, const char *mode, qboolean stripGamedir );
+int          FS_ScriptExists( const char *path, qboolean stripGamedir );
+int          FS_ScriptRemove( const char *path, qboolean stripGamedir );
+int          FS_ScriptRename( const char *oldPath, const char *newPath, qboolean stripGamedir );
+int          FS_ScriptCopy( const char *srcPath, const char *dstPath, qboolean stripGamedir );
+int          FS_ScriptMkdir( const char *path, qboolean stripGamedir );
+int          FS_ScriptRmdir( const char *path, qboolean stripGamedir );
+long         FS_ScriptReadFile( const char *path, void **buffer, size_t maxBytes );
+char       **FS_ScriptListFiles( const char *path, const char *extension, qboolean wantSubs, int *numfiles );
 
 void	FS_FilenameCompletion( const char *dir, const char *ext,
 		qboolean stripExt, void(*callback)(const char *s), qboolean allowNonPureFilesOnDisk, qboolean wantSubs );

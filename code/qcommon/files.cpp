@@ -32,18 +32,30 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "q_shared.h"
 #include "qcommon.h"
 #include "unzip.h"
+#include "script_fs_policy.h"
+#include <errno.h>
+#include <limits.h>
 
-#ifndef _WIN32
-#   include <sys/types.h>
-#   include <sys/stat.h>
-#   include <errno.h>
-#   include <dirent.h>
-#endif
-
-#ifdef _MSC_VER
+#ifdef _WIN32
+#   ifndef WIN32_LEAN_AND_MEAN
+#       define WIN32_LEAN_AND_MEAN
+#   endif
+#   ifndef NOMINMAX
+#       define NOMINMAX
+#   endif
+#   include <windows.h>
+#   include <direct.h>
+#   include <fcntl.h>
 #   include <io.h>
 #else
+#   include <sys/types.h>
+#   include <sys/stat.h>
+#   include <dirent.h>
+#   include <fcntl.h>
 #   include <unistd.h>
+#   ifndef O_CLOEXEC
+#       define O_CLOEXEC 0
+#   endif
 #endif
 
 /*
@@ -293,6 +305,7 @@ typedef struct qfile_us {
 typedef struct {
 	qfile_ut	handleFiles;
 	qboolean	handleSync;
+	qboolean	readError;
 	int			baseOffset;
 	int			fileSize;
 	int			zipFilePos;
@@ -434,16 +447,24 @@ static long FS_HashFileName( const char *fname, int hashSize ) {
 	return hash;
 }
 
-static fileHandle_t	FS_HandleForFile(void) {
-	int		i;
+static fileHandle_t FS_TryHandleForFile( void ) {
+	int i;
 
 	for ( i = 1 ; i < MAX_FILE_HANDLES ; i++ ) {
 		if ( fsh[i].handleFiles.file.o == NULL ) {
 			return i;
 		}
 	}
-	Com_Error( ERR_DROP, "FS_HandleForFile: none free" );
 	return 0;
+}
+
+static fileHandle_t	FS_HandleForFile(void) {
+	fileHandle_t f = FS_TryHandleForFile();
+
+	if ( !f ) {
+		Com_Error( ERR_DROP, "FS_HandleForFile: none free" );
+	}
+	return f;
 }
 
 static FILE	*FS_FileForHandle( fileHandle_t f ) {
@@ -953,6 +974,1293 @@ void FS_Remove_HomeData( const char *homePath ) {
 			fs_gamedir, homePath ) );
 }
 
+typedef enum {
+	FS_SCRIPT_OK       = 0,
+	FS_SCRIPT_NOTFOUND = 1,
+	FS_SCRIPT_ERROR    = 2,
+	FS_SCRIPT_POLICY   = 3,
+	FS_SCRIPT_EXISTS   = 4
+} fsScriptStatus_t;
+
+static int FS_CloseFile( fileHandle_t f );
+
+static int FS_ScriptRefused( const char *op, const char *path, int code ) {
+	Com_Printf( S_COLOR_YELLOW "WARNING: script %s refused for \"%s\"\n", op, path ? path : "" );
+	return code;
+}
+
+static qboolean FS_ScriptIsProtectedFile( const char *normalizedQpath ) {
+	const char *banFile;
+	char        normBan[MAX_QPATH];
+
+	if ( ScriptFS_IsBlockedFile( normalizedQpath ) ) {
+		return qtrue;
+	}
+	if ( !FS_FilenameCompare( normalizedQpath, "serverbans.dat" ) ) {
+		return qtrue;
+	}
+	banFile = Cvar_VariableString( "sv_banFile" );
+	if ( banFile && banFile[0] ) {
+		while ( *banFile == '/' || *banFile == '\\' ) {
+			banFile++;
+		}
+		while ( banFile[0] == '.' && ( banFile[1] == '/' || banFile[1] == '\\' ) ) {
+			banFile += 2;
+		}
+		if ( banFile[0] ) {
+			if ( !FS_FilenameCompare( normalizedQpath, banFile ) ) {
+				return qtrue;
+			}
+			if ( ScriptFS_NormalizePath( banFile, fs_gamedir, qfalse, qfalse, qfalse, normBan, sizeof( normBan ) )
+				&& !FS_FilenameCompare( normalizedQpath, normBan ) ) {
+				return qtrue;
+			}
+			if ( ScriptFS_NormalizePath( banFile, fs_gamedir, qtrue, qfalse, qfalse, normBan, sizeof( normBan ) )
+				&& !FS_FilenameCompare( normalizedQpath, normBan ) ) {
+				return qtrue;
+			}
+		}
+	}
+	return qfalse;
+}
+
+static qboolean FS_ScriptNormalizeHomePath(
+	const char *rawPath,
+	qboolean    stripGamedir,
+	qboolean    isDir,
+	char       *outQpath,
+	size_t      outSize
+) {
+	if ( !fs_searchpaths || !fs_homedatapath || !fs_homedatapath->string[0] ) {
+		return qfalse;
+	}
+	if ( !ScriptFS_NormalizePath( rawPath, fs_gamedir, stripGamedir, qfalse, isDir, outQpath, outSize ) ) {
+		return qfalse;
+	}
+	return ( isDir ? ScriptFS_IsBlockedDir( outQpath ) : FS_ScriptIsProtectedFile( outQpath ) ) ? qfalse : qtrue;
+}
+
+static void FS_ScriptBindFileHandle( fileHandle_t f, FILE *fp, const char *qpath ) {
+	Com_Memset( &fsh[f], 0, sizeof( fsh[f] ) );
+	fsh[f].zipFile            = qfalse;
+	fsh[f].handleSync         = qfalse;
+	fsh[f].handleFiles.file.o = fp;
+	Q_strncpyz( fsh[f].name, qpath, sizeof( fsh[f].name ) );
+}
+
+static qboolean FS_ScriptParseMode( const char *mode, char *outMode, size_t outSize, qboolean *isReadOnly, qboolean *needsCreate ) {
+	qboolean    hasPlus = qfalse, hasBT = qfalse;
+	const char *p;
+
+	if ( !mode || ( mode[0] != 'r' && mode[0] != 'w' && mode[0] != 'a' ) || !outMode || outSize < 4 ) {
+		return qfalse;
+	}
+	for ( p = mode + 1; *p; p++ ) {
+		if ( *p == '+' && !hasPlus ) {
+			hasPlus = qtrue;
+		} else if ( ( *p == 'b' || *p == 't' ) && !hasBT ) {
+			hasBT = qtrue;
+		} else {
+			return qfalse;
+		}
+	}
+
+	*isReadOnly  = ( mode[0] == 'r' && !hasPlus ) ? qtrue : qfalse;
+	*needsCreate = ( mode[0] != 'r' ) ? qtrue : qfalse;
+	Q_strncpyz( outMode, mode, outSize );
+	return qtrue;
+}
+
+#ifndef _WIN32
+
+static qboolean FS_ScriptIsSymlinkAt( int dirFd, const char *name ) {
+	struct stat st;
+	return ( fstatat( dirFd, name, &st, AT_SYMLINK_NOFOLLOW ) == 0 && S_ISLNK( st.st_mode ) ) ? qtrue : qfalse;
+}
+
+static qboolean FS_ScriptFindCaseMatchAt( int dirFd, const char *name, char *matched, size_t matchedSize ) {
+	int            scanFd;
+	DIR           *dir;
+	struct dirent *ent;
+
+	scanFd = dup( dirFd );
+	if ( scanFd < 0 ) {
+		return qfalse;
+	}
+	dir = fdopendir( scanFd );
+	if ( !dir ) {
+		close( scanFd );
+		return qfalse;
+	}
+	rewinddir( dir );
+	while ( ( ent = readdir( dir ) ) != NULL ) {
+		if ( !Q_stricmp( ent->d_name, name ) ) {
+			Q_strncpyz( matched, ent->d_name, matchedSize );
+			closedir( dir );
+			return qtrue;
+		}
+	}
+	closedir( dir );
+	return qfalse;
+}
+
+static fsScriptStatus_t FS_ScriptTryEnterDirAt( int *dirFd, const char *name ) {
+	int nextFd = openat( *dirFd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC );
+	if ( nextFd >= 0 ) {
+		close( *dirFd );
+		*dirFd = nextFd;
+		return FS_SCRIPT_OK;
+	}
+	if ( errno == ELOOP || FS_ScriptIsSymlinkAt( *dirFd, name ) ) {
+		return FS_SCRIPT_POLICY;
+	}
+	return ( errno == ENOENT ) ? FS_SCRIPT_NOTFOUND : FS_SCRIPT_ERROR;
+}
+
+static fsScriptStatus_t FS_ScriptEnterDirAt( int *dirFd, const char *seg, qboolean createIfMissing ) {
+	char             matched[MAX_QPATH];
+	fsScriptStatus_t st;
+
+	st = FS_ScriptTryEnterDirAt( dirFd, seg );
+	if ( st != FS_SCRIPT_NOTFOUND ) {
+		return st;
+	}
+
+	if ( FS_ScriptFindCaseMatchAt( *dirFd, seg, matched, sizeof( matched ) ) ) {
+		st = FS_ScriptTryEnterDirAt( dirFd, matched );
+		return ( st == FS_SCRIPT_NOTFOUND ) ? FS_SCRIPT_ERROR : st;
+	}
+
+	if ( !createIfMissing ) {
+		return FS_SCRIPT_NOTFOUND;
+	}
+	if ( mkdirat( *dirFd, seg, 0750 ) != 0 && errno != EEXIST ) {
+		return FS_SCRIPT_ERROR;
+	}
+	st = FS_ScriptTryEnterDirAt( dirFd, seg );
+	return ( st == FS_SCRIPT_NOTFOUND ) ? FS_SCRIPT_ERROR : st;
+}
+
+// Walks base -> gamedir -> parent directories of qpath using O_NOFOLLOW | O_DIRECTORY.
+// When outLeaf is NULL, also enters the final component of qpath as a directory.
+static fsScriptStatus_t FS_ScriptWalkDirPosix(
+	const char *base,
+	const char *gamedir,
+	const char *qpath,
+	qboolean    createIfMissing,
+	int        *outDirFd,
+	char       *outLeaf,
+	size_t      outLeafSize
+) {
+	int              fd;
+	fsScriptStatus_t st;
+	const char      *p;
+
+	if ( !base || !base[0] || !gamedir || !gamedir[0] ) {
+		return FS_SCRIPT_ERROR;
+	}
+
+	fd = open( base, O_RDONLY | O_DIRECTORY | O_CLOEXEC );
+	if ( fd < 0 && errno == ENOENT && createIfMissing && Sys_Mkdir( base ) ) {
+		fd = open( base, O_RDONLY | O_DIRECTORY | O_CLOEXEC );
+	}
+	if ( fd < 0 ) {
+		return ( errno == ENOENT ) ? FS_SCRIPT_NOTFOUND : FS_SCRIPT_ERROR;
+	}
+
+	st = FS_ScriptEnterDirAt( &fd, gamedir, createIfMissing );
+	if ( st != FS_SCRIPT_OK ) {
+		close( fd );
+		return st;
+	}
+
+	p = qpath ? qpath : "";
+	while ( *p ) {
+		const char *slash = strchr( p, '/' );
+		char        seg[MAX_QPATH];
+		size_t      segLen;
+
+		if ( !slash && outLeaf ) {
+			if ( strlen( p ) >= outLeafSize ) {
+				close( fd );
+				return FS_SCRIPT_ERROR;
+			}
+			Q_strncpyz( outLeaf, p, outLeafSize );
+			*outDirFd = fd;
+			return FS_SCRIPT_OK;
+		}
+
+		segLen = slash ? (size_t)( slash - p ) : strlen( p );
+		if ( segLen == 0 || segLen >= sizeof( seg ) ) {
+			close( fd );
+			return FS_SCRIPT_ERROR;
+		}
+		memcpy( seg, p, segLen );
+		seg[segLen] = '\0';
+
+		st = FS_ScriptEnterDirAt( &fd, seg, createIfMissing );
+		if ( st != FS_SCRIPT_OK ) {
+			close( fd );
+			return st;
+		}
+		if ( !slash ) {
+			break;
+		}
+		p = slash + 1;
+	}
+
+	if ( outLeaf && outLeafSize > 0 ) {
+		outLeaf[0] = '\0';
+	}
+	*outDirFd = fd;
+	return FS_SCRIPT_OK;
+}
+
+static fsScriptStatus_t FS_ScriptResolveLeafAt(
+	int          parentFd,
+	const char  *leaf,
+	char        *resolved,
+	size_t       resolvedSize,
+	struct stat *outSt,
+	qboolean    *outExists
+) {
+	if ( fstatat( parentFd, leaf, outSt, AT_SYMLINK_NOFOLLOW ) == 0 ) {
+		if ( S_ISLNK( outSt->st_mode ) ) {
+			return FS_SCRIPT_POLICY;
+		}
+		Q_strncpyz( resolved, leaf, resolvedSize );
+		*outExists = qtrue;
+		return FS_SCRIPT_OK;
+	}
+	if ( errno != ENOENT ) {
+		return FS_SCRIPT_ERROR;
+	}
+
+	if ( FS_ScriptFindCaseMatchAt( parentFd, leaf, resolved, resolvedSize ) ) {
+		if ( fstatat( parentFd, resolved, outSt, AT_SYMLINK_NOFOLLOW ) != 0 ) {
+			if ( errno == ENOENT ) {
+				Q_strncpyz( resolved, leaf, resolvedSize );
+				*outExists = qfalse;
+				return FS_SCRIPT_OK;
+			}
+			return FS_SCRIPT_ERROR;
+		}
+		if ( S_ISLNK( outSt->st_mode ) ) {
+			return FS_SCRIPT_POLICY;
+		}
+		*outExists = qtrue;
+		return FS_SCRIPT_OK;
+	}
+
+	Q_strncpyz( resolved, leaf, resolvedSize );
+	*outExists = qfalse;
+	return FS_SCRIPT_OK;
+}
+
+static fsScriptStatus_t FS_ScriptOpenFileNoFollow(
+	const char *base,
+	const char *gamedir,
+	const char *qpath,
+	const char *safeMode,
+	qboolean    createParents,
+	qboolean    excl,
+	FILE      **outFile,
+	long       *outLen
+) {
+	int              parentFd = -1;
+	int              fd;
+	char             leaf[MAX_QPATH];
+	char             targetLeaf[MAX_QPATH];
+	char             fdopenMode[8];
+	size_t           mi = 0;
+	struct stat      st;
+	qboolean         exists = qfalse;
+	qboolean         hasPlus = ( strchr( safeMode, '+' ) != NULL ) ? qtrue : qfalse;
+	qboolean         needsCreate = ( safeMode[0] != 'r' || excl ) ? qtrue : qfalse;
+	int              oflags = O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
+	fsScriptStatus_t status;
+
+	status = FS_ScriptWalkDirPosix( base, gamedir, qpath, createParents, &parentFd, leaf, sizeof( leaf ) );
+	if ( status != FS_SCRIPT_OK ) {
+		return status;
+	}
+
+	status = FS_ScriptResolveLeafAt( parentFd, leaf, targetLeaf, sizeof( targetLeaf ), &st, &exists );
+	if ( status != FS_SCRIPT_OK ) {
+		close( parentFd );
+		return status;
+	}
+	if ( exists && !S_ISREG( st.st_mode ) ) {
+		close( parentFd );
+		return FS_SCRIPT_ERROR;
+	}
+	if ( !exists && !needsCreate ) {
+		close( parentFd );
+		return FS_SCRIPT_NOTFOUND;
+	}
+
+	if ( safeMode[0] == 'r' ) {
+		oflags |= hasPlus ? O_RDWR : O_RDONLY;
+	} else if ( safeMode[0] == 'w' ) {
+		oflags |= ( hasPlus ? O_RDWR : O_WRONLY ) | O_CREAT | ( excl ? O_EXCL : O_TRUNC );
+	} else {
+		oflags |= ( hasPlus ? O_RDWR : O_WRONLY ) | O_CREAT | O_APPEND;
+	}
+
+	fd = openat( parentFd, targetLeaf, oflags, 0666 );
+	close( parentFd );
+	if ( fd < 0 ) {
+		if ( errno == ELOOP ) {
+			return FS_SCRIPT_POLICY;
+		}
+		if ( errno == EEXIST ) {
+			return FS_SCRIPT_EXISTS;
+		}
+		if ( errno == ENOENT ) {
+			return FS_SCRIPT_NOTFOUND;
+		}
+		return FS_SCRIPT_ERROR;
+	}
+
+	if ( fstat( fd, &st ) != 0 || !S_ISREG( st.st_mode ) ) {
+		close( fd );
+		return FS_SCRIPT_ERROR;
+	}
+	if ( oflags & O_NONBLOCK ) {
+		int fl = fcntl( fd, F_GETFL );
+		if ( fl >= 0 ) {
+			fcntl( fd, F_SETFL, fl & ~O_NONBLOCK );
+		}
+	}
+	if ( safeMode[0] == 'a' && lseek( fd, 0, SEEK_END ) == (off_t)-1 ) {
+		close( fd );
+		return FS_SCRIPT_ERROR;
+	}
+	if ( outLen ) {
+		if ( st.st_size < 0 || st.st_size > LONG_MAX ) {
+			close( fd );
+			return FS_SCRIPT_ERROR;
+		}
+		*outLen = (long)st.st_size;
+	}
+	if ( !outFile ) {
+		close( fd );
+		return FS_SCRIPT_OK;
+	}
+
+	// Strip Windows-only 't' mode flag for POSIX fdopen portability.
+	for ( const char *p = safeMode; *p && mi + 1 < sizeof( fdopenMode ); p++ ) {
+		if ( *p != 't' ) {
+			fdopenMode[mi++] = *p;
+		}
+	}
+	fdopenMode[mi] = '\0';
+
+	*outFile = fdopen( fd, fdopenMode );
+	if ( !*outFile ) {
+		close( fd );
+		return FS_SCRIPT_ERROR;
+	}
+	return FS_SCRIPT_OK;
+}
+
+static fsScriptStatus_t FS_ScriptResolveHomeLeafPosix(
+	const char *qpath,
+	qboolean    createParents,
+	qboolean    requireRegular,
+	qboolean    requireExists,
+	int        *outParentFd,
+	char       *outLeaf,
+	size_t      outLeafSize
+) {
+	int              parentFd = -1;
+	char             leaf[MAX_QPATH];
+	struct stat      st;
+	qboolean         exists = qfalse;
+	fsScriptStatus_t status;
+
+	status = FS_ScriptWalkDirPosix( fs_homedatapath->string, fs_gamedir, qpath, createParents, &parentFd, leaf, sizeof( leaf ) );
+	if ( status != FS_SCRIPT_OK ) {
+		return status;
+	}
+
+	status = FS_ScriptResolveLeafAt( parentFd, leaf, outLeaf, outLeafSize, &st, &exists );
+	if ( status == FS_SCRIPT_OK && exists && requireRegular && !S_ISREG( st.st_mode ) ) {
+		status = FS_SCRIPT_POLICY;
+	} else if ( status == FS_SCRIPT_OK && requireExists && !exists ) {
+		status = FS_SCRIPT_NOTFOUND;
+	}
+	if ( status != FS_SCRIPT_OK ) {
+		close( parentFd );
+		return status;
+	}
+
+	*outParentFd = parentFd;
+	return FS_SCRIPT_OK;
+}
+
+#else
+
+static qboolean FS_ScriptWinPathWithin( const char *rootPath, const char *candPath ) {
+	size_t rootLen = strlen( rootPath );
+
+	while ( rootLen > 0 && ( rootPath[rootLen - 1] == '\\' || rootPath[rootLen - 1] == '/' ) ) {
+		rootLen--;
+	}
+	if ( rootLen == 0 || Q_stricmpn( candPath, rootPath, (int)rootLen ) != 0 ) {
+		return qfalse;
+	}
+	return ( candPath[rootLen] == '\\' || candPath[rootLen] == '/' || candPath[rootLen] == '\0' ) ? qtrue : qfalse;
+}
+
+static fsScriptStatus_t FS_ScriptWinCheckSegment(
+	char       *cur,
+	size_t      curSize,
+	const char *seg,
+	size_t      segLen,
+	qboolean    mustBeDir,
+	qboolean    createIfMissing,
+	DWORD      *outAttrs
+) {
+	size_t curLen = strlen( cur );
+	DWORD  attrs;
+
+	if ( curLen + 1 + segLen >= curSize ) {
+		return FS_SCRIPT_ERROR;
+	}
+	if ( curLen == 0 || cur[curLen - 1] != PATH_SEP ) {
+		cur[curLen++] = PATH_SEP;
+	}
+	memcpy( cur + curLen, seg, segLen );
+	cur[curLen + segLen] = '\0';
+
+	attrs = GetFileAttributesA( cur );
+	if ( outAttrs ) {
+		*outAttrs = attrs;
+	}
+	if ( attrs != INVALID_FILE_ATTRIBUTES ) {
+		if ( attrs & FILE_ATTRIBUTE_REPARSE_POINT ) {
+			return FS_SCRIPT_POLICY;
+		}
+		if ( mustBeDir && !( attrs & FILE_ATTRIBUTE_DIRECTORY ) ) {
+			return FS_SCRIPT_ERROR;
+		}
+		return FS_SCRIPT_OK;
+	}
+
+	if ( !mustBeDir ) {
+		return FS_SCRIPT_OK;
+	}
+	if ( !createIfMissing ) {
+		return FS_SCRIPT_NOTFOUND;
+	}
+	if ( !Sys_Mkdir( cur ) ) {
+		return FS_SCRIPT_ERROR;
+	}
+	attrs = GetFileAttributesA( cur );
+	if ( outAttrs ) {
+		*outAttrs = attrs;
+	}
+	if ( attrs == INVALID_FILE_ATTRIBUTES ) {
+		return FS_SCRIPT_ERROR;
+	}
+	if ( attrs & FILE_ATTRIBUTE_REPARSE_POINT ) {
+		return FS_SCRIPT_POLICY;
+	}
+	return ( attrs & FILE_ATTRIBUTE_DIRECTORY ) ? FS_SCRIPT_OK : FS_SCRIPT_ERROR;
+}
+
+static fsScriptStatus_t FS_ScriptWinBuildCheckedPath(
+	const char *base,
+	const char *gamedir,
+	const char *qpath,
+	qboolean    createParents,
+	qboolean    leafMustBeDir,
+	char       *outOspath,
+	size_t      outSize,
+	char       *outRootDir,
+	size_t      outRootDirSize,
+	DWORD      *outLeafAttrs
+) {
+	char             cur[MAX_OSPATH];
+	fsScriptStatus_t status;
+	const char      *p;
+
+	if ( !base || !base[0] || !gamedir || !gamedir[0] || strlen( base ) >= sizeof( cur ) ) {
+		return FS_SCRIPT_ERROR;
+	}
+
+	Q_strncpyz( cur, base, sizeof( cur ) );
+	FS_ReplaceSeparators( cur );
+	{
+		size_t n = strlen( cur );
+		while ( n > 1 && cur[n - 1] == PATH_SEP && cur[n - 2] != ':' ) {
+			cur[--n] = '\0';
+		}
+	}
+
+	if ( createParents && GetFileAttributesA( cur ) == INVALID_FILE_ATTRIBUTES ) {
+		Sys_Mkdir( cur );
+	}
+
+	p = qpath ? qpath : "";
+	status = FS_ScriptWinCheckSegment(
+		cur, sizeof( cur ), gamedir, strlen( gamedir ), qtrue, createParents, *p ? NULL : outLeafAttrs
+	);
+	if ( status != FS_SCRIPT_OK ) {
+		return status;
+	}
+	if ( outRootDir ) {
+		Q_strncpyz( outRootDir, cur, outRootDirSize );
+	}
+
+	while ( *p ) {
+		const char *slash = strchr( p, '/' );
+		size_t      segLen = slash ? (size_t)( slash - p ) : strlen( p );
+		qboolean    isIntermediate = slash ? qtrue : qfalse;
+
+		status = FS_ScriptWinCheckSegment(
+			cur,
+			sizeof( cur ),
+			p,
+			segLen,
+			( isIntermediate || leafMustBeDir ) ? qtrue : qfalse,
+			isIntermediate ? createParents : qfalse,
+			isIntermediate ? NULL : outLeafAttrs
+		);
+		if ( status != FS_SCRIPT_OK ) {
+			return status;
+		}
+		if ( !slash ) {
+			break;
+		}
+		p = slash + 1;
+	}
+
+	if ( strlen( cur ) >= outSize ) {
+		return FS_SCRIPT_ERROR;
+	}
+	Q_strncpyz( outOspath, cur, outSize );
+	return FS_SCRIPT_OK;
+}
+
+static qboolean FS_ScriptWinVerifyHandleWithin( HANDLE hFile, const char *rootDir ) {
+	HANDLE                     hRoot;
+	BY_HANDLE_FILE_INFORMATION rootInfo;
+	char                       rootFinal[MAX_OSPATH * 2];
+	char                       fileFinal[MAX_OSPATH * 2];
+	DWORD                      rootLen, fileLen;
+
+	hRoot = CreateFileA(
+		rootDir,
+		FILE_READ_ATTRIBUTES,
+		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+		NULL,
+		OPEN_EXISTING,
+		FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+		NULL
+	);
+	if ( hRoot == INVALID_HANDLE_VALUE ) {
+		return qfalse;
+	}
+	if ( !GetFileInformationByHandle( hRoot, &rootInfo )
+		|| ( rootInfo.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT )
+		|| !( rootInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ) ) {
+		CloseHandle( hRoot );
+		return qfalse;
+	}
+	rootLen = GetFinalPathNameByHandleA( hRoot, rootFinal, (DWORD)sizeof( rootFinal ), FILE_NAME_NORMALIZED );
+	CloseHandle( hRoot );
+	if ( rootLen == 0 || rootLen >= sizeof( rootFinal ) ) {
+		return qfalse;
+	}
+
+	fileLen = GetFinalPathNameByHandleA( hFile, fileFinal, (DWORD)sizeof( fileFinal ), FILE_NAME_NORMALIZED );
+	if ( fileLen == 0 || fileLen >= sizeof( fileFinal ) ) {
+		return qfalse;
+	}
+
+	return FS_ScriptWinPathWithin( rootFinal, fileFinal );
+}
+
+static fsScriptStatus_t FS_ScriptOpenFileNoFollowWin(
+	const char *base,
+	const char *gamedir,
+	const char *qpath,
+	const char *safeMode,
+	qboolean    createParents,
+	qboolean    excl,
+	FILE      **outFile,
+	long       *outLen,
+	char       *outOspath,
+	size_t      outOspathSize
+) {
+	char                       ospath[MAX_OSPATH];
+	char                       rootDir[MAX_OSPATH];
+	DWORD                      attrs = INVALID_FILE_ATTRIBUTES;
+	DWORD                      accessFlags;
+	DWORD                      disp;
+	HANDLE                     hFile;
+	BY_HANDLE_FILE_INFORMATION info;
+	LARGE_INTEGER              fileSize;
+	qboolean                   hasPlus = ( strchr( safeMode, '+' ) != NULL ) ? qtrue : qfalse;
+	qboolean                   isBinary = ( strchr( safeMode, 'b' ) != NULL ) ? qtrue : qfalse;
+	qboolean                   needsCreate = ( safeMode[0] != 'r' || excl ) ? qtrue : qfalse;
+	int                        crtFlags;
+	int                        crtFd;
+	fsScriptStatus_t           status;
+
+	status = FS_ScriptWinBuildCheckedPath(
+		base, gamedir, qpath, createParents, qfalse, ospath, sizeof( ospath ), rootDir, sizeof( rootDir ), &attrs
+	);
+	if ( status != FS_SCRIPT_OK ) {
+		return status;
+	}
+
+	if ( attrs != INVALID_FILE_ATTRIBUTES ) {
+		if ( attrs & FILE_ATTRIBUTE_REPARSE_POINT ) {
+			return FS_SCRIPT_POLICY;
+		}
+		if ( attrs & FILE_ATTRIBUTE_DIRECTORY ) {
+			return FS_SCRIPT_ERROR;
+		}
+	} else if ( !needsCreate ) {
+		return FS_SCRIPT_NOTFOUND;
+	}
+
+	if ( safeMode[0] == 'r' ) {
+		accessFlags = hasPlus ? ( GENERIC_READ | GENERIC_WRITE ) : GENERIC_READ;
+		disp        = OPEN_EXISTING;
+		crtFlags    = ( hasPlus ? _O_RDWR : _O_RDONLY ) | ( isBinary ? _O_BINARY : _O_TEXT );
+	} else if ( safeMode[0] == 'w' ) {
+		accessFlags = ( hasPlus ? ( GENERIC_READ | GENERIC_WRITE ) : GENERIC_WRITE ) | FILE_READ_ATTRIBUTES;
+		disp        = excl ? CREATE_NEW : OPEN_ALWAYS;
+		crtFlags    = ( hasPlus ? _O_RDWR : _O_WRONLY ) | ( isBinary ? _O_BINARY : _O_TEXT );
+	} else {
+		accessFlags = ( hasPlus ? ( GENERIC_READ | GENERIC_WRITE ) : GENERIC_WRITE ) | FILE_READ_ATTRIBUTES;
+		disp        = OPEN_ALWAYS;
+		crtFlags    = ( hasPlus ? _O_RDWR : _O_WRONLY ) | _O_APPEND | ( isBinary ? _O_BINARY : _O_TEXT );
+	}
+
+	hFile = CreateFileA(
+		ospath,
+		accessFlags,
+		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+		NULL,
+		disp,
+		FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+		NULL
+	);
+	if ( hFile == INVALID_HANDLE_VALUE ) {
+		DWORD err = GetLastError();
+		if ( err == ERROR_FILE_EXISTS || err == ERROR_ALREADY_EXISTS ) {
+			return FS_SCRIPT_EXISTS;
+		}
+		if ( err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND ) {
+			return FS_SCRIPT_NOTFOUND;
+		}
+		return FS_SCRIPT_ERROR;
+	}
+
+	if ( !GetFileInformationByHandle( hFile, &info ) ) {
+		CloseHandle( hFile );
+		return FS_SCRIPT_ERROR;
+	}
+	if ( info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT ) {
+		CloseHandle( hFile );
+		return FS_SCRIPT_POLICY;
+	}
+	if ( info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ) {
+		CloseHandle( hFile );
+		return FS_SCRIPT_ERROR;
+	}
+	if ( !FS_ScriptWinVerifyHandleWithin( hFile, rootDir ) ) {
+		CloseHandle( hFile );
+		return FS_SCRIPT_POLICY;
+	}
+
+	if ( safeMode[0] == 'w' && !excl ) {
+		if ( !SetEndOfFile( hFile ) ) {
+			CloseHandle( hFile );
+			return FS_SCRIPT_ERROR;
+		}
+	} else if ( safeMode[0] == 'a' ) {
+		LARGE_INTEGER zero;
+		zero.QuadPart = 0;
+		if ( !SetFilePointerEx( hFile, zero, NULL, FILE_END ) ) {
+			CloseHandle( hFile );
+			return FS_SCRIPT_ERROR;
+		}
+	}
+
+	if ( outLen ) {
+		if ( !GetFileSizeEx( hFile, &fileSize ) || fileSize.QuadPart < 0 || fileSize.QuadPart > LONG_MAX ) {
+			CloseHandle( hFile );
+			return FS_SCRIPT_ERROR;
+		}
+		*outLen = (long)fileSize.QuadPart;
+	}
+
+	if ( !outFile ) {
+		CloseHandle( hFile );
+		if ( outOspath && outOspathSize > 0 ) {
+			Q_strncpyz( outOspath, ospath, outOspathSize );
+		}
+		return FS_SCRIPT_OK;
+	}
+
+	crtFd = _open_osfhandle( (intptr_t)hFile, crtFlags );
+	if ( crtFd == -1 ) {
+		CloseHandle( hFile );
+		return FS_SCRIPT_ERROR;
+	}
+	*outFile = _fdopen( crtFd, safeMode );
+	if ( !*outFile ) {
+		_close( crtFd );
+		return FS_SCRIPT_ERROR;
+	}
+	if ( outOspath && outOspathSize > 0 ) {
+		Q_strncpyz( outOspath, ospath, outOspathSize );
+	}
+	return FS_SCRIPT_OK;
+}
+
+static fsScriptStatus_t FS_ScriptOpenFileNoFollow(
+	const char *base,
+	const char *gamedir,
+	const char *qpath,
+	const char *safeMode,
+	qboolean    createParents,
+	qboolean    excl,
+	FILE      **outFile,
+	long       *outLen
+) {
+	return FS_ScriptOpenFileNoFollowWin(
+		base, gamedir, qpath, safeMode, createParents, excl, outFile, outLen, NULL, 0
+	);
+}
+
+static fsScriptStatus_t FS_ScriptResolveHomeLeafWin(
+	const char *qpath,
+	qboolean    createParents,
+	qboolean    requireRegular,
+	qboolean    requireExists,
+	char       *outOspath,
+	size_t      outOspathSize
+) {
+	DWORD            attrs = INVALID_FILE_ATTRIBUTES;
+	fsScriptStatus_t status;
+
+	status = FS_ScriptWinBuildCheckedPath(
+		fs_homedatapath->string, fs_gamedir, qpath, createParents, qfalse, outOspath, outOspathSize, NULL, 0, &attrs
+	);
+	if ( status != FS_SCRIPT_OK ) {
+		return status;
+	}
+
+	if ( attrs == INVALID_FILE_ATTRIBUTES ) {
+		return requireExists ? FS_SCRIPT_NOTFOUND : FS_SCRIPT_OK;
+	}
+	if ( ( attrs & FILE_ATTRIBUTE_REPARSE_POINT ) || ( requireRegular && ( attrs & FILE_ATTRIBUTE_DIRECTORY ) ) ) {
+		return FS_SCRIPT_POLICY;
+	}
+	return FS_SCRIPT_OK;
+}
+
+#endif
+
+// Resolves a normalized, policy-checked script read across all search paths (PK3s and loose dirs)
+// without fatal/drop errors and with physical no-follow containment on every directory root.
+static fsScriptStatus_t FS_ScriptOpenReadHandle(
+	const char   *qpath,
+	const char   *safeMode,
+	fileHandle_t *outHandle,
+	long         *outLen
+) {
+	searchpath_t *search;
+
+	if ( outHandle ) {
+		*outHandle = 0;
+	}
+	if ( outLen ) {
+		*outLen = 0;
+	}
+
+	for ( search = fs_searchpaths; search; search = search->next ) {
+		if ( search->pack ) {
+			pack_t       *pak = search->pack;
+			long          hash;
+			fileInPack_t *pakFile;
+
+			if ( !FS_PakIsPure( pak ) ) {
+				continue;
+			}
+			hash = FS_HashFileName( qpath, pak->hashSize );
+			for ( pakFile = pak->hashTable[hash]; pakFile != NULL; pakFile = pakFile->next ) {
+				if ( !FS_FilenameCompare( pakFile->name, qpath ) ) {
+					if ( pakFile->len > (unsigned long)INT_MAX || pakFile->pos > (unsigned long)INT_MAX ) {
+						return FS_SCRIPT_ERROR;
+					}
+					if ( !outHandle ) {
+						if ( outLen ) {
+							*outLen = (long)pakFile->len;
+						}
+						return FS_SCRIPT_OK;
+					}
+
+					fileHandle_t f = FS_TryHandleForFile();
+					if ( !f ) {
+						Com_Printf( S_COLOR_YELLOW "WARNING: script file open failed: no free file handles\n" );
+						return FS_SCRIPT_ERROR;
+					}
+
+					unzFile z = unzOpen( pak->pakFilename );
+					if ( !z ) {
+						return FS_SCRIPT_ERROR;
+					}
+					if ( unzSetOffset( z, pakFile->pos ) != UNZ_OK || unzOpenCurrentFile( z ) != UNZ_OK ) {
+						unzClose( z );
+						return FS_SCRIPT_ERROR;
+					}
+
+					Com_Memset( &fsh[f], 0, sizeof( fsh[f] ) );
+					fsh[f].handleFiles.file.z = z;
+					fsh[f].handleFiles.unique = qtrue;
+					fsh[f].zipFile            = qtrue;
+					fsh[f].zipFilePos         = (int)pakFile->pos;
+					fsh[f].zipFileLen         = (int)pakFile->len;
+					Q_strncpyz( fsh[f].name, qpath, sizeof( fsh[f].name ) );
+
+					*outHandle = f;
+					if ( outLen ) {
+						*outLen = (long)pakFile->len;
+					}
+					return FS_SCRIPT_OK;
+				}
+			}
+		} else if ( search->dir ) {
+			FILE            *fp = NULL;
+			long             fileLen = 0;
+			fsScriptStatus_t st = FS_ScriptOpenFileNoFollow(
+				search->dir->path,
+				search->dir->gamedir,
+				qpath,
+				safeMode,
+				qfalse,
+				qfalse,
+				outHandle ? &fp : NULL,
+				&fileLen
+			);
+
+			if ( st == FS_SCRIPT_POLICY ) {
+				return FS_SCRIPT_POLICY;
+			}
+			if ( st == FS_SCRIPT_OK ) {
+				if ( !outHandle ) {
+					if ( outLen ) {
+						*outLen = fileLen;
+					}
+					return FS_SCRIPT_OK;
+				}
+
+				fileHandle_t f = FS_TryHandleForFile();
+				if ( !f ) {
+					fclose( fp );
+					Com_Printf( S_COLOR_YELLOW "WARNING: script file open failed: no free file handles\n" );
+					return FS_SCRIPT_ERROR;
+				}
+
+				FS_ScriptBindFileHandle( f, fp, qpath );
+				*outHandle = f;
+				if ( outLen ) {
+					*outLen = fileLen;
+				}
+				return FS_SCRIPT_OK;
+			}
+		}
+	}
+
+	return FS_SCRIPT_NOTFOUND;
+}
+
+/*
+===========
+FS_ScriptOpen
+
+Sandboxed file open for map scripts.
+Returns > 0 on success, 0 if an allowed file could not be opened, or -1 on policy violation.
+===========
+*/
+fileHandle_t FS_ScriptOpen( const char *path, const char *mode, qboolean stripGamedir ) {
+	char             qpath[MAX_QPATH];
+	char             safeMode[8];
+	qboolean         isReadOnly  = qfalse;
+	qboolean         needsCreate = qfalse;
+	fileHandle_t     f = 0;
+	FILE            *fp = NULL;
+	fsScriptStatus_t st;
+
+	if ( !fs_searchpaths ) {
+		return -1;
+	}
+
+	if ( !FS_ScriptParseMode( mode, safeMode, sizeof( safeMode ), &isReadOnly, &needsCreate ) ) {
+		Com_Printf( S_COLOR_YELLOW "WARNING: script file open refused (invalid mode \"%s\")\n", mode ? mode : "" );
+		return -1;
+	}
+
+	if ( !ScriptFS_NormalizePath( path, fs_gamedir, stripGamedir, qfalse, qfalse, qpath, sizeof( qpath ) )
+		|| FS_ScriptIsProtectedFile( qpath ) ) {
+		return FS_ScriptRefused( isReadOnly ? "file read" : "file write", path, -1 );
+	}
+
+	if ( isReadOnly ) {
+		st = FS_ScriptOpenReadHandle( qpath, safeMode, &f, NULL );
+		if ( st == FS_SCRIPT_POLICY ) {
+			return FS_ScriptRefused( "file read", path, -1 );
+		}
+		return ( st == FS_SCRIPT_OK ) ? f : 0;
+	}
+
+	if ( !fs_homedatapath || !fs_homedatapath->string[0] ) {
+		return -1;
+	}
+
+	f = FS_TryHandleForFile();
+	if ( !f ) {
+		Com_Printf( S_COLOR_YELLOW "WARNING: script file open failed: no free file handles\n" );
+		return 0;
+	}
+
+	st = FS_ScriptOpenFileNoFollow( fs_homedatapath->string, fs_gamedir, qpath, safeMode, needsCreate, qfalse, &fp, NULL );
+	if ( st == FS_SCRIPT_POLICY ) {
+		return FS_ScriptRefused( "file write", path, -1 );
+	}
+	if ( st != FS_SCRIPT_OK || !fp ) {
+		return 0;
+	}
+
+	FS_ScriptBindFileHandle( f, fp, qpath );
+	return f;
+}
+
+/*
+===========
+FS_ScriptExists
+
+Returns 1 if allowed file exists, 0 if not found, -1 on policy violation.
+===========
+*/
+int FS_ScriptExists( const char *path, qboolean stripGamedir ) {
+	char             qpath[MAX_QPATH];
+	fsScriptStatus_t st;
+
+	if ( !fs_searchpaths
+		|| !ScriptFS_NormalizePath( path, fs_gamedir, stripGamedir, qfalse, qfalse, qpath, sizeof( qpath ) )
+		|| FS_ScriptIsProtectedFile( qpath ) ) {
+		return FS_ScriptRefused( "fexists", path, -1 );
+	}
+
+	st = FS_ScriptOpenReadHandle( qpath, "rb", NULL, NULL );
+	if ( st == FS_SCRIPT_POLICY ) {
+		return FS_ScriptRefused( "fexists", path, -1 );
+	}
+	return ( st == FS_SCRIPT_OK ) ? 1 : 0;
+}
+
+/*
+===========
+FS_ScriptRemove
+
+Returns 0 on success, -1 on OS error, -2 on policy violation.
+===========
+*/
+int FS_ScriptRemove( const char *path, qboolean stripGamedir ) {
+	char             qpath[MAX_QPATH];
+	fsScriptStatus_t status;
+
+	if ( !FS_ScriptNormalizeHomePath( path, stripGamedir, qfalse, qpath, sizeof( qpath ) ) ) {
+		return FS_ScriptRefused( "fremove", path, -2 );
+	}
+
+#ifndef _WIN32
+	int  parentFd = -1;
+	char targetLeaf[MAX_QPATH];
+
+	status = FS_ScriptResolveHomeLeafPosix( qpath, qfalse, qtrue, qtrue, &parentFd, targetLeaf, sizeof( targetLeaf ) );
+	if ( status == FS_SCRIPT_POLICY ) {
+		return FS_ScriptRefused( "fremove", path, -2 );
+	}
+	if ( status != FS_SCRIPT_OK ) {
+		return -1;
+	}
+	int ret = unlinkat( parentFd, targetLeaf, 0 );
+	close( parentFd );
+	return ret;
+#else
+	char ospath[MAX_OSPATH];
+
+	status = FS_ScriptResolveHomeLeafWin( qpath, qfalse, qtrue, qtrue, ospath, sizeof( ospath ) );
+	if ( status == FS_SCRIPT_POLICY ) {
+		return FS_ScriptRefused( "fremove", path, -2 );
+	}
+	return ( status == FS_SCRIPT_OK ) ? remove( ospath ) : -1;
+#endif
+}
+
+/*
+===========
+FS_ScriptRename
+
+Returns 0 on success, -1 on OS error, -2 on policy violation.
+===========
+*/
+int FS_ScriptRename( const char *oldPath, const char *newPath, qboolean stripGamedir ) {
+	char             oldQpath[MAX_QPATH], newQpath[MAX_QPATH];
+	fsScriptStatus_t stOld, stNew;
+
+	if ( !FS_ScriptNormalizeHomePath( oldPath, stripGamedir, qfalse, oldQpath, sizeof( oldQpath ) )
+		|| !FS_ScriptNormalizeHomePath( newPath, stripGamedir, qfalse, newQpath, sizeof( newQpath ) ) ) {
+		Com_Printf( S_COLOR_YELLOW "WARNING: script frename refused for \"%s\" -> \"%s\"\n",
+			oldPath ? oldPath : "", newPath ? newPath : "" );
+		return -2;
+	}
+
+#ifndef _WIN32
+	int  oldParentFd = -1, newParentFd = -1;
+	char oldTarget[MAX_QPATH], newTarget[MAX_QPATH];
+
+	stOld = FS_ScriptResolveHomeLeafPosix( oldQpath, qfalse, qtrue, qtrue, &oldParentFd, oldTarget, sizeof( oldTarget ) );
+	stNew = FS_ScriptResolveHomeLeafPosix( newQpath, qfalse, qtrue, qfalse, &newParentFd, newTarget, sizeof( newTarget ) );
+	if ( stOld != FS_SCRIPT_OK || stNew != FS_SCRIPT_OK ) {
+		if ( oldParentFd >= 0 ) close( oldParentFd );
+		if ( newParentFd >= 0 ) close( newParentFd );
+		if ( stOld == FS_SCRIPT_POLICY || stNew == FS_SCRIPT_POLICY ) {
+			Com_Printf( S_COLOR_YELLOW "WARNING: script frename refused for \"%s\" -> \"%s\"\n", oldPath, newPath );
+			return -2;
+		}
+		return -1;
+	}
+
+	int ret = renameat( oldParentFd, oldTarget, newParentFd, newTarget );
+	close( oldParentFd );
+	close( newParentFd );
+	return ret;
+#else
+	char oldOspath[MAX_OSPATH], newOspath[MAX_OSPATH];
+
+	stOld = FS_ScriptResolveHomeLeafWin( oldQpath, qfalse, qtrue, qtrue, oldOspath, sizeof( oldOspath ) );
+	stNew = FS_ScriptResolveHomeLeafWin( newQpath, qfalse, qtrue, qfalse, newOspath, sizeof( newOspath ) );
+	if ( stOld == FS_SCRIPT_POLICY || stNew == FS_SCRIPT_POLICY ) {
+		Com_Printf( S_COLOR_YELLOW "WARNING: script frename refused for \"%s\" -> \"%s\"\n", oldPath, newPath );
+		return -2;
+	}
+	return ( stOld == FS_SCRIPT_OK && stNew == FS_SCRIPT_OK ) ? rename( oldOspath, newOspath ) : -1;
+#endif
+}
+
+/*
+===========
+FS_ScriptCopy
+
+Returns 0 on success, -1 if source open fails, -2 on policy violation,
+-3 if destination open fails, -4 on I/O error.
+===========
+*/
+int FS_ScriptCopy( const char *srcPath, const char *dstPath, qboolean stripGamedir ) {
+	char             srcQpath[MAX_QPATH], dstQpath[MAX_QPATH];
+	fileHandle_t     srcHandle = 0;
+	FILE            *dstFile = NULL;
+	byte             buffer[4096];
+	size_t           totalCopied = 0;
+	const size_t     maxCopyBytes = 64 * 1024 * 1024;
+	fsScriptStatus_t st;
+
+	if ( !fs_searchpaths
+		|| !ScriptFS_NormalizePath( srcPath, fs_gamedir, stripGamedir, qfalse, qfalse, srcQpath, sizeof( srcQpath ) )
+		|| FS_ScriptIsProtectedFile( srcQpath ) ) {
+		return FS_ScriptRefused( "fcopy source", srcPath, -2 );
+	}
+	if ( !FS_ScriptNormalizeHomePath( dstPath, stripGamedir, qfalse, dstQpath, sizeof( dstQpath ) ) ) {
+		return FS_ScriptRefused( "fcopy destination", dstPath, -2 );
+	}
+
+	st = FS_ScriptOpenReadHandle( srcQpath, "rb", &srcHandle, NULL );
+	if ( st == FS_SCRIPT_POLICY ) {
+		return FS_ScriptRefused( "fcopy source", srcPath, -2 );
+	}
+	if ( st != FS_SCRIPT_OK || !srcHandle ) {
+		return -1;
+	}
+
+	st = FS_ScriptOpenFileNoFollow( fs_homedatapath->string, fs_gamedir, dstQpath, "wb", qtrue, qfalse, &dstFile, NULL );
+	if ( st == FS_SCRIPT_POLICY ) {
+		FS_CloseFile( srcHandle );
+		return FS_ScriptRefused( "fcopy destination", dstPath, -2 );
+	}
+	if ( st != FS_SCRIPT_OK || !dstFile ) {
+		FS_CloseFile( srcHandle );
+		return -3;
+	}
+
+	while ( 1 ) {
+		size_t n = FS_Read( buffer, sizeof( buffer ), srcHandle );
+		if ( n == 0 ) {
+			break;
+		}
+		totalCopied += n;
+		if ( totalCopied > maxCopyBytes || fwrite( buffer, 1, n, dstFile ) != n ) {
+			FS_CloseFile( srcHandle );
+			fclose( dstFile );
+			return -4;
+		}
+	}
+
+	FS_CloseFile( srcHandle );
+	fflush( dstFile );
+	fclose( dstFile );
+	return 0;
+}
+/*
+===========
+FS_ScriptMkdir
+
+Returns 0 on success, -1 on OS error, -2 on policy violation.
+===========
+*/
+int FS_ScriptMkdir( const char *path, qboolean stripGamedir ) {
+	char             qpath[MAX_QPATH];
+	fsScriptStatus_t status;
+
+	if ( !FS_ScriptNormalizeHomePath( path, stripGamedir, qtrue, qpath, sizeof( qpath ) ) ) {
+		return FS_ScriptRefused( "fnewdir", path, -2 );
+	}
+
+#ifndef _WIN32
+	int  parentFd = -1;
+	char resolvedLeaf[MAX_QPATH];
+
+	status = FS_ScriptResolveHomeLeafPosix( qpath, qtrue, qfalse, qfalse, &parentFd, resolvedLeaf, sizeof( resolvedLeaf ) );
+	if ( status == FS_SCRIPT_POLICY ) {
+		return FS_ScriptRefused( "fnewdir", path, -2 );
+	}
+	if ( status != FS_SCRIPT_OK ) {
+		return -1;
+	}
+	int ret = mkdirat( parentFd, resolvedLeaf, 0750 );
+	close( parentFd );
+	return ret;
+#else
+	char ospath[MAX_OSPATH];
+
+	status = FS_ScriptResolveHomeLeafWin( qpath, qtrue, qfalse, qfalse, ospath, sizeof( ospath ) );
+	if ( status == FS_SCRIPT_POLICY ) {
+		return FS_ScriptRefused( "fnewdir", path, -2 );
+	}
+	return ( status == FS_SCRIPT_OK ) ? _mkdir( ospath ) : -1;
+#endif
+}
+
+/*
+===========
+FS_ScriptRmdir
+
+Returns 0 on success, -1 on OS error, -2 on policy violation.
+===========
+*/
+int FS_ScriptRmdir( const char *path, qboolean stripGamedir ) {
+	char             qpath[MAX_QPATH];
+	fsScriptStatus_t status;
+
+	if ( !FS_ScriptNormalizeHomePath( path, stripGamedir, qtrue, qpath, sizeof( qpath ) ) ) {
+		return FS_ScriptRefused( "fremovedir", path, -2 );
+	}
+
+#ifndef _WIN32
+	int  parentFd = -1;
+	char resolvedLeaf[MAX_QPATH];
+
+	status = FS_ScriptResolveHomeLeafPosix( qpath, qfalse, qfalse, qtrue, &parentFd, resolvedLeaf, sizeof( resolvedLeaf ) );
+	if ( status == FS_SCRIPT_POLICY ) {
+		return FS_ScriptRefused( "fremovedir", path, -2 );
+	}
+	if ( status != FS_SCRIPT_OK ) {
+		return -1;
+	}
+	int ret = unlinkat( parentFd, resolvedLeaf, AT_REMOVEDIR );
+	close( parentFd );
+	return ret;
+#else
+	char ospath[MAX_OSPATH];
+
+	status = FS_ScriptResolveHomeLeafWin( qpath, qfalse, qfalse, qtrue, ospath, sizeof( ospath ) );
+	if ( status == FS_SCRIPT_POLICY ) {
+		return FS_ScriptRefused( "fremovedir", path, -2 );
+	}
+	return ( status == FS_SCRIPT_OK ) ? _rmdir( ospath ) : -1;
+#endif
+}
+
+/*
+===========
+FS_ScriptReadFile
+
+Bounded, sandboxed whole-file reader for map scripts.
+Returns >= 0 on success (caller frees *buffer with FS_FreeFile), -1 on not-found/oversized/IO error,
+or -2 on policy/containment violation.
+===========
+*/
+long FS_ScriptReadFile( const char *path, void **buffer, size_t maxBytes ) {
+	char             qpath[MAX_QPATH];
+	fileHandle_t     h = 0;
+	long             len = 0;
+	byte            *buf;
+	size_t           got;
+	int              closeStatus;
+	fsScriptStatus_t st;
+
+	if ( buffer ) {
+		*buffer = NULL;
+	}
+	if ( !fs_searchpaths || !path || !path[0]
+		|| !ScriptFS_NormalizePath( path, fs_gamedir, qfalse, qfalse, qfalse, qpath, sizeof( qpath ) )
+		|| FS_ScriptIsProtectedFile( qpath ) ) {
+		return FS_ScriptRefused( "file read", path, -2 );
+	}
+
+	st = FS_ScriptOpenReadHandle( qpath, "rb", &h, &len );
+	if ( st == FS_SCRIPT_POLICY ) {
+		return FS_ScriptRefused( "file read", path, -2 );
+	}
+	if ( st != FS_SCRIPT_OK || !h ) {
+		return -1;
+	}
+
+	if ( len < 0 || (size_t)len > maxBytes || len >= INT_MAX ) {
+		FS_CloseFile( h );
+		return -1;
+	}
+
+	if ( !buffer ) {
+		FS_CloseFile( h );
+		return len;
+	}
+
+	buf = (byte *)Hunk_AllocateTempMemory( (int)len + 1 );
+	got = len > 0 ? FS_Read( buf, (size_t)len, h ) : 0;
+	closeStatus = FS_CloseFile( h );
+	if ( got != (size_t)len || closeStatus != 0 ) {
+		Hunk_FreeTempMemory( buf );
+		return -1;
+	}
+
+	buf[len] = 0;
+	fs_loadCount++;
+	fs_loadStack++;
+	*buffer = buf;
+	return len;
+}
+
 /*
 ================
 FS_FileInPathExists
@@ -1223,13 +2531,13 @@ static int FS_CloseFile( fileHandle_t f ) {
 	}
 
 	if ( fsh[f].zipFile ) {
-		status = unzCloseCurrentFile( fsh[f].handleFiles.file.z );
+		status = unzCloseCurrentFile( fsh[f].handleFiles.file.z ) || fsh[f].readError;
 		if ( fsh[f].handleFiles.unique ) {
 			unzClose( fsh[f].handleFiles.file.z );
 		}
 	} else if ( fsh[f].handleFiles.file.o ) {
 		FILE *file = fsh[f].handleFiles.file.o;
-		int error = ferror( file );
+		int error = ferror( file ) || fsh[f].readError;
 		status = fclose( file ) || error;
 	}
 	Com_Memset( &fsh[f], 0, sizeof( fsh[f] ) );
@@ -1899,7 +3207,23 @@ size_t FS_Read( void *buffer, size_t len, fileHandle_t f ) {
 		}
 		return len;
 	} else {
-		return unzReadCurrentFile(fsh[f].handleFiles.file.z, buffer, ( unsigned int )len);
+		size_t totalRead = 0;
+
+		while ( totalRead < len ) {
+			size_t       chunk = len - totalRead;
+			unsigned int req   = chunk > (size_t)INT_MAX ? (unsigned int)INT_MAX : (unsigned int)chunk;
+			int          r     = unzReadCurrentFile( fsh[f].handleFiles.file.z, buf + totalRead, req );
+
+			if ( r < 0 ) {
+				fsh[f].readError = qtrue;
+				return 0;
+			}
+			if ( r == 0 ) {
+				break;
+			}
+			totalRead += (size_t)r;
+		}
+		return totalRead;
 	}
 }
 
@@ -1982,64 +3306,69 @@ int FS_Seek( fileHandle_t f, long offset, int origin ) {
 	}
 
 	if (fsh[f].zipFile == qtrue) {
-		//FIXME: this is really, really crappy
-		//(but better than what was here before)
 		byte	buffer[PK3_SEEK_BUFFER_SIZE];
-		int		remainder;
-		int		currentPosition = FS_FTell( f );
+		int64_t	currentPosition = FS_FTell( f );
+		int64_t	fileLen         = (int64_t)fsh[f].zipFileLen;
+		int64_t	target          = 0;
+		int64_t	remainder;
 
-		// change negative offsets into FS_SEEK_SET
-		if ( offset < 0 ) {
-			switch( origin ) {
-				case FS_SEEK_END:
-					remainder = fsh[f].zipFileLen + offset;
-					break;
-
-				case FS_SEEK_CUR:
-					remainder = currentPosition + offset;
-					break;
-
-				case FS_SEEK_SET:
-				default:
-					remainder = 0;
-					break;
-			}
-
-			if ( remainder < 0 ) {
-				remainder = 0;
-			}
-
-			origin = FS_SEEK_SET;
-		} else {
-			if ( origin == FS_SEEK_END ) {
-				remainder = fsh[f].zipFileLen - currentPosition + offset;
-			} else {
-				remainder = offset;
-			}
+		if ( currentPosition < 0 || fsh[f].zipFileLen < 0 ) {
+			return -1;
 		}
 
-		switch( origin ) {
+		switch ( origin ) {
 			case FS_SEEK_SET:
-				if ( remainder == currentPosition ) {
-					return offset;
+				target = (int64_t)offset;
+				break;
+
+			case FS_SEEK_CUR:
+				if ( ( offset > 0 && currentPosition > INT64_MAX - (int64_t)offset )
+					|| ( offset < 0 && currentPosition < INT64_MIN - (int64_t)offset ) ) {
+					return -1;
 				}
-				unzSetOffset(fsh[f].handleFiles.file.z, fsh[f].zipFilePos);
-				unzOpenCurrentFile(fsh[f].handleFiles.file.z);
-				//fallthrough
+				target = currentPosition + (int64_t)offset;
+				break;
 
 			case FS_SEEK_END:
-			case FS_SEEK_CUR:
-				while( remainder > PK3_SEEK_BUFFER_SIZE ) {
-					FS_Read( buffer, PK3_SEEK_BUFFER_SIZE, f );
-					remainder -= PK3_SEEK_BUFFER_SIZE;
+				if ( ( offset > 0 && fileLen > INT64_MAX - (int64_t)offset )
+					|| ( offset < 0 && fileLen < INT64_MIN - (int64_t)offset ) ) {
+					return -1;
 				}
-				FS_Read( buffer, remainder, f );
-				return offset;
+				target = fileLen + (int64_t)offset;
+				break;
 
 			default:
 				Com_Error( ERR_FATAL, "Bad origin in FS_Seek" );
 				return -1;
 		}
+
+		if ( target < 0 || target > fileLen ) {
+			return -1;
+		}
+
+		if ( target == currentPosition ) {
+			return 0;
+		}
+
+		if ( target < currentPosition ) {
+			if ( unzSetOffset( fsh[f].handleFiles.file.z, fsh[f].zipFilePos ) != UNZ_OK
+				|| unzOpenCurrentFile( fsh[f].handleFiles.file.z ) != UNZ_OK ) {
+				return -1;
+			}
+			fsh[f].readError = qfalse;
+			remainder = target;
+		} else {
+			remainder = target - currentPosition;
+		}
+
+		while ( remainder > 0 ) {
+			size_t chunk = remainder > PK3_SEEK_BUFFER_SIZE ? PK3_SEEK_BUFFER_SIZE : (size_t)remainder;
+			if ( FS_Read( buffer, chunk, f ) != chunk ) {
+				return -1;
+			}
+			remainder -= (int64_t)chunk;
+		}
+		return 0;
 	} else {
 		FILE *file;
 		file = FS_FileForHandle(f);
@@ -2809,6 +4138,354 @@ FS_ListFiles
 */
 char **FS_ListFiles( const char *path, const char *extension, qboolean wantSubs, int *numfiles ) {
 	return FS_ListFilteredFiles( path, extension, NULL, wantSubs, numfiles, qtrue );
+}
+
+static qboolean FS_ScriptEntryAllowed( const char *basePath, const char *entry, qboolean isDir ) {
+	char fullPath[MAX_QPATH];
+	int  len;
+
+	if ( !entry || !entry[0] ) {
+		return qfalse;
+	}
+	if ( basePath && basePath[0] ) {
+		len = snprintf( fullPath, sizeof( fullPath ), "%s/%s", basePath, entry );
+	} else {
+		len = snprintf( fullPath, sizeof( fullPath ), "%s", entry );
+	}
+	if ( len < 0 || (size_t)len >= sizeof( fullPath ) ) {
+		return qfalse;
+	}
+	for ( char *p = fullPath; *p; p++ ) {
+		if ( *p == '\\' ) {
+			*p = '/';
+		}
+	}
+	return isDir ? ( ScriptFS_IsBlockedDir( fullPath ) ? qfalse : qtrue )
+	             : ( FS_ScriptIsProtectedFile( fullPath ) ? qfalse : qtrue );
+}
+
+#ifndef _WIN32
+static void FS_ScriptListDirPosix(
+	int         dirFd,
+	const char *basePath,
+	const char *subdirs,
+	const char *pattern,
+	qboolean    bDirSearch,
+	qboolean    wantSubs,
+	int         depth,
+	char      **list,
+	int        *nfiles
+) {
+	DIR           *dir;
+	struct dirent *ent;
+
+	if ( depth > 64 || *nfiles >= MAX_FOUND_FILES - 1 ) {
+		close( dirFd );
+		return;
+	}
+
+	dir = fdopendir( dirFd );
+	if ( !dir ) {
+		close( dirFd );
+		return;
+	}
+
+	while ( ( ent = readdir( dir ) ) != NULL && *nfiles < MAX_FOUND_FILES - 1 ) {
+		struct stat st;
+		char        relEntry[MAX_QPATH];
+		int         relLen;
+
+		if ( !Q_stricmp( ent->d_name, "." ) || !Q_stricmp( ent->d_name, ".." ) || !Q_stricmp( ent->d_name, "cvs" ) ) {
+			continue;
+		}
+		if ( fstatat( dirfd( dir ), ent->d_name, &st, AT_SYMLINK_NOFOLLOW ) != 0 || S_ISLNK( st.st_mode ) ) {
+			continue;
+		}
+
+		if ( subdirs[0] ) {
+			relLen = snprintf( relEntry, sizeof( relEntry ), "%s/%s", subdirs, ent->d_name );
+		} else {
+			relLen = snprintf( relEntry, sizeof( relEntry ), "%s", ent->d_name );
+		}
+		if ( relLen < 0 || (size_t)relLen >= sizeof( relEntry ) ) {
+			continue;
+		}
+
+		if ( S_ISDIR( st.st_mode ) ) {
+			if ( !FS_ScriptEntryAllowed( basePath, relEntry, qtrue ) ) {
+				continue;
+			}
+			if ( bDirSearch ) {
+				*nfiles = FS_AddFileToList( relEntry, list, *nfiles );
+				continue;
+			}
+			if ( wantSubs ) {
+				int subFd = openat( dirfd( dir ), ent->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC );
+				if ( subFd >= 0 ) {
+					FS_ScriptListDirPosix( subFd, basePath, relEntry, pattern, qfalse, qtrue, depth + 1, list, nfiles );
+				}
+			}
+			if ( *nfiles < MAX_FOUND_FILES - 1
+				&& FS_ScriptEntryAllowed( basePath, relEntry, qfalse )
+				&& Com_FilterPath( pattern, relEntry, qfalse ) ) {
+				*nfiles = FS_AddFileToList( relEntry, list, *nfiles );
+			}
+		} else if ( S_ISREG( st.st_mode ) && !bDirSearch ) {
+			if ( FS_ScriptEntryAllowed( basePath, relEntry, qfalse )
+				&& Com_FilterPath( pattern, relEntry, qfalse ) ) {
+				*nfiles = FS_AddFileToList( relEntry, list, *nfiles );
+			}
+		}
+	}
+
+	closedir( dir );
+}
+#else
+static void FS_ScriptListDirWin(
+	const char *osDir,
+	const char *basePath,
+	const char *subdirs,
+	const char *pattern,
+	qboolean    bDirSearch,
+	qboolean    wantSubs,
+	int         depth,
+	char      **list,
+	int        *nfiles
+) {
+	char             search[MAX_OSPATH];
+	WIN32_FIND_DATAA findData;
+	HANDLE           hFind;
+
+	if ( depth > 64 || *nfiles >= MAX_FOUND_FILES - 1 ) {
+		return;
+	}
+	{
+		int searchLen = snprintf( search, sizeof( search ), "%s\\*", osDir );
+		if ( searchLen < 0 || (size_t)searchLen >= sizeof( search ) ) {
+			return;
+		}
+	}
+
+	hFind = FindFirstFileA( search, &findData );
+	if ( hFind == INVALID_HANDLE_VALUE ) {
+		return;
+	}
+
+	do {
+		char relEntry[MAX_QPATH];
+		int  relLen;
+
+		if ( !Q_stricmp( findData.cFileName, "." ) || !Q_stricmp( findData.cFileName, ".." )
+			|| !Q_stricmp( findData.cFileName, "cvs" ) ) {
+			continue;
+		}
+		if ( findData.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT ) {
+			continue;
+		}
+
+		if ( subdirs[0] ) {
+			relLen = snprintf( relEntry, sizeof( relEntry ), "%s/%s", subdirs, findData.cFileName );
+		} else {
+			relLen = snprintf( relEntry, sizeof( relEntry ), "%s", findData.cFileName );
+		}
+		if ( relLen < 0 || (size_t)relLen >= sizeof( relEntry ) ) {
+			continue;
+		}
+
+		if ( findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ) {
+			if ( !FS_ScriptEntryAllowed( basePath, relEntry, qtrue ) ) {
+				continue;
+			}
+			if ( bDirSearch ) {
+				*nfiles = FS_AddFileToList( relEntry, list, *nfiles );
+				continue;
+			}
+			if ( wantSubs ) {
+				char subOsDir[MAX_OSPATH];
+				int  subLen = snprintf( subOsDir, sizeof( subOsDir ), "%s\\%s", osDir, findData.cFileName );
+				if ( subLen >= 0 && (size_t)subLen < sizeof( subOsDir ) ) {
+					FS_ScriptListDirWin( subOsDir, basePath, relEntry, pattern, qfalse, qtrue, depth + 1, list, nfiles );
+				}
+			}
+			if ( *nfiles < MAX_FOUND_FILES - 1
+				&& FS_ScriptEntryAllowed( basePath, relEntry, qfalse )
+				&& Com_FilterPath( pattern, relEntry, qfalse ) ) {
+				*nfiles = FS_AddFileToList( relEntry, list, *nfiles );
+			}
+		} else if ( !bDirSearch ) {
+			if ( FS_ScriptEntryAllowed( basePath, relEntry, qfalse )
+				&& Com_FilterPath( pattern, relEntry, qfalse ) ) {
+				*nfiles = FS_AddFileToList( relEntry, list, *nfiles );
+			}
+		}
+	} while ( *nfiles < MAX_FOUND_FILES - 1 && FindNextFileA( hFind, &findData ) );
+
+	FindClose( hFind );
+}
+#endif
+
+/*
+=================
+FS_ScriptListFiles
+
+Sandboxed directory listing for map scripts (flist).
+Enforces physical no-follow containment on every loose search root (including gamedir)
+and hides symlinks, reparse points, and protected files/directories.
+Sets *numfiles = -1 and returns NULL on policy violation.
+=================
+*/
+char **FS_ScriptListFiles( const char *path, const char *extension, qboolean wantSubs, int *numfiles ) {
+	char          normPath[MAX_QPATH];
+	char         *list[MAX_FOUND_FILES];
+	char        **listCopy;
+	int           nfiles = 0;
+	int           i;
+	size_t        pathLength;
+	const char   *pExtension;
+	const char   *pExtToken;
+	char          currentExtension[MAX_ZPATH];
+	char          pattern[MAX_ZPATH + 2];
+	qboolean      bDirSearch;
+	searchpath_t *search;
+
+	if ( !numfiles ) {
+		return NULL;
+	}
+	*numfiles = 0;
+
+	if ( !fs_searchpaths ) {
+		*numfiles = -1;
+		return NULL;
+	}
+	if ( !path
+		|| !ScriptFS_NormalizePath( path, fs_gamedir, qfalse, qtrue, qtrue, normPath, sizeof( normPath ) )
+		|| ScriptFS_IsBlockedDir( normPath ) ) {
+		Com_Printf( S_COLOR_YELLOW "WARNING: script flist refused for \"%s\"\n", path ? path : "" );
+		*numfiles = -1;
+		return NULL;
+	}
+
+	pExtension = extension ? extension : "";
+	pathLength = strlen( normPath );
+
+	do {
+		size_t extLen;
+
+		pExtToken = strchr( pExtension, ';' );
+		if ( pExtToken ) {
+			extLen = (size_t)( pExtToken - pExtension );
+			if ( extLen >= sizeof( currentExtension ) ) {
+				extLen = sizeof( currentExtension ) - 1;
+			}
+			memcpy( currentExtension, pExtension, extLen );
+			currentExtension[extLen] = '\0';
+			pExtToken++;
+		} else {
+			Q_strncpyz( currentExtension, pExtension, sizeof( currentExtension ) );
+			extLen = strlen( currentExtension );
+		}
+
+		bDirSearch = ( currentExtension[0] == '/' && currentExtension[1] == '\0' ) ? qtrue : qfalse;
+		Q_snprintf( pattern, sizeof( pattern ), "*%s", currentExtension );
+
+		for ( search = fs_searchpaths; search; search = search->next ) {
+			if ( search->pack ) {
+				pack_t       *pak = search->pack;
+				fileInPack_t *buildBuffer = pak->buildBuffer;
+
+				if ( !FS_PakIsPure( pak ) ) {
+					continue;
+				}
+				for ( i = 0; i < pak->numfiles && nfiles < MAX_FOUND_FILES - 1; i++ ) {
+					const char *name = buildBuffer[i].name;
+					const char *rel;
+					size_t      relLen;
+					char        entry[MAX_ZPATH];
+
+					if ( pathLength > 0 ) {
+						if ( Q_stricmpn( name, normPath, (int)pathLength ) != 0 || name[pathLength] != '/' ) {
+							continue;
+						}
+						rel = name + pathLength + 1;
+					} else {
+						rel = name;
+					}
+
+					relLen = strlen( rel );
+					if ( relLen == 0 || relLen >= sizeof( entry ) ) {
+						continue;
+					}
+
+					if ( bDirSearch ) {
+						const char *slash = strchr( rel, '/' );
+						if ( !slash ) {
+							continue;
+						}
+						memcpy( entry, rel, (size_t)( slash - rel ) );
+						entry[slash - rel] = '\0';
+						if ( FS_ScriptEntryAllowed( normPath, entry, qtrue ) ) {
+							nfiles = FS_AddFileToList( entry, list, nfiles );
+						}
+					} else {
+						if ( rel[relLen - 1] == '/' ) {
+							continue;
+						}
+						if ( !wantSubs && strchr( rel, '/' ) != NULL ) {
+							continue;
+						}
+						if ( extLen > 0 && ( relLen < extLen || Q_stricmp( rel + relLen - extLen, currentExtension ) != 0 ) ) {
+							continue;
+						}
+						memcpy( entry, rel, relLen + 1 );
+						if ( FS_ScriptEntryAllowed( normPath, entry, qfalse ) ) {
+							nfiles = FS_AddFileToList( entry, list, nfiles );
+						}
+					}
+				}
+			} else if ( search->dir ) {
+				fsScriptStatus_t st;
+#ifndef _WIN32
+				int dirFd = -1;
+				st = FS_ScriptWalkDirPosix(
+					search->dir->path, search->dir->gamedir, normPath, qfalse, &dirFd, NULL, 0
+				);
+				if ( st == FS_SCRIPT_OK ) {
+					FS_ScriptListDirPosix( dirFd, normPath, "", pattern, bDirSearch, wantSubs, 0, list, &nfiles );
+				}
+#else
+				char osDir[MAX_OSPATH];
+				st = FS_ScriptWinBuildCheckedPath(
+					search->dir->path, search->dir->gamedir, normPath, qfalse, qtrue, osDir, sizeof( osDir ), NULL, 0, NULL
+				);
+				if ( st == FS_SCRIPT_OK ) {
+					FS_ScriptListDirWin( osDir, normPath, "", pattern, bDirSearch, wantSubs, 0, list, &nfiles );
+				}
+#endif
+				if ( st == FS_SCRIPT_POLICY ) {
+					for ( i = 0; i < nfiles; i++ ) {
+						Z_Free( list[i] );
+					}
+					Com_Printf( S_COLOR_YELLOW "WARNING: script flist refused for \"%s\"\n", path );
+					*numfiles = -1;
+					return NULL;
+				}
+			}
+		}
+
+		pExtension = pExtToken;
+	} while ( pExtToken );
+
+	*numfiles = nfiles;
+	if ( !nfiles ) {
+		return NULL;
+	}
+
+	listCopy = (char **)Z_Malloc( ( nfiles + 1 ) * sizeof( *listCopy ) );
+	for ( i = 0; i < nfiles; i++ ) {
+		listCopy[i] = list[i];
+	}
+	listCopy[i] = NULL;
+	return listCopy;
 }
 
 /*
@@ -3972,7 +5649,7 @@ static void FS_Startup(const char* gameName)
 #endif
 
 	fs_mapdir = Cvar_Get( "mapdir", "", 0 );
-	fs_filedir = Cvar_Get( "fs_filedir", FS_BuildOSPath( fs_basepath->string, fs_gamedir, "/maps/" ), 0 );
+	fs_filedir = Cvar_Get( "fs_filedir", FS_BuildOSPath( fs_basepath->string, fs_gamedir, "/maps/" ), CVAR_PROTECTED );
 
 	// add our commands
 	Cmd_AddCommand ("path", FS_Path_f);

@@ -1964,6 +1964,36 @@ void G_BeginIntermission2(void)
 
 /*
 ===============
+G_IsSafeMapName
+===============
+*/
+qboolean G_IsSafeMapName(const char *map_name)
+{
+    const char *p;
+
+    if (!map_name || !map_name[0]) {
+        return qfalse;
+    }
+
+    p = map_name;
+    while (*p && (unsigned char)*p <= ' ') {
+        p++;
+    }
+    if (!*p) {
+        return qfalse;
+    }
+    if (!Q_stricmpn(p, "vstr", 4) && (p[4] == '\0' || (unsigned char)p[4] <= ' ')) {
+        return qfalse;
+    }
+    if (strpbrk(map_name, "\";\r\n") != NULL || strstr(map_name, "/*") != NULL
+        || strstr(map_name, "//") != NULL) {
+        return qfalse;
+    }
+    return qtrue;
+}
+
+/*
+===============
 G_BeginIntermission
 ===============
 */
@@ -1976,6 +2006,11 @@ void G_BeginIntermission(const char *map_name, INTTYPE_e transtype, bool no_fade
     int        i;
 
     if (level.intermissiontime || g_gametype->integer != GT_SINGLE_PLAYER) {
+        return;
+    }
+
+    if (!G_IsSafeMapName(map_name)) {
+        gi.Printf(S_COLOR_YELLOW "WARNING: map transition refused invalid map name\n");
         return;
     }
 
@@ -2037,9 +2072,12 @@ void G_ExitLevel(void)
     gi.SendConsoleCommand(command);
 
     if (g_gametype->integer != GT_SINGLE_PLAYER) {
+        qboolean nextmapFromAdminCvar = qfalse;
+
         if (sv_nextmap->string && sv_nextmap->string[0]) {
             // The nextmap cvar was set (possibly by a vote - so go ahead and use it)
-            level.nextmap = sv_nextmap->string;
+            level.nextmap        = sv_nextmap->string;
+            nextmapFromAdminCvar = qtrue;
             gi.cvar_set("nextmap", "");
         } else if (sv_maplist->string && sv_maplist->string[0]) {
             // Use the next map in the maplist
@@ -2096,8 +2134,11 @@ void G_ExitLevel(void)
         //else if (!Q_stricmpn(level.nextmap, "vstr", 4)) {
         // Fixed in OPM
         //  Match the exact vstr command
-        else if (!Q_stricmpn(level.nextmap, "vstr ", 5)) {
+        else if (nextmapFromAdminCvar && !Q_stricmpn(level.nextmap, "vstr ", 5)) {
             Q_strncpyz(command, level.nextmap, sizeof(command));
+        } else if (!G_IsSafeMapName(level.nextmap.c_str())) {
+            gi.Printf(S_COLOR_YELLOW "WARNING: level exit refused invalid nextmap\n");
+            Com_sprintf(command, sizeof(command), "restart\n");
         } else {
             // Use the level.nextmap variable
             Com_sprintf(command, sizeof(command), "gamemap \"%s\"\n", level.nextmap.c_str());
@@ -2105,7 +2146,12 @@ void G_ExitLevel(void)
 
         gi.SendConsoleCommand(command);
     } else {
-        Com_sprintf(command, sizeof(command), "gamemap \"%s\"\n", level.nextmap.c_str());
+        if (!G_IsSafeMapName(level.nextmap.c_str())) {
+            gi.Printf(S_COLOR_YELLOW "WARNING: level exit refused invalid nextmap\n");
+            Com_sprintf(command, sizeof(command), "restart\n");
+        } else {
+            Com_sprintf(command, sizeof(command), "gamemap \"%s\"\n", level.nextmap.c_str());
+        }
         gi.SendConsoleCommand(command);
     }
 

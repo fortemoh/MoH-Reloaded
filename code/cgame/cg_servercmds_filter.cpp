@@ -25,6 +25,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "cg_local.h"
 #include "cg_servercmds_filter.h"
+#include "../qcommon/cmd_split.h"
 
 //
 // List of variables allowed to be changed by the server
@@ -62,9 +63,9 @@ static const char *whiteListedCommands[] = {
     "pushmenu_weaponselect",
     "popmenu",
     "globalwidgetcommand", // used for mods adding custom HUDs
+    "ui_hud",
     "ui_addhud",
     "ui_removehud",
-    "ui_hud",
     "echo", // to print stuff client-side
 
     //
@@ -198,15 +199,15 @@ static qboolean CG_IsCommandAllowed(const char *name)
         }
     }
 
-    //
-    // Test variables
-    //
     // Cmd_ExecuteString resolves commands and aliases before cvars, so refuse
     // any bare variable invocation whose name collides with a command or alias.
     if (cgi.Cmd_Exists && cgi.Cmd_Exists(name)) {
         return qfalse;
     }
 
+    //
+    // Test variables
+    //
     if (CG_IsVariableAllowed(name)) {
         return qtrue;
     }
@@ -218,57 +219,6 @@ static qboolean CG_IsCommandAllowed(const char *name)
     }
 
     return qfalse;
-}
-
-/*
-====================
-CG_StatementToken
-
-Reads the next token of a statement into tok (as large as the statement), as
-the engine's Cmd_TokenizeString reads it: whitespace, // comments and block
-comments skipped, a quoted string one token. Returns qfalse when there is none.
-====================
-*/
-static qboolean CG_StatementToken(const char **text, char *tok)
-{
-    const char *s   = *text;
-    size_t      len = 0;
-
-    while (1) {
-        while (*s && (unsigned char)*s <= ' ') {
-            s++;
-        }
-        if (!*s || (s[0] == '/' && s[1] == '/')) {
-            return qfalse;
-        }
-        if (s[0] != '/' || s[1] != '*') {
-            break;
-        }
-        while (*s && (s[0] != '*' || s[1] != '/')) {
-            s++;
-        }
-        if (!*s) {
-            return qfalse;
-        }
-        s += 2;
-    }
-
-    if (*s == '"') {
-        for (s++; *s && *s != '"'; s++) {
-            tok[len++] = *s;
-        }
-        if (*s) {
-            s++;
-        }
-    } else {
-        for (; (unsigned char)*s > ' ' && *s != '"' && (s[0] != '/' || (s[1] != '/' && s[1] != '*')); s++) {
-            tok[len++] = *s;
-        }
-    }
-    tok[len] = 0;
-
-    *text = s;
-    return qtrue;
 }
 
 /*
@@ -337,14 +287,14 @@ static qboolean CG_IsWidgetEventAllowed(const char *tok, const char *p, qboolean
         if (!allowDelay) {
             return qfalse;
         }
-        if (!CG_StatementToken(&p, arg) || !CG_StatementToken(&p, arg)) {
+        if (!Cmd_StatementToken(&p, arg, sizeof(arg)) || !Cmd_StatementToken(&p, arg, sizeof(arg))) {
             return qfalse;
         }
         return CG_IsWidgetEventAllowed(arg, p, qfalse);
     }
 
     if (!Q_stricmp(tok, "linkcvar")) {
-        return CG_StatementToken(&p, arg) && CG_IsSetVariableAllowed(arg, 0);
+        return Cmd_StatementToken(&p, arg, sizeof(arg)) && CG_IsSetVariableAllowed(arg, 0);
     }
 
     return CG_IsAllowedWidgetEventName(tok);
@@ -355,7 +305,7 @@ static qboolean CG_IsWidgetCommandAllowed(const char *p)
     char tok[MAX_STRING_CHARS];
 
     // the widget's name, then the event's
-    if (!CG_StatementToken(&p, tok) || !CG_StatementToken(&p, tok)) {
+    if (!Cmd_StatementToken(&p, tok, sizeof(tok)) || !Cmd_StatementToken(&p, tok, sizeof(tok))) {
         return qtrue;
     }
 
@@ -366,7 +316,7 @@ static qboolean CG_IsScreenshotAllowed(const char *p)
 {
     char tok[MAX_STRING_CHARS];
 
-    if (!CG_StatementToken(&p, tok)) {
+    if (!Cmd_StatementToken(&p, tok, sizeof(tok))) {
         return qtrue;
     }
 
@@ -376,7 +326,7 @@ static qboolean CG_IsScreenshotAllowed(const char *p)
     if (strpbrk(tok, "/\\:\";\n\r") || strstr(tok, "..")) {
         return qfalse;
     }
-    if (CG_StatementToken(&p, tok)) {
+    if (Cmd_StatementToken(&p, tok, sizeof(tok))) {
         return qfalse;
     }
 
@@ -389,67 +339,40 @@ CG_IsStatementAllowed
 
 Returns whether or not the statement is filtered
 
-The text is split into statements exactly as the engine's Cbuf_Execute will
-split it, and each one read as Cmd_TokenizeString will read it, so what is
-checked is what runs: a statement ends at a ';' outside quotes and comments,
-at a line break outside a block comment, and right after a block comment's
-closing '*' (its '/' dropped). A text that ends inside a block comment is
-refused, as the comment would run on into the commands queued after it. (A
-server command is at most MAX_STRING_CHARS long, so the engine never cuts a
-statement at its line limit.) The unit test test_stufftext_filter
-(code/cgame/tests) checks this against the engine's own cmd.c: change both
-together.
+Splits and tokenizes statements using cmd_split.h so what is checked matches
+Cbuf_Execute and Cmd_TokenizeString. Refuses unclosed block comments or
+statements >= sizeof(line). Verified by test_stufftext_filter.
 ====================
 */
 qboolean CG_IsStatementAllowed(char *cmd)
 {
     const char *text = cmd;
+    size_t      remaining = strlen(cmd);
     const char *p;
     char        line[MAX_STRING_CHARS];
     char        name[MAX_STRING_CHARS];
     char        var[MAX_STRING_CHARS];
-    size_t      i;
-    int         quotes;
-    qboolean    inSlashComment;
-    qboolean    inStarComment;
 
-    while (*text) {
-        // the statement's end, as Cbuf_Execute finds it
-        quotes         = 0;
-        inSlashComment = qfalse;
-        inStarComment  = qfalse;
-        for (i = 0; text[i]; i++) {
-            if (text[i] == '"') {
-                quotes++;
-            }
-            if (!(quotes & 1)) {
-                if (!inStarComment && text[i] == '/' && text[i + 1] == '/') {
-                    inSlashComment = qtrue;
-                } else if (!inSlashComment && text[i] == '/' && text[i + 1] == '*') {
-                    inStarComment = qtrue;
-                } else if (inStarComment && text[i] == '*' && text[i + 1] == '/') {
-                    inStarComment = qfalse;
-                    i++;
-                    break;
-                }
-                if (!inSlashComment && !inStarComment && text[i] == ';') {
-                    break;
-                }
-            }
-            if (!inStarComment && (text[i] == '\n' || text[i] == '\r')) {
-                break;
-            }
-        }
-        if ((!text[i] && inStarComment) || i >= sizeof(line)) {
+    while (remaining > 0) {
+        cmdScan_t scan = {qfalse, qfalse, 0};
+        int       i    = Cmd_StatementLength(text, (int)remaining, &scan);
+
+        if (((size_t)i == remaining && scan.block) || (size_t)i >= sizeof(line)) {
             return qfalse;
         }
 
-        memcpy(line, text, i);
+        memcpy(line, text, (size_t)i);
         line[i] = 0;
-        text += text[i] ? i + 1 : i;
+        if ((size_t)i == remaining) {
+            text += remaining;
+            remaining = 0;
+        } else {
+            text += i + 1;
+            remaining -= (size_t)(i + 1);
+        }
 
         p = line;
-        if (!CG_StatementToken(&p, name)) {
+        if (!Cmd_StatementToken(&p, name, sizeof(name))) {
             continue;
         }
 
@@ -466,9 +389,7 @@ qboolean CG_IsStatementAllowed(char *cmd)
             //
             // variable
             //
-            if (!CG_StatementToken(&p, var)) {
-                var[0] = 0;
-            }
+            Cmd_StatementToken(&p, var, sizeof(var));
 
             if (!CG_IsSetVariableAllowed(var, type)) {
                 return qfalse;

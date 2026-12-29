@@ -508,6 +508,20 @@ typedef struct gameImport_s {
 
     cvar_t *fsDebug;
 
+    // Added in Reloaded: map-script sandboxing (isolated script command buffer, cvar checks, sandboxed FS)
+    void (*SendScriptConsoleCommand)(const char *text);
+    qboolean (*Cvar_IsScriptProtected)(const char *varName);
+    qboolean (*Cvar_IsScriptWritable)(const char *varName);
+    fileHandle_t (*FS_ScriptOpen)(const char *path, const char *mode, qboolean stripGamedir);
+    int (*FS_ScriptExists)(const char *path, qboolean stripGamedir);
+    int (*FS_ScriptRemove)(const char *path, qboolean stripGamedir);
+    int (*FS_ScriptRename)(const char *oldPath, const char *newPath, qboolean stripGamedir);
+    int (*FS_ScriptCopy)(const char *srcPath, const char *dstPath, qboolean stripGamedir);
+    int (*FS_ScriptMkdir)(const char *path, qboolean stripGamedir);
+    int (*FS_ScriptRmdir)(const char *path, qboolean stripGamedir);
+    long (*FS_ScriptReadFile)(const char *path, void **buffer, size_t maxBytes);
+    char **(*FS_ScriptListFiles)(const char *path, const char *extension, qboolean wantSubs, int *numFiles);
+
 } game_import_t;
 
 typedef struct gameExport_s {

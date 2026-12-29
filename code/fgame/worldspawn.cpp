@@ -963,7 +963,12 @@ void World::SetSkyPortal(Event *ev)
 
 void World::SetNextMap(Event *ev)
 {
-    level.nextmap = ev->GetString(1);
+    str nextMap = ev->GetString(1);
+    if (nextMap.length() && !G_IsSafeMapName(nextMap.c_str())) {
+        gi.Printf(S_COLOR_YELLOW "WARNING: world nextmap refused invalid map name\n");
+        return;
+    }
+    level.nextmap = nextMap;
 }
 
 void World::SetMessage(Event *ev)

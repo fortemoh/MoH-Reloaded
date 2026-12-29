@@ -22,8 +22,9 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #ifndef CMD_SPLIT_H
 #define CMD_SPLIT_H
 
-// The command buffer and key bindings must agree on statement boundaries.
-// Keep CG_IsStatementAllowed in step with this scan (test_stufftext_filter).
+#define MAX_CMD_LINE 8192
+
+// The command buffer, key bindings, and command filters must agree on statement boundaries and tokens.
 typedef struct {
     qboolean block, line;
     int comment; // first comment, or the end of the statement
@@ -64,5 +65,59 @@ static inline int Cmd_StatementLength(const char *text, int size, cmdScan_t *sca
         scan->comment = i;
     }
     return i;
+}
+
+// Reads the next token from a single statement exactly as Cmd_TokenizeString2(text, qfalse) does.
+static inline qboolean Cmd_StatementToken(const char **text, char *tok, size_t tokSize)
+{
+    const char *s   = *text;
+    size_t      len = 0;
+
+    if (!tok || tokSize == 0) {
+        return qfalse;
+    }
+
+    while (1) {
+        while (*s && (unsigned char)*s <= ' ') {
+            s++;
+        }
+        if (!*s || (s[0] == '/' && s[1] == '/')) {
+            tok[0] = '\0';
+            *text  = s;
+            return qfalse;
+        }
+        if (s[0] != '/' || s[1] != '*') {
+            break;
+        }
+        while (*s && (s[0] != '*' || s[1] != '/')) {
+            s++;
+        }
+        if (!*s) {
+            tok[0] = '\0';
+            *text  = s;
+            return qfalse;
+        }
+        s += 2;
+    }
+
+    if (*s == '"') {
+        for (s++; *s && *s != '"'; s++) {
+            if (len + 1 < tokSize) {
+                tok[len++] = *s;
+            }
+        }
+        if (*s) {
+            s++;
+        }
+    } else {
+        for (; (unsigned char)*s > ' ' && *s != '"' && (s[0] != '/' || (s[1] != '/' && s[1] != '*')); s++) {
+            if (len + 1 < tokSize) {
+                tok[len++] = *s;
+            }
+        }
+    }
+    tok[len] = '\0';
+    *text    = s;
+    return qtrue;
 }
 #endif
