@@ -882,6 +882,7 @@ void Level::CleanUp(qboolean samemap, qboolean resetConfigStrings)
     }
 
     Director.Reset(samemap);
+    ScriptThread::CloseFiles();
 
     ClearCachedStatemaps();
 

@@ -351,6 +351,7 @@ public:
     void SubscribeEvent(Event *ev);
     void UnsubscribeEvent(Event *ev);
 
+    static void CloseFiles();
     void FS_ReadContent(Event *ev);
     void FS_WriteContent(Event *ev);
     void FS_OpenRead(Event *ev);
