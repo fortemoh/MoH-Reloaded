@@ -42,7 +42,6 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 extern Event EV_Player_EndLevel;
 extern Event EV_Player_GiveCheat;
-extern Event EV_Player_GodCheat;
 extern Event EV_Player_NoTargetCheat;
 extern Event EV_Player_NoClipCheat;
 extern Event EV_Player_GameVersion;
