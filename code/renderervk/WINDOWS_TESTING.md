@@ -25,7 +25,6 @@ About 30 minutes. Sound can stay on.
 // startup, a map, vid_restart with mode changes
 wait 2000
 vkinfo
-set thereisnomonkey 1
 devmap dm/mohdm1
 wait 6000
 finishloadingscreen
@@ -46,7 +45,6 @@ vkinfo
 
 ```
 // 20 s at each com_maxfps in a map, a frame log each
-set thereisnomonkey 1
 devmap dm/mohdm1
 wait 6000
 finishloadingscreen

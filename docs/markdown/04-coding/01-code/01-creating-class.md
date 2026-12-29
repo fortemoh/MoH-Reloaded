@@ -168,10 +168,7 @@ end
 ```
 
 3. Start the game
-4. In the main menu, open the console and type the following commands to enable cheats:
-  - `set cheats 1`
-  - `set thereisnomonkey 1`
-5. Start a map: `set g_gametype 1;devmap dm/mohdm6`
-6. In the console, type: `testthread tests/test_exampleobject.scr`
+4. In the main menu, open the console and start a map with cheats: `set g_gametype 1;devmap dm/mohdm6`
+5. In the console, type: `testthread tests/test_exampleobject.scr`
 
 You should see some stuff being printed into console.

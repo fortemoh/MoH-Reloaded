@@ -57,8 +57,8 @@ HOMEPATH = os.environ.get("MOH_HOMEPATH", "/tmp/moh-vktest")
 def main():
     src = sys.argv[1]
     name = sys.argv[2] if len(sys.argv) > 2 else os.path.splitext(os.path.basename(src))[0]
-    # thereisnomonkey: without it the game turns cheats off on the first
-    # cheat command (tele, noclip, ...). The screenshot command centerprints
+    # thereisnomonkey: without it builds from before 2026-12-29 turn cheats off
+    # on the first cheat command (tele, noclip, ...). The screenshot command centerprints
     # "Wrote ..." on the screen; a blank centerprint replaces it.
     out = ["set thereisnomonkey 1", "set fixedtime 16"]
     started = False

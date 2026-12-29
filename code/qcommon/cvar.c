@@ -638,7 +638,8 @@ cvar_t *Cvar_Set2( const char *var_name, const char *value, qboolean force ) {
 
 	if (!force)
 	{
-		if (var->flags & CVAR_ROM)
+		// (cheats: not for who runs the server)
+		if ((var->flags & CVAR_ROM) && !(var == cvar_cheats && com_sv_running && com_sv_running->integer))
 		{
 			Com_Printf ("%s is read only.\n", var_name);
 			return var;
@@ -1749,7 +1750,7 @@ void Cvar_Init (void)
 	Com_Memset(cvar_indexes, '\0', sizeof(cvar_indexes));
 	Com_Memset(hashTable, '\0', sizeof(hashTable));
 
-	cvar_cheats = Cvar_Get("cheats", "1", CVAR_LATCH | CVAR_SYSTEMINFO );
+	cvar_cheats = Cvar_Get("cheats", "1", CVAR_ROM | CVAR_SYSTEMINFO );
 
 	Cmd_AddCommand ("print", Cvar_Print_f);
 	Cmd_AddCommand ("toggle", Cvar_Toggle_f);

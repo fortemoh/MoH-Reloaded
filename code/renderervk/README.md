@@ -1265,9 +1265,9 @@ What each part is for:
   exactly 16 ms whatever the real frame time, so the script reaches each
   command after the same number of frames and at the same game time. `+set
   com_maxfps 60` keeps the real speed close to the game speed.
-- `thereisnomonkey 1`: without it the game turns `cheats` off at the first
-  cheat command (`Listener::ProcessEvent`), and `tele`, `noclip`, ... fail
-  with "You must run the server with '+set cheats 1'".
+- `thereisnomonkey 1`: only for builds from before 2026-12-29, which turn
+  `cheats` off at the first cheat command without it, so `tele`, `noclip`,
+  ... fail.
 - `tele x y z` and `face pitch yaw roll` (`fgame/player_util.cpp`) put the
   eye at an exact position; `noclip` keeps the player from falling or
   colliding, `dog` (god mode) and `notarget` keep the AI out of it. `coord` prints the

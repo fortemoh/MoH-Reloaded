@@ -1012,8 +1012,9 @@ void CL_Disconnect() {
 
 	clc.state = CA_DISCONNECTED;
 
-	// allow cheats locally
-	Cvar_Set( "sv_cheats", "1" );
+	// allow cheats locally (a server started from the menu runs by now, its cheats are set)
+	if ( !com_sv_running->integer )
+		Cvar_Set( "cheats", "1" );
 
 	// not connected to a pure server anymore
 	cl_connectedToPureServer = qfalse;
