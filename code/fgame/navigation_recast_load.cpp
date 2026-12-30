@@ -66,6 +66,36 @@ protected:
     }
 };
 
+/**
+ * @brief Added in Reloaded: takes everyone alive out of the world while the mesh is built.
+ *
+ * They don't stay where they are, but the traces for the ladders, the jumps and the falls hit them.
+ */
+class SentientsUnlinker
+{
+public:
+    SentientsUnlinker()
+    {
+        for (int i = 1; i <= SentientList.NumObjects(); i++) {
+            Sentient *sentient = SentientList.ObjectAt(i);
+            if (sentient->edict->r.linked) {
+                sentient->unlink();
+                sentients.AddObject(sentient);
+            }
+        }
+    }
+
+    ~SentientsUnlinker()
+    {
+        for (int i = 1; i <= sentients.NumObjects(); i++) {
+            sentients.ObjectAt(i)->link();
+        }
+    }
+
+private:
+    Container<Sentient *> sentients;
+};
+
 /*
 ============
 NavigationMap::GatherOffMeshPoints
@@ -865,6 +895,8 @@ void NavigationMap::LoadWorldMap(const char *mapname)
 
     try {
         start = gi.Milliseconds();
+
+        SentientsUnlinker unlinker;
 
         gi.Printf("  Building the world mesh...\n");
         BuildWorldMesh(buildContext, navigationData.navMap);
