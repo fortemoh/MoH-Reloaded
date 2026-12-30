@@ -21,6 +21,20 @@ This sets how long the game should wait before spawning bots after loading a new
 - Applies only once when a new map has finished loading. It is not triggered on restarts or between rounds.
 - Doesn't affect individual bot respawns during gameplay.
 
+### `g_bot_team`
+
+- **Default**: auto
+- **Type**: string
+
+#### Description
+
+The team of every bot. A change moves the bots that are already playing.
+
+#### Usage
+
+- `auto`: Each bot joins the team with fewer players (default).
+- `allies` or `axis`: All bots are on that team.
+
 ## Altering behavior
 
 There is no skill system yet, however some settings can be modified to alter bot difficulty:

@@ -140,20 +140,31 @@ void BotController::UpdateBotStates(void)
         controlledEnt->ProcessEvent(event);
     }
 
-    if (controlledEnt->GetTeam() == TEAM_NONE || controlledEnt->GetTeam() == TEAM_SPECTATOR) {
+    const teamtype_t team    = controlledEnt->GetTeam();
+    const teamtype_t botTeam = !Q_stricmp(g_bot_team->string, "allies") ? TEAM_ALLIES
+                             : !Q_stricmp(g_bot_team->string, "axis")   ? TEAM_AXIS
+                                                                        : TEAM_NONE;
+
+    if (team == TEAM_NONE || team == TEAM_SPECTATOR || (botTeam != TEAM_NONE && team != botTeam)) {
         float time;
 
         // Add some delay to avoid telefragging
         time = controlledEnt->entnum / 20.0;
 
-        if (controlledEnt->EventPending(EV_Player_AutoJoinDMTeam)) {
+        if (controlledEnt->EventPending(EV_Player_AutoJoinDMTeam) || controlledEnt->EventPending(EV_Player_JoinDMTeam)) {
             return;
         }
 
         //
         // Team
         //
-        controlledEnt->PostEvent(EV_Player_AutoJoinDMTeam, time);
+        if (botTeam != TEAM_NONE) {
+            Event *event = new Event(EV_Player_JoinDMTeam);
+            event->AddString(g_bot_team->string);
+            controlledEnt->PostEvent(event, time);
+        } else {
+            controlledEnt->PostEvent(EV_Player_AutoJoinDMTeam, time);
+        }
         return;
     }
 
