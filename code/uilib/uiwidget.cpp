@@ -1818,20 +1818,13 @@ void UIWidget::BakeShapes(bool around)
     if (n && m) {
         layers[n++] = "shadow";
     }
-    if (n && around && !m_rules.empty()) {
-        bool flowX = false;
-
-        for (const uiRule_t& rule : m_rules) {
-            if (rule.kind == RULE_FLOWBEFORE || rule.kind == RULE_FLOWAFTER) {
-                flowX = true;
-                break;
-            }
-        }
-        if (flowX) {
+    for (size_t r = 0; n && around && r < m_rules.size(); r++) {
+        if (m_rules[r].kind == RULE_FLOWBEFORE || m_rules[r].kind == RULE_FLOWAFTER) {
             // placed horizontally by others' text (flowbefore/flowafter), its edges round to a pixel more or less
             // across as that changes: those widths too, or the first change bakes one (the ammo's separator: 3 ms)
             UI_BakeShape("w", layers, n, w - 1 + 2 * m, h + 2 * m, m_vVirtualScale[0]);
             UI_BakeShape("w", layers, n, w + 1 + 2 * m, h + 2 * m, m_vVirtualScale[0]);
+            break;
         }
     }
     if (n && UI_BakeAhead()) {

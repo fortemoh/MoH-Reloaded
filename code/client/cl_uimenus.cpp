@@ -4009,21 +4009,14 @@ static void RL_SbFaces(const rlView_t& v, int players)
 {
     const float edge  = v.dh >= 1000 ? 28.0f : 16.0f;
     const float avail = v.dh - 2 * edge - RL_SB_HEAD - RL_SB_LABELS - RL_SB_GAP - RL_SB_PAD;
-    int         last = 0, lastPing = 0, cap;
+    int         cap;
 
     for (int n = 1; n <= Q_min(Q_max(players, 1), RL_SB_MOST); n++) {
         const float fs = RL_SbRowText(v, RL_SbRowH(v, avail, n, &cap));
-        const int   px = (int)floorf(fs * v.s + 0.5f), ping = (int)floorf(fs * 0.9f * v.s + 0.5f);
 
-        if (px != last) {
-            last = px;
-            RL_Face(v, fs, false);
-            RL_Face(v, fs, true); // (the player's own row, the ranks)
-        }
-        if (ping != lastPing) {
-            lastPing = ping;
-            RL_Face(v, fs * 0.9f, false);
-        }
+        RL_Face(v, fs, false);
+        RL_Face(v, fs, true); // (the player's own row, the ranks)
+        RL_Face(v, fs * 0.9f, false); // (the ping)
     }
 }
 
