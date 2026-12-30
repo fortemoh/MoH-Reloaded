@@ -2204,8 +2204,19 @@ void Level::EventGetDMRespawning(Event *ev)
     ev->AddInteger(dmManager.GameAllowsRespawns());
 }
 
+// Added in Reloaded: whether an objective map is played without its objectives, in free-for-all or team deathmatch
+static bool WithoutObjectives()
+{
+    return (g_gametype->integer == GT_FFA || g_gametype->integer == GT_TEAM) && !Q_stricmpn(level.mapname, "obj/", 4);
+}
+
 void Level::EventSetDMRespawning(Event *ev)
 {
+    // Added in Reloaded: the rounds, which bring the dead back, aren't in these modes
+    if (WithoutObjectives()) {
+        return;
+    }
+
     dmManager.SetGameAllowsRespawns(ev->GetBoolean(1));
 }
 
@@ -2248,6 +2259,11 @@ void Level::EventGetBombPlantTeam(Event *ev)
 
 void Level::EventSetBombPlantTeam(Event *ev)
 {
+    // Added in Reloaded: nobody plants a bomb in these modes, and neither side defends (g_nades_defend)
+    if (WithoutObjectives()) {
+        return;
+    }
+
     const_str plant_team = ev->GetConstString(1);
 
     if (plant_team < STRING_ALLIES || plant_team > STRING_AXIS) {
