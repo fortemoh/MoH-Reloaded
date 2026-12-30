@@ -889,7 +889,12 @@ void Level::CleanUp(qboolean samemap, qboolean resetConfigStrings)
     // clear active current bots
     G_ResetBots();
 
-    navigationMap.CleanUp(samemap);
+    // Changed in Reloaded
+    //  samemap tells whether the scripts stay compiled, not whether the mesh is still good:
+    //  LoadWorldMap finds that out. Here it only goes with the game
+    if (!resetConfigStrings) {
+        navigationMap.ClearNavigation();
+    }
 
     assert(active_edicts.next);
     assert(active_edicts.next->prev == &active_edicts);

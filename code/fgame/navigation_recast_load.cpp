@@ -954,6 +954,7 @@ NavigationMap::NavigationMap()
     , queryFilter(NULL)
 {
     validNavigation = false;
+    buildKey        = 0;
 }
 
 /*
@@ -1189,6 +1190,20 @@ bool NavigationMap::ComputeCacheKey(const char *mapname, unsigned int& outBspChe
     kh          = NavCache_Fnv1a64(&bspLength, sizeof(bspLength), kh);
     kh          = NavCache_Fnv1a64(&bspContentHash, sizeof(bspContentHash), kh);
 
+    outBspChecksum = bspChecksum;
+    outKeyHash     = ComputeBuildKey(kh);
+    return true;
+}
+
+/*
+============
+NavigationMap::ComputeBuildKey
+
+Adds to kh what the mesh is built from besides the BSP: the settings and the map's objects.
+============
+*/
+uint64_t NavigationMap::ComputeBuildKey(uint64_t kh) const
+{
     // Hash gameplay/collision cvars that affect Recast build or collision traces.
     cvar_t   *cmNoCurves        = gi.Cvar_Get("cm_noCurves", "0", 0);
     cvar_t   *cmPlayerCurveClip = gi.Cvar_Get("cm_playerCurveClip", "1", 0);
@@ -1270,7 +1285,9 @@ bool NavigationMap::ComputeCacheKey(const char *mapname, unsigned int& outBspChe
                 EntSig s;
                 memset(&s, 0, sizeof(s));
                 s.kind       = 2u;
-                s.modelindex = edict->s.modelindex;
+                // As in SV_ClipHandleForEntity: all but brush models are boxes to the traces,
+                // and the number of such a model can change over a restart
+                s.modelindex = (edict->r.bmodel && edict->solid != SOLID_BBOX) ? edict->s.modelindex : 0;
                 s.contents   = edict->r.contents;
                 s.solid      = edict->solid;
                 s.v[0]       = edict->r.absmin[0];
@@ -1300,9 +1317,7 @@ bool NavigationMap::ComputeCacheKey(const char *mapname, unsigned int& outBspChe
         kh = NavCache_Fnv1a64(sigs.data(), sigs.size() * sizeof(EntSig), kh);
     }
 
-    outBspChecksum = bspChecksum;
-    outKeyHash     = kh;
-    return true;
+    return kh;
 }
 
 /*
@@ -1599,9 +1614,21 @@ void NavigationMap::LoadWorldMap(const char *mapname)
         return;
     }
 
+    // Changed in Reloaded
+    //  After a restart, the mesh is kept only if it would be built the same again.
+    //  The BSP isn't looked at, as a restart doesn't load it again either
+    const uint64_t newBuildKey = ComputeBuildKey(NavCache_Fnv1a64(mapname, strlen(mapname)));
+
     if (validNavigation) {
-        return;
+        if (buildKey == newBuildKey) {
+            gi.Printf("Same map and objects, keeping the navigation mesh\n");
+            return;
+        }
+
+        ClearNavigation();
     }
+
+    buildKey = newBuildKey;
 
     cvar_t    *aiNavCache   = gi.Cvar_Get("ai_navcache", "0", CVAR_ARCHIVE);
     const bool useNavCache  = (aiNavCache && aiNavCache->integer != 0);
@@ -1685,11 +1712,4 @@ void NavigationMap::LoadWorldMap(const char *mapname)
     }
 
     validNavigation = true;
-}
-
-void NavigationMap::CleanUp(qboolean samemap)
-{
-    if (!samemap) {
-        ClearNavigation();
-    }
 }
