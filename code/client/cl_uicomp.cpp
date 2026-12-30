@@ -2712,7 +2712,7 @@ The floors a player can reach, walked over a grid of 16 units (box traces
 down from a jump's height above each floor, on the world and the brush
 entities: crates, bridges) from the spawn points and the tops of the
 ladders it reaches at the map's load, and again from where a player
-stands that the walk didn't reach (every 250 ms, a few thousand cells a
+stands that the walk didn't reach (every 250 ms, for part of each
 frame); not onto the sky box's floor nor up a gully only its probe fits
 (RM_Floor). Drawn top
 down into a picture: each cell's floor nearest the player's height filled,
@@ -2732,7 +2732,6 @@ same list and uploaded, again at each change of storey
 #define RM_CELL     16.0f
 #define RM_RANGE    1000.0f // units from the radar's middle to its edge at cg_hud_radar_zoom 1 (RM_Range)
 #define RM_STAIR    7.0f    // a floor this much higher beside: a stair (to a ledge's 40)
-#define RM_PER_STEP 2000    // cells walked a frame after the load
 #define RM_PAGE     16384   // the floors' memory in whole pages: the renderer reads it in place
 #define RM_MOST     600000  // floors at most (the largest stock map's walk, Omaha's: 418,674)
 
@@ -2917,10 +2916,14 @@ static void RM_Seed(float x, float y, float top, float bottom)
     }
 }
 
-// out from the floors queued: onto what a jump reaches, and down from any height
-static size_t RM_Step(size_t most)
+// out from the floors queued: onto what a jump reaches, and down from any
+// height, until all are walked or the time is up (0: none)
+static void RM_Step(int64_t until)
 {
-    for (; rm.queued < rm.queue.size() && most; rm.queued++, most--) {
+    for (int i = 0; rm.queued < rm.queue.size(); rm.queued++, i++) {
+        if (until && !(i & 7) && Sys_Nanoseconds() >= until) {
+            break;
+        }
         const int   c = rm.queueCell[rm.queued], cx = c % rm.cw, cy = c / rm.cw;
         const float z = rm.nodes[rm.queue[rm.queued]].z;
         qboolean    added;
@@ -2948,7 +2951,6 @@ static size_t RM_Step(size_t most)
         rm.queueCell.clear();
         rm.queued = 0;
     }
-    return most;
 }
 
 // the walk has a floor beside ladder s (within 2 cells of it, from a jump
@@ -3057,12 +3059,12 @@ static void RM_BeginWalk(const char *map)
 }
 
 // Walk the spawn floors, then seed the tops of reached ladders until no more are reachable.
-// During play all passes share a single frame's budget. The map load can finish them at once.
-static void RM_ContinueWalk(size_t budget)
+// During play all passes share a single frame's time. The map load can finish them at once.
+static void RM_ContinueWalk(int64_t until)
 {
     auto& ladders = rm.ladders;
     while (rm.walking) {
-        budget = RM_Step(budget);
+        RM_Step(until);
         if (!rm.queue.empty()) {
             return;
         }
@@ -3666,7 +3668,7 @@ void UI_CompHud_MapLoaded(void)
     }
     const int start = Sys_Milliseconds();
     RM_BeginWalk(map);
-    RM_ContinueWalk((size_t)-1);
+    RM_ContinueWalk(0);
     rm.giveAtEnd = qtrue;
     Com_DPrintf("Radar: %d floors (%d brush entities) in %d ms\n", rm.walked, (int)rm.solids.size(), Sys_Milliseconds() - start);
 }
@@ -3816,9 +3818,12 @@ void UIHudRadar::Draw(void)
         RM_DiscardPicture();
         RM_BeginWalk(map);
     }
-    const bool initialWalk = rm.walking;
+    // the walk's time: an eighth of a frame, 250 to 1000 us. A part of the map
+    // the load's walk hadn't reached takes 10 ms and more
+    const int64_t until       = Sys_Nanoseconds() + Q_min(Q_max(cls.frametime * 1000 / 8, 250), 1000) * 1000LL;
+    const bool    initialWalk = rm.walking;
     if (initialWalk) {
-        RM_ContinueWalk(RM_PER_STEP);
+        RM_ContinueWalk(until);
     }
     RM_View(eye, range, view);
     sn = sinf(DEG2RAD(angles[YAW]));
@@ -3845,7 +3850,7 @@ void UIHudRadar::Draw(void)
         RM_PictureDone();
         if (!initialWalk && !rm.worker.joinable()) {
             RM_SeedPlayers(eye);
-            RM_Step(RM_PER_STEP);
+            RM_Step(until);
         }
         // the renderer's picture: another storey is a number (also while the
         // floors are listed again: that picture is made for this height)
