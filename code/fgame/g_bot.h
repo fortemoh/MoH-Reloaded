@@ -37,6 +37,7 @@ void         G_BotThink(gentity_t *ent, int msec);
 void         G_BotShift(int clientNum);
 gentity_t   *G_GetFirstBot();
 unsigned int G_GetBotId(gentity_t *e);
+void         G_PickBotWeapon(Player *bot);
 gentity_t   *G_AddBot(const bot_info_t *info = NULL);
 gentity_t   *G_RestoreBot(const saved_bot_t& saved);
 void         G_AddBots(unsigned int num);

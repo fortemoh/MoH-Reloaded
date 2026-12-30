@@ -299,6 +299,8 @@ cvar_t *g_bot_instamsg_delay;
 cvar_t *g_bot_initial_spawn_delay;
 cvar_t *g_bot_manualmove;
 cvar_t *g_bot_team;
+cvar_t *g_bot_weapons_allies;
+cvar_t *g_bot_weapons_axis;
 
 cvar_t *g_rankedserver;
 cvar_t *g_spectatefollow_firstperson;
@@ -750,6 +752,9 @@ void CVAR_Init(void)
 
     // Added in Reloaded: every bot's team, "allies" or "axis"; "auto" lets each join the smaller one
     g_bot_team = gi.Cvar_Get("g_bot_team", "auto", 0);
+    // Added in Reloaded: the guns a team's bots take in turn; "auto" is a random one
+    g_bot_weapons_allies = gi.Cvar_Get("g_bot_weapons_allies", "smg sniper smg smg sniper smg", 0);
+    g_bot_weapons_axis   = gi.Cvar_Get("g_bot_weapons_axis", "smg sniper smg mg sniper mg", 0);
 
     g_teambalance = gi.Cvar_Get("g_teambalance", "0", 0);
 

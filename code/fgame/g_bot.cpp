@@ -433,6 +433,41 @@ unsigned int G_GetBotId(gentity_t *e) {
 
 /*
 ===========
+G_PickBotWeapon
+
+Give the bot its gun from its team's list: the team's bots take
+the next one each, and the list starts over after the last
+============
+*/
+void G_PickBotWeapon(Player *bot)
+{
+    const cvar_t  *list = bot->GetTeam() == TEAM_AXIS ? g_bot_weapons_axis : g_bot_weapons_allies;
+    char          *data = list->string;
+    Container<str> weapons;
+    int            num = 0;
+
+    for (const char *weapon = COM_Parse(&data); *weapon; weapon = COM_Parse(&data)) {
+        weapons.AddObject(weapon);
+    }
+
+    if (!weapons.NumObjects()) {
+        return;
+    }
+
+    for (gentity_t *ent = g_entities; ent != bot->edict; ent++) {
+        if (G_IsBot(ent) && static_cast<Player *>(ent->entity)->GetTeam() == bot->GetTeam()) {
+            num++;
+        }
+    }
+
+    Event event(EV_Player_PrimaryDMWeapon);
+    event.AddString(weapons[num % weapons.NumObjects()]);
+
+    bot->ProcessEvent(event);
+}
+
+/*
+===========
 G_AddBot
 
 Add the specified bot, optionally its saved state

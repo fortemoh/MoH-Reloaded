@@ -35,6 +35,24 @@ The team of every bot. A change moves the bots that are already playing.
 - `auto`: Each bot joins the team with fewer players (default).
 - `allies` or `axis`: All bots are on that team.
 
+### `g_bot_weapons_allies`, `g_bot_weapons_axis`
+
+- **Default**: `smg sniper smg smg sniper smg` for the allies, `smg sniper smg mg sniper mg` for the axis
+- **Type**: string
+
+#### Description
+
+The primary weapons of each team's bots, as a list. Every bot of the team takes the next one, and the list starts over after the last, so it works for any number of bots: the first four are a team of four's, the fifth is what a team of five adds. A change counts from each bot's next respawn.
+
+#### Usage
+
+- A list of `rifle`, `sniper`, `smg`, `mg`, `shotgun`, `heavy` and, on Breakthrough, `landmine`.
+- `auto`: A random weapon, alone or in a list.
+
+#### Notes
+
+- A bot whose weapon is banned by `dmflags` gets a random one that isn't.
+
 ## Altering behavior
 
 There is no skill system yet, however some settings can be modified to alter bot difficulty:
