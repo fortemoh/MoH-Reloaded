@@ -1556,6 +1556,13 @@ qboolean Player::CondCanGetOffLadderTop(Conditional& condition)
     vStart = origin - vForward * 12.0f * 1.005f;
     vStart[2] += maxs[2] - 8.0f;
 
+    // Added in Reloaded
+    //  No ladder ahead only means the top near the top. Some ladders end a bit
+    //  below the box around them.
+    if (m_pLadder && vStart[2] < m_pLadder->absmax[2] - 32.0f) {
+        return false;
+    }
+
     vEnd = vStart + vForward * 40.0f;
 
     trace = G_Trace(vStart, vec_zero, vec_zero, vEnd, this, MASK_LADDER, qtrue, "Player::CondCanGetOffLadderTop 1");
