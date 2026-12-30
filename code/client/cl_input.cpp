@@ -1413,7 +1413,7 @@ and a usercmd stamped with it can be far ahead of the server's clock), not
 paused, at timescale 1, not in a timedemo or at fixedtime (Metal port).
 =================
 */
-static int CL_CmdInterval( void ) {
+int CL_CmdInterval( void ) {
 	int		rate;
 
 	rate = cl_movefps->integer;
@@ -1435,11 +1435,11 @@ static int CL_CmdInterval( void ) {
 CL_CmdServerTime
 
 The server time now: the frame's cl.serverTime as CL_SetCGameTime computes
-it, before it holds the time from going back. The decoupled mode's usercmd
-clock (Metal port).
+it, before it holds the time from going back. The decoupled mode's usercmds
+are made cl.frameEdge.lead ahead of it (Metal port).
 =================
 */
-static int CL_CmdServerTime( void ) {
+int CL_CmdServerTime( void ) {
 	int		tn;
 
 	tn = cl_timeNudge->integer;
@@ -1470,11 +1470,11 @@ steps back (2 ms) wait. Metal port.
 static int CL_CmdGrid( int interval, int *time, int *wait ) {
 	int		now, last, elapsed, step;
 
-	now = CL_CmdServerTime();
+	now = CL_CmdServerTime() + cl.frameEdge.lead;
 	last = cl.cmds[ cl.cmdNumber & CMD_MASK ].serverTime;
 	elapsed = now - last;
 	if ( elapsed < -100 || elapsed > 100 ) {
-		*time = now;
+		*time = now - ( elapsed > 0 ? elapsed % interval : 0 );	// after a hitch on the same grid
 		*wait = 0;
 		return 1;
 	}
@@ -1537,7 +1537,7 @@ Metal port.
 static void CL_CmdSubGrid( void ) {
 	int		now, elapsed, half, event, seen;
 
-	now = CL_CmdServerTime();
+	now = CL_CmdServerTime() + cl.frameEdge.lead;
 	elapsed = now - cl.cmds[ cl.cmdNumber & CMD_MASK ].serverTime;
 	half = cmd_interval / 2;
 	if ( elapsed < -100 || elapsed > 100 || ( cmd_subEarly && elapsed >= cmd_interval ) ) {
@@ -1603,7 +1603,7 @@ qboolean CL_CmdSubGridDeadlineUs( long long *subGridUs ) {
 	if ( !interval || cmd_subStep || cmd_eventSeen || !cl.cmdNumber ) {
 		return qfalse;
 	}
-	now = CL_CmdServerTime();
+	now = CL_CmdServerTime() + cl.frameEdge.lead;
 	last = cl.cmds[ cl.cmdNumber & CMD_MASK ].serverTime;
 	elapsed = now - last;
 	half = interval / 2;
@@ -1705,7 +1705,7 @@ qboolean CL_GetLiveUserCmd( usercmd_t *ucmd, float *phase ) {
 
 	step = cmd_subStep ? cmd_subStep : cmd_interval;	// the sub-grid's step, or the interval
 	ucmd->serverTime = last->serverTime + step;
-	*phase = ( cl.serverTime - last->serverTime + CL_RenderTimeFraction() ) / step;
+	*phase = ( cl.serverTime + cl.frameEdge.lead - last->serverTime + CL_RenderTimeFraction() ) / step;
 	if ( *phase < 0 ) {
 		*phase = 0;
 	} else if ( *phase > 1 ) {
