@@ -1068,6 +1068,23 @@ void CL_CGameRendering( stereoFrame_t stereo ) {
 
 /*
 =================
+CL_RestingTimeDelta
+
+Where CL_AdjustTimeDelta's drift takes the time delta: when an update comes,
+our time is 5 ms before the update before it. To start there: from the newest
+update's time the drift took a second and more, and on a line shorter than a
+server frame the server drops the usercmds that are ahead of its newest frame.
+=================
+*/
+static int CL_RestingTimeDelta( void ) {
+	const clSnapshot_t	*prev = &cl.snapshots[( cl.snap.messageNum - 1 ) & PACKET_MASK];
+	int					between = prev->valid ? cl.snap.serverTime - prev->serverTime : 50;
+
+	return cl.snap.serverTime - cls.realtime - Q_max( 0, Q_min( between, 100 ) ) - 5;
+}
+
+/*
+=================
 CL_AdjustTimeDelta
 
 Adjust the clients view of server time.
@@ -1114,7 +1131,7 @@ void CL_AdjustTimeDelta( void ) {
 	deltaDelta = abs( newDelta - cl.serverTimeDelta );
 
 	if ( deltaDelta > RESET_TIME ) {
-		cl.serverTimeDelta = newDelta;
+		cl.serverTimeDelta = CL_RestingTimeDelta();
 		cl.oldServerTime = cl.snap.serverTime;	// FIXME: is this a problem for cgame?
 		cl.serverTime = cl.snap.serverTime;
 		cl_renderFraction = cl_oldRenderFraction = 0;
@@ -1186,9 +1203,10 @@ void CL_FirstSnapshot( void ) {
 	UI_ServerLoaded();
 	CL_RestoreGameMouse();
 
-	// set the timedelta so we are exactly on this first frame
+	// set the timedelta so we are exactly on this first frame, a demo's: it
+	// never drifts. Else cgame gets this frame until our time has come to it
 	cl.serverStartTime = cl.snap.serverTime;
-	cl.serverTimeDelta = cl.snap.serverTime - cls.realtime;
+	cl.serverTimeDelta = clc.demoplaying ? cl.snap.serverTime - cls.realtime : CL_RestingTimeDelta();
 
 	// Fixed: less the frames a timedemo already played, so that after a map
 	// change its time (base + frames * 50) starts at this snapshot; else it
@@ -1284,11 +1302,11 @@ void CL_SetCGameTime( void ) {
 	if ( paused->integer && com_sv_running->integer ) {
 		// paused
 		//CL_AdjustTimeDelta();
-		// Fixed in OPM
-		//  Keep in sync with the server time.
-		//  In OG, the game could lag for a short time
-		//  when pausing and unpausing frequently
-		cl.serverTimeDelta = cl.snap.serverTime - cls.realtime;
+		// Fixed: our time stands still, as the server's does. In OG it ran on,
+		//  and the game lagged for a short time after the pause. In OPM it went
+		//  to the server's newest frame, and the server dropped the usercmds
+		//  until it had drifted back, for up to a second
+		cl.serverTimeDelta -= cls.frametime;
 		return;
 	}
 
