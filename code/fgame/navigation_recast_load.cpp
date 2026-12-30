@@ -39,12 +39,18 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "navigate.h"
 #include "debuglines.h"
 #include "level.h"
+#include "misc.h"
 
 #include "Recast.h"
 #include "DetourNavMesh.h"
 #include "DetourNavMeshBuilder.h"
 #include "DetourNavMeshQuery.h"
 #include "DetourNode.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <vector>
 
 NavigationMap navigationMap;
 
@@ -541,6 +547,7 @@ NavigationMap::NavigationMap()
     , queryFilter(NULL)
 {
     validNavigation = false;
+    buildKey        = 0;
 }
 
 /*
@@ -629,6 +636,10 @@ void NavigationMap::ClearNavigation()
         queryFilter = NULL;
     }
 
+    // Added in Reloaded: the next build would add its own to these, and go through them all again
+    navigationData.navMap.worldMap.surfaces.FreeObjectList();
+    navigationData.navMap.subModels.FreeObjectList();
+
     ClearExtensions();
 }
 
@@ -707,6 +718,82 @@ void NavigationMap::BuildMeshesForEntities(RecastBuildContext& buildContext, con
 
 /*
 ============
+NavigationMap::ComputeBuildKey
+
+Added in Reloaded: hashes what the mesh is built from besides the BSP, the settings and the map's objects.
+============
+*/
+uint64_t NavigationMap::ComputeBuildKey() const
+{
+    struct EntSig {
+        uint32_t kind;
+        int32_t  modelindex;
+        int32_t  contents;
+        int32_t  solid;
+        float    v[14];
+    };
+
+    std::vector<EntSig> sigs;
+    uint64_t            kh = 14695981039346656037ull;
+
+    const auto hash = [&kh](const void *data, size_t len) {
+        const uint8_t *p = static_cast<const uint8_t *>(data);
+        for (size_t i = 0; i < len; i++) {
+            kh = (kh ^ p[i]) * 1099511628211ull;
+        }
+    };
+
+    const int cvarState[] = {
+        gi.Cvar_Get("cm_noCurves", "0", 0)->integer,
+        gi.Cvar_Get("cm_playerCurveClip", "1", 0)->integer,
+        g_gametype->integer,
+    };
+    hash(cvarState, sizeof(cvarState));
+
+    // The ladders, and what the traces for the jumps and falls can hit
+    for (gentity_t *edict = active_edicts.next; edict != &active_edicts; edict = edict->next) {
+        Entity *ent = edict->entity;
+        if (!ent || ent == world) {
+            continue;
+        }
+
+        const bool isLadder = ent->isSubclassOf(FuncLadder);
+        if (!isLadder && ((edict->solid != SOLID_BSP && edict->solid != SOLID_BBOX) || ent->IsSubclassOfSentient())) {
+            continue;
+        }
+
+        EntSig s;
+        memset(&s, 0, sizeof(s));
+        s.kind = isLadder ? 1 : 2;
+        // As in SV_ClipHandleForEntity: all but brush models are boxes to the traces,
+        // and the number of such a model can change over a restart
+        s.modelindex = (edict->r.bmodel && edict->solid != SOLID_BBOX) ? edict->s.modelindex : 0;
+        s.contents   = edict->r.contents;
+        s.solid      = edict->solid;
+        VectorCopy(edict->r.absmin, &s.v[0]);
+        VectorCopy(edict->r.absmax, &s.v[3]);
+        VectorCopy(ent->origin, &s.v[6]);
+        VectorCopy(ent->angles, &s.v[9]);
+        if (isLadder) {
+            const Vector& dir = static_cast<FuncLadder *>(ent)->getFacingDir();
+            s.v[12]           = dir[0];
+            s.v[13]           = dir[1];
+        }
+        sigs.push_back(s);
+    }
+
+    // In any order
+    std::sort(sigs.begin(), sigs.end(), [](const EntSig& a, const EntSig& b) {
+        return memcmp(&a, &b, sizeof(EntSig)) < 0;
+    });
+
+    hash(sigs.data(), sigs.size() * sizeof(EntSig));
+
+    return kh;
+}
+
+/*
+============
 NavigationMap::LoadWorldMap
 ============
 */
@@ -731,9 +818,21 @@ void NavigationMap::LoadWorldMap(const char *mapname)
         return;
     }
 
+    // Changed in Reloaded
+    //  After a restart, the mesh is kept only if it would be built the same again.
+    //  The BSP isn't looked at, as a restart doesn't load it again either
+    const uint64_t newBuildKey = ComputeBuildKey();
+
     if (validNavigation) {
-        return;
+        if (buildKey == newBuildKey) {
+            gi.Printf("Same map and objects, keeping the navigation mesh\n");
+            return;
+        }
+
+        ClearNavigation();
     }
+
+    buildKey = newBuildKey;
 
     //
     // Parse the BSP file into triangles
@@ -792,11 +891,4 @@ void NavigationMap::LoadWorldMap(const char *mapname)
     gi.Printf("Recast navigation mesh(es) generated in %.03f seconds\n", (float)((end - start) / 1000.0));
 
     validNavigation = true;
-}
-
-void NavigationMap::CleanUp(qboolean samemap)
-{
-    if (!samemap) {
-        ClearNavigation();
-    }
 }

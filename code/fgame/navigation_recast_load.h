@@ -53,17 +53,11 @@ public:
 
     /**
      * @brief Generate the navigation system from the specified BSP map file.
+     * The current one is kept if it was built from the same map, objects and settings.
      * 
      * @param mapname The .bsp map file.
      */
     void LoadWorldMap(const char *mapname);
-
-    /**
-     * @brief Do some cleanups
-     * 
-     * @param samemap Whether or not it's the same map
-     */
-    void CleanUp(qboolean samemap);
 
     /**
      * @brief Clear and free memory allocated for the navigation system.
@@ -150,6 +144,8 @@ private:
     void BuildWorldMesh(RecastBuildContext& buildContext, const navMap_t& navigationMap);
     void BuildMeshesForEntities(RecastBuildContext& buildContext, const navMap_t& navigationMap);
 
+    uint64_t ComputeBuildKey() const;
+
 private:
     dtNavMesh      *navMeshDt;
     dtNavMeshQuery *navMeshQuery;
@@ -167,8 +163,9 @@ public:
 
     Container<INavigationMapExtension *> extensions;
 
-    str  currentMap;
-    bool validNavigation;
+    str      currentMap;
+    bool     validNavigation;
+    uint64_t buildKey; // what the mesh was built from (ComputeBuildKey)
 };
 
 extern NavigationMap navigationMap;
