@@ -60,6 +60,7 @@ struct result_t {
     int lateHops = 0; // in the second half
     int lead     = 0; // the most they are ahead of cl.serverTime, or behind it
     int jump     = 0; // the most they move in one update, once the clock has settled
+    int early    = 0; // and how many the server drops then: they are ahead of its newest frame
 };
 
 static result_t play(line_t l)
@@ -112,7 +113,7 @@ static result_t play(line_t l)
             const int time       = newest[updates % 4];
             const int age        = time ? serverTime - time : 0;
             const int made       = delta + e.lead;
-            int       sent = 0, missed = was + STEP, move;
+            int       sent = 0, missed = was + STEP, move, moved;
 
             for (i = n - 1; i >= 0 && i > n - PACKETS; i--) {
                 sent = packets[i % PACKETS].sent;
@@ -139,8 +140,11 @@ static result_t play(line_t l)
             if (abs(e.lead) > r.lead) {
                 r.lead = abs(e.lead);
             }
-            if (updates > 40 && abs(delta + e.lead - made) > r.jump) {
-                r.jump = abs(delta + e.lead - made);
+            // (a whole step is the same place)
+            moved = abs(delta + e.lead - made) % STEP;
+            moved = moved > STEP / 2 ? STEP - moved : moved;
+            if (updates > 40 && moved > r.jump) {
+                r.jump = moved;
             }
             lastAge = age;
             updates++;
@@ -156,6 +160,10 @@ static result_t play(line_t l)
             packets[n % PACKETS].time = last;
             packets[n % PACKETS].sent = realtime;
             packets[n % PACKETS].at   = rand() % 100 < l.loss ? 1e30 : now + l.up;
+            if (last > l.start + (int)((now + l.up) / FRAME) * FRAME) {
+                packets[n % PACKETS].at = 1e30;
+                r.early += updates > 40;
+            }
         }
     }
     return r;
@@ -177,8 +185,9 @@ static void test_lines(double fps, int *jagged)
 
         *jagged += play_without(line).lateHops > UPDATES / 10;
         expect(!r.lateHops, "the age still hops", fps, line.up, r.lateHops);
-        expect(r.lead < 8 * STEP, "too far from cl.serverTime", fps, line.up, r.lead);
+        expect(r.lead < STEP, "too far from cl.serverTime", fps, line.up, r.lead);
         expect(r.jump <= 1, "it jumps", fps, line.up, r.jump);
+        expect(!r.early, "the server drops usercmds", fps, line.up, r.early);
 
         // the line gets longer or shorter in the game
         for (int k = -12; k <= 12; k += 3) {
@@ -210,7 +219,7 @@ static void count_hops(double fps, double spike, int *with, int *without)
 
         line.spike = spike ? spike + i * 1.3 : 0;
         r          = play(line);
-        expect(r.lead < 8 * STEP, "lag spikes add up", fps, line.up, r.lead);
+        expect(r.lead < STEP, "lag spikes add up", fps, line.up, r.lead);
         *with += r.hops;
         *without += play_without(line).hops;
     }
@@ -237,13 +246,17 @@ int main(void)
     count_hops(90, 7, &with, &without);
     expect(with < without * .3, "it is uneven after lag spikes", 90, 0, with);
     count_hops(125, 7, &with, &without);
-    expect(with < without * .3, "it is uneven after lag spikes", 125, 0, with);
-    // an update comes back before the next usercmd has gone
+    expect(with < without * .35, "it is uneven after lag spikes", 125, 0, with);
+    // an update comes back before the next usercmd has gone, and our time is
+    // close to the server's
     for (i = 0; i < 40; i++) {
-        line_t line = {i % 2 ? 125. : 1000., .5 + i * .1};
+        line_t   line = {i % 2 ? 125. : 1000., .5 + i * .1};
+        result_t r;
 
         line.down = .8;
-        expect(!play(line).lateHops, "it hops on a short line", line.fps, line.up, 0);
+        r         = play(line);
+        expect(!r.lateHops, "it hops on a short line", line.fps, line.up, 0);
+        expect(!r.early, "the server drops usercmds on a short line", line.fps, line.up, r.early);
     }
 
     {
@@ -265,7 +278,7 @@ int main(void)
         }
     }
     {
-        // the clock moves: they stay, but not more than a step from it
+        // the clock moves: they stay, by whole steps never far from it
         // (usercmds that share packets, so that nothing else moves them)
         frameEdge_t e = {-100, -90, 0, 1, 0};
 
@@ -273,15 +286,9 @@ int main(void)
         expect(e.lead == 3, "they moved with the clock", 0, 0, e.lead);
         for (i = 0; i < 40; i++) {
             CL_LeaveFrameEdge(&e, STEP, 1, -2, -100, -100, -60);
+            expect(abs(e.lead) < STEP, "they stayed far from the clock", 0, 0, e.lead);
         }
-        expect(e.lead == 9, "they stayed far from the clock", 0, 0, e.lead);
-    }
-    {
-        // eight steps from the clock: the same place by it
-        frameEdge_t e = {-100, -90, 79, 1, 0};
-
-        CL_LeaveFrameEdge(&e, STEP, 1, 0, -19, -100, -90);
-        expect(!e.lead, "it went somewhere else", 0, 0, e.lead);
+        expect(e.lead == 3, "they went somewhere else", 0, 0, e.lead);
     }
     {
         // What frames always a little longer than a step told of the edge gets

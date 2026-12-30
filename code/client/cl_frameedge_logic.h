@@ -52,9 +52,12 @@ static inline void CL_LeaveFrameEdge(frameEdge_t *e, int step, int frameMsec, in
 {
     int off;
 
-    // the clock moved: they stay, unless that takes them too far from it
-    if (abs(e->lead - move) <= step) {
-        e->lead -= move;
+    // The clock moved: they stay. Whole steps are the same place, so always the
+    // one near the clock: the server drops a usercmd that is ahead of its newest
+    // frame, as ours far ahead of the clock are on a short line
+    e->lead -= move;
+    if (abs(e->lead) > step * 3 / 4) {
+        e->lead += e->lead > 0 ? -step : step;
     }
     if (missed - sent >= 2 * step) {
         return; // a hitch, or they share packets (cl_maxpackets)
@@ -96,7 +99,6 @@ static inline void CL_LeaveFrameEdge(frameEdge_t *e, int step, int frameMsec, in
     off = (e->inTime - due) + (e->late - due) - ((e->frame > step ? e->frame : step) + e->frame - 1);
     off = (off % (2 * step) + 3 * step) % (2 * step) - step;
     if (abs(off) >= 2) {
-        // whole steps are the same place: lag spikes don't add up
-        e->lead = (e->lead + (off < 0 ? 1 : -1)) % (8 * step);
+        e->lead += off < 0 ? 1 : -1;
     }
 }
