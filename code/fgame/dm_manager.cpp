@@ -1093,25 +1093,33 @@ void DM_Manager::InitGame(void)
         }
     }
 
-    // Added in Reloaded: the maps in dm_objspawns.h have these for both teams in free-for-all and team deathmatch
-    if (g_gametype->integer == GT_FFA || g_gametype->integer == GT_TEAM) {
-        Container<PlayerStart *> spawnpoints;
+    // Added in Reloaded: the maps in dm_objspawns.h have these for both teams in free-for-all and team deathmatch,
+    //  a training set (its name after a $) in any mode
+    if (g_gametype->integer == GT_FFA || g_gametype->integer == GT_TEAM || level.spawnpoint.length()) {
+        Container<PlayerStart *> allied, axis;
 
         for (const objspawn_t& objSpawn : objSpawns) {
-            if (!Q_stricmp(level.mapname, objSpawn.map)) {
+            if (!Q_stricmp(level.current_map, objSpawn.map)) {
                 PlayerStart *const spawnpoint = new PlayerDeathmatchStart;
                 spawnpoint->setOrigin(objSpawn.origin);
                 spawnpoint->setAngles(Vector(0, objSpawn.yaw, 0));
-                spawnpoints.AddObject(spawnpoint);
+
+                const bool shared = g_gametype->integer == GT_FFA || objSpawn.team == TEAM_NONE;
+                if (shared || objSpawn.team == TEAM_ALLIES) {
+                    allied.AddObject(spawnpoint);
+                }
+                if (shared || objSpawn.team == TEAM_AXIS) {
+                    axis.AddObject(spawnpoint);
+                }
             }
         }
 
-        if (spawnpoints.NumObjects()) {
-            m_team_allies.m_spawnpoints = spawnpoints;
-            m_team_axis.m_spawnpoints   = spawnpoints;
+        if (allied.NumObjects()) {
+            m_team_allies.m_spawnpoints = allied;
+            m_team_axis.m_spawnpoints   = axis;
 
-            // obj_team2 has no doors with these. A door that's gone leaves its area portal open
-            if (!Q_stricmp(level.mapname, "obj/obj_team2")) {
+            // a training set has no doors, nor has obj_team2. A door that's gone leaves its area portal open
+            if (level.spawnpoint.length() || !Q_stricmp(level.mapname, "obj/obj_team2")) {
                 for (Entity *door = NULL; (door = G_FindClass(door, "func_rotatingdoor"));) {
                     gi.AdjustAreaPortalState(door->edict, qtrue);
                     door->PostEvent(EV_Remove, 0);

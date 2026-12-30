@@ -4,6 +4,13 @@ Below is an explanation of the server settings commonly found in the `server.cfg
 
 ## Commands
 
+### `map`
+
+`map obj/obj_team2` starts a map. A training set after a `$` puts everyone's spawns in one part of it, for 1v1, and takes the map's doors away: `map obj/obj_team2$vents`. The maps are the game's own, so players need no download, and the names work in `sv_maplist` and in map votes too.
+
+- `obj/obj_team2` (V2): `$main`, `$flag`, `$vents`, `$downladder`, `$alpha`, `$cr`
+- `obj/obj_team4` (The Bridge): `$downhotel`
+
 ### `swapteams`
 
 Puts the allies on the axis' side and the axis on the allies', players and bots alike, and restarts the map: the match starts over. Spectators stay spectators. Only for the server's console and rcon.
