@@ -73,6 +73,7 @@ consolecmd_t G_ConsoleCmds[] = {
     {"addbot",          G_AddBotCommand,      qfalse},
     {"addbotnamed",     G_AddBotNamedCommand, qfalse},
     {"removebot",       G_RemoveBotCommand,   qfalse},
+    {"swapteams",       G_SwapTeamsCommand,   qfalse},
 #ifdef _DEBUG
     {"bot",             G_BotCommand,         qfalse},
 #endif
@@ -704,6 +705,36 @@ qboolean G_RemoveBotCommand(gentity_t *ent)
     totalnumbots = sv_numbots->integer - Q_min(numbots, sv_numbots->integer);
 
     gi.cvar_set("sv_numbots", va("%d", totalnumbots));
+    return qtrue;
+}
+
+// Added in Reloaded: the allies and the axis change sides, and the match starts over
+qboolean G_SwapTeamsCommand(gentity_t *ent)
+{
+    int i;
+
+    if (g_gametype->integer == GT_SINGLE_PLAYER) {
+        return qfalse;
+    }
+
+    // a restart brings everyone back on the team kept here
+    for (i = 0; i < game.maxclients; i++) {
+        teamtype_t& team = game.clients[i].pers.teamnum;
+
+        if (team == TEAM_ALLIES) {
+            team = TEAM_AXIS;
+        } else if (team == TEAM_AXIS) {
+            team = TEAM_ALLIES;
+        }
+    }
+
+    if (!Q_stricmp(g_bot_team->string, "allies")) {
+        gi.cvar_set("g_bot_team", "axis");
+    } else if (!Q_stricmp(g_bot_team->string, "axis")) {
+        gi.cvar_set("g_bot_team", "allies");
+    }
+
+    gi.SendConsoleCommand("restart\n");
     return qtrue;
 }
 
