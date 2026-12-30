@@ -155,10 +155,11 @@ void CG_Rain(centity_t *cent)
         );
     }
 
-    // Added: the drops spawn on at most 125 frames a second (com_maxfps's default).
+    // Added: the drops spawn at most every 7 ms, so on every frame at com_maxfps's
+    //  default of 125, uneven ones too.
     //  They spawned on every frame, so a higher frame rate made denser rain or snow,
     //  up to MAX_BEAMS drops, each a polygon in every frame
-    if (cg.time / 8 == (cg.time - cg.frametime) / 8) {
+    if (cg.time / 7 == (cg.time - cg.frametime) / 7) {
         return;
     }
 
