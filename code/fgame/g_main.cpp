@@ -2087,7 +2087,7 @@ void G_ExitLevel(void)
 
             s = strdup(sv_maplist->string);
             for (t = strtok(s, seps); t; t = strtok(NULL, seps)) {
-                if (!Q_stricmp(t, level.mapname.c_str())) {
+                if (!Q_stricmp(t, level.current_map)) {
                     // It's in the list, go to the next one
                     t = strtok(NULL, seps);
                     if (t) {
@@ -2098,7 +2098,7 @@ void G_ExitLevel(void)
                             level.nextmap = sFirst;
                         } else {
                             // There isn't a first one, same level
-                            level.nextmap = level.mapname;
+                            level.nextmap = level.current_map;
                         }
                     }
 
@@ -2122,10 +2122,10 @@ void G_ExitLevel(void)
 
         // level.nextmap should be set now, but if it isn't use the same map
         if (!level.nextmap.length()) {
-            level.nextmap = level.mapname;
+            level.nextmap = level.current_map;
         }
 
-        if (level.nextmap == level.mapname) {
+        if (level.nextmap == level.current_map) {
             // Stay on the same map if it's the same as the current map
             Com_sprintf(command, sizeof(command), "restart\n");
         }

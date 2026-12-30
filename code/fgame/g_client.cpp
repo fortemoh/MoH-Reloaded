@@ -629,7 +629,8 @@ PlayerStart *SelectSpawnPoint(Player *player)
             }
         }
 
-        if (!spot && !level.spawnpoint.length()) {
+        // Changed in Reloaded: in multiplayer a name that no info_player_start has doesn't end the server
+        if (!spot && (g_gametype->integer != GT_SINGLE_PLAYER || !level.spawnpoint.length())) {
             bool isStart;
             bool foundStart = false;
 
