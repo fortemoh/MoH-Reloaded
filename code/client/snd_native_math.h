@@ -37,6 +37,7 @@ extern "C" {
 #endif
 
 #define SNM_CEILING  (127.f / 84.f) // A2: Miles' sample volume is 0-127 and the game's 1.0 is 84: the loudest a voice gets
+#define SNM_LOUDEST  0.25f          // A4: the master gain at s_volume 1: 12 dB for a firefight's sounds to add up in
 #define SNM_SCALE_2D (84.f / 127.f) // A3: 2D voices against 3D ones, the decompiled scales (kept at 9e)
 #define SNM_BEHIND   0.70794578f    // C6: Fast 2D's -3 dB straight behind the listener (kept at 9e)
 #define SNM_EDGE     0.05f          // B1: the fade to silence before the max distance, as a part of it
@@ -65,9 +66,10 @@ static inline float SNM_Volume(float volume)
 ==============
 SNM_Master
 
-A4: s_volume's law, applied once on the master gain: s_volume cubed times the fade, the loudness OpenAL played
-(its listener gain s_volume squared times each voice's s_volume), so nobody's game gets louder or quieter at the
-switch, and the slider and the fades now reach the voices already playing (the law kept at 9e)
+A4: s_volume's law, applied once on the master gain, so the slider and the fades reach the voices already playing:
+s_volume squared times the fade, up to SNM_LOUDEST. At full scale (s_volume cubed, the loudness OpenAL played) one
+automatic gun was 7 dB too loud for the output and four with a grenade 13: the limiter turned everything down and up
+again with each shot, heard as distortion and as sounds going away
 ==============
 */
 static inline float SNM_Master(float volume, float fade)
@@ -81,7 +83,7 @@ static inline float SNM_Master(float volume, float fade)
     if (!(fade > 0)) {
         return 0;
     }
-    return volume * volume * volume * (fade < 1 ? fade : 1);
+    return SNM_LOUDEST * volume * volume * (fade < 1 ? fade : 1);
 }
 
 /*

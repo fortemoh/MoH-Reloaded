@@ -1511,11 +1511,11 @@ static void test_math( void )
 		&& near( SNM_Volume( 2.0f ), 127.0 / 84.0, 1e-6 ), "A2: volume 1.5 and 0.25 kept, 2.0 -> %.4f (127/84), -1 -> 1",
 		SNM_Volume( 2.0f ) );
 
-	// A4: s_volume^3 x fade on the master (OpenAL: listener s^2 x each voice's s)
-	check( near( SNM_Master( 0.9f, 1 ), 0.729, 1e-6 ) && near( SNM_Master( 0.4f, 1 ), 0.064, 1e-7 )
-		&& near( SNM_Master( 1, 0.5f ), 0.5, 1e-7 ) && SNM_Master( 1.2f, 1 ) == 1.0f && SNM_Master( 0, 1 ) == 0
-		&& SNM_Master( 0.9f, -1 ) == 0, "A4: master 0.9 -> 0.729, 0.4 -> 0.064 (the user's: %.1f dB), fade 0.5 -> 0.5, "
-		"clamped to 0..1", 20 * log10( 0.064 ) );
+	// A4: s_volume^2 x fade on the master, up to SNM_LOUDEST
+	check( near( SNM_Master( 0.9f, 1 ), 0.2025, 1e-7 ) && near( SNM_Master( 0.4f, 1 ), 0.04, 1e-8 )
+		&& near( SNM_Master( 1, 0.5f ), 0.125, 1e-8 ) && SNM_Master( 1.2f, 1 ) == SNM_LOUDEST && SNM_Master( 0, 1 ) == 0
+		&& SNM_Master( 0.9f, -1 ) == 0, "A4: master 1 -> %.2f (%.1f dB), 0.9 -> 0.2025, 0.4 -> 0.04, fade 0.5 -> half, "
+		"clamped to 0..1", SNM_LOUDEST, 20 * log10( SNM_LOUDEST ) );
 
 	// B1: min / d, silent beyond max, the last 5%% a fade (160/1600: footsteps; 1000/8000: weapons)
 	check( SNM_Distance( 80, 160, 1600 ) == 1 && SNM_Distance( 160, 160, 1600 ) == 1
