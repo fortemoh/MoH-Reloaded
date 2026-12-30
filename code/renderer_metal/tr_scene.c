@@ -97,6 +97,35 @@ DISCRETE POLYS
 
 /*
 =====================
+R_PolyOutside
+
+Whether none of the polygon can show: it is wholly behind one of the view's
+side planes. cgame leaves out the drops far outside the view, but most of the
+rain it sends still is. A shader's deforms may move the vertexes anywhere
+=====================
+*/
+static qboolean R_PolyOutside( const srfPoly_t *poly, const shader_t *sh ) {
+	const cplane_t *plane = tr.viewParms.frustum;
+	int i, j;
+
+	if ( r_nocull->integer || sh->numDeforms ) {
+		return qfalse;
+	}
+	for ( i = 0; i < 4; i++, plane++ ) {
+		for ( j = 0; j < poly->numVerts; j++ ) {
+			if ( DotProduct( poly->verts[j].xyz, plane->normal ) - plane->dist >= 0.0f ) {
+				break;
+			}
+		}
+		if ( j == poly->numVerts ) {
+			return qtrue;
+		}
+	}
+	return qfalse;
+}
+
+/*
+=====================
 R_AddPolygonSurfaces
 
 Adds all the scene's polys into this view's drawsurf list
@@ -112,6 +141,9 @@ void R_AddPolygonSurfaces( void ) {
 
 	for ( i = 0, poly = tr.refdef.polys; i < tr.refdef.numPolys ; i++, poly++ ) {
 		sh = R_GetShaderByHandle( poly->hShader );
+		if ( R_PolyOutside( poly, sh ) ) {
+			continue;
+		}
 		R_AddDrawSurf( ( void * )poly, sh, qfalse );
 	}
 }
