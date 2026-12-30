@@ -1341,21 +1341,7 @@ void CL_WritePacket( void ) {
 		} else {
 			CL_RefreshEyeAngles( &eyeInfo, cl.viewangles );
 		}
-		// Always send all 5 eyeInfo fields cleanly via standard wire framing.
-		// The server delta-decodes eyeInfo against cl->lastEyeinfo (last received packet),
-		// whereas cl.outPackets[oldPacketNum] lags by 1 + cl_packetdup and is unacknowledged:
-		// under default cl_packetdup 1 (A->B->A at 0% loss) or any uplink drop, delta-omitting
-		// fields leaves server m_vViewPos / m_vViewAng permanently stuck on a stale aim/stance.
-		{
-			usereyes_t forceDelta;
-			for ( i = 0; i < 3; i++ ) {
-				forceDelta.ofs[i] = (signed char)( eyeInfo.ofs[i] ^ 1 );
-			}
-			// Guard against IEEE-754 -0.0f == +0.0f equality when angle is zero.
-			forceDelta.angles[0] = ( eyeInfo.angles[0] == 0.0f ) ? 1.0f : 0.0f;
-			forceDelta.angles[1] = ( eyeInfo.angles[1] == 0.0f ) ? 1.0f : 0.0f;
-			MSG_WriteDeltaEyeInfo( &buf, &forceDelta, &eyeInfo );
-		}
+		MSG_WriteEyeInfo( &buf, &eyeInfo );
 		// use the checksum feed in the key
 		key = clc.checksumFeed;
 		// also use the message acknowledge
@@ -1372,12 +1358,10 @@ void CL_WritePacket( void ) {
 		}
 	}
 	else {
-		// no usercmd (a reliable command's own packet, Metal port): the
-		// server reads no eye info from it and keeps the last packet's, so
-		// this one records the last one's eye info and usercmd time (oldcmd
-		// is nullcmd), for the next packet's delta and CL_ReadyToSendPacket
+		// no usercmd (a reliable command's own packet, Metal port): this one
+		// records the last one's usercmd time (oldcmd is nullcmd), for
+		// CL_ReadyToSendPacket
 		oldPacketNum = ( clc.netchan.outgoingSequence - 1 ) & PACKET_MASK;
-		eyeInfo = cl.outPackets[ oldPacketNum ].p_eyeinfo;
 		nullcmd.serverTime = cl.outPackets[ oldPacketNum ].p_serverTime;
 	}
 
@@ -1389,7 +1373,6 @@ void CL_WritePacket( void ) {
 	cl.outPackets[ packetNum ].p_serverTime = oldcmd->serverTime;
 	cl.outPackets[ packetNum ].p_cmdNumber = cl.cmdNumber;
 	cl.outPackets[ packetNum ].p_reliableSequence = clc.reliableSequence;
-	cl.outPackets[ packetNum ].p_eyeinfo = eyeInfo;
 	clc.lastPacketSentTime = cls.realtime;
 
 	if ( cl_showSend->integer ) {
