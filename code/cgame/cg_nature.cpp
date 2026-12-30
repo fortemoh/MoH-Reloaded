@@ -167,6 +167,13 @@ void CG_Rain(centity_t *cent)
         );
     }
 
+    // Added: the drops spawn on at most 125 frames a second (com_maxfps's default).
+    //  They spawned on every frame, so a higher frame rate made denser rain or snow,
+    //  up to MAX_BEAMS drops, each a polygon in every frame
+    if (cg.time / 8 == (cg.time - cg.frametime) / 8) {
+        return;
+    }
+
     auto clampFiniteInt = [](double val, int minVal, int maxVal) -> int {
         if (!isfinite(val) || val <= (double)minVal) {
             return minVal;
