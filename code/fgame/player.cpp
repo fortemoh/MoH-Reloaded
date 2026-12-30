@@ -55,6 +55,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "portableturret.h"
 #include "fixedturret.h"
 #include "clientvote.h"
+#include "g_bot.h"
 
 #include <errno.h>
 
@@ -9280,6 +9281,11 @@ void Player::EquipWeapons()
     if (IsSpectator()) {
         FreeInventory();
         return;
+    }
+
+    // Added in Reloaded
+    if (edict->r.svFlags & SVF_BOT) {
+        G_PickBotWeapon(this);
     }
 
     // Fixed in OPM
