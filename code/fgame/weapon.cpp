@@ -1033,7 +1033,7 @@ void Weapon::UseAmmo(int amount, firemode_t mode)
 {
     mode = m_bShareClip ? FIRE_PRIMARY : mode;
 
-    if (UnlimitedAmmo(mode) && (!owner || !owner->isClient())) {
+    if (UnlimitedAmmo(mode) && (!owner || !owner->isClient() || DM_FLAG(DF_INFINITE_AMMO))) {
         return;
     }
 
@@ -1410,6 +1410,14 @@ void Weapon::Shoot(Event *ev)
                 }
             } else {
                 m_fFireSpreadMult[mode] = 0.0f;
+            }
+
+            // Added in Reloaded: a clip that never empties builds no more
+            // spread than a full one
+            if (DM_FLAG(DF_INFINITE_AMMO) && GetClipSize(mode)) {
+                const float fBuild = m_fFireSpreadMultAmount[mode] - FireDelay(mode) * m_fFireSpreadMultFalloff[mode];
+
+                m_fFireSpreadMult[mode] = Q_min(m_fFireSpreadMult[mode], Q_max(0.0f, fBuild * (GetClipSize(mode) - 1)));
             }
 
             m_fFireSpreadMultTime[mode] = level.time;
