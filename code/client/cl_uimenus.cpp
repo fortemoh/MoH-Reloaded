@@ -400,12 +400,52 @@ void RL_Shape(int x, int y, int w, int h, const char *text, rlColor_t c, float s
     uii.Rend_DrawPicStretched(x, y, w, h, 0, 0, 1, 1, shader);
 }
 
+// over the pixels from x0 y0 to x1 y1, a picture of a box as small as its corners (that many pixels each, and two
+// between them, baked at the size it is drawn): the corners as they are, the middle stretched, none in an edge
+void UI_DrawNineParts(qhandle_t shader, int corner, float x0, float y0, float x1, float y1, bool edge)
+{
+    const float c = corner, n = 2 * corner + 2;
+    const float px[4] = {x0, x0 + c, x1 - c, x1};
+    const float py[4] = {y0, y0 + c, y1 - c, y1};
+    // the texture's parts: a corner, the middle texel (its centre: no neighbour bleeds in), the other corner
+    const float t[3][2] = {{0.0f, c / n}, {(c + 0.5f) / n, (c + 1.5f) / n}, {(c + 2.0f) / n, 1.0f}};
+
+    for (int row = 0; row < 3; row++) {
+        for (int col = 0; col < 3; col++) {
+            if (edge && row == 1 && col == 1) {
+                continue;
+            }
+            if (px[col + 1] > px[col] && py[row + 1] > py[row]) {
+                uii.Rend_DrawPicStretched(px[col], py[row], px[col + 1] - px[col], py[row + 1] - py[row], t[col][0], t[row][0], t[col][1], t[row][1], shader);
+            }
+        }
+    }
+}
+
+// pixels from which a box with round corners has no picture of its own (RL_Round): baking a large one takes milliseconds
+#define RL_ROUND_LARGE 65536
+
 void RL_Round(const rlView_t& v, float x, float y, float w, float h, float r, rlColor_t c)
 {
     const int x0 = RL_P(v, x), y0 = RL_P(v, y), x1 = RL_P(v, x + w), y1 = RL_P(v, y + h);
 
     if (r * v.s < 1.0f) {
         RL_Box(v, x, y, w, h, c);
+        return;
+    }
+    const int corner = (int)ceilf(r * v.s), size = 2 * corner + 2;
+
+    if ((x1 - x0) * (y1 - y0) >= RL_ROUND_LARGE && x1 - x0 >= 2 * corner && y1 - y0 >= 2 * corner) {
+        // as a picture of its own each size was baked as it was first drawn: the scoreboard, as high as its players
+        // are many, held a frame up for 9 to 14 ms when it opened after a player came or went
+        const std::string layer(va("roundbox %g 1 1 1 1", r));
+        const char       *layers[1] = {layer.c_str()};
+        const qhandle_t   shader    = c.a > 0.0f ? UI_BakeShape("rlmenu", layers, 1, size, size, v.s) : 0;
+
+        if (shader && !rl_bakeOnly) {
+            RL_SetColor(c);
+            UI_DrawNineParts(shader, corner, x0, y0, x1, y1, false);
+        }
         return;
     }
     RL_Shape(x0, y0, x1 - x0, y1 - y0, va("roundbox %g 1 1 1 1", r), c, v.s);
@@ -3930,6 +3970,29 @@ void UI_Menus_DrawObjectives(qboolean shown)
 
 /*
 ================
+RL_SbFaces
+
+The faces of the scoreboard's rows for up to so many players: its letters
+shrink with the rows (RL_SbRowH), and laid out at the map's load it has none
+================
+*/
+static void RL_SbFaces(const rlView_t& v, int players)
+{
+    const float edge  = v.dh >= 1000 ? 28.0f : 16.0f;
+    const float avail = v.dh - 2 * edge - RL_SB_HEAD - RL_SB_LABELS - RL_SB_GAP - RL_SB_PAD;
+    int         cap;
+
+    for (int n = 1; n <= Q_min(Q_max(players, 1), RL_SB_MOST); n++) {
+        const float fs = RL_SbRowText(v, RL_SbRowH(v, avail, n, &cap));
+
+        RL_Face(v, fs, false);
+        RL_Face(v, fs, true); // (the player's own row, the ranks)
+        RL_Face(v, fs * 0.9f, false); // (the ping)
+    }
+}
+
+/*
+================
 UI_Menus_PreBake
 
 At a map's load (and at a new screen size): each menu laid out with the
@@ -3956,6 +4019,7 @@ void UI_Menus_PreBake(void)
             }
         }
     }
+    RL_SbFaces(RL_View(), atoi(Info_ValueForKey(CL_ConfigString(CS_SERVERINFO), "sv_maxclients")));
     rl_bakeOnly = false;
     UI_BakeBatch(false);
     // the figures of the player's own models (both sides) loaded with the map,

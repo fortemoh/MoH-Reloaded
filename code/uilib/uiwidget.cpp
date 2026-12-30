@@ -1765,7 +1765,8 @@ void UIWidget::DrawShapes(void)
     }
 }
 
-void UIWidget::BakeShapes(void)
+// (around: at a map's load, also the widths its layout may give it later)
+void UIWidget::BakeShapes(bool around)
 {
     const int   w = (int)(m_frame.size.width + 0.5f), h = (int)(m_frame.size.height + 0.5f);
     // (the shadow: the layers in the box, m pixels in from the picture's edges, the shadow under them)
@@ -1814,6 +1815,15 @@ void UIWidget::BakeShapes(void)
     }
     if (n && m) {
         layers[n++] = "shadow";
+    }
+    for (size_t r = 0; n && around && r < m_rules.size(); r++) {
+        if (m_rules[r].kind == RULE_FLOWBEFORE || m_rules[r].kind == RULE_FLOWAFTER) {
+            // placed horizontally by others' text (flowbefore/flowafter), its edges round to a pixel more or less
+            // across as that changes: those widths too, or the first change bakes one (the ammo's separator: 3 ms)
+            UI_BakeShape("w", layers, n, w - 1 + 2 * m, h + 2 * m, m_vVirtualScale[0]);
+            UI_BakeShape("w", layers, n, w + 1 + 2 * m, h + 2 * m, m_vVirtualScale[0]);
+            break;
+        }
     }
     if (n && UI_BakeAhead()) {
         // (made ahead: baked, and kept, when asked for again)

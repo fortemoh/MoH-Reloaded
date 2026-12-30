@@ -102,6 +102,8 @@ void RL_Shape(int x, int y, int w, int h, const char *text, rlColor_t c, float s
 // a box rounded r; its frame, width thick inside its edge
 void RL_Round(const rlView_t& v, float x, float y, float w, float h, float r, rlColor_t c);
 void RL_RoundFrame(const rlView_t& v, float x, float y, float w, float h, float r, float width, rlColor_t c);
+// a small picture of a box stretched to one of any size, its corners as they are
+void UI_DrawNineParts(qhandle_t shader, int corner, float x0, float y0, float x1, float y1, bool edge);
 // a small triangle, pointing down (or up), in w x h
 void RL_Arrow(const rlView_t& v, float x, float y, float w, float h, bool up, rlColor_t c);
 // a horizontal gradient from a to b
