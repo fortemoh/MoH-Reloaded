@@ -2,6 +2,12 @@
 
 Below is an explanation of the server settings commonly found in the `server.cfg` file.
 
+## Commands
+
+### `swapteams`
+
+Puts the allies on the axis' side and the axis on the allies', players and bots alike, and restarts the map: the match starts over. Spectators stay spectators. Only for the server's console and rcon.
+
 ## Variables
 
 ### `dmflags`
