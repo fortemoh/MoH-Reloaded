@@ -20,6 +20,7 @@ or (at your option) any later version.
 #include "entity.h"
 #include "weapon.h"
 #include "g_realismaa.h"
+#include "dm_manager.h"
 #include "../corepp/tiki.h"
 
 // Init commands as they are in the game's files, and in realism mode
@@ -80,10 +81,14 @@ static const realismCommand_t realismGrenades[] = {
     {"models/projectiles/steilhandgranate_primary.tik", "speed 900", "speed 1000"},
 };
 
-// Players start with g_nades of them, in both modes
-static const char *const grenadeModels[] = {
-    "models/weapons/m2frag_grenade.tik",
-    "models/weapons/steilhandgranate.tik",
+// Players start with g_nades of them, in both modes, or with g_nades_defend
+// when the other side plants the bomb. g_nades 0: nobody has any
+static const struct {
+    const char *model;
+    const_str   otherSide;
+} grenades[] = {
+    {"models/weapons/m2frag_grenade.tik",   STRING_AXIS  },
+    {"models/weapons/steilhandgranate.tik", STRING_ALLIES},
 };
 
 // The seconds it takes to load a single round
@@ -179,8 +184,11 @@ void G_ApplyRealismAA(Entity *ent)
         return;
     }
 
-    for (const char *model : grenadeModels) {
-        ApplyCommand(ent, {model, "dmstartammo 6", va("dmstartammo %i", g_nades->integer)});
+    for (const auto& grenade : grenades) {
+        const bool    defends = dmManager.GetBombPlantTeam() == grenade.otherSide;
+        const cvar_t *nades   = defends && g_nades->integer && g_nades_defend->integer ? g_nades_defend : g_nades;
+
+        ApplyCommand(ent, {grenade.model, "dmstartammo 6", va("dmstartammo %i", nades->integer)});
     }
 
     if (!realismAA) {
