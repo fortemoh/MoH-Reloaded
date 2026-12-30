@@ -32,6 +32,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "gravpath.h"
 #include "entity.h"
 #include "dm_manager.h"
+#include "dm_mapfixes.h"
 #include "player.h"
 #include "Entities.h"
 #include "health.h"
@@ -1551,6 +1552,9 @@ void Level::ServerSpawned(void)
         Director.Unpause();
 
         Unregister(STRING_SPAWN);
+
+        // Added in Reloaded: before the navigation, for bots to know of the walls and mines
+        G_SpawnMapFixes();
 
         if (!g_navigation_legacy->integer && g_gametype->integer != GT_SINGLE_PLAYER) {
             // Added in OPM

@@ -143,6 +143,7 @@ cvar_t *g_realismmode;
 cvar_t *g_singlebomb;
 cvar_t *g_nades;
 cvar_t *g_nades_defend;
+cvar_t *g_mapfixes;
 cvar_t *g_teamdamage;
 cvar_t *g_healthdrop;
 cvar_t *g_healrate;
@@ -509,6 +510,7 @@ void CVAR_Init(void)
     g_singlebomb   = gi.Cvar_Get("g_singlebomb", "0", 0);
     g_nades        = gi.Cvar_Get("g_nades", "3", 0);
     g_nades_defend = gi.Cvar_Get("g_nades_defend", "0", 0);
+    g_mapfixes     = gi.Cvar_Get("g_mapfixes", "1", 0);
     gi.Cvar_CheckRange(g_nades, 0, 6, qtrue);
     gi.Cvar_CheckRange(g_nades_defend, 0, 6, qtrue);
 

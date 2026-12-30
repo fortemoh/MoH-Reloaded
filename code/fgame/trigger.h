@@ -142,15 +142,25 @@ class TriggerAll : public Trigger
 {
 private:
     Container<TriggerAllEntry> entries;
+    bool                       ownMines; // Added in Reloaded: multiplayer only, so not in saved games
 
 public:
     CLASS_PROTOTYPE(TriggerAll);
+
+    TriggerAll();
 
     void Archive(Archiver& arc) override;
 
     void TriggerStuff(Event *ev);
     bool IsTriggerable(Entity *other);
     void SetTriggerTime(Entity *other, float time);
+
+    // Added in Reloaded
+    //====
+    void SetOwnMines();
+    void StepOnMine(Entity *other);
+    void BlowUpMine(Event *ev);
+    //====
 };
 
 inline void TriggerAll::Archive(Archiver& arc)
