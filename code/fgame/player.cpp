@@ -2391,7 +2391,7 @@ void Player::InitState(void)
 void Player::InitHealth(void)
 {
     static cvar_t *pMaxHealth = gi.Cvar_Get("g_maxplayerhealth", "250", 0);
-    static cvar_t *pDMHealth  = gi.Cvar_Get("g_playerdmhealth", "100", 0);
+    static cvar_t *pDMHealth  = gi.Cvar_Get("g_health", "100", 0);
 
     // Don't do anything if we're loading a server game.
     // This is either a loadgame or a restart
