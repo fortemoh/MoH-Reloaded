@@ -2992,6 +2992,28 @@ void FuncLadder::AdjustPositionOnLadder(Entity *pUser)
             qtrue,
             "FuncLadder::AdjustPositionOnLadder"
         );
+
+        vDelta    = vPos - Vector(trace.endpos);
+        vDelta[2] = 0;
+
+        if (vDelta.length() > 1.0f) {
+            // Fixed in Reloaded
+            //  The lowest rung can be as high as the floor, which then held the
+            //  user back: too far from the ladder to find it ahead, they got
+            //  off its top from the bottom. Their own height will do.
+            vPos[2] = pUser->origin[2];
+
+            trace = G_Trace(
+                pUser->origin,
+                pUser->mins,
+                pUser->maxs,
+                vPos,
+                pUser,
+                MASK_PLAYERSOLID,
+                qtrue,
+                "FuncLadder::AdjustPositionOnLadder"
+            );
+        }
     }
 
     pUser->setOrigin(trace.endpos);
@@ -3018,8 +3040,19 @@ void FuncLadder::EnsureOverLadder(Entity *pUser)
     );
 
     if (trace.startsolid || trace.allsolid) {
+        // Fixed in Reloaded
+        //  From where the user is. Stock traces from the ladder's own origin,
+        //  its middle and most often in the wall behind it: with someone close
+        //  behind them at the top, the user ended up in there, far below.
         trace = G_Trace(
-            origin, pUser->mins, pUser->maxs, vPos, pUser->edict, MASK_PLAYERSOLID, true, "FuncLadder::EnsureOverLadder"
+            pUser->origin,
+            pUser->mins,
+            pUser->maxs,
+            vPos,
+            pUser->edict,
+            MASK_PLAYERSOLID,
+            true,
+            "FuncLadder::EnsureOverLadder"
         );
     }
 
