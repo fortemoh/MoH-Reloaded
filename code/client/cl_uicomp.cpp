@@ -1648,20 +1648,21 @@ void UI_CompHud_Frame(void)
 
     // the elements' flags (enabledcvar): shown and turned on
     if (full) {
-        // through the intermission (and with no HUD) only the messages, the
-        // chat, the kills, the vote and the player followed with their health
-        // (cl_ui.cpp: the other menus hidden)
-        const qboolean show  = !(ps->pm_flags & (PMF_NO_HUD | PMF_INTERMISSION));
-        const qboolean strip = (!spectating || following) && show;
-        const qboolean watch = following ? !(ps->pm_flags & PMF_NO_HUD) : strip;
+        // through the intermission only the messages, the chat, the kills, the
+        // vote, the radar or compass (not the original HUD's), the health and
+        // the player followed (cl_ui.cpp: the other menus hidden)
+        const qboolean hud   = !(ps->pm_flags & PMF_NO_HUD);
+        const qboolean show  = hud && !(ps->pm_flags & PMF_INTERMISSION);
+        const qboolean watch = (!spectating || following) && hud;
+        const qboolean strip = watch && show;
         // original HUD: keep the saved minimap choice for the other styles.
         const bool     original = cg_hudstyle->integer == 0;
         const qboolean radar = !original && Comp_Int("cg_hud_radar") != 0;
         const qboolean msgs  = Comp_Int("cg_hud_messages") != 0;
         auto           flag  = [](const char *name, qboolean on) { Comp_Set(name, on ? "1" : "0"); };
 
-        flag("ui_hud_radar_on", radar && show);
-        flag("ui_hud_compass_on", !radar && Comp_Int("ui_compass") && show);
+        flag("ui_hud_radar_on", radar && hud);
+        flag("ui_hud_compass_on", !radar && Comp_Int("ui_compass") && (original ? show : hud));
         flag("ui_hud_msgs_r", msgs && radar);
         flag("ui_hud_msgs_c", msgs && !radar);
         flag("ui_hud_score_on", Comp_Int("cg_hud_score") && gametype != GT_SINGLE_PLAYER);

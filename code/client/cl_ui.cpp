@@ -415,8 +415,9 @@ static void UI_CompHuds(bool show, bool messages)
 
     // stock compass: show the game menu separately from the feed layouts.
     static cvar_t *compassOn = Cvar_Get("ui_hud_compass_on", "", 0);
-    if (hud_compass && (show && compassOn->integer) != hud_compass->isVisible()) {
-        if (show && compassOn->integer) {
+    const bool     compass   = (show || messages) && compassOn->integer;
+    if (hud_compass && compass != hud_compass->isVisible()) {
+        if (compass) {
             hud_compass->ForceShow();
         } else {
             hud_compass->ForceHide();
@@ -425,10 +426,11 @@ static void UI_CompHuds(bool show, bool messages)
 
     // found again when the menus change
     if (generation != menuManager.Generation()) {
-        // (messages only: the menus with the game messages, the chat, the kills, the vote and the player followed)
+        // (messages only: what stays through the intermission, cl_uicomp.cpp)
         static const char *const messageMenus[] = {
             "hud_comp_topleft_compass", "hud_comp_killfeed", "hud_comp_chat",        "hud_comp_vote",
-            "hud_comp_chattop",         "hud_comp_strip",    "hud_comp_csgo_health", "hud_comp_follow"
+            "hud_comp_chattop",         "hud_comp_strip",    "hud_comp_csgo_health", "hud_comp_follow",
+            "hud_comp_topleft"
         };
 
         generation = menuManager.Generation();
@@ -1021,7 +1023,7 @@ void UI_Update(void)
         UI_CompHuds(false, false);
     } else {
         // Changed: the Competitive HUD's menus (cl_uicomp.cpp)
-        // Added: through the intermission its messages, chat, kills, vote and the player followed stay
+        // Added: through the intermission some of them stay
         UI_CompHud_Frame();
         UI_CompHuds(!messages, messages);
     }
