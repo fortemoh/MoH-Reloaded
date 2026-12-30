@@ -454,6 +454,7 @@ void  Svcmd_GameMem_f(void);
 // g_session.c
 //
 void G_ReadClientSessionData(gclient_t *client);
+bool G_SessionGodMode(const gclient_t *client);
 void G_InitClientPersistant(gclient_t *client, const char *userinfo);
 
 void G_InitWorldSession(void);

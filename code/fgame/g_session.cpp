@@ -22,6 +22,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 //
 #include "g_local.h"
 #include "game.h"
+#include "entity.h"
 
 
 /*
@@ -45,10 +46,14 @@ Called on game shutdown
 */
 void G_WriteClientSessionData( gclient_t *client )
 {
-	gi.cvar_set( va( "session%i", ( int )( client - game.clients ) ),
-		va( "%s %i %i", client->pers.dm_primary[ 0 ] ? client->pers.dm_primary : "-",
+	const int clientNum = client - game.clients;
+	const Entity *ent = g_entities[ clientNum ].entity;
+
+	gi.cvar_set( va( "session%i", clientNum ),
+		va( "%s %i %i %i", client->pers.dm_primary[ 0 ] ? client->pers.dm_primary : "-",
 		client->pers.teamnum,
-		client->pers.round_kills) );
+		client->pers.round_kills,
+		ent && ( ent->flags & FL_GODMODE ) ? 1 : 0 ) );
 }
 
 /*
@@ -75,6 +80,27 @@ void G_ReadClientSessionData( gclient_t *client )
 		client->pers.dm_primary[ 0 ] = 0;
 	}
     client->pers.teamnum = (teamtype_t)teamnum;
+}
+
+/*
+================
+G_SessionGodMode
+
+Added in Reloaded
+ Whether the client had god mode as its session data was written, for its new
+ player after a map change or a restart. Only while cheats are on
+================
+*/
+bool G_SessionGodMode( const gclient_t *client )
+{
+	int godMode = 0;
+
+	if( sv_cheats->integer ) {
+		sscanf( gi.Cvar_Get( va( "session%i", ( int )( client - game.clients ) ), "", 0 )->string,
+			"%*s %*i %*i %i", &godMode );
+	}
+
+	return godMode != 0;
 }
 
 

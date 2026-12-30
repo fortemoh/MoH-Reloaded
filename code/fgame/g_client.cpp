@@ -1026,6 +1026,11 @@ void G_ClientBegin(gentity_t *ent, usercmd_t *cmd)
             level.spawn_entnum = ent->s.number;
 
             player = new Player;
+
+            // Added in Reloaded: god mode outlives a map change and a restart
+            if (G_SessionGodMode(ent->client)) {
+                player->flags |= FL_GODMODE;
+            }
         }
 
         // Fixed in OPM
