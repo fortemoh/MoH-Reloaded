@@ -74,7 +74,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #endif
 
 static constexpr uint32_t NAV_CACHE_MAGIC          = 0x4E484F4Du; // "MOHN"
-static constexpr uint32_t NAV_CACHE_FORMAT_VERSION = 2u;
+static constexpr uint32_t NAV_CACHE_FORMAT_VERSION = 3u;
 static constexpr uint32_t NAV_CACHE_ENDIAN_TAG     = 0x01020304u;
 static constexpr uint32_t NAV_CACHE_MAX_TILE_BYTES = 32u * 1024u * 1024u;
 static constexpr size_t   NAV_CACHE_MAX_FILE_BYTES = 128u * 1024u * 1024u;
@@ -477,6 +477,36 @@ protected:
     {
         gi.DPrintf("Recast (category %d): %s\n", (int)category, msg);
     }
+};
+
+/**
+ * @brief Added in Reloaded: takes everyone alive out of the world while the mesh is built.
+ *
+ * They don't stay where they are, but the traces for the ladders, the jumps and the falls hit them.
+ */
+class SentientsUnlinker
+{
+public:
+    SentientsUnlinker()
+    {
+        for (int i = 1; i <= SentientList.NumObjects(); i++) {
+            Sentient *sentient = SentientList.ObjectAt(i);
+            if (sentient->edict->r.linked) {
+                sentient->unlink();
+                sentients.AddObject(sentient);
+            }
+        }
+    }
+
+    ~SentientsUnlinker()
+    {
+        for (int i = 1; i <= sentients.NumObjects(); i++) {
+            sentients.ObjectAt(i)->link();
+        }
+    }
+
+private:
+    Container<Sentient *> sentients;
 };
 
 /*
@@ -1682,6 +1712,8 @@ void NavigationMap::LoadWorldMap(const char *mapname)
 
     try {
         start = gi.Milliseconds();
+
+        SentientsUnlinker unlinker;
 
         gi.Printf("  Building the world mesh...\n");
         BuildWorldMesh(buildContext, navigationData.navMap);
