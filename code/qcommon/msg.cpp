@@ -944,15 +944,6 @@ int	MSG_ReadDelta( msg_t *msg, int oldV, int bits ) {
 	return oldV;
 }
 
-void MSG_WriteDeltaFloat( msg_t *msg, float oldV, float newV ) {
-	if ( oldV == newV ) {
-		MSG_WriteBits( msg, 0, 1 );
-		return;
-	}
-	MSG_WriteBits( msg, 1, 1 );
-	MSG_WriteBits( msg, *(int *)&newV, 32 );
-}
-
 float MSG_ReadDeltaFloat( msg_t *msg, float oldV ) {
 	if ( MSG_ReadBits( msg, 1 ) ) {
 		float	newV;
@@ -1151,20 +1142,20 @@ void MSG_ReadDeltaUsercmdKey( msg_t *msg, int key, usercmd_t *from, usercmd_t *t
 	}
 }
 
-void MSG_WriteDeltaEyeInfo(msg_t* msg, usereyes_t* from, usereyes_t* to) {
+// Added in Reloaded: a client's eyes, all of them in every packet, each value marked as
+//  changed. The server reads changes from the last packet it got, and the client doesn't
+//  know which that is: left out as already sent, an aim lost with a few packets stayed lost
+void MSG_WriteEyeInfo(msg_t* msg, const usereyes_t* eyes) {
+	int i;
 
-	if (to->angles[0] != from->angles[0] || to->angles[1] != from->angles[1] || to->ofs[0] != from->ofs[0] || to->ofs[1] != from->ofs[1] || to->ofs[2] != from->ofs[2]) {
+	MSG_WriteBits(msg, 1, 1);
+	for (i = 0; i < 3; i++) {
 		MSG_WriteBits(msg, 1, 1);
-		MSG_WriteDelta(msg, from->ofs[0], to->ofs[0], 8);
-		MSG_WriteDelta(msg, from->ofs[1], to->ofs[1], 8);
-		MSG_WriteDelta(msg, from->ofs[2], to->ofs[2], 8);
-
-		MSG_WriteDeltaFloat(msg, from->angles[0], to->angles[0]);
-		MSG_WriteDeltaFloat(msg, from->angles[1], to->angles[1]);
+		MSG_WriteBits(msg, eyes->ofs[i], 8);
 	}
-	else {
-		MSG_WriteBits(msg, 0, 1);
-		oldsize += 7;
+	for (i = 0; i < 2; i++) {
+		MSG_WriteBits(msg, 1, 1);
+		MSG_WriteFloat(msg, eyes->angles[i]);
 	}
 }
 

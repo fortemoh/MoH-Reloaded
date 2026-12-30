@@ -1556,7 +1556,7 @@ void CL_WritePacket( void ) {
 		MSG_WriteByte( &buf, count );
 
 		CL_EyeInfo( &eyeInfo );
-		MSG_WriteDeltaEyeInfo( &buf, &cl.outPackets[ oldPacketNum ].p_eyeinfo, &eyeInfo );
+		MSG_WriteEyeInfo( &buf, &eyeInfo );
 		// use the checksum feed in the key
 		key = clc.checksumFeed;
 		// also use the message acknowledge
@@ -1573,12 +1573,9 @@ void CL_WritePacket( void ) {
 		}
 	}
 	else {
-		// no usercmd (a reliable command's own packet): the server reads no
-		// eye info from it and keeps the last packet's, so this one records
-		// the last one's eye info and usercmd time (oldcmd is nullcmd), for
-		// the next packet's delta and CL_ReadyToSendPacket
+		// no usercmd (a reliable command's own packet): this one records the
+		// last one's usercmd time (oldcmd is nullcmd), for CL_ReadyToSendPacket
 		oldPacketNum = ( clc.netchan.outgoingSequence - 1 ) & PACKET_MASK;
-		eyeInfo = cl.outPackets[ oldPacketNum ].p_eyeinfo;
 		nullcmd.serverTime = cl.outPackets[ oldPacketNum ].p_serverTime;
 	}
 
@@ -1590,7 +1587,6 @@ void CL_WritePacket( void ) {
 	cl.outPackets[ packetNum ].p_serverTime = oldcmd->serverTime;
 	cl.outPackets[ packetNum ].p_cmdNumber = cl.cmdNumber;
 	cl.outPackets[ packetNum ].p_reliableSequence = clc.reliableSequence;
-	cl.outPackets[ packetNum ].p_eyeinfo = eyeInfo;
 	clc.lastPacketSentTime = cls.realtime;
 
 	if ( cl_showSend->integer ) {

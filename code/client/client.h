@@ -88,7 +88,6 @@ typedef struct {
 	int		p_serverTime;		// usercmd->serverTime when packet was sent
 	int		p_realtime;			// cls.realtime when packet was sent
 	int		p_reliableSequence;	// clc.reliableSequence when packet was sent
-	usereyes_t p_eyeinfo;		// eyeInfo when packet was sent
 } outPacket_t;
 
 // the parseEntities array must be large enough to hold PACKET_BACKUP frames of
