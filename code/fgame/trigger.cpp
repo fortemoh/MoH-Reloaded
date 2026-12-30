@@ -873,10 +873,16 @@ set "message" to text string
 ******************************************************************************/
 
 CLASS_DECLARATION(Trigger, TriggerAll, "trigger_multipleall") {
-    {&EV_Touch,    &TriggerAll::TriggerStuff},
-    {&EV_Activate, &TriggerAll::TriggerStuff},
-    {NULL,         NULL                     }
+    {&EV_Touch,          &TriggerAll::TriggerStuff},
+    {&EV_Activate,       &TriggerAll::TriggerStuff},
+    {&EV_Trigger_Effect, &TriggerAll::BlowUpMine  }, // Added in Reloaded
+    {NULL,               NULL                     }
 };
+
+TriggerAll::TriggerAll()
+{
+    ownMines = false;
+}
 
 void TriggerAll::TriggerStuff(Event *ev)
 {
@@ -941,6 +947,12 @@ void TriggerAll::TriggerStuff(Event *ev)
             SetTriggerTime(other, level.time + 1);
             return;
         }
+    }
+
+    // Added in Reloaded
+    if (ownMines && other->isClient()) {
+        StepOnMine(other);
+        return;
     }
 
     activator = getActivator(other);
@@ -1061,6 +1073,64 @@ void TriggerAll::SetTriggerTime(Entity *other, float time)
     newEntry.ent  = other;
     newEntry.time = time;
     entries.AddObject(newEntry);
+}
+
+/*
+====================
+SetOwnMines
+
+Added in Reloaded
+ Every player who steps on this minefield sets off a mine of their own, which
+ goes off as those of the game's global/minefield.scr do
+====================
+*/
+void TriggerAll::SetOwnMines()
+{
+    ownMines = true;
+}
+
+void TriggerAll::StepOnMine(Entity *other)
+{
+    const float  fuse  = 0.5f + G_Random(0.5f);
+    Event *const event = new Event(EV_Trigger_Effect);
+
+    // one mine at a time
+    SetTriggerTime(other, level.time + fuse);
+
+    other->Sound("mine_trigger");
+
+    event->AddEntity(other);
+    PostEvent(event, fuse);
+}
+
+void TriggerAll::BlowUpMine(Event *ev)
+{
+    Entity *const other = ev->GetEntity(1);
+
+    if (!ownMines || !other || !other->isClient() || other->IsDead() || other->getMoveType() == MOVETYPE_NOCLIP
+        || !other->IsTouching(this)) {
+        return;
+    }
+
+    const ScriptVariable *const type  = Vars()->GetVariable("type");
+    const bool                  water = type && !str::icmp(type->stringValue(), "water");
+    SpawnArgs                   args;
+
+    args.setArg("model", water ? "models/animate/fx_mortar_water.tik" : "models/animate/fx_explosion_mine.tik");
+
+    Listener *const effect = args.Spawn();
+    if (effect && effect->isSubclassOf(Animate)) {
+        Animate *const explosion = static_cast<Animate *>(effect);
+
+        explosion->setOrigin(other->origin);
+        explosion->NewAnim("start");
+        if (water) {
+            explosion->Sound("grenade_exp_water");
+        }
+        explosion->PostEvent(EV_Remove, 3);
+    }
+
+    RadiusDamage(other->origin, world, world, 4000, NULL, MOD_EXPLOSION, 256);
 }
 
 void TriggerAllEntry::Archive(Archiver& arc, TriggerAllEntry *obj)
