@@ -26,6 +26,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "playerstart.h"
 #include "scriptexception.h"
 #include "g_spawnpick.h"
+#include "dm_objspawns.h"
 
 cvar_t *g_tempaxisscore;
 cvar_t *g_tempaxiswinsinrow;
@@ -1089,6 +1090,46 @@ void DM_Manager::InitGame(void)
             // 0x20bcf8, the list info_player_deathmatch adds to first)
             PlayerStart *const spawnpoint = static_cast<PlayerStart *>(ent);
             m_team_spectator.m_spawnpoints.AddObject(spawnpoint);
+        }
+    }
+
+    // Added in Reloaded: the maps in dm_objspawns.h have these for both teams in free-for-all and team deathmatch
+    if (g_gametype->integer == GT_FFA || g_gametype->integer == GT_TEAM) {
+        Container<PlayerStart *> spawnpoints;
+
+        for (const objspawn_t& objSpawn : objSpawns) {
+            if (!Q_stricmp(level.mapname, objSpawn.map)) {
+                PlayerStart *const spawnpoint = new PlayerDeathmatchStart;
+                spawnpoint->setOrigin(objSpawn.origin);
+                spawnpoint->setAngles(Vector(0, objSpawn.yaw, 0));
+                spawnpoints.AddObject(spawnpoint);
+            }
+        }
+
+        if (spawnpoints.NumObjects()) {
+            m_team_allies.m_spawnpoints = spawnpoints;
+            m_team_axis.m_spawnpoints   = spawnpoints;
+
+            // obj_team2 has no doors with these. A door that's gone leaves its area portal open
+            if (!Q_stricmp(level.mapname, "obj/obj_team2")) {
+                for (Entity *door = NULL; (door = G_FindClass(door, "func_rotatingdoor"));) {
+                    gi.AdjustAreaPortalState(door->edict, qtrue);
+                    door->PostEvent(EV_Remove, 0);
+                }
+            }
+        }
+    }
+
+    // Added in Reloaded: a map without spawns for free-for-all uses the teams'
+    if (g_gametype->integer == GT_FFA && !m_team_allies.m_spawnpoints.NumObjects()) {
+        for (i = 1; i <= level.m_SimpleArchivedEntities.NumObjects(); i++) {
+            SimpleArchivedEntity *const ent       = level.m_SimpleArchivedEntities.ObjectAt(i);
+            const char *const           classname = ent->getClassID();
+
+            if (!Q_stricmp(classname, "info_player_allied") || !Q_stricmp(classname, "info_player_axis")) {
+                m_team_allies.m_spawnpoints.AddObject(static_cast<PlayerStart *>(ent));
+                m_team_axis.m_spawnpoints.AddObject(static_cast<PlayerStart *>(ent));
+            }
         }
     }
 
