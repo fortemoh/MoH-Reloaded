@@ -1761,7 +1761,7 @@ void CG_PredictPlayerState(void)
         int            i;
 
         commandTime = cg.predicted_player_state.commandTime;
-        elapsed     = cg.time - commandTime;
+        elapsed     = cg.time + cgi.GetUserCmdLead() - commandTime;
         interval    = 1000 / (int)Com_Clamp(85, 125, cl_movefps->integer);
         if (elapsed >= 0) {
             cgi.GetLiveUserCmd(&cmd);

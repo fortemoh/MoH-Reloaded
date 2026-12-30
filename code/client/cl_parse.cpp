@@ -389,6 +389,7 @@ void CL_ParseSnapshot( msg_t *msg ) {
 	// copy to the current good spot
 	cl.snap = newSnap;
 	cl.snap.ping = 999;
+	cl.missSent = cls.realtime + CL_MoveInterval();	// if none went after it: the next one
 	// calculate ping time
 	for ( i = 0 ; i < PACKET_BACKUP ; i++ ) {
 		packetNum = ( clc.netchan.outgoingSequence - 1 - i ) & PACKET_MASK;
@@ -400,8 +401,10 @@ void CL_ParseSnapshot( msg_t *msg ) {
 		}
 		if ( cl.snap.ps.commandTime >= cl.outPackets[ packetNum ].p_serverTime ) {
 			cl.snap.ping = cls.realtime - cl.outPackets[ packetNum ].p_realtime;
+			cl.ackSent = cl.outPackets[ packetNum ].p_realtime;
 			break;
 		}
+		cl.missSent = cl.outPackets[ packetNum ].p_realtime;
 	}
 	// save the frame off in the backup array for later delta comparisons
 	cl.snapshots[cl.snap.messageNum & PACKET_MASK] = cl.snap;

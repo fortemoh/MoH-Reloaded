@@ -27,6 +27,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../qcommon/qcommon.h"
 #include "../cgame/tr_types.h"
 #include "../renderercommon/tr_public.h"
+#include "cl_frameedge_logic.h"
 #include "keys.h"
 #include "snd_public.h"
 #include "../cgame/cg_public.h"
@@ -110,9 +111,14 @@ typedef struct {
 	int			oldFrameServerTime;	// to check tournament restarts
 	int			serverTimeDelta;	// cl.serverTime = cls.realtime + cl.serverTimeDelta
 									// this value changes as net lag varies
+	int			timeDrift;			// how far off that is, ms (CL_AdjustTimeDelta)
 	qboolean	extrapolatedSnapshot;	// set if any cgame frame has been forced to extrapolate
 									// cleared when CL_AdjustTimeDelta looks at it
 	qboolean	newSnapshots;		// set on parse of any valid packet
+
+	int			ackSent;			// cls.realtime the newest usercmd went at that the newest update had
+	int			missSent;			// and the first one it hadn't
+	frameEdge_t	frameEdge;			// where in the server's frame our usercmds come
 
 	gameState_t	gameState;			// configstrings
 	char		mapname[MAX_QPATH];	// extracted from CS_SERVERINFO
@@ -567,6 +573,7 @@ void CL_UpdateMouse();
 
 void CL_InitInput (void);
 void CL_ShutdownInput(void);
+int CL_MoveInterval( void );
 void CL_SendCmd (void);
 void CL_GetViewUserCmd( usercmd_t *ucmd );
 void CL_GetLiveUserCmd( usercmd_t *ucmd );

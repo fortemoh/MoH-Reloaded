@@ -106,6 +106,10 @@ int CL_GetCurrentCmdNumber( void ) {
 	return cl.cmdNumber;
 }
 
+static int CL_GetUserCmdLead( void ) {
+	return cl.frameEdge.lead;
+}
+
 static double CL_GetUserCmdFrameTime( int cmdNumber ) {
 	return cl.cmdFrameTime[ cmdNumber & CMD_MASK ];
 }
@@ -861,6 +865,7 @@ void CL_InitCGameDLL( clientGameImport_t *cgi, clientGameExport_t **cge ) {
 	cgi->GetViewUserCmd				= CL_GetViewUserCmd;
 	cgi->GetRenderTimeFraction		= Com_RenderTimeFraction;
 	cgi->GetUserCmdFrameTime		= CL_GetUserCmdFrameTime;
+	cgi->GetUserCmdLead				= CL_GetUserCmdLead;
 	cgi->GetLiveUserCmd				= CL_GetLiveUserCmd;
 	cgi->CM_EntityString			= CM_EntityString;
 	cgi->GetConfigString			= CL_ConfigString;
@@ -1095,6 +1100,9 @@ void CL_AdjustTimeDelta( void ) {
 	int		resetTime;
 	int		newDelta;
 	int		deltaDelta;
+	int		move;
+	int		step = CL_MoveInterval();
+	const clSnapshot_t	*prev = &cl.snapshots[( cl.snap.messageNum - 1 ) & PACKET_MASK];
 
 	cl.newSnapshots = qfalse;
 
@@ -1120,8 +1128,9 @@ void CL_AdjustTimeDelta( void ) {
 		if ( cl_showTimeDelta->integer ) {
 			Com_Printf( "<RESET> " );
 		}
-	} else if ( deltaDelta > 100 ) {
-		// fast adjust, cut the difference in half
+	} else if ( deltaDelta > 100 && ( !prev->valid || deltaDelta > 2 * ( cl.snap.serverTime - prev->serverTime ) ) ) {
+		// fast adjust, cut the difference in half. Not at 10 updates a second
+		// (m1l1), where our time is 100 behind the newest one anyway
 		if ( cl_showTimeDelta->integer ) {
 			Com_Printf( "<FAST> " );
 		}
@@ -1135,10 +1144,23 @@ void CL_AdjustTimeDelta( void ) {
 		if ( !cls.timeScaled ) {
 			if ( cl.extrapolatedSnapshot ) {
 				cl.extrapolatedSnapshot = qfalse;
-				cl.serverTimeDelta -= 2;
+				cl.timeDrift -= 2;
 			} else {
 				// otherwise, move our sense of time forward to minimize total latency
-				cl.serverTimeDelta++;
+				cl.timeDrift++;
+			}
+			// that goes back and forth on every line: our time only follows when
+			// it goes further
+			move = cl.timeDrift - Q_clamp_int( cl.timeDrift, -2, 2 );
+			cl.timeDrift -= move;
+			cl.serverTimeDelta += move;
+
+			// the usercmds come at the same place in each of the server's frames
+			// only if those are a whole number of steps
+			if ( step && !com_sv_running->integer && fmodf( cls.serverFrameTime * 1000, step ) == 0 ) {
+				CL_LeaveFrameEdge( &cl.frameEdge, step, cls.frametime, move,
+					cl.snap.ps.commandTime - CL_ServerTimeNow() + cls.realtime - cl.snap.serverTime,
+					cl.ackSent - cl.snap.serverTime, cl.missSent - cl.snap.serverTime );
 			}
 		}
 	}
@@ -1325,7 +1347,7 @@ void CL_SetCGameTime( void ) {
 
 		// note if we are almost past the latest frame (without timeNudge),
 		// so we will try and adjust back a bit when the next snapshot arrives
-		if ( cls.realtime + cl.serverTimeDelta >= cl.snap.serverTime - 5 ) {
+		if ( cls.realtime + cl.serverTimeDelta + cl.timeDrift >= cl.snap.serverTime - 5 ) {
 			cl.extrapolatedSnapshot = qtrue;
 		}
 	}

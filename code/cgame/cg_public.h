@@ -462,6 +462,8 @@ functions exported to the main executable
         // the server time, with the part of its millisecond, of the frame that made
         // a usercmd GetUserCmd returns: the frame that read the clicks it carries
         double (*GetUserCmdFrameTime)(int cmdNumber);
+        // Added: how far ahead of cg.time the usercmds are made, ms
+        int (*GetUserCmdLead)(void);
 
         // the open cl_movefps step with the keys held now, at the next
         // command's time (at 0 the newest command, as GetViewUserCmd). Not

@@ -342,6 +342,7 @@ static void SetupCgameHooks(int movefpsVal, float decayMs, int protocol = 8)
         *c = g_world->cmds[g_cmdNow];
     };
     cgi.GetRenderTimeFraction = []() -> float { return 0.0f; };
+    cgi.GetUserCmdLead        = []() -> int { return 0; };
     cgi.CM_BoxTrace           = [](
         trace_t     *r,
         const vec3_t a,

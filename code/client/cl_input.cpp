@@ -42,7 +42,7 @@ below): one usercmd per frame at the frame's server time, as a stock client,
 each as long as its frame (as on the metal branch)
 =================
 */
-static int CL_MoveInterval( void ) {
+int CL_MoveInterval( void ) {
 	if ( cl_movefps->integer <= 0 ) {
 		return 0;
 	}
@@ -1047,7 +1047,7 @@ void CL_CreateNewCommands( void ) {
 	}
 
 	// the frame's own time, not yet cl.serverTime's (a demo's is)
-	now = interval && !clc.demoplaying ? CL_ServerTimeNow() : cl.serverTime;
+	now = interval && !clc.demoplaying ? CL_ServerTimeNow() + cl.frameEdge.lead : cl.serverTime;
 
 	// no need to create usercmds until we have a gamestate
 	if ( clc.state < CA_PRIMED ) {
@@ -1071,6 +1071,7 @@ void CL_CreateNewCommands( void ) {
 			count = 1 + ( elapsed - step ) / interval;
 			cmdTime = cl.cmds[cl.cmdNumber & CMD_MASK].serverTime + step;
 		} else {
+			cmdTime -= elapsed > 0 ? elapsed % interval : 0;	// after a hitch on the same grid
 			cmd_sub.step = 0;
 			cmd_sub.early = qfalse;
 			cmd_sub.prevNow = now;

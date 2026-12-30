@@ -559,6 +559,7 @@ static void InitImports()
         return qtrue;
     };
     cgi.GetUserCmdFrameTime   = [](int n) -> double { return g_me->cmds[n].made; };
+    cgi.GetUserCmdLead        = []() -> int { return 0; };
     cgi.GetRenderTimeFraction = []() -> float { return (float)g_me->frac; };
     cgi.GetLiveUserCmd        = [](usercmd_t *c) {
         if (g_me->cmds.empty()) {
