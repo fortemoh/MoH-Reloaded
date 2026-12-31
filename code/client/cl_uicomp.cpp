@@ -924,6 +924,8 @@ static void Comp_Weapons(const char *inHand, int gametype)
             comp.nationKnown = qfalse;
         }
         if ((comp.nation >= NAT_DE) != axis) {
+            // on the other side, with another pistol
+            comp.sidearm[0]  = 0;
             comp.nation      = axis ? NAT_DE : NAT_US;
             comp.nationKnown = qfalse;
         }
