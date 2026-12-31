@@ -1649,13 +1649,14 @@ void UI_CompHud_Frame(void)
 
     // the elements' flags (enabledcvar): shown and turned on
     if (full) {
-        // through the intermission only the messages, the chat, the kills, the
-        // vote, the radar or compass (not the original HUD's), the health and
-        // the player followed (cl_ui.cpp: the other menus hidden)
+        // while the scores show, all but the top bar, the damage's direction, the
+        // bars (cl_ui.cpp) and the attacker; at the match's end no ammo or weapons
+        // either, and nothing of the original HUD (cl_ui.cpp), its compass here
         const qboolean hud   = !(ps->pm_flags & PMF_NO_HUD);
         const qboolean show  = hud && !(ps->pm_flags & PMF_INTERMISSION);
         const qboolean watch = (!spectating || following) && hud;
-        const qboolean strip = watch && show;
+        const qboolean over  = PM_MATCH_OVER(ps->pm_flags);
+        const qboolean strip = watch && !over;
         // original HUD: keep the saved minimap choice for the other styles.
         const bool     original = cg_hudstyle->integer == 0;
         const qboolean radar = !original && Comp_Int("cg_hud_radar") != 0;
@@ -1663,7 +1664,7 @@ void UI_CompHud_Frame(void)
         auto           flag  = [](const char *name, qboolean on) { Comp_Set(name, on ? "1" : "0"); };
 
         flag("ui_hud_radar_on", radar && hud);
-        flag("ui_hud_compass_on", !radar && Comp_Int("ui_compass") && (original ? show : hud));
+        flag("ui_hud_compass_on", !radar && Comp_Int("ui_compass") && hud && !(original && over));
         flag("ui_hud_msgs_r", msgs && radar);
         flag("ui_hud_msgs_c", msgs && !radar);
         flag("ui_hud_score_on", Comp_Int("cg_hud_score") && gametype != GT_SINGLE_PLAYER);
@@ -2538,7 +2539,7 @@ void UIHudFollow::Draw(void)
         const float       w     = FP_PAD + (icon ? FP_ICON + FP_GAP : 0.0f) + nw + FP_PAD;
         const float       h     = COMP_FOLLOW_H - FP_LINE;
         const float       x     = floorf((v.dw - w) * 0.5f);
-        const float       y     = v.dh - (corners->integer ? 24.0f : 88.0f) - COMP_FOLLOW_H;
+        const float       y     = v.dh - (corners->integer ? 24.0f : COMP_STRIP_H) - COMP_FOLLOW_H;
         const float       tx    = x + FP_PAD + (icon ? FP_ICON + FP_GAP : 0.0f);
 
         RL_Box(v, x, y, w, h, fill);

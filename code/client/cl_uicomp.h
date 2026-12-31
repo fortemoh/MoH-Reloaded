@@ -53,5 +53,7 @@ void        UI_DrawTargetInfo(int client, int health);
 extern const char *const ui_compHudMenus[UI_COMPHUD_MENUS];
 // the followed player's plate's height at the bottom's middle (hud_comp_follow, while ui_hud_follow_on)
 #define COMP_FOLLOW_H 52.0f
+// CS2's strip's height, with the margin over it
+#define COMP_STRIP_H  88.0f
 // which of them cg_hudstyle's preset shows (the bottom's health and ammo: CS2's strip or CS:GO's corners), set when it changes
 extern bool ui_compHudInLayout[UI_COMPHUD_MENUS];
