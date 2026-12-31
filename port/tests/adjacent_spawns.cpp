@@ -35,7 +35,7 @@ struct Entity { Vector mins, maxs; };
 constexpr int MASK_PLAYERSOLID = 1, CONTENTS_BODY = 2, qfalse = 0;
 #define ARRAY_LEN(a) int(sizeof(a) / sizeof(a[0]))
 static int probes, skipped;
-static struct { struct { int length() { return 0; } } spawnpoint; } level;
+static struct { bool IsTrainingSet() { return false; } } dmManager;
 template<class... T> bool G_SightTrace(T...) { return ++probes > skipped; }
 template<class... T> trace_t G_Trace(T...) { return trace; }
 template<class... T> float MetricFunction(T...) { return float(probes); }

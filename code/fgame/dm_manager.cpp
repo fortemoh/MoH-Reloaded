@@ -454,7 +454,7 @@ PlayerStart *DM_Team::GetRandomSpawnpointWithMetric(
 
     // Added in Reloaded: all round the few points of a training set, farther and farther: the map's own start, the last
     //  resort, is outside of it
-    for (int step = 1; step <= 4 && !numSpots && level.spawnpoint.length(); step++) {
+    for (int step = 1; step <= 4 && !numSpots && dmManager.IsTrainingSet(); step++) {
         for (int i = 1; i <= m_spawnpoints.NumObjects(); i++) {
             spot = m_spawnpoints.ObjectAt(i);
             if (spot->m_bForbidSpawns) {
@@ -1118,15 +1118,15 @@ void DM_Manager::InitGame(void)
 
     // Added in Reloaded: the maps in dm_objspawns.h have these for both teams in free-for-all and team deathmatch,
     //  a training set (its name after a $) in any mode. Any other name after a $ is the map as it is without
-    bool training = false;
-    if (level.spawnpoint.length()) {
+    m_bTrainingSet = false;
+    if (level.IsStockMap() && level.spawnpoint.length()) {
         for (const objspawn_t& objSpawn : objSpawns) {
-            training |= !Q_stricmp(level.current_map, objSpawn.map);
+            m_bTrainingSet |= !Q_stricmp(level.current_map, objSpawn.map);
         }
     }
 
-    if (level.IsStockMap() && (g_gametype->integer == GT_FFA || g_gametype->integer == GT_TEAM || training)) {
-        const char *const        map = training ? level.current_map : level.mapname.c_str();
+    if (level.IsStockMap() && (g_gametype->integer == GT_FFA || g_gametype->integer == GT_TEAM || m_bTrainingSet)) {
+        const char *const        map = m_bTrainingSet ? level.current_map : level.mapname.c_str();
         Container<PlayerStart *> allied, axis, all;
 
         for (const objspawn_t& objSpawn : objSpawns) {
@@ -1152,7 +1152,7 @@ void DM_Manager::InitGame(void)
             m_team_freeforall.m_spawnpoints = all;
 
             // a training set has no doors, nor has obj_team2. A door that's gone leaves its area portal open
-            if (training || !Q_stricmp(level.mapname, "obj/obj_team2")) {
+            if (m_bTrainingSet || !Q_stricmp(level.mapname, "obj/obj_team2")) {
                 for (Entity *door = NULL; (door = G_FindClass(door, "func_rotatingdoor"));) {
                     gi.AdjustAreaPortalState(door->edict, qtrue);
                     door->PostEvent(EV_Remove, 0);
