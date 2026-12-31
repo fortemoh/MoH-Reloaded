@@ -16,3 +16,4 @@ or (at your option) any later version.
 #pragma once
 
 void G_SpawnMapFixes();
+bool G_IsStockScript(const char *name, long size, int crc);
