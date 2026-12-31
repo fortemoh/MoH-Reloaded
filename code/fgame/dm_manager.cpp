@@ -1062,6 +1062,8 @@ void DM_Manager::InitGame(void)
 {
     int i;
 
+    gi.setConfigstring(CS_MATCHOVER, "0"); // Added
+
     if (fraglimit) {
         if (fraglimit->integer < 0) {
             gi.cvar_set("fraglimit", "0");

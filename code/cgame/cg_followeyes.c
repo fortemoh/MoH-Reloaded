@@ -1292,7 +1292,7 @@ void CG_FollowEyes_Snapshot(snapshot_t *snap)
     if (cg_spectatefirstperson->integer && !fe.serverMode && (ps->pm_flags & PMF_SPECTATING)
         && (ps->pm_flags & PMF_CAMERA_VIEW) && ps->clientNum == cg.clientNum
         // (not at the match's end: the camera may be the map's, not the one behind them)
-        && !PM_MATCH_OVER(ps->pm_flags)) {
+        && !PM_MATCH_OVER(ps->pm_flags, CG_ConfigString(CS_MATCHOVER))) {
         follow = ps->stats[STAT_INFOCLIENT];
     }
 

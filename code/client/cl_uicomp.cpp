@@ -1655,7 +1655,7 @@ void UI_CompHud_Frame(void)
         const qboolean hud   = !(ps->pm_flags & PMF_NO_HUD);
         const qboolean show  = hud && !(ps->pm_flags & PMF_INTERMISSION);
         const qboolean watch = (!spectating || following) && hud;
-        const qboolean over  = PM_MATCH_OVER(ps->pm_flags);
+        const qboolean over  = PM_MATCH_OVER(ps->pm_flags, CL_ConfigString(CS_MATCHOVER));
         const qboolean strip = watch && !over;
         // original HUD: keep the saved minimap choice for the other styles.
         const bool     original = cg_hudstyle->integer == 0;
