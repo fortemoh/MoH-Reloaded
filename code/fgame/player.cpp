@@ -9285,6 +9285,12 @@ void Player::EnsurePlayerHasAllowedWeapons()
         }
     }
 
+    // Added in Reloaded: a bot waits until one is allowed, as before its first spawn
+    if (edict->r.svFlags & SVF_BOT) {
+        client->pers.dm_primary[0] = 0;
+        return;
+    }
+
     gi.cvar_set("dmflags", va("%i", dmflags->integer & ~DF_WEAPON_NO_RIFLE));
     Com_Printf("No valid weapons -- re-allowing the rifle\n");
     Q_strncpyz(client->pers.dm_primary, "rifle", sizeof(client->pers.dm_primary));
@@ -9322,6 +9328,12 @@ void Player::EquipWeapons()
     }
 
     EnsurePlayerHasAllowedWeapons();
+
+    // Added in Reloaded: a bot that none is allowed for
+    if ((edict->r.svFlags & SVF_BOT) && !IsPrimaryWeaponValid()) {
+        Spectator();
+        return;
+    }
 
     if (!Q_stricmp(client->pers.dm_primary, "sniper") && !(dmflags->integer & DF_WEAPON_NO_SNIPER)) {
         switch (nationality) {
@@ -12776,7 +12788,9 @@ void Player::UserSelectWeapon(bool bWait)
     }
 
     // Added in 2.30
-    if (g_target_game >= target_game_e::TG_MOHTT && dmflags->integer & DF_WEAPON_NO_RIFLE
+    // Changed in Reloaded: not for a bot, which waits
+    if (!(edict->r.svFlags & SVF_BOT) && g_target_game >= target_game_e::TG_MOHTT
+        && dmflags->integer & DF_WEAPON_NO_RIFLE
         && dmflags->integer & DF_WEAPON_NO_SNIPER && dmflags->integer & DF_WEAPON_NO_SMG
         && dmflags->integer & DF_WEAPON_NO_MG && dmflags->integer & DF_WEAPON_NO_ROCKET
         && dmflags->integer & DF_WEAPON_NO_SHOTGUN && !QueryLandminesAllowed()) {
