@@ -448,7 +448,15 @@ void CG_HudDrawElements()
             }
 
             if (cgi.HudDrawElements[i].bVirtualScreen) {
-                cgi.R_DrawString(pFont, cgi.LV_ConvertString(cgi.HudDrawElements[i].string), fX, fY, -1, virtualScale);
+                const char *pszString = cgi.LV_ConvertString(cgi.HudDrawElements[i].string);
+
+                // Added: the original stretches letters on a wide screen, the renderer doesn't:
+                // a centered text's middle stays where the original has it
+                if (cgi.HudDrawElements[i].iHorizontalAlign == HUD_ALIGN_X_CENTER
+                    && virtualScale[0] > virtualScale[1]) {
+                    fX += cgi.UI_FontStringWidth(pFont, pszString, -1) * (1.0 - virtualScale[1] / virtualScale[0]) / 2;
+                }
+                cgi.R_DrawString(pFont, pszString, fX, fY, -1, virtualScale);
             } else {
                 cgi.R_DrawString(
                     pFont,
