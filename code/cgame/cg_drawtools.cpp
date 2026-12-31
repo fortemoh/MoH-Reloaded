@@ -562,7 +562,7 @@ void CG_UpdateCountdown()
         return;
     }
 
-    if (cg.matchStartTime != -1) {
+    if (cg.matchStartTime >= 0) {
         if (cgs.gametype != GT_LIBERATION) {
             int iSecondsLeft, iMinutesLeft;
 
