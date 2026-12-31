@@ -121,7 +121,7 @@ static const struct objspawn_t {
     {"obj/obj_team2$cr", {2864, 2720, 0}, 225},
     {"obj/obj_team2$cr", {1808, 2976, 0}, 270},
     {"obj/obj_team2$cr", {2632, 2528, 0}, 90},
-    {"obj/obj_team2$cr", {2312, 2576, 0}, 90},
+    {"obj/obj_team2$cr", {2312, 2580, 0}, 90},
     {"obj/obj_team2$cr", {1792, 2616, 0}, 45},
     {"obj/obj_team4$downhotel", {-1376, 936, 248}, 90, TEAM_FREEFORALL},
     {"obj/obj_team4$downhotel", {-1064, 808, 168}, 90, TEAM_ALLIES},
