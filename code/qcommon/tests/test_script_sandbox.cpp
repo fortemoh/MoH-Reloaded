@@ -72,6 +72,11 @@ static void Stub_Say_f(void)
     g_ranCommands.push_back(std::string("say:") + Cmd_Args());
 }
 
+static void Stub_AddsEcho_f(void)
+{
+    Cbuf_AddText("echo __MAIN_OK__\n");
+}
+
 static void Stub_Disallowed_f(void)
 {
     g_disallowedRan++;
@@ -401,6 +406,28 @@ static void Test_ScriptCommandBuffer(void)
     Expect(!strcmp(Cvar_VariableString("scripttest1"), "yes"), "script wait holds script buffer only");
     Cbuf_ExecuteScript(500);
     Expect(!strcmp(Cvar_VariableString("scripttest1"), "after_wait"), "script buffer resumes after wait");
+
+    // The game's commands: neither held by a wait of the console's nor holding it, with what those add (vstr in front,
+    // loadlastgame behind)
+    g_mainEchoCount = 0;
+    Cvar_Set("scripttest2", "wait 500; echo __MAIN_OK__");
+    Cbuf_AddText("wait 1000; echo __MAIN_OK__\n");
+    Cbuf_Execute(0);
+    Cbuf_AddGameText("echo __MAIN_OK__; vstr scripttest2; echo __MAIN_OK__\n");
+    Cbuf_ExecuteGame(0);
+    Expect(g_mainEchoCount == 1, "a console wait doesn't hold the game's commands, theirs does");
+    Cbuf_ExecuteGame(500);
+    Expect(g_mainEchoCount == 3, "the game's commands go on after their wait");
+    Cbuf_Execute(1000);
+    Expect(g_mainEchoCount == 4, "and the console's after its own");
+    Cmd_AddCommand("adds_echo", Stub_AddsEcho_f);
+    Cbuf_AddText("wait 1000; echo __MAIN_OK__\n");
+    Cbuf_Execute(0);
+    Cbuf_AddGameText("adds_echo\n");
+    Cbuf_ExecuteGame(0);
+    Expect(g_mainEchoCount == 5, "what a game's command adds runs with it");
+    Cbuf_Execute(1000);
+    Expect(g_mainEchoCount == 6, "and the console's goes on");
 
     // Arithmetic / bitset boundary safety
     Cbuf_AddScriptText("add scripttest_num 3");

@@ -34,6 +34,7 @@ typedef struct {
 	byte	*data;
 	size_t	maxsize;
 	size_t	cursize;
+	int		wait;
 } cmd_t;
 
 typedef struct cmdalias_s {
@@ -42,12 +43,13 @@ typedef struct cmdalias_s {
 	const char *value;
 } cmdalias_t;
 
-int			cmd_wait;
 cmd_t		cmd_text;
 byte		cmd_text_buf[MAX_CMD_BUFFER];
-static		int			cmd_script_wait;
 static		cmd_t		cmd_script_text;
 static		byte		cmd_script_text_buf[MAX_CMD_BUFFER];
+static		cmd_t		cmd_game_text;
+static		byte		cmd_game_text_buf[MAX_CMD_BUFFER];
+static		cmd_t		*cmd_running = &cmd_text;	// whose commands run: what they add and their wait go to it
 static		cmdalias_t *cmd_alias;
 int			alias_count;
 
@@ -78,11 +80,11 @@ static int Cmd_ParseWait( void ) {
 }
 
 void Cmd_Wait_f( void ) {
-	cmd_wait = Cmd_ParseWait();
+	cmd_running->wait = Cmd_ParseWait();
 }
 
 void Cbuf_ResetWait( void ) {
-	cmd_wait = 0;
+	cmd_text.wait = 0;
 }
 
 
@@ -108,7 +110,12 @@ void Cbuf_Init (void)
 	cmd_script_text.data = cmd_script_text_buf;
 	cmd_script_text.maxsize = MAX_CMD_BUFFER;
 	cmd_script_text.cursize = 0;
-	cmd_script_wait = 0;
+	cmd_script_text.wait = 0;
+
+	cmd_game_text.data = cmd_game_text_buf;
+	cmd_game_text.maxsize = MAX_CMD_BUFFER;
+	cmd_game_text.cursize = 0;
+	cmd_game_text.wait = 0;
 }
 
 /*
@@ -119,7 +126,7 @@ Cbuf_ClearScript
 void Cbuf_ClearScript( void )
 {
 	cmd_script_text.cursize = 0;
-	cmd_script_wait = 0;
+	cmd_script_text.wait = 0;
 }
 
 static qboolean Cmd_ScriptCvarExists( const char *name )
@@ -163,7 +170,7 @@ void Cbuf_AddScriptText( const char *text )
 	cmd_script_text.data[cmd_script_text.cursize++] = '\n';
 }
 
-static void Cbuf_ExecuteQueue( cmd_t *buf, int *wait, int msec, void (*exec)(const char *) )
+static void Cbuf_ExecuteQueue( cmd_t *buf, int msec, void (*exec)(const char *) )
 {
 	int       i;
 	char     *text;
@@ -171,16 +178,16 @@ static void Cbuf_ExecuteQueue( cmd_t *buf, int *wait, int msec, void (*exec)(con
 	cmdScan_t scan = { qfalse, qfalse, 0 };
 
 	while ( buf->cursize ) {
-		if ( *wait ) {
-			if ( *wait == 1 ) {
-				*wait = 0;
+		if ( buf->wait ) {
+			if ( buf->wait == 1 ) {
+				buf->wait = 0;
 				return;
 			}
-			*wait -= msec;
-			if ( *wait > 0 ) {
+			buf->wait -= msec;
+			if ( buf->wait > 0 ) {
 				return;
 			}
-			*wait = 0;
+			buf->wait = 0;
 		}
 
 		text = (char *)buf->data;
@@ -214,7 +221,22 @@ Executes queued statements from the isolated map-script command buffer.
 */
 void Cbuf_ExecuteScript( int msec )
 {
-	Cbuf_ExecuteQueue( &cmd_script_text, &cmd_script_wait, msec, Cmd_ExecuteScriptString );
+	Cbuf_ExecuteQueue( &cmd_script_text, msec, Cmd_ExecuteScriptString );
+}
+
+// Adds command text at the end of a queue
+static void Cbuf_Append( cmd_t *buf, const char *text ) {
+	size_t l;
+
+	l = strlen (text);
+
+	if (buf->cursize + l >= buf->maxsize)
+	{
+		Com_Printf ("Cbuf_AddText: overflow\n");
+		return;
+	}
+	Com_Memcpy(&buf->data[buf->cursize], text, l);
+	buf->cursize += l;
 }
 
 /*
@@ -225,17 +247,18 @@ Adds command text at the end of the buffer, does NOT add a final \n
 ============
 */
 void Cbuf_AddText( const char *text ) {
-	size_t l;
-	
-	l = strlen (text);
+	Cbuf_Append( cmd_running, text );
+}
 
-	if (cmd_text.cursize + l >= cmd_text.maxsize)
-	{
-		Com_Printf ("Cbuf_AddText: overflow\n");
-		return;
-	}
-	Com_Memcpy(&cmd_text.data[cmd_text.cursize], text, l);
-	cmd_text.cursize += l;
+/*
+============
+Cbuf_AddGameText
+
+The game's own commands, the next map's for one: a wait of the console's doesn't hold them
+============
+*/
+void Cbuf_AddGameText( const char *text ) {
+	Cbuf_Append( &cmd_game_text, text );
 }
 
 
@@ -248,27 +271,28 @@ Adds a \n to the text
 ============
 */
 void Cbuf_InsertText( const char *text ) {
+	cmd_t	*buf = cmd_running;
 	size_t	len;
 	intptr_t	i;
 
 	len = strlen( text ) + 1;
-	if ( len + cmd_text.cursize > cmd_text.maxsize ) {
+	if ( len + buf->cursize > buf->maxsize ) {
 		Com_Printf( "Cbuf_InsertText overflowed\n" );
 		return;
 	}
 
 	// move the existing command text
-	for ( i = cmd_text.cursize - 1 ; i >= 0 ; i-- ) {
-		cmd_text.data[ i + len ] = cmd_text.data[ i ];
+	for ( i = buf->cursize - 1 ; i >= 0 ; i-- ) {
+		buf->data[ i + len ] = buf->data[ i ];
 	}
 
 	// copy the new text in
-	Com_Memcpy( cmd_text.data, text, len - 1 );
+	Com_Memcpy( buf->data, text, len - 1 );
 
 	// add a \n
-	cmd_text.data[ len - 1 ] = '\n';
+	buf->data[ len - 1 ] = '\n';
 
-	cmd_text.cursize += len;
+	buf->cursize += len;
 }
 
 
@@ -307,7 +331,21 @@ Cbuf_Execute
 void Cbuf_Execute (int msec)
 {
 	alias_count = 0;
-	Cbuf_ExecuteQueue( &cmd_text, &cmd_wait, msec, Cmd_ExecuteString );
+	cmd_running = &cmd_text; // (an error in the game's leaves it at that)
+	Cbuf_ExecuteQueue( &cmd_text, msec, Cmd_ExecuteString );
+}
+
+/*
+============
+Cbuf_ExecuteGame
+============
+*/
+void Cbuf_ExecuteGame( int msec )
+{
+	alias_count = 0;
+	cmd_running = &cmd_game_text;
+	Cbuf_ExecuteQueue( &cmd_game_text, msec, Cmd_ExecuteString );
+	cmd_running = &cmd_text;
 }
 
 
@@ -1156,9 +1194,9 @@ static void Cmd_ExecuteScriptString( const char *text )
 		return;
 	}
 
-	// Keep script waits isolated from the main command buffer's cmd_wait
+	// Keep script waits isolated from the main command buffer's
 	if ( !Q_stricmp( name, "wait" ) ) {
-		cmd_script_wait = Cmd_ParseWait();
+		cmd_script_text.wait = Cmd_ParseWait();
 		return;
 	}
 
