@@ -1628,6 +1628,45 @@ void Level::SetMap(const char *themapname)
     G_InitRealismAA();
 }
 
+/*
+====================
+Level::IsStockMap
+
+Added in Reloaded
+ Whether this is one of the game's multiplayer maps, and not another one under its name
+====================
+*/
+bool Level::IsStockMap() const
+{
+    // the checksums their files hold. Patch 1.11 has a new mohdm6
+    static const struct {
+        const char  *name;
+        unsigned int checksum;
+    } stockMaps[] = {
+        {"dm/mohdm1",     0x2142e795},
+        {"dm/mohdm2",     0x4bb05090},
+        {"dm/mohdm3",     0x35d08b70},
+        {"dm/mohdm4",     0xc94c43b7},
+        {"dm/mohdm5",     0x3c427d0f},
+        {"dm/mohdm6",     0x7d6dcb8b},
+        {"dm/mohdm6",     0x75ab7014},
+        {"dm/mohdm7",     0x175b7118},
+        {"obj/obj_team1", 0xa3a66364},
+        {"obj/obj_team2", 0x53a449dd},
+        {"obj/obj_team3", 0x47bc9f55},
+        {"obj/obj_team4", 0x2af0340d},
+    };
+    const unsigned int checksum = gi.Cvar_Get("sv_mapChecksum", "", 0)->integer;
+
+    for (const auto& stockMap : stockMaps) {
+        if (stockMap.checksum == checksum && !Q_stricmp(mapname, stockMap.name)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 void Level::LoadAllScripts(const char *name, const char *extension)
 {
     char **scriptFiles;

@@ -212,7 +212,7 @@ void G_SpawnMapFixes()
     // a fault of the script, not of a map: whatever g_mapfixes is
     const bool fixedMines = FixMinefields();
 
-    if (!g_mapfixes->integer) {
+    if (!g_mapfixes->integer || !level.IsStockMap()) {
         return;
     }
 

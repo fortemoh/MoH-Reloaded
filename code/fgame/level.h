@@ -300,6 +300,7 @@ public:
     void       LoadAllScripts(const char *name, const char *extension);
     void       Precache();
     void       SetMap(const char *themapname);
+    bool       IsStockMap() const; // Added in Reloaded
     void       FindTeams();
 
     void SpawnEntities(char *entities, int _svsTime_);

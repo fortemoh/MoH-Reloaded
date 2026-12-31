@@ -1095,7 +1095,8 @@ void DM_Manager::InitGame(void)
 
     // Added in Reloaded: the maps in dm_objspawns.h have these for both teams in free-for-all and team deathmatch,
     //  a training set (its name after a $) in any mode
-    if (g_gametype->integer == GT_FFA || g_gametype->integer == GT_TEAM || level.spawnpoint.length()) {
+    if (level.IsStockMap()
+        && (g_gametype->integer == GT_FFA || g_gametype->integer == GT_TEAM || level.spawnpoint.length())) {
         Container<PlayerStart *> allied, axis;
 
         for (const objspawn_t& objSpawn : objSpawns) {
