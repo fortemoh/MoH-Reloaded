@@ -170,6 +170,7 @@ DM_Team::DM_Team()
     m_wins_in_a_row      = 0;
     m_teamnumber         = -1;
     m_iKills             = 0;
+    m_iRoundKills        = 0;
     m_iDeaths            = 0;
     m_bHasSpawnedPlayers = false;
 }
@@ -244,6 +245,7 @@ void DM_Team::AddKills(Player *player, int numKills)
 
     if (m_teamnumber > TEAM_FREEFORALL) {
         m_iKills += numKills;
+        m_iRoundKills += numKills;
 
         if ((g_gametype->integer >= GT_TEAM_ROUNDS && g_gametype->integer <= GT_TOW)
             || g_gametype->integer == GT_LIBERATION) {
@@ -579,15 +581,8 @@ int DM_Team::NumLivePlayers(void) const
 
 int DM_Team::TotalPlayersKills(void) const
 {
-    Player *player;
-    int     iKills = 0;
-
-    for (int i = 1; i <= m_players.NumObjects(); i++) {
-        player = m_players.ObjectAt(i);
-        iKills += player->GetNumKills();
-    }
-
-    return iKills;
+    // Changed in Reloaded: the round's, whoever has left the team since
+    return m_iRoundKills;
 }
 
 bool DM_Team::IsEmpty(void) const
@@ -1685,6 +1680,9 @@ void DM_Manager::StartRound(void)
 
     m_fRoundEndTime = 0.0f;
     m_bRoundActive  = true;
+
+    m_team_allies.m_iRoundKills = 0;
+    m_team_axis.m_iRoundKills   = 0;
 
     // respawn all players
     for (i = 0, ent = g_entities; i < game.maxclients; i++, ent++) {
