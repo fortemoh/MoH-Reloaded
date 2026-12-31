@@ -342,8 +342,9 @@ cfencemask_t *CM_GetFenceMask( const char *szMaskName );
 qboolean CM_TraceThroughFence( traceWork_t *tw, cbrush_t *brush, cbrushside_t *side, float fTraceFraction );
 
 // cm_staticmodels.cpp
-// Added in Reloaded: a trace that weapon clip stops and player clip doesn't is a shot (MASK_SHOT and the like)
-#define	CM_IsShot( contents )	( ( ( contents ) & CONTENTS_WEAPONCLIP ) && !( ( contents ) & CONTENTS_PLAYERCLIP ) )
+// Added in Reloaded: a trace that weapon clip stops and player clip doesn't is a shot (MASK_SHOT and the like).
+// A grenade isn't: it bounces off the clip as compiled, where stock's lineups have it
+#define	CM_IsShot( contents )	( ( ( contents ) & CONTENTS_WEAPONCLIP ) && !( ( contents ) & ( CONTENTS_PLAYERCLIP | CONTENTS_GRENADE ) ) )
 void CMod_LoadStaticModels( gamelump_t *l );
 qboolean CM_NextShotSlice( const traceWork_t *tw, const cbrush_t *b, cshotslicebrush_t *slice );
 

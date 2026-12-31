@@ -929,10 +929,16 @@ void Projectile::Explode(Event *ev)
             vec3_t forward;
             AngleVectors(angles, forward, NULL, NULL);
             dir = forward;
+        } else if (g_protocol < protocol_e::PROTOCOL_MOHTA_MIN && (projFlags & P_BOUNCE_TOUCH)) {
+            // Removed in 2.0
+            //  A grenade goes off 36 units back along its path
+            // Fixed in Reloaded
+            //  Not when a floor or a closed door it has just bounced off is in between
+            const Vector back = origin - dir * 36;
+            if (G_SightTrace(origin, vec_zero, vec_zero, back, this, NULL, MASK_EXPLOSION, false, "Projectile::Explode")) {
+                setOrigin(back);
+            }
         }
-        // Fixed in OPM
-        //  Not 36 units back along the path as in 1.11: a grenade that has just
-        //  bounced went off under the floor or behind a closed door
         v = origin;
 
         ExplosionAttack(v, owner, explosionmodel, dir, ignoreEnt, 1.0f, weap, m_bHurtOwnerOnly, flatDamage);
@@ -1974,7 +1980,7 @@ Projectile *ProjectileAttack(
     proj->setAngles(proj->angles);
     proj->setSolidType(SOLID_BBOX);
 
-    proj->edict->clipmask = MASK_PROJECTILE;
+    proj->edict->clipmask = (proj->projFlags & P_BOUNCE_TOUCH) ? MASK_GRENADE : MASK_PROJECTILE;
 
     proj->setSize(proj->mins, proj->maxs);
     proj->setOrigin(start);
