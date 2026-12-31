@@ -460,10 +460,13 @@ void G_PickBotWeapon(Player *bot)
         }
     }
 
-    Event event(EV_Player_PrimaryDMWeapon);
-    event.AddString(weapons[num % weapons.NumObjects()]);
+    // a random one first: it stays when dmflags bans the bot's own
+    for (const char *weapon : {"auto", weapons[num % weapons.NumObjects()].c_str()}) {
+        Event event(EV_Player_PrimaryDMWeapon);
+        event.AddString(weapon);
 
-    bot->ProcessEvent(event);
+        bot->ProcessEvent(event);
+    }
 }
 
 /*
