@@ -908,6 +908,7 @@ static void Comp_Weapons(const char *inHand, int gametype)
         comp.primary[0] = comp.sidearm[0] = comp.pending[0] = 0;
         comp.loaded[0] = comp.loaded[1] = -1;
         comp.follow                     = follow;
+        comp.charging                   = qfalse;
         comp.nationKnown                = qfalse;
     }
     // whose pistol and grenades they carry. In the campaign, which gives either side's, the gun in hand tells. Else a
