@@ -947,14 +947,42 @@ The server names the winners' picture in g_scoreboardpicover (the cgame's
 cg_scoreboardpicover) from a round's end to the next round (cleared at the
 level's restart): the emblem, "<TEAM> WIN THE ROUND" (THE MATCH at the
 intermission and in team deathmatch, where a win ends the match) and the
-teams' score, Allies' first as everywhere else, under it
+teams' score, Allies' first as everywhere else, under it. A draw has no
+picture, only the server's centre print: "ROUND DRAW" on the scoreboard
 
 ====================================================================
 */
 
 static const float EX_BANNER_Y = 254.0f; // its top over the game (its middle at 300)
 
-// the winners (0 Allies, 1 Axis), -1 none
+static const int EX_DRAW = 2; // EX_Winner's, when nobody won
+static bool      ex_draw;     // the last centre print told a draw
+
+// what the server's centre print says of the winners, or of a draw
+static const char *EX_Say(int winner)
+{
+    static const char *const say[2][3] = {
+        {"Allies win!", "Axis win!", "It's a draw!"},
+        {"Allies Win!", "Axis Win!", "It's a Draw!"}
+    };
+
+    return say[com_protocol->integer >= PROTOCOL_MOHTA_MIN][winner];
+}
+
+static int EX_Gametype(void)
+{
+    return atoi(Info_ValueForKey(CL_ConfigString(CS_SERVERINFO), "g_gametype"));
+}
+
+void UI_Extras_CenterPrint(const char *text)
+{
+    const char *say = EX_Say(EX_DRAW);
+
+    // (in a mode with rounds: a mod may say it in another)
+    ex_draw = (Q_stristr(text, say) || Q_stristr(text, Sys_LV_CL_ConvertString(say))) && EX_Gametype() >= GT_TEAM_ROUNDS;
+}
+
+// the winners (0 Allies, 1 Axis), EX_DRAW (while its scores show), -1 none
 static int EX_Winner(void)
 {
     static cvar_t *cv;
@@ -967,13 +995,16 @@ static int EX_Winner(void)
         read   = cv->modificationCount;
         winner = strstr(cv->string, "allieswin") ? 0 : strstr(cv->string, "axiswin") ? 1 : -1;
     }
+    if (winner < 0 && ex_draw && (cl.snap.ps.pm_flags & PMF_INTERMISSION) && UI_ScoreboardShown()) {
+        return EX_DRAW;
+    }
     return winner;
 }
 
 static bool EX_MatchWon(void)
 {
     return (cl.snap.valid && PM_MATCH_OVER(cl.snap.ps.pm_flags))
-        || atoi(Info_ValueForKey(CL_ConfigString(CS_SERVERINFO), "g_gametype")) == GT_TEAM;
+        || EX_Gametype() == GT_TEAM;
 }
 
 // the score line ("" none)
@@ -989,6 +1020,9 @@ static const char *EX_Score(void)
 
 static const char *EX_BannerText(int winner, bool match)
 {
+    if (winner == EX_DRAW) {
+        return "ROUND DRAW";
+    }
     return winner ? (match ? "AXIS WIN THE MATCH" : "AXIS WIN THE ROUND") : (match ? "ALLIES WIN THE MATCH" : "ALLIES WIN THE ROUND");
 }
 
@@ -1009,18 +1043,21 @@ int UI_Extras_BannerKey(void)
 }
 
 // drawn with its top at y, across the middle (as wide as its line, the
-// emblem in front)
+// winners' emblem in front)
 static void EX_Banner(const rlView_t& v, int winner, float y)
 {
     const std::string score = EX_Score();
     const char       *text  = EX_BannerText(winner, EX_MatchWon());
     const float       icon = 38.0f, tw = RL_TextW(v, text, 34, true);
-    const float       bw = tw + icon + 14 + 48, bh = score.empty() ? 56.0f : UI_BANNER_H;
+    const float       tx = winner == EX_DRAW ? 24.0f : 24 + icon + 14; // the line's left
+    const float       bw = tx + tw + 24, bh = score.empty() ? 56.0f : UI_BANNER_H;
     const float       x  = floorf((v.dw - bw) * 0.5f);
 
     EX_EdgedBox(v, x, y, bw, bh, 1.0f);
-    RL_TeamIcon(v, winner, x + 24 + icon * 0.5f, y + 28, icon);
-    RL_Text(v, x + 24 + icon + 14, y + 28, text, 34, EX_TEXT, true, RL_LEFT, 0, RL_MID);
+    if (winner != EX_DRAW) {
+        RL_TeamIcon(v, winner, x + 24 + icon * 0.5f, y + 28, icon);
+    }
+    RL_Text(v, x + tx, y + 28, text, 34, EX_TEXT, true, RL_LEFT, 0, RL_MID);
     if (!score.empty()) {
         RL_Text(v, v.dw * 0.5f, y + 70, score.c_str(), 24, EX_Accent(), false, RL_CENTER, 0, RL_MID);
     }
@@ -1117,13 +1154,11 @@ void UI_Extras_Print(const char *text, float alpha, int x, int y)
     if (lines.empty()) {
         return;
     }
-    if (x == -2 && lines.size() == 1) {
-        const int winner = EX_Winner();
-        const bool bTA = com_protocol->integer >= PROTOCOL_MOHTA_MIN;
-        const char *say = winner ? (bTA ? "Axis Win!" : "Axis win!") : (bTA ? "Allies Win!" : "Allies win!");
+    if (x == -2 && lines.size() == 1 && EX_Winner() >= 0) {
+        const char *say  = EX_Say(EX_Winner());
         const char *line = lines[0].text.c_str();
 
-        if (winner >= 0 && (!Q_stricmp(line, say) || !Q_stricmp(line, Sys_LV_CL_ConvertString(say)))) {
+        if (!Q_stricmp(line, say) || !Q_stricmp(line, Sys_LV_CL_ConvertString(say))) {
             return;
         }
     }

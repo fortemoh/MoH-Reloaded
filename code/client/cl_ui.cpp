@@ -2614,6 +2614,7 @@ void UI_ClearCenterPrint(void)
 {
     if (view3d) {
         view3d->ClearCenterPrint();
+        UI_Extras_CenterPrint("");
     }
 }
 
@@ -2625,6 +2626,7 @@ UI_UpdateCenterPrint
 void UI_UpdateCenterPrint(const char *s, float alpha)
 {
     view3d->UpdateCenterPrint(s, alpha);
+    UI_Extras_CenterPrint(s);
 }
 
 /*
