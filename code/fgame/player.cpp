@@ -9104,8 +9104,11 @@ void Player::InitDeathmatch(void)
         if (AllowTeamRespawn()) {
             EndSpectator();
 
-            if (dmManager.GetMatchStartTime() > 0.0f && !dmManager.AllowRespawn() && g_allowjointime->value > 0.0f
-                && (level.time - dmManager.GetMatchStartTime()) > g_allowjointime->value) {
+            // Changed in Reloaded: also once the round is ending, as they could change who wins it
+            if (dmManager.GetMatchStartTime() > 0.0f && !dmManager.AllowRespawn()
+                && (!dmManager.RoundActive()
+                    || (g_allowjointime->value > 0.0f
+                        && (level.time - dmManager.GetMatchStartTime()) > g_allowjointime->value))) {
                 m_bTempSpectator = true;
             }
 
