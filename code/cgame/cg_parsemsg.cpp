@@ -1730,7 +1730,7 @@ void CG_ParseCGMessage_ver_15()
 
                 // Added in the Metal port
                 //  cg_tauntsounds 0: another player's taunt isn't played (nor its file opened); one's own is
-                bPlay = cg_tauntsounds->integer || (cg.snap && iInfo == cg.snap->ps.clientNum);
+                bPlay = cg_tauntsounds->integer || iInfo == cg.clientNum;
 
                 if (bPlay && bLocal) {
                     current_entity_number = iInfo;
@@ -2140,7 +2140,7 @@ void CG_ParseCGMessage_ver_6()
 
                 // Added in the Metal port
                 //  cg_tauntsounds 0: another player's taunt isn't played (nor its file opened); one's own is
-                bPlay = cg_tauntsounds->integer || (cg.snap && iInfo == cg.snap->ps.clientNum);
+                bPlay = cg_tauntsounds->integer || iInfo == cg.clientNum;
 
                 if (bPlay && iLarge) {
                     current_entity_number = iInfo;
