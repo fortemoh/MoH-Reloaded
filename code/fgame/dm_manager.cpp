@@ -1125,13 +1125,14 @@ void DM_Manager::InitGame(void)
 
     if (level.IsStockMap() && (g_gametype->integer == GT_FFA || g_gametype->integer == GT_TEAM || training)) {
         const char *const        map = training ? level.current_map : level.mapname.c_str();
-        Container<PlayerStart *> allied, axis;
+        Container<PlayerStart *> allied, axis, all;
 
         for (const objspawn_t& objSpawn : objSpawns) {
             if (!Q_stricmp(map, objSpawn.map)) {
                 PlayerStart *const spawnpoint = new PlayerDeathmatchStart;
                 spawnpoint->setOrigin(objSpawn.origin);
                 spawnpoint->setAngles(Vector(0, objSpawn.yaw, 0));
+                all.AddObject(spawnpoint);
 
                 const bool shared = g_gametype->integer == GT_FFA || objSpawn.team == TEAM_NONE;
                 if (shared || objSpawn.team == TEAM_ALLIES) {
@@ -1144,8 +1145,9 @@ void DM_Manager::InitGame(void)
         }
 
         if (allied.NumObjects()) {
-            m_team_allies.m_spawnpoints = allied;
-            m_team_axis.m_spawnpoints   = axis;
+            m_team_allies.m_spawnpoints     = allied;
+            m_team_axis.m_spawnpoints       = axis;
+            m_team_freeforall.m_spawnpoints = all;
 
             // a training set has no doors, nor has obj_team2. A door that's gone leaves its area portal open
             if (training || !Q_stricmp(level.mapname, "obj/obj_team2")) {
@@ -1173,6 +1175,7 @@ void DM_Manager::InitGame(void)
             if (!Q_stricmp(classname, "info_player_allied") || !Q_stricmp(classname, "info_player_axis")) {
                 m_team_allies.m_spawnpoints.AddObject(static_cast<PlayerStart *>(ent));
                 m_team_axis.m_spawnpoints.AddObject(static_cast<PlayerStart *>(ent));
+                m_team_freeforall.m_spawnpoints.AddObject(static_cast<PlayerStart *>(ent));
             }
         }
     }
