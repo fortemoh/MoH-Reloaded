@@ -3665,10 +3665,12 @@ static void RL_SbTow(const rlView_t& v, float x, float y, float w, const std::st
     }
 }
 
-// the spectators' names wrapped to w: every one, on as many lines as it takes
-static std::vector<std::string> RL_SpecLines(const rlView_t& v, float w, const std::vector<rlPlayer_t>& names)
+// the spectators' names wrapped to w, on so many lines at most: past them "+ N more"
+static std::vector<std::string>
+RL_SpecLines(const rlView_t& v, float w, const std::vector<rlPlayer_t>& names, size_t most)
 {
     std::vector<std::string> lines;
+    std::vector<size_t>      ends; // the names up to each line's last
     std::string              cur;
     float                    cw = 0;
 
@@ -3677,6 +3679,7 @@ static std::vector<std::string> RL_SpecLines(const rlView_t& v, float w, const s
 
         if (!cur.empty() && cw + nw > w - 8) {
             lines.push_back(cur);
+            ends.push_back(&p - names.data());
             cur.clear();
             cw = 0;
         }
@@ -3688,6 +3691,22 @@ static std::vector<std::string> RL_SpecLines(const rlView_t& v, float w, const s
     }
     if (!cur.empty()) {
         lines.push_back(cur);
+    }
+    if (lines.size() > most) {
+        const size_t first = most > 1 ? ends[most - 2] : 0;
+        size_t       end   = ends[most - 1];
+
+        // the last line's names, fewer until what's left out fits after them
+        do {
+            cur.clear();
+            for (size_t i = first; i < end; i++) {
+                cur += va("%s  \xb7  ", names[i].name);
+            }
+            cur += va("+ %d more", (int)(names.size() - end));
+        } while (RL_TextW(v, cur.c_str(), RL_SbSmall(v), false) > w - 8 && end-- > first);
+
+        lines.resize(most);
+        lines.back() = cur;
     }
     return lines;
 }
@@ -3710,8 +3729,6 @@ void UIReloadedMenu::DrawScoreboard(const rlView_t& v, const rlInfo_t& in)
     // the rows' left: right of the badges (FFA: none)
     const float rx = x + RL_SB_PAD + (ffa ? 0.0f : RL_SB_SIDE), rw = x + w - RL_SB_PAD - rx;
     const float              lead  = RL_TextW(v, "Spectating", sm, true) + 16;
-    std::vector<std::string> spec  =RL_SpecLines(v, w - 2 * RL_SB_PAD - lead, in.spectators);
-    const float              specH = spec.empty() ? 0.0f : 10 + 24.0f * spec.size();
     const float              banner = UI_Extras_BannerHeight(), over = banner > 0.0f ? banner + 16.0f : 0.0f;
     std::string              tow[2][5], objs[2];
     const int                towN = in.gametype == GT_TOW ? RL_TowObjectives(tow) : 0;
@@ -3749,19 +3766,30 @@ void UIReloadedMenu::DrawScoreboard(const rlView_t& v, const rlInfo_t& in)
     }
 
     const int   n[2]  = {(int)lists[0].size(), (int)lists[1].size()};
-    const float fixed = RL_SB_HEAD + towH + RL_SB_LABELS + (nl - 1) * RL_SB_GAP + RL_SB_PAD + specH;
-    const float avail = v.dh - edge - low - over - fixed - objH[0] - objH[1];
+    const float bare  = RL_SB_HEAD + towH + RL_SB_LABELS + (nl - 1) * RL_SB_GAP + RL_SB_PAD;
+    const float room  = v.dh - edge - low - over - bare - objH[0] - objH[1];
+    // the spectators' lines: what the players' rows at their smallest and the badges leave, one at least
+    const float rows  = Q_max(ffa ? 0.0f : RL_SB_BADGE - objH[0], n[0] * RL_SB_ROWPX / v.s)
+                      + Q_max(ffa ? 0.0f : RL_SB_BADGE - objH[1], n[1] * RL_SB_ROWPX / v.s);
+    const int   most  = Q_max(1, (int)((room - rows - 10) / 24));
+    const std::vector<std::string> spec = RL_SpecLines(v, w - 2 * RL_SB_PAD - lead, in.spectators, most);
+    const float specH = spec.empty() ? 0.0f : 10 + 24.0f * spec.size();
+    const float fixed = bare + specH;
+    const float avail = room - specH;
     int         cap, m[2], shown[2];
-    float       sect[2], extra = 0;
-    // the rows' height, again less what a short team's badge takes past its rows
+    float       sect[2], last;
+    // the rows' height, again less what a short team's badge takes past its rows, which is more the lower they are
     float       rh = RL_SbRowH(v, avail, n[0] + n[1], &cap);
 
-    for (int k = 0; k < 2 && !ffa; k++) {
-        extra += Q_max(0.0f, RL_SB_BADGE - objH[k] - Q_min(n[k], cap) * rh);
-    }
-    if (extra > 0.0f) {
-        rh = RL_SbRowH(v, avail - extra, n[0] + n[1], &cap);
-    }
+    do {
+        float extra = 0;
+
+        for (int k = 0; k < 2 && !ffa; k++) {
+            extra += Q_max(0.0f, RL_SB_BADGE - objH[k] - Q_min(n[k], cap) * rh);
+        }
+        last = rh;
+        rh   = RL_SbRowH(v, avail - extra, n[0] + n[1], &cap);
+    } while (last - rh > 0.01f);
     // the rows shared out: each team up to half, the rest to whichever needs it; a team over its share shows one
     // player fewer, the line "+ N more" in the last row
     m[0] = Q_min(n[0], Q_max(cap / 2, cap - n[1]));
