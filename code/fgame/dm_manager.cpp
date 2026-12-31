@@ -1154,6 +1154,13 @@ void DM_Manager::InitGame(void)
                     door->PostEvent(EV_Remove, 0);
                 }
             }
+
+            // nor has obj_team1 its one trigger_multiple, which tells everyone of an ally near the gun
+            if (!Q_stricmp(level.mapname, "obj/obj_team1")) {
+                if (Entity *const trigger = G_FindClass(NULL, "trigger_multiple")) {
+                    trigger->PostEvent(EV_Remove, 0);
+                }
+            }
         }
     }
 
