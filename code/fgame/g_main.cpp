@@ -2116,6 +2116,8 @@ void G_ExitLevel(void)
             int            pos;
             char          *list = strdup(sv_maplist->string);
 
+            Com_BackslashToSlash(list); // as the map's name has them
+
             for (char *map = strtok(list, seps); map; map = strtok(NULL, seps)) {
                 maps.AddObject(map);
             }

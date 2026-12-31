@@ -305,7 +305,7 @@ Restart the server on a different map
 ==================
 */
 static void SV_GameMap_f( void ) {
-	const char	*map;
+	char		map[ MAX_QPATH ];
 	qboolean	bTransition;
 
 	if( Cmd_Argc() != 2 ) {
@@ -313,7 +313,8 @@ static void SV_GameMap_f( void ) {
 		return;
 	}
 
-	map = Cmd_Argv( 1 );
+	Q_strncpyz( map, Cmd_Argv( 1 ), sizeof( map ) );
+	Com_BackslashToSlash( map ); // Added in Reloaded: as "map" does
 	Com_DPrintf( "SV_GameMap(%s)\n", map );
 
 	// Added in Reloaded: a match goes on, as with "map". The campaign ends with a map that isn't there, as ever
