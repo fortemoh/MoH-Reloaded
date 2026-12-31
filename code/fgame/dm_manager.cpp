@@ -1501,7 +1501,9 @@ bool DM_Manager::PlayerHitScoreLimit(void)
     }
 
     for (int i = 1; i <= PlayerCount(); i++) {
-        if (m_players.ObjectAt(i)->GetNumKills() >= fraglimit->integer) {
+        // Changed in Reloaded: a spectator keeps their kills, but isn't in the match
+        if (m_players.ObjectAt(i)->GetTeam() != TEAM_SPECTATOR
+            && m_players.ObjectAt(i)->GetNumKills() >= fraglimit->integer) {
             return true;
         }
     }

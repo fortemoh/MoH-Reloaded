@@ -1809,7 +1809,7 @@ void G_ClientEndServerFrames(void)
 
     // FFA top score once per frame — UpdateStats reads level.highestScore
     if (g_gametype->integer < GT_TEAM) {
-        int bestKills = -9999;
+        const Player *best = NULL;
 
         for (i = 0; i < game.maxclients; i++) {
             ent = g_entities + i;
@@ -1818,12 +1818,13 @@ void G_ClientEndServerFrames(void)
             }
 
             Player *p = static_cast<Player *>(ent->entity);
-            if (p->GetNumKills() > bestKills) {
-                bestKills = p->GetNumKills();
+            // Changed in Reloaded: not a spectator's, who keeps their kills
+            if (p->GetTeam() != TEAM_SPECTATOR && (!best || p->GetNumKills() > best->GetNumKills())) {
+                best = p;
             }
         }
 
-        level.highestScore = bestKills;
+        level.highestScore = best ? best->GetNumKills() : 0;
     }
 
     // calc the player views now that all pushing
