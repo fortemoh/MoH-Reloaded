@@ -843,7 +843,8 @@ void NavigationMap::LoadWorldMap(const char *mapname)
         ClearNavigation();
     }
 
-    if (!sv_maxbots->integer) {
+    // Changed in Reloaded: shared bots don't need slots of their own
+    if (!sv_maxbots->integer && !sv_sharedbots->integer) {
         gi.Printf("No bots, skipping navigation\n");
         return;
     }
