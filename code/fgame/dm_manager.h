@@ -166,6 +166,7 @@ private:
     float m_fRoundEndTime;
 
     bool m_bAllowRespawns;
+    bool m_bTrainingSet; // Added in Reloaded: the map is one in dm_objspawns.h
     bool m_bRoundBasedGame;
     bool m_bIgnoringClockForBomb;
     int  m_iTeamWin;
@@ -256,6 +257,7 @@ public:
 
     DM_Team *GetTeamAllies(void);
     DM_Team *GetTeamAxis(void);
+    bool     IsTrainingSet() const { return m_bTrainingSet; } // Added in Reloaded
 
     float GetMatchStartTime(void);
     void  StopTeamRespawn(eController controller);
