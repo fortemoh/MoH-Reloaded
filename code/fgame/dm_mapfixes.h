@@ -11,9 +11,13 @@ or (at your option) any later version.
 ===========================================================================
 */
 
-// dm_mapfixes.h: places outside the stock multiplayer maps that players get to (g_mapfixes)
+// dm_mapfixes.h: places outside the stock multiplayer maps that players get to (g_mapfixes), and mines
 
 #pragma once
 
+class Entity;
+
+void G_SpawnMines();
 void G_SpawnMapFixes();
+bool G_TakeOverMines(Entity *trigger);
 bool G_IsStockScript(const char *name, long size, int crc);

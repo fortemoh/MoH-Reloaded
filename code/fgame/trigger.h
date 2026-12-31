@@ -157,7 +157,6 @@ public:
 
     // Added in Reloaded
     //====
-    void SetOwnMines();
     void StepOnMine(Entity *other);
     void BlowUpMine(Event *ev);
     //====

@@ -156,54 +156,76 @@ bool G_IsStockScript(const char *name, long size, int crc)
     return stock;
 }
 
+// whether the map has the game's own global/minefield.scr
+static bool stockMinefieldScript;
+
 /*
 ====================
-FixMinefields
+G_TakeOverMines
 
 The script blows up one player half a second to a second after their first
 step, and only looks for the next one 3 seconds later: whoever follows them
 runs through. The trigger does it instead, and the script's thread goes: whatever
 else waits for the trigger, a mod's thread, still hears of it. Mines that another
-script handles, a mod's or the map's own, stay with it. Returns whether the map
-has any of the script's
+script handles, a mod's or the map's own, stay with it. Returns whether the
+trigger's mines were the script's
 ====================
 */
-static bool FixMinefields()
+bool G_TakeOverMines(Entity *trigger)
 {
-    bool fixed = false;
+    const ConList *const threads = trigger->m_NotifyList ? trigger->m_NotifyList->findKeyValue(STRING_TRIGGER) : NULL;
+    bool                 taken   = false;
 
-    if (!G_IsStockScript("global/minefield.scr", 3017, 0xf62b)) {
+    if (!threads || !stockMinefieldScript) {
         return false;
     }
 
-    for (gentity_t *edict = active_edicts.next; edict != &active_edicts; edict = edict->next) {
-        if (!edict->entity->isSubclassOf(TriggerAll) || !edict->entity->m_NotifyList) {
-            continue;
-        }
+    // a copy: a thread that goes takes itself off the trigger's list
+    const ConList waiting = *threads;
 
-        TriggerAll *const    trigger = static_cast<TriggerAll *>(edict->entity);
-        const ConList *const threads = trigger->m_NotifyList->findKeyValue(STRING_TRIGGER);
+    for (int i = 1; i <= waiting.NumObjects(); i++) {
+        Listener *const thread = waiting.ObjectAt(i);
 
-        if (!threads) {
-            continue;
-        }
-
-        // a copy: a thread that goes takes itself off the trigger's list
-        const ConList waiting = *threads;
-
-        for (int i = 1; i <= waiting.NumObjects(); i++) {
-            Listener *const thread = waiting.ObjectAt(i);
-
-            if (thread && thread->isSubclassOf(ScriptThread)
-                && static_cast<ScriptThread *>(thread)->FileName() == "global/minefield.scr") {
-                delete thread;
-                trigger->SetOwnMines();
-                fixed = true;
-            }
+        if (thread && thread->isSubclassOf(ScriptThread)
+            && static_cast<ScriptThread *>(thread)->FileName() == "global/minefield.scr") {
+            delete thread;
+            taken = true;
         }
     }
 
-    return fixed;
+    return taken;
+}
+
+static bool AreMapFixesOn()
+{
+    return g_gametype->integer != GT_SINGLE_PLAYER && g_mapfixes->integer && level.IsStockMap();
+}
+
+/*
+====================
+G_SpawnMines
+
+On every start of the map, before its script: whenever that starts the game's
+mines, these are among them. Their origin is the map's, as that of its own is
+====================
+*/
+void G_SpawnMines()
+{
+    stockMinefieldScript = G_IsStockScript("global/minefield.scr", 3017, 0xf62b);
+
+    if (!AreMapFixesOn() || !stockMinefieldScript) {
+        return;
+    }
+
+    for (const mapBox_t& box : mines) {
+        if (!Q_stricmp(level.mapname, box.map)) {
+            TriggerAll *const minefield = new TriggerAll;
+
+            // the name is what the script goes by, and tells bots to stay away
+            minefield->SetTargetName("minefield");
+            SetBox(minefield, box, vec_zero);
+        }
+    }
 }
 
 /*
@@ -215,14 +237,7 @@ On every start of the map, after its own script has made its things
 */
 void G_SpawnMapFixes()
 {
-    if (g_gametype->integer == GT_SINGLE_PLAYER) {
-        return;
-    }
-
-    // a fault of the script, not of a map: whatever g_mapfixes is
-    const bool fixedMines = FixMinefields();
-
-    if (!g_mapfixes->integer || !level.IsStockMap()) {
+    if (!AreMapFixesOn()) {
         return;
     }
 
@@ -244,17 +259,6 @@ void G_SpawnMapFixes()
             // clients, stock ones too, stop at it before the server's answer
             wall->edict->r.svFlags |= SVF_SENDPVS;
             SetBox(wall, box, Vector((box.mins[0] + box.maxs[0]) / 2, (box.mins[1] + box.maxs[1]) / 2, box.mins[2]));
-        }
-    }
-
-    for (const mapBox_t& box : mines) {
-        if (fixedMines && !Q_stricmp(map, box.map)) {
-            TriggerAll *const minefield = new TriggerAll;
-
-            // the name tells bots to stay away
-            minefield->SetTargetName("minefield");
-            minefield->SetOwnMines();
-            SetBox(minefield, box, box.mins);
         }
     }
 }
