@@ -431,12 +431,19 @@ unsigned int G_GetBotId(gentity_t *e) {
     return sv_sharedbots->integer ? clientNum : clientNum - maxclients->integer;
 }
 
+// the bots' places in their team's list of weapons (G_PickBotWeapon)
+static struct {
+    SafePtr<Player> bot;
+    teamtype_t      team;
+    int             place;
+} botWeapons[MAX_CLIENTS];
+
 /*
 ===========
 G_PickBotWeapon
 
 Give the bot its gun from its team's list: the team's bots take
-the next one each, and the list starts over after the last
+the next one each that no other has, and the list starts over after the last
 ============
 */
 void G_PickBotWeapon(Player *bot)
@@ -444,7 +451,8 @@ void G_PickBotWeapon(Player *bot)
     const cvar_t  *list = bot->GetTeam() == TEAM_AXIS ? g_bot_weapons_axis : g_bot_weapons_allies;
     char          *data = list->string;
     Container<str> weapons;
-    int            num = 0;
+    bool           taken[MAX_CLIENTS] = {};
+    int            num                = 0;
 
     for (const char *weapon = COM_Parse(&data); *weapon; weapon = COM_Parse(&data)) {
         weapons.AddObject(weapon);
@@ -454,11 +462,18 @@ void G_PickBotWeapon(Player *bot)
         return;
     }
 
-    for (gentity_t *ent = g_entities; ent != bot->edict; ent++) {
-        if (G_IsBot(ent) && static_cast<Player *>(ent->entity)->GetTeam() == bot->GetTeam()) {
-            num++;
+    for (const auto& other : botWeapons) {
+        // (one that has left the team for another keeps its place in the list until it spawns there)
+        if (other.bot && other.bot != bot && other.team == bot->GetTeam() && other.bot->GetTeam() == bot->GetTeam()) {
+            taken[other.place] = true;
         }
     }
+
+    while (taken[num]) {
+        num++;
+    }
+
+    botWeapons[bot->entnum] = {bot, bot->GetTeam(), num};
 
     // a random one first: it stays when dmflags bans the bot's own
     for (const char *weapon : {"auto", weapons[num % weapons.NumObjects()].c_str()}) {
