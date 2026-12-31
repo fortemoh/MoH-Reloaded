@@ -1533,8 +1533,6 @@ bool Level::Spawned(void)
     return !WaitTillDefined(STRING_SPAWN);
 }
 
-static bool WithoutObjectives();
-
 void Level::ServerSpawned(void)
 {
     int        i;
@@ -1567,7 +1565,7 @@ void Level::ServerSpawned(void)
 
         // Added in Reloaded: opening the way up obj_team3's beach is a step to its objectives, and the game's script
         //  moves both teams' spawns on then. Without objectives they stay put; the way still opens
-        m_bSpawnsKept = WithoutObjectives() && m_bStockObjectives && !Q_stricmp(mapname, "obj/obj_team3");
+        m_bSpawnsKept = IsWithoutObjectives() && m_bStockObjectives && !Q_stricmp(mapname, "obj/obj_team3");
 
         // Added in Reloaded: before the navigation, for bots to know of the walls
         G_SpawnMapFixes();
@@ -2292,24 +2290,26 @@ void Level::EventGetDMRespawning(Event *ev)
 }
 
 // Added in Reloaded: whether one of the game's objective maps is played without its objectives, in free-for-all or team
-//  deathmatch: their scripts set up rounds in any mode. Another map's script may have a mode of its own, and keeps it
-static bool WithoutObjectives()
+//  deathmatch: their scripts set up rounds in any mode. Another map's script may have a mode of its own, and keeps it.
+//  Round-based too, with the map's own script: a mod's may have rounds of its own
+bool Level::IsWithoutObjectives() const
 {
-    return (g_gametype->integer == GT_FFA || g_gametype->integer == GT_TEAM) && !Q_stricmpn(level.mapname, "obj/", 4)
-        && level.IsStockMap();
+    if (g_gametype->integer == GT_TEAM_ROUNDS) {
+        return m_bStockObjectives;
+    }
+
+    return (g_gametype->integer == GT_FFA || g_gametype->integer == GT_TEAM) && !Q_stricmpn(mapname, "obj/", 4)
+        && IsStockMap();
 }
 
 // Added in Reloaded: whether what a script asks for is part of the objectives of a map that's played without them.
-//  Round-based too, for the map's own script: any other, a mod's for the map or beside it, may have rounds of its own
+//  Round-based, only the map's own does: any other, beside it, may have rounds of its own
 static bool IsForObjectives()
 {
-    if (g_gametype->integer == GT_TEAM_ROUNDS) {
-        ScriptThread *const thread = Director.CurrentThread();
+    ScriptThread *const thread = Director.CurrentThread();
 
-        return level.m_bStockObjectives && thread && !str::icmp(thread->FileName(), level.m_mapscript);
-    }
-
-    return WithoutObjectives();
+    return level.IsWithoutObjectives()
+        && (g_gametype->integer != GT_TEAM_ROUNDS || (thread && !str::icmp(thread->FileName(), level.m_mapscript)));
 }
 
 void Level::EventSetDMRespawning(Event *ev)
