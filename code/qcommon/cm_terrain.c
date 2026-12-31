@@ -607,8 +607,8 @@ float CM_CheckTerrainTriSphere(pointtrace_t *pt, float x0, float y0, int iPlane)
             fSpherePlane = 0;
         }
     } else {
-        if (d1 > -sphere.radius) {
-            // already touching it, and on the way out
+        if (d1 > -sphere.radius || (pt->tw->contents & CONTENTS_GRENADE)) {
+            // already touching it, and on the way out; stock never tests that
             return pt->tw->trace.fraction;
         }
 
@@ -630,10 +630,13 @@ float CM_CheckTerrainTriSphere(pointtrace_t *pt, float x0, float y0, int iPlane)
     //  the end, one whole move too far, and where the sphere stops short
     //  of the plane, so a grenade could miss the triangle it hits and go
     //  through the terrain. Leaving, which stock doesn't test, keeps its
-    //  own point.
+    //  own point. Grenades keep stock's, as lineups count on their bounces:
+    //  G_PushEntity catches those that would go through.
     //
     fContact = fSpherePlane;
-    if (d1 > d2) { // enter
+    if (pt->tw->contents & CONTENTS_GRENADE) {
+        fContact += 1;
+    } else if (d1 > d2) { // enter
         fContact = Com_Clamp(0, 1, (d1 - sphere.radius) / (d1 - d2));
     }
 
