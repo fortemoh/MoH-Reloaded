@@ -1018,6 +1018,11 @@ void TriggerAll::TriggerStuff(Event *ev)
     // check if the other entity can trigger ourself
     //
     if (!IsTriggerable(other)) {
+        // Added in Reloaded: a mine doesn't wait for that, unless it's for a direction, which is looked at below
+        if (!useTriggerDir) {
+            StepOnMine(other);
+        }
+
         if (edgeTriggered) {
             // don't retrigger for the entity for at least the specified wait time
             SetTriggerTime(other, level.time + wait);
