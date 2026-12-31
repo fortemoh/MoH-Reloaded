@@ -153,6 +153,7 @@ public:
     // Global players variables
     qboolean playerfrozen;
     bool     m_bSpawnsKept; // Added in Reloaded: the map's script can't open or close them
+    bool     m_bStockObjectives; // Added in Reloaded: one of the game's objective maps, with the game's script
 
     // Intermission variables
     float     intermissiontime;
