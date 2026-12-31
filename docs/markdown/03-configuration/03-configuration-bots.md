@@ -28,7 +28,7 @@ This sets how long the game should wait before spawning bots after loading a new
 
 #### Description
 
-The team of every bot. A change moves the bots that are already playing.
+The team of every bot. A change to `allies` or `axis` moves the bots that are already playing, one to `auto` leaves them on their team.
 
 #### Usage
 

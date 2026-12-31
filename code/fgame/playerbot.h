@@ -194,6 +194,9 @@ private:
     unsigned int      m_StateFlags;
     ScriptThreadLabel m_RunLabel;
 
+    // Team
+    int m_iJoinTeamTime;
+
     // Taunts
     int m_iNextTauntTime;
     int m_iLastFireTime;

@@ -74,6 +74,8 @@ BotController::BotController()
     m_iLastUnseenTime     = 0;
     m_iLastBurstTime      = 0;
 
+    m_iJoinTeamTime = 0;
+
     m_iNextTauntTime = 0;
 
     m_StateFlags = 0;
@@ -146,14 +148,16 @@ void BotController::UpdateBotStates(void)
                                                                         : TEAM_NONE;
 
     if (team == TEAM_NONE || team == TEAM_SPECTATOR || (botTeam != TEAM_NONE && team != botTeam)) {
-        float time;
+        if (!m_iJoinTeamTime) {
+            // Add some delay to avoid telefragging
+            m_iJoinTeamTime = level.inttime + controlledEnt->entnum * 50;
+        }
 
-        // Add some delay to avoid telefragging
-        time = controlledEnt->entnum / 20.0;
-
-        if (controlledEnt->EventPending(EV_Player_AutoJoinDMTeam) || controlledEnt->EventPending(EV_Player_JoinDMTeam)) {
+        if (level.inttime < m_iJoinTeamTime) {
             return;
         }
+
+        m_iJoinTeamTime = 0;
 
         //
         // Team
@@ -161,12 +165,14 @@ void BotController::UpdateBotStates(void)
         if (botTeam != TEAM_NONE) {
             Event *event = new Event(EV_Player_JoinDMTeam);
             event->AddString(g_bot_team->string);
-            controlledEnt->PostEvent(event, time);
+            controlledEnt->ProcessEvent(event);
         } else {
-            controlledEnt->PostEvent(EV_Player_AutoJoinDMTeam, time);
+            controlledEnt->ProcessEvent(EV_Player_AutoJoinDMTeam);
         }
         return;
     }
+
+    m_iJoinTeamTime = 0;
 
     if (controlledEnt->IsDead() || controlledEnt->IsSpectator()) {
         // The bot should respawn
