@@ -1774,6 +1774,20 @@ unsigned int PF_SV_Client_MaxPendingCommands(int clientNum)
 
 /*
 ===============
+PF_SendConsoleCommand
+
+Added in Reloaded: the command runs before the game's next frame, also when a frame of the server has many (SV_Frame).
+ The end of a map could come again before the next one was loaded
+===============
+*/
+static void PF_SendConsoleCommand( const char *text )
+{
+	Cbuf_AddText( text );
+	sv.gameCommand = qtrue;
+}
+
+/*
+===============
 SV_InitGameProgs
 
 Called on a normal map change, not on a map_restart
@@ -1851,7 +1865,7 @@ void SV_InitGameProgs( void ) {
 	import.Argv							= Cmd_Argv;
 
 	import.AddCommand					= SV_AddGameCommand;
-	import.SendConsoleCommand			= Cbuf_AddText;
+	import.SendConsoleCommand			= PF_SendConsoleCommand;
 	import.ExecuteConsoleCommand		= Cbuf_ExecuteText;
 
 	import.FS_ReadFile					= FS_ReadFileEx;
