@@ -407,16 +407,16 @@ Added: the Competitive HUD's menus (cg_hudstyle 1 to 3, ui/hud_comp_*.urc),
 shown in place of the stock HUD's
 ====================
 */
-static void UI_CompHuds(bool show, bool messages)
+static void UI_CompHuds(bool show, bool scores)
 {
     static Menu     *menus[UI_COMPHUD_MENUS];
     static UIWidget *containers[UI_COMPHUD_MENUS]; // (asked if shown every frame: the widget, not through the menu)
-    static bool      kept[UI_COMPHUD_MENUS];       // shown with the messages only
+    static bool      kept[UI_COMPHUD_MENUS];       // shown with the scores too
     static int       generation = -1;
 
     // stock compass: show the game menu separately from the feed layouts.
     static cvar_t *compassOn = Cvar_Get("ui_hud_compass_on", "", 0);
-    const bool     compass   = (show || messages) && compassOn->integer;
+    const bool     compass   = (show || scores) && compassOn->integer;
     if (hud_compass && compass != hud_compass->isVisible()) {
         if (compass) {
             hud_compass->ForceShow();
@@ -427,8 +427,8 @@ static void UI_CompHuds(bool show, bool messages)
 
     // found again when the menus change
     if (generation != menuManager.Generation()) {
-        // (messages only: what stays through the intermission, cl_uicomp.cpp)
-        static const char *const messageMenus[] = {
+        // (what stays while the scores show, cl_uicomp.cpp)
+        static const char *const scoresMenus[] = {
             "hud_comp_topleft_compass", "hud_comp_killfeed", "hud_comp_chat",        "hud_comp_vote",
             "hud_comp_chattop",         "hud_comp_strip",    "hud_comp_csgo_health", "hud_comp_follow",
             "hud_comp_topleft"
@@ -439,7 +439,7 @@ static void UI_CompHuds(bool show, bool messages)
             menus[i]      = menuManager.FindMenu(ui_compHudMenus[i]);
             containers[i] = menus[i] ? menus[i]->GetContainerWidget() : NULL;
             kept[i]       = false;
-            for (const char *name : messageMenus) {
+            for (const char *name : scoresMenus) {
                 kept[i] = kept[i] || !strcmp(ui_compHudMenus[i], name);
             }
         }
@@ -447,7 +447,7 @@ static void UI_CompHuds(bool show, bool messages)
     for (size_t i = 0; i < UI_COMPHUD_MENUS; i++) {
         Menu      *hud = menus[i];
         // (the bottom's health and ammo: cg_hudstyle's preset's)
-        const bool on  = ui_compHudInLayout[i] && (show || (messages && kept[i]));
+        const bool on  = ui_compHudInLayout[i] && (show || (scores && kept[i]));
 
         if (containers[i] && on != containers[i]->IsVisible()) {
             if (on) {
@@ -1088,19 +1088,19 @@ void UI_Update(void)
     // Hide the HUD when necessary
     const bool hide = !ui_hud || covered || clc.state != CA_ACTIVE || view3d->LetterboxActive()
         || (currentMenu && currentMenu->isFullscreen()) || server_loading;
-    const bool messages = (cl.snap.ps.pm_flags & (PMF_NO_HUD | PMF_INTERMISSION)) != 0;
+    const bool scores = (cl.snap.ps.pm_flags & (PMF_NO_HUD | PMF_INTERMISSION)) != 0;
     if (hide) {
         UI_CompHuds(false, false);
     } else {
         // Changed: the Competitive HUD's menus (cl_uicomp.cpp)
         // Added: through the intermission some of them stay
         UI_CompHud_Frame();
-        UI_CompHuds(!messages, messages);
+        UI_CompHuds(!scores, scores);
     }
 
     // original HUD: only run the stock driver while its layout is selected.
     const bool original = !UI_CompHud_Active();
-    if (original && (hide || messages)) {
+    if (original && (hide || scores)) {
         UI_HideOriginalHUD();
     } else if (original) {
         //

@@ -1291,8 +1291,8 @@ void CG_FollowEyes_Snapshot(snapshot_t *snap)
     follow = -1;
     if (cg_spectatefirstperson->integer && !fe.serverMode && (ps->pm_flags & PMF_SPECTATING)
         && (ps->pm_flags & PMF_CAMERA_VIEW) && ps->clientNum == cg.clientNum
-        // (not at the match's end, frozen too: the camera may be the map's, not the one behind them)
-        && (~ps->pm_flags & (PMF_INTERMISSION | PMF_FROZEN))) {
+        // (not at the match's end: the camera may be the map's, not the one behind them)
+        && !PM_MATCH_OVER(ps->pm_flags)) {
         follow = ps->stats[STAT_INFOCLIENT];
     }
 
