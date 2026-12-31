@@ -933,9 +933,10 @@ void Projectile::Explode(Event *ev)
             // Removed in 2.0
             //  A grenade goes off 36 units back along its path
             // Fixed in Reloaded
-            //  Not when a floor or a closed door it has just bounced off is in between
+            //  Not when what it has just bounced off, a floor, a closed door or a fence, is in between
             const Vector back = origin - dir * 36;
-            if (G_SightTrace(origin, vec_zero, vec_zero, back, this, NULL, MASK_EXPLOSION, false, "Projectile::Explode")) {
+            const int    mask = edict->clipmask & ~CONTENTS_BODY;
+            if (G_SightTrace(origin, vec_zero, vec_zero, back, this, NULL, mask, false, "Projectile::Explode")) {
                 setOrigin(back);
             }
         }
