@@ -1777,7 +1777,9 @@ qboolean Weapon::HasAmmo(firemode_t mode)
         mode = FIRE_PRIMARY;
     }
 
-    if (UnlimitedAmmo(mode)) {
+    // Fixed in Reloaded: with infinite ammo, an empty clip that can't be
+    // reloaded, as a grenade's with g_nades 0, is no ammo
+    if (UnlimitedAmmo(mode) && (!DM_FLAG(DF_INFINITE_AMMO) || !ammo_clip_size[mode] || ShouldReload())) {
         return true;
     }
 
