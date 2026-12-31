@@ -948,7 +948,9 @@ cg_scoreboardpicover) from a round's end to the next round (cleared at the
 level's restart): the emblem, "<TEAM> WIN THE ROUND" (THE MATCH at the
 intermission and in team deathmatch, where a win ends the match) and the
 teams' score, Allies' first as everywhere else, under it. A draw has no
-picture, only the server's centre print: "ROUND DRAW" on the scoreboard
+picture, only the server's centre print: "ROUND DRAW" on the scoreboard.
+The match's winners are those with the higher score, whoever had its last
+round: the picture is the round's, and team deathmatch has none
 
 ====================================================================
 */
@@ -982,6 +984,11 @@ void UI_Extras_CenterPrint(const char *text)
     ex_draw = (Q_stristr(text, say) || Q_stristr(text, Sys_LV_CL_ConvertString(say))) && EX_Gametype() >= GT_TEAM_ROUNDS;
 }
 
+static bool EX_MatchOver(void)
+{
+    return cl.snap.valid && PM_MATCH_OVER(cl.snap.ps.pm_flags);
+}
+
 // the winners (0 Allies, 1 Axis), EX_DRAW (while its scores show), -1 none
 static int EX_Winner(void)
 {
@@ -995,6 +1002,14 @@ static int EX_Winner(void)
         read   = cv->modificationCount;
         winner = strstr(cv->string, "allieswin") ? 0 : strstr(cv->string, "axiswin") ? 1 : -1;
     }
+    if (EX_MatchOver() && EX_Gametype() >= GT_TEAM) {
+        int score[2];
+
+        UI_TeamScores(score);
+        if (score[0] >= 0) {
+            return score[0] == score[1] ? EX_DRAW : score[0] < score[1];
+        }
+    }
     if (winner < 0 && ex_draw && (cl.snap.ps.pm_flags & PMF_INTERMISSION) && UI_ScoreboardShown()) {
         return EX_DRAW;
     }
@@ -1003,8 +1018,7 @@ static int EX_Winner(void)
 
 static bool EX_MatchWon(void)
 {
-    return (cl.snap.valid && PM_MATCH_OVER(cl.snap.ps.pm_flags))
-        || EX_Gametype() == GT_TEAM;
+    return EX_MatchOver() || EX_Gametype() == GT_TEAM;
 }
 
 // the score line ("" none)
@@ -1021,7 +1035,7 @@ static const char *EX_Score(void)
 static const char *EX_BannerText(int winner, bool match)
 {
     if (winner == EX_DRAW) {
-        return "ROUND DRAW";
+        return match ? "MATCH DRAW" : "ROUND DRAW";
     }
     return winner ? (match ? "AXIS WIN THE MATCH" : "AXIS WIN THE ROUND") : (match ? "ALLIES WIN THE MATCH" : "ALLIES WIN THE ROUND");
 }
@@ -1155,11 +1169,15 @@ void UI_Extras_Print(const char *text, float alpha, int x, int y)
         return;
     }
     if (x == -2 && lines.size() == 1 && EX_Winner() >= 0) {
-        const char *say  = EX_Say(EX_Winner());
         const char *line = lines[0].text.c_str();
 
-        if (!Q_stricmp(line, say) || !Q_stricmp(line, Sys_LV_CL_ConvertString(say))) {
-            return;
+        // (the last round's too, under the banner of the match)
+        for (int winner = 0; winner <= EX_DRAW; winner++) {
+            const char *say = EX_Say(winner);
+
+            if (!Q_stricmp(line, say) || !Q_stricmp(line, Sys_LV_CL_ConvertString(say))) {
+                return;
+            }
         }
     }
     bw = layout.widest / v.s + 48.0f;

@@ -167,6 +167,15 @@ static int RL_Team(int client, const char *cs)
     return team[0] ? atoi(team) : UI_Menus_ScoreTeam(client);
 }
 
+// the teams' scores (Allies' first): the server's (CS_TEAMSCORES), else the scoreboard's, -1 unknown
+void UI_TeamScores(int score[2])
+{
+    if (sscanf(CL_ConfigString(CS_TEAMSCORES), "%d %d", &score[0], &score[1]) != 2) {
+        score[0] = CL_Scores().teamScore[0];
+        score[1] = CL_Scores().teamScore[1];
+    }
+}
+
 static void RL_Info(rlInfo_t *in)
 {
     const char *info = CL_ConfigString(CS_SERVERINFO);
@@ -204,11 +213,7 @@ static void RL_Info(rlInfo_t *in)
             in->freeForAll.push_back(p);
         }
     }
-    // the teams' scores: the server's (CS_TEAMSCORES), else the scoreboard's
-    if (sscanf(CL_ConfigString(CS_TEAMSCORES), "%d %d", &in->teamScore[0], &in->teamScore[1]) != 2) {
-        in->teamScore[0] = CL_Scores().teamScore[0];
-        in->teamScore[1] = CL_Scores().teamScore[1];
-    }
+    UI_TeamScores(in->teamScore);
 }
 
 void UI_Menus_ServerCommand(void)
