@@ -2538,7 +2538,7 @@ void UIHudFollow::Draw(void)
         const float       w     = FP_PAD + (icon ? FP_ICON + FP_GAP : 0.0f) + nw + FP_PAD;
         const float       h     = COMP_FOLLOW_H - FP_LINE;
         const float       x     = floorf((v.dw - w) * 0.5f);
-        const float       y     = v.dh - (corners->integer ? 24.0f : COMP_STRIP_H) - COMP_FOLLOW_H;
+        const float       y     = v.dh - (corners->integer ? COMP_EDGE_H : COMP_STRIP_H) - COMP_FOLLOW_H;
         const float       tx    = x + FP_PAD + (icon ? FP_ICON + FP_GAP : 0.0f);
 
         RL_Box(v, x, y, w, h, fill);
