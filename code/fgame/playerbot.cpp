@@ -74,7 +74,8 @@ BotController::BotController()
     m_iLastUnseenTime     = 0;
     m_iLastBurstTime      = 0;
 
-    m_iJoinTeamTime = 0;
+    m_iJoinTeamTime  = 0;
+    m_iNoWeaponFlags = -1;
 
     m_iNextTauntTime = 0;
 
@@ -130,7 +131,7 @@ void BotController::UpdateBotStates(void)
         return;
     }
 
-    if (!controlledEnt->client->pers.dm_primary[0]) {
+    if (!controlledEnt->client->pers.dm_primary[0] && m_iNoWeaponFlags != dmflags->integer) {
         Event *event;
 
         //
@@ -140,6 +141,11 @@ void BotController::UpdateBotStates(void)
         event->AddString("auto");
 
         controlledEnt->ProcessEvent(event);
+
+        if (!controlledEnt->client->pers.dm_primary[0]) {
+            // none is allowed: not again until that changes
+            m_iNoWeaponFlags = dmflags->integer;
+        }
     }
 
     const teamtype_t team    = controlledEnt->GetTeam();
