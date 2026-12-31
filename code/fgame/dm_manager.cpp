@@ -1095,13 +1095,20 @@ void DM_Manager::InitGame(void)
     }
 
     // Added in Reloaded: the maps in dm_objspawns.h have these for both teams in free-for-all and team deathmatch,
-    //  a training set (its name after a $) in any mode
-    if (level.IsStockMap()
-        && (g_gametype->integer == GT_FFA || g_gametype->integer == GT_TEAM || level.spawnpoint.length())) {
+    //  a training set (its name after a $) in any mode. Any other name after a $ is the map as it is without
+    bool training = false;
+    if (level.spawnpoint.length()) {
+        for (const objspawn_t& objSpawn : objSpawns) {
+            training |= !Q_stricmp(level.current_map, objSpawn.map);
+        }
+    }
+
+    if (level.IsStockMap() && (g_gametype->integer == GT_FFA || g_gametype->integer == GT_TEAM || training)) {
+        const char *const        map = training ? level.current_map : level.mapname.c_str();
         Container<PlayerStart *> allied, axis;
 
         for (const objspawn_t& objSpawn : objSpawns) {
-            if (!Q_stricmp(level.current_map, objSpawn.map)) {
+            if (!Q_stricmp(map, objSpawn.map)) {
                 PlayerStart *const spawnpoint = new PlayerDeathmatchStart;
                 spawnpoint->setOrigin(objSpawn.origin);
                 spawnpoint->setAngles(Vector(0, objSpawn.yaw, 0));
@@ -1121,7 +1128,7 @@ void DM_Manager::InitGame(void)
             m_team_axis.m_spawnpoints   = axis;
 
             // a training set has no doors, nor has obj_team2. A door that's gone leaves its area portal open
-            if (level.spawnpoint.length() || !Q_stricmp(level.mapname, "obj/obj_team2")) {
+            if (training || !Q_stricmp(level.mapname, "obj/obj_team2")) {
                 for (Entity *door = NULL; (door = G_FindClass(door, "func_rotatingdoor"));) {
                     gi.AdjustAreaPortalState(door->edict, qtrue);
                     door->PostEvent(EV_Remove, 0);
