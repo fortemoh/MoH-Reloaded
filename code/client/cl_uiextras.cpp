@@ -997,7 +997,7 @@ float UI_Extras_BannerHeight(void)
     if (EX_Winner() < 0) {
         return 0.0f;
     }
-    return EX_Score()[0] ? 92.0f : 56.0f;
+    return EX_Score()[0] ? UI_BANNER_H : 56.0f;
 }
 
 int UI_Extras_BannerKey(void)
@@ -1015,7 +1015,7 @@ static void EX_Banner(const rlView_t& v, int winner, float y)
     const std::string score = EX_Score();
     const char       *text  = EX_BannerText(winner, EX_MatchWon());
     const float       icon = 38.0f, tw = RL_TextW(v, text, 34, true);
-    const float       bw = tw + icon + 14 + 48, bh = score.empty() ? 56.0f : 92.0f;
+    const float       bw = tw + icon + 14 + 48, bh = score.empty() ? 56.0f : UI_BANNER_H;
     const float       x  = floorf((v.dw - bw) * 0.5f);
 
     EX_EdgedBox(v, x, y, bw, bh, 1.0f);
