@@ -124,7 +124,7 @@ static struct {
     int       teamScore[2];      // the headers', -1 none
     int       tow[2][5];         // Tug of War: each side's objectives, 1 held
     int       requested;         // when a score was last asked for
-} rl_sb;
+} rl_sb = {0, {}, {}, {-1, -1}};
 
 // the columns the scoreboard sorts by (DrawScoreboard): the ping, then the right columns' (rl_cols, rl_colsTotals:
 // from round-based on the third is the match's kills, its Total)
@@ -183,6 +183,15 @@ static int RL_Team(int client, const char *cs)
     return team[0] ? atoi(team) : UI_Menus_ScoreTeam(client);
 }
 
+// the teams' scores (Allies' first): the server's (CS_TEAMSCORES), else the scoreboard's, -1 unknown
+void UI_TeamScores(int score[2])
+{
+    if (sscanf(CL_ConfigString(CS_TEAMSCORES), "%d %d", &score[0], &score[1]) != 2) {
+        score[0] = rl_sb.teamScore[0];
+        score[1] = rl_sb.teamScore[1];
+    }
+}
+
 static void RL_Info(rlInfo_t *in)
 {
     const char *info = CL_ConfigString(CS_SERVERINFO);
@@ -220,11 +229,7 @@ static void RL_Info(rlInfo_t *in)
             in->freeForAll.push_back(p);
         }
     }
-    // the teams' scores: the server's (CS_TEAMSCORES), else the scoreboard's
-    if (sscanf(CL_ConfigString(CS_TEAMSCORES), "%d %d", &in->teamScore[0], &in->teamScore[1]) != 2) {
-        in->teamScore[0] = rl_sb.teamScore[0];
-        in->teamScore[1] = rl_sb.teamScore[1];
-    }
+    UI_TeamScores(in->teamScore);
 }
 
 // the scoreboard asked for now and every 2 s while a menu shows it (the

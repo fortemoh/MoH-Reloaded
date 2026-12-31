@@ -53,3 +53,4 @@ void UI_Extras_PreBake(qboolean ahead);
 float UI_Extras_BannerHeight(void);
 void  UI_Extras_DrawBanner(const rlView_t& v, float y);
 int   UI_Extras_BannerKey(void);
+void  UI_TeamScores(int score[2]); // cl_uimenus.cpp
