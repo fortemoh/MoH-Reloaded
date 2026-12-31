@@ -13152,6 +13152,11 @@ void Player::EventSetTeam(Event *ev)
 
     SetTeam(teamType);
 
+    // Added in Reloaded: they stay where they are, and aren't spawned again
+    if (current_team && !IsDead() && !IsSpectator()) {
+        current_team->m_bHasSpawnedPlayers = true;
+    }
+
     gi.DPrintf("Player::SetTeam : Player is now on team \"%s\"\n", team_name.c_str());
 }
 
