@@ -1351,14 +1351,14 @@ bool DM_Manager::CheckEndMatch()
         return true;
     }
 
-    // Added in Reloaded: a side that everyone has left loses at once, unless a bomb of theirs is still set
+    // Added in Reloaded: a side that everyone has left loses at once, unless a bomb of theirs is still set.
+    //  With nobody on the other side either, nobody wins
     for (DM_Team *team : {&m_team_allies, &m_team_axis}) {
         DM_Team *const   other = team == &m_team_axis ? &m_team_allies : &m_team_axis;
         const const_str side  = team == &m_team_axis ? STRING_AXIS : STRING_ALLIES;
 
-        if (!team->m_players.NumObjects() && other->m_players.NumObjects()
-            && (!m_iNumBombsPlanted || m_csTeamBombPlantSide != side)) {
-            TeamWin(other->m_teamnumber);
+        if (!team->m_players.NumObjects() && (!m_iNumBombsPlanted || m_csTeamBombPlantSide != side)) {
+            TeamWin(other->m_players.NumObjects() ? other->m_teamnumber : TEAM_NONE);
             return true;
         }
     }
