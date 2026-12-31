@@ -949,12 +949,6 @@ void TriggerAll::TriggerStuff(Event *ev)
         }
     }
 
-    // Added in Reloaded
-    if (ownMines && other->isClient()) {
-        StepOnMine(other);
-        return;
-    }
-
     activator = getActivator(other);
 
     if (multiFaceted) {
@@ -993,7 +987,11 @@ void TriggerAll::TriggerStuff(Event *ev)
         SetTriggerTime(other, level.time + wait);
     }
 
-    if (!whatToTrigger) {
+    if (ownMines && other->isClient()) {
+        // Added in Reloaded
+        //  The trigger's effect, when its fuse has burnt down
+        StepOnMine(other);
+    } else if (!whatToTrigger) {
         event = new Event(EV_Trigger_Effect);
         event->AddEntity(activator);
         PostEvent(event, delay);
