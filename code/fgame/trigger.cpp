@@ -126,6 +126,15 @@ Event EV_Trigger_Effect
     "Send event to owner of trigger.",
     EV_NORMAL
 );
+Event EV_Trigger_BlowUpMine // Added in Reloaded
+(
+    "_blowupmine",
+    EV_DEFAULT,
+    "e",
+    "player",
+    "Blow up the mine that a player has stepped on, if they are still there.",
+    EV_NORMAL
+);
 Event EV_Trigger_Effect_Alt
 (
     "triggereffectalt",
@@ -262,11 +271,14 @@ CLASS_DECLARATION(Animate, Trigger, "trigger_multiple") {
     {&EV_Trigger_SetEdgeTriggered,  &Trigger::SetEdgeTriggered },
     {&EV_Trigger_SetTriggerCone,    &Trigger::SetTriggerCone   },
     {&EV_Trigger_GetActivator,      &Trigger::EventGetActivator},
+    {&EV_Trigger_BlowUpMine,        &Trigger::BlowUpMine       }, // Added in Reloaded
     {NULL,                          NULL                       }
 };
 
 Trigger::Trigger()
 {
+    ownMines = false;
+
     AddWaitTill(STRING_TRIGGER);
 
     if (LoadingSavegame) {
@@ -399,6 +411,85 @@ Entity *Trigger::getActivator(Entity *other)
     return other;
 }
 
+/*
+====================
+StepOnMine
+
+Added in Reloaded
+ Every player who steps on this minefield sets off a mine of their own, which
+ goes off as those of the game's global/minefield.scr do
+====================
+*/
+void Trigger::StepOnMine(Entity *other)
+{
+    if (g_gametype->integer == GT_SINGLE_PLAYER || !other || !other->isClient() || !respondTo(other)) {
+        return;
+    }
+
+    // a script can start the game's mines at any time
+    if (G_TakeOverMines(this)) {
+        ownMines = true;
+    }
+
+    if (!ownMines) {
+        return;
+    }
+
+    // one mine at a time
+    for (int i = fuses.NumObjects(); i > 0; i--) {
+        const TriggerAllEntry& burning = fuses.ObjectAt(i);
+
+        if (!burning.ent || level.time >= burning.time) {
+            fuses.RemoveObjectAt(i);
+        } else if (burning.ent == other) {
+            return;
+        }
+    }
+
+    const float     fuse  = 0.5f + G_Random(0.5f);
+    Event *const    event = new Event(EV_Trigger_BlowUpMine);
+    TriggerAllEntry burning;
+
+    burning.ent  = other;
+    burning.time = level.time + fuse;
+    fuses.AddObject(burning);
+
+    other->Sound("mine_trigger");
+
+    event->AddEntity(other);
+    PostEvent(event, fuse);
+}
+
+void Trigger::BlowUpMine(Event *ev)
+{
+    Entity *const other = ev->GetEntity(1);
+
+    if (!other || !other->isClient() || other->IsDead() || other->getMoveType() == MOVETYPE_NOCLIP
+        || !other->IsTouching(this)) {
+        return;
+    }
+
+    const ScriptVariable *const type  = Vars()->GetVariable("type");
+    const bool                  water = type && !str::icmp(type->stringValue(), "water");
+    SpawnArgs                   args;
+
+    args.setArg("model", water ? "models/animate/fx_mortar_water.tik" : "models/animate/fx_explosion_mine.tik");
+
+    Listener *const effect = args.Spawn();
+    if (effect && effect->isSubclassOf(Animate)) {
+        Animate *const explosion = static_cast<Animate *>(effect);
+
+        explosion->setOrigin(other->origin);
+        explosion->NewAnim("start");
+        if (water) {
+            explosion->Sound("grenade_exp_water");
+        }
+        explosion->PostEvent(EV_Remove, 3);
+    }
+
+    RadiusDamage(other->origin, world, world, 4000, NULL, MOD_EXPLOSION, 256);
+}
+
 void Trigger::TriggerStuff(Event *ev)
 {
     Entity *other;
@@ -414,6 +505,11 @@ void Trigger::TriggerStuff(Event *ev)
     if (isSubclassOf(TriggerUse) && *ev != EV_Use) {
         Com_Printf("^~^~^  Attempting to trigger TriggerUse with non-use trigger\n");
         return;
+    }
+
+    // Added in Reloaded: also while it waits to go off again. One for a direction, or for AI too, stays the script's
+    if (*ev == EV_Touch && !useTriggerDir && !(respondto & TRIGGER_MONSTERS)) {
+        StepOnMine(ev->GetEntity(1));
     }
 
     // Don't bother with testing anything if we can't trigger yet
@@ -874,16 +970,10 @@ set "message" to text string
 ******************************************************************************/
 
 CLASS_DECLARATION(Trigger, TriggerAll, "trigger_multipleall") {
-    {&EV_Touch,          &TriggerAll::TriggerStuff},
-    {&EV_Activate,       &TriggerAll::TriggerStuff},
-    {&EV_Trigger_Effect, &TriggerAll::BlowUpMine  }, // Added in Reloaded
-    {NULL,               NULL                     }
+    {&EV_Touch,    &TriggerAll::TriggerStuff},
+    {&EV_Activate, &TriggerAll::TriggerStuff},
+    {NULL,         NULL                     }
 };
-
-TriggerAll::TriggerAll()
-{
-    ownMines = false;
-}
 
 void TriggerAll::TriggerStuff(Event *ev)
 {
@@ -988,16 +1078,10 @@ void TriggerAll::TriggerStuff(Event *ev)
         SetTriggerTime(other, level.time + wait);
     }
 
-    // Added in Reloaded: a script can start the game's mines at any time
-    if (g_gametype->integer != GT_SINGLE_PLAYER && other->isClient() && G_TakeOverMines(this)) {
-        ownMines = true;
-    }
+    // Added in Reloaded
+    StepOnMine(other);
 
-    if (ownMines && other->isClient()) {
-        // Added in Reloaded
-        //  The trigger's effect, when its fuse has burnt down
-        StepOnMine(other);
-    } else if (!whatToTrigger) {
+    if (!whatToTrigger) {
         event = new Event(EV_Trigger_Effect);
         event->AddEntity(activator);
         PostEvent(event, delay);
@@ -1077,59 +1161,6 @@ void TriggerAll::SetTriggerTime(Entity *other, float time)
     newEntry.ent  = other;
     newEntry.time = time;
     entries.AddObject(newEntry);
-}
-
-/*
-====================
-StepOnMine
-
-Added in Reloaded
- Every player who steps on this minefield sets off a mine of their own, which
- goes off as those of the game's global/minefield.scr do
-====================
-*/
-void TriggerAll::StepOnMine(Entity *other)
-{
-    const float  fuse  = 0.5f + G_Random(0.5f);
-    Event *const event = new Event(EV_Trigger_Effect);
-
-    // one mine at a time
-    SetTriggerTime(other, level.time + fuse);
-
-    other->Sound("mine_trigger");
-
-    event->AddEntity(other);
-    PostEvent(event, fuse);
-}
-
-void TriggerAll::BlowUpMine(Event *ev)
-{
-    Entity *const other = ev->GetEntity(1);
-
-    if (!ownMines || !other || !other->isClient() || other->IsDead() || other->getMoveType() == MOVETYPE_NOCLIP
-        || !other->IsTouching(this)) {
-        return;
-    }
-
-    const ScriptVariable *const type  = Vars()->GetVariable("type");
-    const bool                  water = type && !str::icmp(type->stringValue(), "water");
-    SpawnArgs                   args;
-
-    args.setArg("model", water ? "models/animate/fx_mortar_water.tik" : "models/animate/fx_explosion_mine.tik");
-
-    Listener *const effect = args.Spawn();
-    if (effect && effect->isSubclassOf(Animate)) {
-        Animate *const explosion = static_cast<Animate *>(effect);
-
-        explosion->setOrigin(other->origin);
-        explosion->NewAnim("start");
-        if (water) {
-            explosion->Sound("grenade_exp_water");
-        }
-        explosion->PostEvent(EV_Remove, 3);
-    }
-
-    RadiusDamage(other->origin, world, world, 4000, NULL, MOD_EXPLOSION, 256);
 }
 
 void TriggerAllEntry::Archive(Archiver& arc, TriggerAllEntry *obj)

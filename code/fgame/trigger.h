@@ -47,6 +47,16 @@ extern Event EV_Trigger_SetNotTriggerable;
 #define TRIGGER_MONSTERS    8
 #define TRIGGER_PROJECTILES 16
 
+class TriggerAllEntry
+{
+public:
+    EntityPtr ent;
+    float     time;
+
+public:
+    static void Archive(Archiver& arc, TriggerAllEntry *obj);
+};
+
 class Trigger : public Animate
 {
 protected:
@@ -68,6 +78,15 @@ protected:
     qboolean          removable;     // if count is 0, should this be removed?
     qboolean          edgeTriggered; // if true, trigger only triggers when entering trigger, not when standing in it
     int               multiFaceted;  // if 0, it isn't. if 1 it is N/S oriented, if 2 it is E/W oriented
+
+    // Added in Reloaded: the game's mines. Multiplayer only, so not in saved games
+    //====
+    bool                       ownMines;
+    Container<TriggerAllEntry> fuses; // the players whose mine is about to go off, and when
+
+    void StepOnMine(Entity *other);
+    void BlowUpMine(Event *ev);
+    //====
 
 public:
     CLASS_PROTOTYPE(Trigger);
@@ -128,38 +147,19 @@ public:
     qboolean respondTo(Entity *other) override;
 };
 
-class TriggerAllEntry
-{
-public:
-    EntityPtr ent;
-    float     time;
-
-public:
-    static void Archive(Archiver& arc, TriggerAllEntry *obj);
-};
-
 class TriggerAll : public Trigger
 {
 private:
     Container<TriggerAllEntry> entries;
-    bool                       ownMines; // Added in Reloaded: multiplayer only, so not in saved games
 
 public:
     CLASS_PROTOTYPE(TriggerAll);
-
-    TriggerAll();
 
     void Archive(Archiver& arc) override;
 
     void TriggerStuff(Event *ev);
     bool IsTriggerable(Entity *other);
     void SetTriggerTime(Entity *other, float time);
-
-    // Added in Reloaded
-    //====
-    void StepOnMine(Entity *other);
-    void BlowUpMine(Event *ev);
-    //====
 };
 
 inline void TriggerAll::Archive(Archiver& arc)
