@@ -67,6 +67,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define MASK_WOMBAT1           (CONTENTS_SHOOTONLY | CONTENTS_DONOTENTER | CONTENTS_BOTCLIP | CONTENTS_MOVER)
 
 #define CONTENTS_ORIGIN        0x1000000 // removed before bsping an entity
+#define CONTENTS_GRENADE       CONTENTS_ORIGIN // Added in Reloaded: only in a trace's mask, for a grenade in the air
 #define CONTENTS_BODY          0x2000000 // should never be on a brush, only in game
 #define CONTENTS_CORPSE        0x4000000
 #define CONTENTS_DETAIL        0x8000000 // brushes not used for the bsp
