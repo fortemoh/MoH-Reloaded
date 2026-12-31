@@ -2351,6 +2351,11 @@ void Level::EventSetClockSide(Event *ev)
         ScriptError("clockside must be 'axis', 'allies', 'kills', or 'draw'");
     }
 
+    // Added in Reloaded: neither side defends, and the kills decide, as on the game's round-based maps
+    if (IsForObjectives()) {
+        clockside = STRING_KILLS;
+    }
+
     dmManager.SetClockSide(clockside);
 }
 
