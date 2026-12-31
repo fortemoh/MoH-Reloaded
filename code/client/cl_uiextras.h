@@ -40,6 +40,8 @@ void UI_DrawInstaMessage(const char *title, const char *const *lines, int count)
 // a centre print (x, y -2) or a location print (640 x 480 units, -1 centred)
 // drawn at alpha
 void UI_Extras_Print(const char *text, float alpha, int x, int y);
+// a centre print came, or "" cleared it: a round's draw is told only there
+void UI_Extras_CenterPrint(const char *text);
 // the round's end banner over the game (View3D's 2D)
 void UI_Extras_Draw2D(void);
 // what is baked (a map's load, a new screen size); ahead: the overlays' masks begun on other threads
