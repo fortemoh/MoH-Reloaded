@@ -264,6 +264,9 @@ movement on the server game.
 #define PMF_NO_WEAPONBAR    (1 << 14)
 #define PMF_NO_HUD          (1 << 15)
 
+// Added in Reloaded: the match's end, the scores shown and the players frozen (the scores alone are a round's end)
+#define PM_MATCH_OVER(flags) (((flags) & PMF_INTERMISSION) && ((flags) & PMF_FROZEN))
+
     // moveposflags
     enum moveposflags_e {
         MPF_POSITION_STANDING  = (1 << 0),

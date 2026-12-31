@@ -972,11 +972,7 @@ static int EX_Winner(void)
 
 static bool EX_MatchWon(void)
 {
-    // (the intermission: the scores shown and the players frozen; the scores
-    // alone are the round's end)
-    const int both = PMF_INTERMISSION | PMF_FROZEN;
-
-    return (cl.snap.valid && (cl.snap.ps.pm_flags & both) == both)
+    return (cl.snap.valid && PM_MATCH_OVER(cl.snap.ps.pm_flags))
         || atoi(Info_ValueForKey(CL_ConfigString(CS_SERVERINFO), "g_gametype")) == GT_TEAM;
 }
 
