@@ -47,6 +47,7 @@ void UI_Extras_PreBake(qboolean ahead);
 
 // the round's end banner on the Reloaded scoreboard: its height in the menus'
 // units (0: none), drawn with its top at y; its key (the draw cache's)
+#define UI_BANNER_H 92.0f // with the score, its most
 float UI_Extras_BannerHeight(void);
 void  UI_Extras_DrawBanner(const rlView_t& v, float y);
 int   UI_Extras_BannerKey(void);

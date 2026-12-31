@@ -4008,12 +4008,12 @@ shrink with the rows (RL_SbRowH), and laid out at the map's load it has none
 static void RL_SbFaces(const rlView_t& v, int players)
 {
     const float edge  = v.dh >= 1000 ? 28.0f : 16.0f;
-    const float avail = v.dh - 2 * edge - RL_SB_HEAD - RL_SB_LABELS - RL_SB_GAP - RL_SB_PAD;
+    // (the least room: under the win banner, an objective over each team's rows)
+    const float avail = v.dh - 2 * edge - (UI_BANNER_H + 16) - RL_SB_HEAD - RL_SB_LABELS - RL_SB_GAP - RL_SB_PAD - 2 * RL_SB_OBJ;
     int         cap;
+    const float least = RL_SbRowText(v, RL_SbRowH(v, avail, players, &cap));
 
-    for (int n = 1; n <= Q_min(Q_max(players, 1), RL_SB_MOST); n++) {
-        const float fs = RL_SbRowText(v, RL_SbRowH(v, avail, n, &cap));
-
+    for (float fs = RL_SbRowText(v, RL_SB_ROWMAX); fs > least - 1 / v.s; fs -= 1 / v.s) {
         RL_Face(v, fs, false);
         RL_Face(v, fs, true); // (the player's own row, the ranks)
         RL_Face(v, fs * 0.9f, false); // (the ping)
