@@ -624,6 +624,7 @@ public:
     void     NoteClick(void);
     void     NoteClickBody(int commandTime, const Vector& body);
     int      ClickShot(Vector& pos, Vector& forward, Vector& right, Vector& up) const;
+    Vector   StockViewPos(void) const;
     Vector   OriginAgo(int ago) const;
     bool     LeftMoveClock(void) const;
     void     SetMoveSpeed(usercmd_t *ucmd, bool onGround);

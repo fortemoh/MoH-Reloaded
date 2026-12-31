@@ -1425,6 +1425,9 @@ void Weapon::Shoot(Event *ev)
 
         switch (firetype[mode]) {
         case FT_PROJECTILE:
+            if ((weapon_class & WEAPON_CLASS_GRENADE) && owner && owner->IsSubclassOfPlayer()) {
+                pos = static_cast<Player *>(owner.Pointer())->StockViewPos();
+            }
             ProjectileAttack(pos, forward, owner, projectileModel[mode], charge_fraction, 0, this);
             break;
         case FT_LANDMINE:

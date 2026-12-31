@@ -4930,6 +4930,28 @@ int Player::ClickShot(Vector& pos, Vector& forward, Vector& right, Vector& up) c
     return Q_min(last_ucmd.serverTime - m_clickTime, level.intframetime);
 }
 
+/*
+==============
+StockViewPos
+
+Added in Reloaded
+Where stock has the eyes: the client's offset as it was sent (G_ClientEyeOffset), up to a unit beside
+its camera. A grenade starts there, as lineups count on it.
+==============
+*/
+Vector Player::StockViewPos(void) const
+{
+    Vector pos = m_vViewPos;
+
+    if (!(edict->r.svFlags & SVF_BOT)) {
+        for (int i = 0; i < 3; i++) {
+            pos[i] += m_lastEyeOfs[i] - G_ClientEyeOffset(m_lastEyeOfs[i]);
+        }
+    }
+
+    return pos;
+}
+
 void Player::NoteClick(void)
 {
     if (g_gametype->integer == GT_SINGLE_PLAYER
