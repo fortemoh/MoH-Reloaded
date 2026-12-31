@@ -28,7 +28,6 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 static saved_bot_t *saved_bots     = NULL;
 static unsigned int num_saved_bots = 0;
-static unsigned int botId          = 0;
 static float  botInitTime          = 0;
 
 Container<str> alliedModelList;
@@ -436,9 +435,20 @@ G_GetBotId
 ============
 */
 unsigned int G_GetBotId(gentity_t *e) {
-    const unsigned int clientNum = e - g_entities;
+    // Changed in Reloaded: the bot's own, as it can move to another slot
+    return atoi(Info_ValueForKey(e->client->pers.userinfo, "botid"));
+}
 
-    return sv_sharedbots->integer ? clientNum : clientNum - maxclients->integer;
+// Added in Reloaded: whether a bot has the number already
+static bool G_IsBotIdTaken(unsigned int id)
+{
+    for (int i = 0; i < game.maxclients; i++) {
+        if (G_IsBot(&g_entities[i]) && G_GetBotId(&g_entities[i]) == id) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 /*
@@ -496,10 +506,11 @@ Add the specified bot, optionally its saved state
 */
 gentity_t *G_AddBot(const bot_info_t *info)
 {
-    int        clientNum;
-    gentity_t *e;
-    char       botName[MAX_NETNAME];
-    char       userinfo[MAX_INFO_STRING] {0};
+    int          clientNum;
+    unsigned int num;
+    gentity_t   *e;
+    char         botName[MAX_NETNAME];
+    char         userinfo[MAX_INFO_STRING] {0};
 
     e = G_FindFreeEntityForBot();
     if (!e) {
@@ -509,23 +520,25 @@ gentity_t *G_AddBot(const bot_info_t *info)
 
     clientNum = e - g_entities;
 
-    // increase the unique ID
-    botId++;
+    // Changed in Reloaded: the slot's number, or the first free one when a bot from another slot, or round, has it
+    num = sv_sharedbots->integer ? clientNum : clientNum - maxclients->integer;
+    for (unsigned int i = 0; G_IsBotIdTaken(num); i++) {
+        num = i;
+    }
 
     if (info && info->name) {
         Q_strncpyz(botName, info->name, sizeof(botName));
     } else {
-        const unsigned int num = sv_sharedbots->integer ? clientNum : clientNum - maxclients->integer;
-
         cvar_t *v = gi.Cvar_Find(va("g_bot%d_name", num));
         if (v && *v->string) {
             Q_strncpyz(botName, v->string, sizeof(botName));
         } else {
-            Com_sprintf(botName, sizeof(botName), "bot%d", botId);
+            Com_sprintf(botName, sizeof(botName), "bot%u", num + 1);
         }
     }
 
     Info_SetValueForKey(userinfo, "name", botName);
+    Info_SetValueForKey(userinfo, "botid", va("%u", num));
 
     //
     // Choose a random model
@@ -960,8 +973,6 @@ void G_ResetBots()
     G_WriteBotSessionData();
 
     botManager.Cleanup();
-
-    botId = 0;
 }
 
 /*
