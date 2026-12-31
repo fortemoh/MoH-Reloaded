@@ -480,6 +480,16 @@ retry:
 
     trace = G_Trace(start, ent->mins, ent->maxs, end, ent, mask, true, "G_PushEntity");
 
+    if (mask & CONTENTS_GRENADE) {
+        // Fixed in Reloaded
+        //  A grenade bounces off terrain as in stock, but where that takes it into the ground
+        const trace_t path = G_Trace(start, vec_zero, vec_zero, trace.endpos, ent, CONTENTS_SOLID, false, "G_PushEntity");
+
+        if (path.fraction < 1 && !path.startsolid) {
+            trace = G_Trace(start, ent->mins, ent->maxs, end, ent, mask & ~CONTENTS_GRENADE, true, "G_PushEntity");
+        }
+    }
+
     edict = ent->edict;
 
     ent->setOrigin(trace.endpos);
