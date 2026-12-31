@@ -2157,7 +2157,8 @@ void G_ExitLevel(void)
     level.nextmap = "";
 
     level.exitintermission = 0;
-    level.intermissiontime = 0;
+    // Changed in Reloaded: a match stays at its end till the next map is there. When it isn't loaded, another is
+    level.intermissiontime = g_gametype->integer != GT_SINGLE_PLAYER ? level.time : 0;
 
     G_ClientEndServerFrames();
 }
