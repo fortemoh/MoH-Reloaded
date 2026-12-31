@@ -1199,7 +1199,8 @@ void SV_Frame( int msec ) {
 		SV_CalcPings();
 
 		// run the game simulation in chunks
-		while ( sv.timeResidual >= frameMsec ) {
+		sv.gameCommand = qfalse;
+		while ( sv.timeResidual >= frameMsec && !sv.gameCommand ) {
 			sv.timeResidual -= frameMsec;
 			svs.time += frameMsec;
 
