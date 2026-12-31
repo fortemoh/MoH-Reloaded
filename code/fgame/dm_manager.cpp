@@ -487,7 +487,7 @@ PlayerStart *DM_Team::GetRandomSpawnpointWithMetric(
 
     for (int i = 1; i <= m_spawnpoints.NumObjects(); i++) {
         spot = m_spawnpoints.ObjectAt(i);
-        if (!spot->m_bForbidSpawns || player->GetLastSpawnpoint() != spot) {
+        if (spot->m_bForbidSpawns || player->GetLastSpawnpoint() != spot) {
             continue;
         }
 
