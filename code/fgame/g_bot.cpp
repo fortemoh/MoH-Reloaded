@@ -562,6 +562,7 @@ gentity_t *G_RestoreBot(const saved_bot_t& saved)
         return NULL;
     }
 
+    gi.cvar_set(va("session%i", (int)(e - g_entities)), saved.session);
     G_BotConnect(e - g_entities, qfalse, saved.userinfo);
     G_BotBegin(e);
 
@@ -721,6 +722,8 @@ void G_SaveBots()
 
         saved_bot_t& saved = saved_bots[num_saved_bots++];
         memcpy(saved.userinfo, player->client->pers.userinfo, sizeof(saved.userinfo));
+        G_WriteClientSessionData(player->client);
+        saved.session = gi.Cvar_Get(va("session%i", player->entnum), "", 0)->string;
     }
 }
 
