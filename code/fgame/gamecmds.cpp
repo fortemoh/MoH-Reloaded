@@ -655,7 +655,7 @@ qboolean G_AddBotCommand(gentity_t *ent)
         return qfalse;
     }
 
-    totalnumbots = Q_min(numbots + sv_numbots->integer, sv_maxbots->integer);
+    totalnumbots = Q_min(numbots + sv_numbots->integer, G_GetMaxBots());
 
     gi.cvar_set("sv_numbots", va("%d", totalnumbots));
     return qtrue;
@@ -675,7 +675,7 @@ qboolean G_AddBotNamedCommand(gentity_t *ent)
 
     name = gi.Argv(1);
 
-    totalnumbots = Q_min(sv_numbots->integer + 1, sv_maxbots->integer);
+    totalnumbots = Q_min(sv_numbots->integer + 1, G_GetMaxBots());
 
     gi.cvar_set("sv_numbots", va("%d", totalnumbots));
 

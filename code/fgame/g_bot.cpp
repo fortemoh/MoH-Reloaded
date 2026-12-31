@@ -806,6 +806,23 @@ int G_CountClients()
     return count;
 }
 
+/*
+===========
+G_GetMaxBots
+
+Added in Reloaded
+ The number of bots there's room for: shared ones take the slots that players leave, too
+============
+*/
+unsigned int G_GetMaxBots()
+{
+    if (sv_sharedbots->integer) {
+        return maxclients->integer - G_CountClients() + sv_maxbots->integer;
+    }
+
+    return sv_maxbots->integer;
+}
+
 static unsigned int G_GetNumBotsToSpawn()
 {
     unsigned int numClients;
@@ -821,18 +838,7 @@ static unsigned int G_GetNumBotsToSpawn()
         numBotsToSpawn = sv_numbots->integer;
     }
 
-    if (sv_sharedbots->integer) {
-        numClients = G_CountClients();
-
-        //
-        // Cap to the maximum number of possible clients
-        //
-        numBotsToSpawn = Q_min(numBotsToSpawn, maxclients->integer - numClients + sv_maxbots->integer);
-    } else {
-        numBotsToSpawn = Q_min(numBotsToSpawn, sv_maxbots->integer);
-    }
-
-    return numBotsToSpawn;
+    return Q_min(numBotsToSpawn, G_GetMaxBots());
 }
 
 /*
