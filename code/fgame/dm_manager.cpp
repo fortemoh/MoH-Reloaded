@@ -184,6 +184,9 @@ void DM_Team::Reset(void)
 
     if (g_gametype->integer == GT_TEAM) {
         m_teamwins = 0;
+        // Added in Reloaded: the scoreboard's kills and deaths start over with the score
+        m_iKills  = 0;
+        m_iDeaths = 0;
     }
 }
 
