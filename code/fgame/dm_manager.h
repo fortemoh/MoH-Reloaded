@@ -49,6 +49,7 @@ public:
     int m_wins_in_a_row;
 
     int m_iKills;
+    int m_iRoundKills; // Added in Reloaded
     int m_iDeaths;
 
     qboolean m_bHasSpawnedPlayers;
