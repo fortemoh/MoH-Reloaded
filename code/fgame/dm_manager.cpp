@@ -533,12 +533,9 @@ bool DM_Team::IsDead(void) const
 {
     Player *player;
 
-    if (m_players.NumObjects() == 0) {
+    // Changed in Reloaded: also while whoever has joined since is choosing a weapon
+    if (IsEmpty()) {
         return dmManager.IsGameActive();
-    }
-
-    if (!m_bHasSpawnedPlayers) {
-        return false;
     }
 
     if (g_gametype->integer == GT_TOW || g_gametype->integer == GT_LIBERATION) {
