@@ -3322,6 +3322,9 @@ void Player::KilledPlayerInDeathmatch(Player *killed, meansOfDeath_t meansofdeat
 {
     DM_Team *pDMTeam;
 
+    // Added in Reloaded: nothing counts before the round
+    const int points = dmManager.IsGameActive() ? 1 : 0;
+
     pDMTeam = killed->GetDM_Team();
 
     if (meansofdeath == MOD_TELEFRAG) {
@@ -3334,7 +3337,7 @@ void Player::KilledPlayerInDeathmatch(Player *killed, meansOfDeath_t meansofdeat
     }
 
     if (killed == this) {
-        pDMTeam->AddKills(this, -1);
+        pDMTeam->AddKills(this, -points);
         gi.SendServerCommand(
             edict - g_entities, "print \"" HUD_MESSAGE_WHITE "%s\n\"", gi.LV_ConvertString("You killed yourself")
         );
@@ -3346,10 +3349,10 @@ void Player::KilledPlayerInDeathmatch(Player *killed, meansOfDeath_t meansofdeat
         //
         // A teammate was killed
         //
-        current_team->AddKills(this, -1);
+        current_team->AddKills(this, -points);
         num_team_kills++;
     } else {
-        current_team->AddKills(this, 1);
+        current_team->AddKills(this, points);
     }
 
     gi.SendServerCommand(
