@@ -408,43 +408,63 @@ PlayerStart *DM_Team::GetRandomSpawnpointWithMetric(
 
     numSpots = 0;
 
-    for (int i = 1; i <= m_spawnpoints.NumObjects() && numSpots < (int)ARRAY_LEN(points); i++) {
+    const auto addBeside = [&](const Vector& vOffset) {
+        const Vector vNewSpawn = spot->origin + vOffset;
+
+        if (numSpots < (int)ARRAY_LEN(points)
+            && G_SightTrace(
+                spot->origin + Vector(0, 0, 16),
+                player->mins,
+                player->maxs,
+                vNewSpawn,
+                (Entity *)NULL,
+                (Entity *)NULL,
+                MASK_PLAYERSOLID & ~CONTENTS_BODY,
+                qfalse,
+                "DM_Team::GetRandomSpawnpointWithMetric"
+            )) {
+            const Vector vEnd = vNewSpawn - Vector(0, 0, 64);
+
+            const trace_t trace = G_Trace(
+                vNewSpawn, player->mins, player->maxs, vEnd, player, MASK_PLAYERSOLID, qfalse, "TempSpawnPoint"
+            );
+
+            if (!trace.allsolid && !trace.startsolid && trace.fraction != 0 && trace.fraction != 1
+                && trace.plane.normal[2] >= 0.8f) {
+                points[numSpots].spawnpoint = new PlayerStart;
+                points[numSpots].spawnpoint->setOrigin(trace.endpos);
+                points[numSpots].spawnpoint->setAngles(spot->angles);
+                points[numSpots].spawnpoint->m_bDeleteOnSpawn = true;
+                points[numSpots].fMetric                      = MetricFunction(vNewSpawn, this, player);
+                numSpots++;
+            }
+        }
+    };
+
+    for (int i = 1; i <= m_spawnpoints.NumObjects(); i++) {
         spot = m_spawnpoints.ObjectAt(i);
         if (spot->m_bForbidSpawns) {
             continue;
         }
 
         for (int j = 0; j < ARRAY_LEN(offset); j++) {
-            const Vector vNewSpawn = spot->origin + offset[j];
+            addBeside(offset[j]);
+        }
+    }
 
-            if (G_SightTrace(
-                    spot->origin + Vector(0, 0, 16),
-                    player->mins,
-                    player->maxs,
-                    vNewSpawn,
-                    (Entity *)NULL,
-                    (Entity *)NULL,
-                    MASK_PLAYERSOLID & ~CONTENTS_BODY,
-                    qfalse,
-                    "DM_Team::GetRandomSpawnpointWithMetric"
-                )) {
-                const Vector vEnd = vNewSpawn - Vector(0, 0, 64);
+    // Added in Reloaded: all round the few points of a training set, farther and farther: the map's own start, the last
+    //  resort, is outside of it
+    for (int step = 1; step <= 4 && !numSpots && level.spawnpoint.length(); step++) {
+        for (int i = 1; i <= m_spawnpoints.NumObjects(); i++) {
+            spot = m_spawnpoints.ObjectAt(i);
+            if (spot->m_bForbidSpawns) {
+                continue;
+            }
 
-                const trace_t trace = G_Trace(
-                    vNewSpawn, player->mins, player->maxs, vEnd, player, MASK_PLAYERSOLID, qfalse, "TempSpawnPoint"
-                );
-
-                if (!trace.allsolid && !trace.startsolid && trace.fraction != 0 && trace.fraction != 1
-                    && trace.plane.normal[2] >= 0.8f) {
-                    points[numSpots].spawnpoint = new PlayerStart;
-                    points[numSpots].spawnpoint->setOrigin(trace.endpos);
-                    points[numSpots].spawnpoint->setAngles(spot->angles);
-                    points[numSpots].spawnpoint->m_bDeleteOnSpawn = true;
-                    points[numSpots].fMetric                      = MetricFunction(vNewSpawn, this, player);
-                    numSpots++;
-
-                    if (numSpots >= ARRAY_LEN(points)) {
-                        break;
+            for (int x = -step; x <= step; x++) {
+                for (int y = -step; y <= step; y++) {
+                    if (abs(x) == step || abs(y) == step) {
+                        addBeside(Vector(x * 48, y * 48, 32));
                     }
                 }
             }
