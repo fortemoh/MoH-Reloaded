@@ -1149,7 +1149,8 @@ void G_UpdateMatchEndTime(void)
     if (dmManager.GameHasRounds() && dmManager.GetRoundLimit()) {
         endtime = dmManager.GetMatchStartTime() * 1000.0f + (level.svsStartTime + 60000 * dmManager.GetRoundLimit());
     } else if (timelimit->integer) {
-        endtime = level.svsStartTime + 60000 * timelimit->integer;
+        // Changed in Reloaded: less the map's rounds before this one, which count
+        endtime = level.svsStartTime + 60000 * timelimit->integer - dmManager.GetTotalMapTime();
     }
 
     if (level.svsEndTime != endtime) {

@@ -1203,6 +1203,7 @@ void DM_Manager::InitGame(void)
     m_bIgnoringClockForBomb = false;
     m_iNumTargetsDestroyed  = 0;
     m_iNumBombsPlanted      = 0;
+    m_iTotalMapTime         = 0;
 
     if (g_gametype->integer >= 0 && g_gametype->integer < GT_MAX_GAME_TYPE) {
         if (g_gametype->integer <= GT_TEAM) {

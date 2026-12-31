@@ -238,6 +238,7 @@ public:
     void       SetGameAllowsRespawns(bool bAllow);
     bool       AllowRespawn(void) const;
     int        GetRoundLimit(void) const;
+    int        GetTotalMapTime() const { return m_iTotalMapTime; } // Added in Reloaded
     void       SetDefaultRoundLimit(int round_limit);
     const_str  GetClockSide(void) const;
     void       SetClockSide(const_str s);
