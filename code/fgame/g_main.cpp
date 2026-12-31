@@ -1965,6 +1965,23 @@ void G_BeginIntermission2(void)
 
 /*
 ===============
+G_MapExists
+
+Added in Reloaded
+ Whether the map's file is there. What follows a $ is the spawnpoint
+===============
+*/
+bool G_MapExists(const char *map_name)
+{
+    const str map(map_name, 0, strcspn(map_name, "$"));
+    // (as the server's own CL_UseLargeLightmap: a dedicated one has no other)
+    const str file = "maps/" + map + (dedicated->integer || G_UseLargeLightmap(map) ? ".bsp" : "_sml.bsp");
+
+    return gi.FS_ReadFile(file, NULL, qtrue) != -1;
+}
+
+/*
+===============
 G_IsSafeMapName
 ===============
 */
@@ -2080,7 +2097,16 @@ void G_ExitLevel(void)
             level.nextmap        = sv_nextmap->string;
             nextmapFromAdminCvar = qtrue;
             gi.cvar_set("nextmap", "");
-        } else if (sv_maplist->string && sv_maplist->string[0]) {
+
+            // Added in Reloaded: one that isn't there leaves it to the maplist
+            if (Q_stricmpn(level.nextmap, "vstr ", 5) && !G_MapExists(level.nextmap)) {
+                gi.Printf(S_COLOR_YELLOW "WARNING: nextmap: can't find map %s\n", level.nextmap.c_str());
+                level.nextmap        = "";
+                nextmapFromAdminCvar = qfalse;
+            }
+        }
+
+        if (!nextmapFromAdminCvar && sv_maplist->string && sv_maplist->string[0]) {
             // Use the next map in the maplist. A map can be in it more than once: g_tempmaplistpos has the place this
             // one was taken from
             const int      place = gi.Cvar_Get("g_tempmaplistpos", "0", 0)->integer;
@@ -2100,12 +2126,18 @@ void G_ExitLevel(void)
                 for (pos = 1; pos <= maps.NumObjects() && Q_stricmp(maps.ObjectAt(pos), level.current_map); pos++) {}
             }
 
-            // the first one after the last, and when this one isn't in it
-            pos = pos < maps.NumObjects() ? pos + 1 : 1;
+            // One that isn't there is passed over
+            for (int i = 0; i < maps.NumObjects(); i++) {
+                // the first one after the last, and when this one isn't in it
+                pos = pos < maps.NumObjects() ? pos + 1 : 1;
 
-            if (maps.NumObjects()) {
-                level.nextmap = maps.ObjectAt(pos);
-                gi.cvar_set("g_tempmaplistpos", va("%d", pos));
+                if (G_MapExists(maps.ObjectAt(pos))) {
+                    level.nextmap = maps.ObjectAt(pos);
+                    gi.cvar_set("g_tempmaplistpos", va("%d", pos));
+                    break;
+                }
+
+                gi.Printf(S_COLOR_YELLOW "WARNING: sv_maplist: can't find map %s\n", maps.ObjectAt(pos).c_str());
             }
         }
 

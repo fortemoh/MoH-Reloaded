@@ -423,6 +423,7 @@ void G_BeginIntermission2(void);
 
 // Returns qtrue if map_name is safe to pass to gamemap (no command/comment/vstr injection).
 qboolean G_IsSafeMapName(const char *map_name);
+bool     G_MapExists(const char *map_name);
 
 // Change the current map to the specified map with the possibility to fade the screen with fadetime.
 void G_BeginIntermission(const char *map_name, INTTYPE_e transtype, bool no_fade = false);

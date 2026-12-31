@@ -167,33 +167,15 @@ static void SV_DropCheats( void ) {
 
 /*
 ==================
-SV_Map_f
+SV_FindMap
 
-Restart the server on a different map
+Whether the map's file is there; says so when it isn't
 ==================
 */
-static void SV_Map_f( void ) {
-	const char	*cmd;
+static qboolean SV_FindMap( const char *mapname ) {
 	char		expanded[ MAX_QPATH ];
 	char		map[ MAX_QPATH ];
-	char		mapname[ MAX_QPATH ];
 	const char	*spawnpos;
-
-	if( Cmd_Argc() != 2 ) {
-		Com_Printf( "USAGE: map <map>\n" );
-		return;
-	}
-
-	if( developer->integer && *fs_mapdir->string )
-	{
-		Com_sprintf( mapname, sizeof( mapname ), "%s/%s", fs_mapdir->string, Cmd_Argv( 1 ) );
-	}
-	else
-	{
-		Com_sprintf( mapname, sizeof( mapname ), "%s", Cmd_Argv( 1 ) );
-	}
-
-	Com_BackslashToSlash( mapname );
 
 	spawnpos = strchr( mapname, '$' );
 	if( spawnpos )
@@ -219,6 +201,40 @@ static void SV_Map_f( void ) {
 			Com_Error( ERR_FATAL, "Can't find map %s", expanded );
 		}
 		Com_Printf( "Can't find map %s\n", expanded );
+		return qfalse;
+	}
+
+	return qtrue;
+}
+
+/*
+==================
+SV_Map_f
+
+Restart the server on a different map
+==================
+*/
+static void SV_Map_f( void ) {
+	const char	*cmd;
+	char		mapname[ MAX_QPATH ];
+
+	if( Cmd_Argc() != 2 ) {
+		Com_Printf( "USAGE: map <map>\n" );
+		return;
+	}
+
+	if( developer->integer && *fs_mapdir->string )
+	{
+		Com_sprintf( mapname, sizeof( mapname ), "%s/%s", fs_mapdir->string, Cmd_Argv( 1 ) );
+	}
+	else
+	{
+		Com_sprintf( mapname, sizeof( mapname ), "%s", Cmd_Argv( 1 ) );
+	}
+
+	Com_BackslashToSlash( mapname );
+
+	if( !SV_FindMap( mapname ) ) {
 		return;
 	}
 
@@ -238,7 +254,7 @@ static void SV_Map_f( void ) {
 	//  before actually allocating clients
 	//Cvar_Get( "sv_maxclients", "1", CVAR_LATCH | CVAR_SERVERINFO );
 
-	if( !Q_stricmpn( map, "dm/", 3 ) && g_gametype->integer == GT_OBJECTIVE )
+	if( !Q_stricmpn( mapname, "dm/", 3 ) && g_gametype->integer == GT_OBJECTIVE )
 	{
 		Com_Printf( "Can't load regular dm map in objective game type\n" );
 		return;
@@ -299,6 +315,11 @@ static void SV_GameMap_f( void ) {
 
 	map = Cmd_Argv( 1 );
 	Com_DPrintf( "SV_GameMap(%s)\n", map );
+
+	// Added in Reloaded: a match goes on, as with "map". The campaign ends with a map that isn't there, as ever
+	if( g_gametype->integer != GT_SINGLE_PLAYER && !SV_FindMap( map ) ) {
+		return;
+	}
 
 	Q_strncpyz( svs.gameName, "current", sizeof( svs.gameName ) );
 	Cvar_SaveGameRestart_f();

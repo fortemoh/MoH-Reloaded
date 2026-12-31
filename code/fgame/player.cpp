@@ -10383,10 +10383,7 @@ static bool IsVoteKickCommand(const char *command)
 
 static bool IsValidVoteMapName(const char *text)
 {
-    char        map[MAX_QPATH];
-    char        expanded[MAX_QPATH];
     const char *p;
-    const char *spawnpos;
 
     if (!text || !text[0] || text[0] == '/' || strlen(text) >= MAX_QPATH || strstr(text, "..")) {
         return false;
@@ -10399,24 +10396,7 @@ static bool IsValidVoteMapName(const char *text)
         }
     }
 
-    spawnpos = strchr(text, '$');
-    if (spawnpos) {
-        size_t len = (size_t)(spawnpos - text);
-        if (!len) {
-            return false;
-        }
-        Q_strncpyz(map, text, len + 1);
-    } else {
-        Q_strncpyz(map, text, sizeof(map));
-    }
-
-    if (G_UseLargeLightmap(map)) {
-        Com_sprintf(expanded, sizeof(expanded), "maps/%s.bsp", map);
-    } else {
-        Com_sprintf(expanded, sizeof(expanded), "maps/%s_sml.bsp", map);
-    }
-
-    return gi.FS_ReadFile(expanded, NULL, qtrue) != -1;
+    return G_MapExists(text);
 }
 
 void Player::CallVote(Event *ev)
