@@ -774,6 +774,7 @@ bool DM_Manager::JoinTeam(Player *player, teamtype_t teamType)
     pDMTeam->AddPlayer(player);
     AddPlayer(player);
     player->SetDM_Team(pDMTeam);
+    RebuildTeamConfigstrings();
 
     if (teamType == TEAM_SPECTATOR) {
         player->EndFight();
