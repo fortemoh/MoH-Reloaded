@@ -162,6 +162,7 @@ static struct {
     // the weapons carried (names as the server's configstrings have them)
     char     primary[64], sidearm[64], pending[64];
     int      follow, loaded[2], frags, smokes, nation;
+    qboolean nationKnown;
     char     wbRound[64];
     qboolean charging, chargeSecondary;
     int      chargeStart;
@@ -892,13 +893,14 @@ static void Comp_Roster(int gametype)
 
 // the weapons carried: the primary's and the sidearm's names (as seen in
 // hand or picked up), the grenades, the grenade's charge
-static void Comp_Weapons(const char *inHand)
+static void Comp_Weapons(const char *inHand, int gametype)
 {
     const playerState_t *ps       = &cl.snap.ps;
     const int            owned    = ps->stats[STAT_WEAPONS] & 0x3F;
     const int            equipped = ps->stats[STAT_EQUIPPED_WEAPON] & 0x3F;
     const compWeapon_t  *w        = Comp_Weapon(inHand);
     const qboolean       grenade  = (equipped & WEAPON_CLASS_GRENADE) != 0;
+    const bool           axis     = ps->stats[STAT_TEAM] == TEAM_AXIS;
     const int            follow   = (ps->pm_flags & PMF_SPECTATING) ? ps->stats[STAT_INFOCLIENT] : -2;
     int                  frags = 0, smokes = 0, i;
 
@@ -906,11 +908,32 @@ static void Comp_Weapons(const char *inHand)
         comp.primary[0] = comp.sidearm[0] = comp.pending[0] = 0;
         comp.loaded[0] = comp.loaded[1] = -1;
         comp.follow                     = follow;
+        comp.nationKnown                = qfalse;
     }
-    if (w && w->nation != NAT_ANY) {
-        comp.nation = w->nation;
-    } else if (com_target_game->integer < TG_MOHTA || !comp.nation) {
-        comp.nation = ps->stats[STAT_TEAM] == TEAM_AXIS ? NAT_DE : NAT_US;
+    // whose pistol and grenades they carry. In the campaign, which gives either side's, the gun in hand tells. Else a
+    // life's first gun of their own side does (any other may be picked up), and one of its grenades in hand. Until
+    // then it's the last nation of that side, or the side's first
+    if (gametype == GT_SINGLE_PLAYER) {
+        if (w && w->nation != NAT_ANY) {
+            comp.nation = w->nation;
+        } else if (com_target_game->integer < TG_MOHTA || !comp.nation) {
+            comp.nation = axis ? NAT_DE : NAT_US;
+        }
+    } else {
+        if (!owned || (ps->pm_flags & PMF_RESPAWNED)) {
+            comp.nationKnown = qfalse;
+        }
+        if ((comp.nation >= NAT_DE) != axis) {
+            comp.nation      = axis ? NAT_DE : NAT_US;
+            comp.nationKnown = qfalse;
+        }
+        if (w && w->nation != NAT_ANY && (w->nation >= NAT_DE) == axis && (!comp.nationKnown || w->kind >= WK_FRAG)) {
+            if (w->nation != comp.nation) {
+                comp.sidearm[0] = 0; // taken for the other nation's
+            }
+            comp.nation      = w->nation;
+            comp.nationKnown = qtrue;
+        }
     }
     if (Comp_Weapon(comp.pending)) {
         Q_strncpyz(Comp_Weapon(comp.pending)->kind == WK_SIDEARM ? comp.sidearm : comp.primary, comp.pending, 64);
@@ -1428,7 +1451,7 @@ void UI_CompHud_Frame(void)
     lastChange = cs.changes;
     lastFull   = cls.realtime;
     Comp_Roster(gametype);
-    Comp_Weapons(weapon);
+    Comp_Weapons(weapon, gametype);
 
     // the strip: health, badge, ammo, weapons (not while free spectating); the
     // badge the followed player's team (from behind the snapshot's is ours),
@@ -2672,7 +2695,7 @@ void UIHudWeapons::Draw(void)
                 if ((equipped & WEAPON_CLASS_GRENADE) && inHand && (inHand->kind == WK_SMOKE) == (i == 1)) {
                     hand = n;
                 }
-                pics[n]     = Comp_Weapon(comp_issued[comp.nation][1 + i])->pic;
+                pics[n]     = hand == n ? inHand->pic : Comp_Weapon(comp_issued[comp.nation][1 + i])->pic;
                 counts[n++] = i ? comp.smokes : comp.frags;
             }
         }
