@@ -40,7 +40,8 @@ static const mapBox_t outOfBounds[] = {
     {"dm/mohdm2",     {-2136.87, -719.08, 630},       {-2130, -716.29, 640}     }, // on top of a wall
     {"dm/mohdm2",     {-2605.76, 313.83, 500},        {-2175.51, 320.17, 1000}  }, // on top of a wall
 
-    {"dm/mohdm3",     {-10723.87, -1526.62, -215.98}, {7353.34, 704.87, -215.88}}, // under the map
+    // under the map, and far down: OutOfBounds spares everyone in the first seconds after they spawn
+    {"dm/mohdm3",     {-10723.87, -1526.62, -16000},  {7353.34, 704.87, -215.88}},
 
     {"dm/mohdm4",     {-4000, -6000, 0.13},           {3000, 8000, 0.14}        }, // under the map
     {"dm/mohdm4",     {117, 2740, 144},               {275, 2740, 150}          }, // on top of the sewers
