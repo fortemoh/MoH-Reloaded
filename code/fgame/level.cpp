@@ -778,6 +778,8 @@ void Level::Init(void)
 
     playerfrozen = false;
 
+    m_bSpawnsKept = false;
+
     intermissiontime = 0.0f;
     exitintermission = 0;
 
@@ -1528,6 +1530,8 @@ bool Level::Spawned(void)
     return !WaitTillDefined(STRING_SPAWN);
 }
 
+static bool WithoutObjectives();
+
 void Level::ServerSpawned(void)
 {
     int        i;
@@ -1557,6 +1561,11 @@ void Level::ServerSpawned(void)
         Director.Unpause();
 
         Unregister(STRING_SPAWN);
+
+        // Added in Reloaded: opening the way up obj_team3's beach is a step to its objectives, and the game's script
+        //  (1.0's or 1.11's) moves both teams' spawns on then. Without objectives they stay put; the way still opens
+        m_bSpawnsKept = WithoutObjectives() && !Q_stricmp(mapname, "obj/obj_team3")
+                     && (G_IsStockScript(m_mapscript, 6827, 0x5de2) || G_IsStockScript(m_mapscript, 6773, 0x2bb4));
 
         // Added in Reloaded: before the navigation, for bots to know of the walls and mines
         G_SpawnMapFixes();

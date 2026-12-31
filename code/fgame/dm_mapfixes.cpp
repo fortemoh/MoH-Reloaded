@@ -135,22 +135,22 @@ static void SetBox(Entity *ent, const mapBox_t& box, const Vector& from)
 
 /*
 ====================
-IsStockMinefieldScript
+G_IsStockScript
 
-Whether the mines are those of the game's own script, not a mod's
+Whether a script is the game's own, not a mod's
 ====================
 */
-static bool IsStockMinefieldScript()
+bool G_IsStockScript(const char *name, long size, int crc)
 {
     void      *buffer = NULL;
-    const long length = gi.FS_ReadFile("global/minefield.scr", &buffer, qtrue);
+    const long length = gi.FS_ReadFile(name, &buffer, qtrue);
     bool       stock;
 
     if (length <= 0 || !buffer) {
         return false;
     }
 
-    stock = length == 3017 && gi.CalcCRC((unsigned char *)buffer, length) == 0xf62b;
+    stock = length == size && gi.CalcCRC((unsigned char *)buffer, length) == crc;
     gi.FS_FreeFile(buffer);
 
     return stock;
@@ -172,7 +172,7 @@ static bool FixMinefields()
 {
     bool fixed = false;
 
-    if (!IsStockMinefieldScript()) {
+    if (!G_IsStockScript("global/minefield.scr", 3017, 0xf62b)) {
         return false;
     }
 

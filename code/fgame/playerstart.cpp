@@ -27,6 +27,9 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "entity.h"
 #include "trigger.h"
 #include "playerstart.h"
+#include "level.h"
+#include "scriptmaster.h"
+#include "scriptthread.h"
 
 /*****************************************************************************/
 /*QUAKED info_player_start (0.75 0.75 0) (-16 -16 0) (16 16 96)
@@ -98,14 +101,26 @@ void PlayerStart::SetAngle(Event *ev)
     angles = Vector(0, ev->GetFloat(1), 0);
 }
 
+// Added in Reloaded: whether the map's script is told no (Level::m_bSpawnsKept). Any other script isn't
+static bool AreSpawnsKept()
+{
+    ScriptThread *const thread = Director.CurrentThread();
+
+    return level.m_bSpawnsKept && thread && !str::icmp(thread->FileName(), level.m_mapscript);
+}
+
 void PlayerStart::EventEnableSpawn(Event *ev)
 {
-    m_bForbidSpawns = false;
+    if (!AreSpawnsKept()) {
+        m_bForbidSpawns = false;
+    }
 }
 
 void PlayerStart::EventDisableSpawn(Event *ev)
 {
-    m_bForbidSpawns = true;
+    if (!AreSpawnsKept()) {
+        m_bForbidSpawns = true;
+    }
 }
 
 void PlayerStart::EventDeleteOnSpawn(Event *ev)

@@ -152,6 +152,7 @@ public:
 
     // Global players variables
     qboolean playerfrozen;
+    bool     m_bSpawnsKept; // Added in Reloaded: the map's script can't open or close them
 
     // Intermission variables
     float     intermissiontime;
