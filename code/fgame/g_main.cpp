@@ -2080,43 +2080,31 @@ void G_ExitLevel(void)
             nextmapFromAdminCvar = qtrue;
             gi.cvar_set("nextmap", "");
         } else if (sv_maplist->string && sv_maplist->string[0]) {
-            // Use the next map in the maplist
-            char    *s, *t;
-            qboolean bLevelSet = false;
-            str      sFirst;
+            // Use the next map in the maplist. A map can be in it more than once: g_tempmaplistpos has the place this
+            // one was taken from
+            const int      place = gi.Cvar_Get("g_tempmaplistpos", "0", 0)->integer;
+            Container<str> maps;
+            int            pos;
+            char          *list = strdup(sv_maplist->string);
 
-            s = strdup(sv_maplist->string);
-            for (t = strtok(s, seps); t; t = strtok(NULL, seps)) {
-                if (!Q_stricmp(t, level.current_map)) {
-                    // It's in the list, go to the next one
-                    t = strtok(NULL, seps);
-                    if (t) {
-                        level.nextmap = t;
-                    } else {
-                        if (sFirst.length()) {
-                            // End of list, go to first one
-                            level.nextmap = sFirst;
-                        } else {
-                            // There isn't a first one, same level
-                            level.nextmap = level.current_map;
-                        }
-                    }
-
-                    bLevelSet = true;
-                    break;
-                }
-
-                if (!sFirst.length()) {
-                    sFirst = t;
-                }
+            for (char *map = strtok(list, seps); map; map = strtok(NULL, seps)) {
+                maps.AddObject(map);
             }
 
-            free(s);
+            free(list);
 
-            if (!bLevelSet) {
-                // No level set, use the first map
-                level.nextmap = sFirst;
-                bLevelSet     = true;
+            if (place >= 1 && place <= maps.NumObjects() && !Q_stricmp(maps.ObjectAt(place), level.current_map)) {
+                pos = place;
+            } else {
+                for (pos = 1; pos <= maps.NumObjects() && Q_stricmp(maps.ObjectAt(pos), level.current_map); pos++) {}
+            }
+
+            // the first one after the last, and when this one isn't in it
+            pos = pos < maps.NumObjects() ? pos + 1 : 1;
+
+            if (maps.NumObjects()) {
+                level.nextmap = maps.ObjectAt(pos);
+                gi.cvar_set("g_tempmaplistpos", va("%d", pos));
             }
         }
 
