@@ -2582,6 +2582,7 @@ void Com_Frame( void ) {
 #ifndef DEDICATED
 	Cbuf_Execute(0);
 	Cbuf_ExecuteScript(0);
+	Cbuf_ExecuteGame(0);
 	SV_CheckSaveGame();
 #else
 	// Fixed in OPM
@@ -2589,6 +2590,7 @@ void Com_Frame( void ) {
 	//   Therefore, the delta time has to be specified here for wait commands to work
 	Cbuf_Execute(msec);
 	Cbuf_ExecuteScript(msec);
+	Cbuf_ExecuteGame(msec);
 #endif
 
     if (com_altivec->modified)
@@ -2642,6 +2644,7 @@ void Com_Frame( void ) {
 	Com_EventLoop();
 	Cbuf_Execute(msec);
 	Cbuf_ExecuteScript(msec);
+	Cbuf_ExecuteGame(msec);
 
 
 	//

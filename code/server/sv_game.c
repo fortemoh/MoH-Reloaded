@@ -1786,7 +1786,7 @@ Added in Reloaded: the command runs before the game's next frame, also when a fr
 */
 static void PF_SendConsoleCommand( const char *text )
 {
-	Cbuf_AddText( text );
+	Cbuf_AddGameText( text );
 	sv.gameCommand = qtrue;
 }
 

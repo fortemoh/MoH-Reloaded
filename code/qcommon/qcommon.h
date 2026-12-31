@@ -490,7 +490,9 @@ void Cbuf_Execute (int msec);
 
 void Cbuf_ClearScript( void );
 void Cbuf_AddScriptText( const char *text );
+void Cbuf_AddGameText( const char *text );
 void Cbuf_ExecuteScript( int msec );
+void Cbuf_ExecuteGame( int msec );
 
 void Cmd_WriteAliases( fileHandle_t f );
 
