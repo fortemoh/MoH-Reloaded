@@ -200,6 +200,7 @@ private:
 
     // Team
     int m_iJoinTeamTime;
+    int m_iNoWeaponFlags; // the dmflags that ban every weapon, -1 none seen
 
     // Taunts
     int m_iNextTauntTime;
