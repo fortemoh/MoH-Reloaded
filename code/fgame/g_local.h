@@ -459,6 +459,7 @@ void G_InitClientPersistant(gclient_t *client, const char *userinfo);
 
 void G_InitWorldSession(void);
 void G_WriteSessionData(void);
+void G_WriteClientSessionData(gclient_t *client);
 
 //
 // g_arenas.c

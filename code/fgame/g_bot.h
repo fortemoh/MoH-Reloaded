@@ -24,6 +24,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 struct saved_bot_t {
     char userinfo[MAX_INFO_STRING];
+    str  session; // Added in Reloaded: the bot can come back in another slot
 
     saved_bot_t();
 };
