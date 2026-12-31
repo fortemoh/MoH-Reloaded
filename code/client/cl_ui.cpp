@@ -426,20 +426,16 @@ static void UI_CompHuds(bool show, bool scores)
 
     // found again when the menus change
     if (generation != menuManager.Generation()) {
-        // (what stays while the scores show, cl_uicomp.cpp)
-        static const char *const scoresMenus[] = {
-            "hud_comp_topleft_compass", "hud_comp_killfeed", "hud_comp_chat",        "hud_comp_vote",
-            "hud_comp_chattop",         "hud_comp_strip",    "hud_comp_csgo_health", "hud_comp_follow",
-            "hud_comp_topleft"
-        };
+        // (what goes while the scores show: the top bar and what is around the crosshair)
+        static const char *const goneMenus[] = {"hud_comp_score", "hud_comp_damage", "hud_comp_bars"};
 
         generation = menuManager.Generation();
         for (size_t i = 0; i < UI_COMPHUD_MENUS; i++) {
             menus[i]      = menuManager.FindMenu(ui_compHudMenus[i]);
             containers[i] = menus[i] ? menus[i]->GetContainerWidget() : NULL;
-            kept[i]       = false;
-            for (const char *name : scoresMenus) {
-                kept[i] = kept[i] || !strcmp(ui_compHudMenus[i], name);
+            kept[i]       = true;
+            for (const char *name : goneMenus) {
+                kept[i] = kept[i] && strcmp(ui_compHudMenus[i], name);
             }
         }
     }
@@ -1030,7 +1026,7 @@ void UI_Update(void)
 
     // original HUD: only run the stock driver while its layout is selected.
     const bool original = !UI_CompHud_Active();
-    if (original && (hide || scores)) {
+    if (original && (hide || (cl.snap.ps.pm_flags & PMF_NO_HUD) || PM_MATCH_OVER(cl.snap.ps.pm_flags))) {
         UI_HideOriginalHUD();
     } else if (original) {
         //

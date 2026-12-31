@@ -497,7 +497,7 @@ static float EX_Bottom(const rlView_t& v)
         style  = Cvar_Get("cg_hudstyle", "1", CVAR_ARCHIVE);
         follow = Cvar_Get("ui_hud_follow_on", "", 0);
     }
-    return v.dh - (style->integer == 2 ? 88.0f : 24.0f) - (follow->integer ? COMP_FOLLOW_H + 8.0f : 0.0f);
+    return v.dh - (style->integer == 2 ? COMP_STRIP_H : 24.0f) - (follow->integer ? COMP_FOLLOW_H + 8.0f : 0.0f);
 }
 
 void UI_DrawStatusIcon(int icon, qboolean raised)

@@ -2128,7 +2128,7 @@ void UIReloadedMenu::Tick(void)
 int UIReloadedMenu::DrawKey(void)
 {
     struct {
-        int cs, scores, seconds, focus, self, team, gametype, banner, sort;
+        int cs, scores, seconds, focus, self, team, gametype, banner, style, sort;
         int wtab, wpick[2], wserial; // the team and weapon pages' preview
         int main;                    // the main menu's
         int over;                    // the Esc menu's: the page over it
@@ -2147,6 +2147,7 @@ int UIReloadedMenu::DrawKey(void)
         k.sort   = rl_sbSort.col * 2 + rl_sbSort.flip;
         // (the round's end banner over the header)
         k.banner = UI_Extras_BannerKey();
+        k.style  = Cvar_VariableIntegerValue("cg_hudstyle");
     }
     if (m_screen == SCR_SCOREBOARD || m_screen == SCR_TEAM) {
         k.scores = CL_Scores().sequence;
@@ -3296,6 +3297,17 @@ static float RL_SbSmall(const rlView_t& v)
     return Q_max(RL_S2, RL_SbMinText(v));
 }
 
+// the margin over the board and the one under it, over CS2's strip when it's there
+static float RL_SbEdge(const rlView_t& v)
+{
+    return v.dh >= 1000 ? 28.0f : 16.0f;
+}
+
+static float RL_SbLow(const rlView_t& v, bool strip)
+{
+    return Q_max(RL_SbEdge(v), strip ? COMP_STRIP_H * UI_DesignScale(1920.0f, 1080.0f) / v.s : 0.0f);
+}
+
 // a row's height for n players in avail: from 28 down to what RL_SB_MOST take, never under 12 px; how many rows fit at that
 static float RL_SbRowH(const rlView_t& v, float avail, int n, int *cap)
 {
@@ -3682,7 +3694,7 @@ void UIReloadedMenu::DrawScoreboard(const rlView_t& v, const rlInfo_t& in)
     const bool  ffa    = in.gametype == GT_FFA;
     const int   nl     = ffa ? 1 : 2; // the tables: the teams', or FFA's one
     const float w = Q_min(RL_SB_W, v.dw - 64), x = (v.dw - w) / 2;
-    const float edge = v.dh >= 1000 ? 28.0f : 16.0f;
+    const float edge = RL_SbEdge(v), low = RL_SbLow(v, Cvar_VariableIntegerValue("cg_hudstyle") == 2);
     const float sm   = RL_SbSmall(v);
     // the rows' left: right of the badges (FFA: none)
     const float rx = x + RL_SB_PAD + (ffa ? 0.0f : RL_SB_SIDE), rw = x + w - RL_SB_PAD - rx;
@@ -3727,7 +3739,7 @@ void UIReloadedMenu::DrawScoreboard(const rlView_t& v, const rlInfo_t& in)
 
     const int   n[2]  = {(int)lists[0].size(), (int)lists[1].size()};
     const float fixed = RL_SB_HEAD + towH + RL_SB_LABELS + (nl - 1) * RL_SB_GAP + RL_SB_PAD + specH;
-    const float avail = v.dh - 2 * edge - over - fixed - objH[0] - objH[1];
+    const float avail = v.dh - edge - low - over - fixed - objH[0] - objH[1];
     int         cap, m[2], shown[2];
     float       sect[2], extra = 0;
     // the rows' height, again less what a short team's badge takes past its rows
@@ -3752,7 +3764,7 @@ void UIReloadedMenu::DrawScoreboard(const rlView_t& v, const rlInfo_t& in)
     }
 
     const float h   = fixed + sect[0] + sect[1];
-    const float top = Q_max(edge, (v.dh - over - h) / 2) + over;
+    const float top = Q_max(edge, Q_min((v.dh - over - h) / 2, v.dh - low - over - h)) + over;
     float       y   = top;
 
     static int s_sbDrawList = 0;
@@ -3978,9 +3990,9 @@ shrink with the rows (RL_SbRowH), and laid out at the map's load it has none
 */
 static void RL_SbFaces(const rlView_t& v, int players)
 {
-    const float edge  = v.dh >= 1000 ? 28.0f : 16.0f;
-    // (the least room: under the win banner, an objective over each team's rows)
-    const float avail = v.dh - 2 * edge - (UI_BANNER_H + 16) - RL_SB_HEAD - RL_SB_LABELS - RL_SB_GAP - RL_SB_PAD - 2 * RL_SB_OBJ;
+    // (the least room: over CS2's strip, as a change of cg_hudstyle bakes nothing, under the win banner, an objective
+    // over each team's rows)
+    const float avail = v.dh - RL_SbEdge(v) - RL_SbLow(v, true) - (UI_BANNER_H + 16) - RL_SB_HEAD - RL_SB_LABELS - RL_SB_GAP - RL_SB_PAD - 2 * RL_SB_OBJ;
     int         cap;
     const float least = RL_SbRowText(v, RL_SbRowH(v, avail, players, &cap));
 
