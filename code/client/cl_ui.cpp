@@ -2550,6 +2550,11 @@ void UI_ServerLoaded(void)
     S_ServerLoaded();
 
     if (!server_loading) {
+        // Fixed: the 3D view, hidden until a vid_restart's first snapshot, didn't get the keys back: in a window the
+        // mouse stayed free after Alt+Enter
+        if (clc.state == CA_ACTIVE && !uWinMan.ActiveControl()) {
+            UI_FocusMenuIfExists();
+        }
         return;
     }
 
