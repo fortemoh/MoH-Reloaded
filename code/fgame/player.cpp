@@ -5094,7 +5094,9 @@ void Player::Think(void)
         }
 
         if (IsSpectator()) {
-            if (!m_bTempSpectator && level.time > respawn_time && (server_new_buttons & BUTTON_ATTACKLEFT)) {
+            // Changed in Reloaded: also who had to watch a round that was called off
+            if ((!m_bTempSpectator || !dmManager.IsGameActive()) && level.time > respawn_time
+                && (server_new_buttons & BUTTON_ATTACKLEFT)) {
                 if (current_team && dm_team != TEAM_SPECTATOR) {
                     if (client->pers.dm_primary[0]) {
                         if ((g_gametype->integer == GT_FFA
@@ -12895,7 +12897,8 @@ void Player::EventGetVehicle(Event *ev)
 
 bool Player::IsReady(void) const
 {
-    return m_bReady && !IsDead();
+    // Changed in Reloaded: also dead, or one who doesn't come back would hold up everyone
+    return m_bReady;
 }
 
 void Player::Spawned(void)

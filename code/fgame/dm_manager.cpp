@@ -1719,28 +1719,8 @@ void DM_Manager::EndRound()
 
 bool DM_Manager::AllowRespawn() const
 {
-    if (GameAllowsRespawns()) {
-        return true;
-    }
-
-    if (g_gametype->integer <= GT_TEAM) {
-        return false;
-    }
-
-    // Added in Reloaded: once the round is on nobody is waited for
-    if (IsGameActive()) {
-        return false;
-    }
-
-    if (!m_team_axis.m_players.NumObjects() && !m_team_axis.m_bHasSpawnedPlayers) {
-        return true;
-    }
-
-    if (!m_team_allies.m_players.NumObjects() && !m_team_allies.m_bHasSpawnedPlayers) {
-        return true;
-    }
-
-    return false;
+    // Changed in Reloaded: until the round is on, whether or not both sides have players
+    return GameAllowsRespawns() || !IsGameActive();
 }
 
 bool DM_Manager::WaitingForPlayers(void) const
@@ -1757,7 +1737,8 @@ bool DM_Manager::WaitingForPlayers(void) const
         return true;
     }
 
-    if (m_team_axis.IsDead() || m_team_allies.IsDead()) {
+    // Changed in Reloaded: a side with nobody alive is waited for, now that the dead come back
+    if (!GameAllowsRespawns() && (!m_team_axis.NumLivePlayers() || !m_team_allies.NumLivePlayers())) {
         return true;
     }
 
@@ -1771,8 +1752,6 @@ bool DM_Manager::IsGameActive(void) const
 
 float DM_Manager::GetMatchStartTime(void)
 {
-    int totalnotready;
-
     if (g_gametype->integer <= GT_TEAM) {
         return m_fRoundTime;
     }
@@ -1797,12 +1776,8 @@ float DM_Manager::GetMatchStartTime(void)
         return -1;
     }
 
-    totalnotready = m_team_allies.NumNotReady() + m_team_axis.NumNotReady();
-    if (totalnotready > 0) {
-        return -1 - totalnotready;
-    } else {
-        return m_fRoundTime;
-    }
+    // Changed in Reloaded: -1 also when all are ready, as a side with nobody alive is waited for
+    return -1 - (m_team_allies.NumNotReady() + m_team_axis.NumNotReady());
 }
 
 int DM_Manager::GetRoundLimit() const
