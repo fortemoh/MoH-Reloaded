@@ -1166,8 +1166,10 @@ void CG_ModelAnim(centity_t *cent, qboolean bDoShaderTime)
     //  Draw world model body when in camera
     bThirdPerson |= (cg.snap->ps.pm_flags & PMF_CAMERA_VIEW && !(cg.snap->ps.pm_flags & PMF_TURRET));
 
-    if ((cg.snap->ps.pm_flags & PMF_INTERMISSION) && s1->number == cg.snap->ps.clientNum && !bThirdPerson) {
+    if (PM_MATCH_OVER(cg.snap->ps.pm_flags) && s1->number == cg.snap->ps.clientNum && !bThirdPerson) {
         // Don't render the first-person model during intermission
+        // Fixed in Reloaded: only at the match's end. A round's end is played on, and
+        // the gun's sounds and the view's place at the eyes come with the model
         return;
     }
 
