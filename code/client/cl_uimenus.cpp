@@ -2235,7 +2235,7 @@ void UIReloadedMenu::Tick(void)
 int UIReloadedMenu::DrawKey(void)
 {
     struct {
-        int cs, scores, seconds, focus, self, team, gametype, banner, style, sort;
+        int cs, scores, seconds, focus, self, team, gametype, banner, style, follow, sort;
         int wtab, wpick[2], wserial; // the team and weapon pages' preview
         int main;                    // the main menu's
         int over;                    // the Esc menu's: the page over it
@@ -2255,6 +2255,7 @@ int UIReloadedMenu::DrawKey(void)
         // (the round's end banner over the header)
         k.banner = UI_Extras_BannerKey();
         k.style  = Cvar_VariableIntegerValue("cg_hudstyle");
+        k.follow = Cvar_VariableIntegerValue("ui_hud_follow_on");
     }
     if (m_screen == SCR_SCOREBOARD || m_screen == SCR_TEAM) {
         k.scores = rl_sb.stamp;
@@ -3408,15 +3409,18 @@ static float RL_SbSmall(const rlView_t& v)
     return Q_max(RL_S2, RL_SbMinText(v));
 }
 
-// the margin over the board and the one under it, over CS2's strip when it's there
+// the margin over the board and the one under it, over what the HUD has at the bottom's middle: CS2's strip, and the
+// followed player's plate over that or over the HUD's margin (UIHudFollow)
 static float RL_SbEdge(const rlView_t& v)
 {
     return v.dh >= 1000 ? 28.0f : 16.0f;
 }
 
-static float RL_SbLow(const rlView_t& v, bool strip)
+static float RL_SbLow(const rlView_t& v, bool strip, bool follow)
 {
-    return Q_max(RL_SbEdge(v), strip ? COMP_STRIP_H * UI_DesignScale(1920.0f, 1080.0f) / v.s : 0.0f);
+    const float hud = follow ? (strip ? COMP_STRIP_H : COMP_EDGE_H) + COMP_FOLLOW_H : strip ? COMP_STRIP_H : 0.0f;
+
+    return Q_max(RL_SbEdge(v), hud * UI_DesignScale(1920.0f, 1080.0f) / v.s);
 }
 
 // a row's height for n players in avail: from 28 down to what RL_SB_MOST take, never under 12 px; how many rows fit at that
@@ -3802,7 +3806,9 @@ void UIReloadedMenu::DrawScoreboard(const rlView_t& v, const rlInfo_t& in)
     const bool  ffa    = in.gametype == GT_FFA;
     const int   nl     = ffa ? 1 : 2; // the tables: the teams', or FFA's one
     const float w = Q_min(RL_SB_W, v.dw - 64), x = (v.dw - w) / 2;
-    const float edge = RL_SbEdge(v), low = RL_SbLow(v, Cvar_VariableIntegerValue("cg_hudstyle") == 2);
+    const bool  strip  = Cvar_VariableIntegerValue("cg_hudstyle") == 2;
+    const bool  follow = Cvar_VariableIntegerValue("ui_hud_follow_on") != 0;
+    const float edge = RL_SbEdge(v), low = RL_SbLow(v, strip, follow);
     const float sm   = RL_SbSmall(v);
     // the rows' left: right of the badges (FFA: none)
     const float rx = x + RL_SB_PAD + (ffa ? 0.0f : RL_SB_SIDE), rw = x + w - RL_SB_PAD - rx;
@@ -4024,9 +4030,9 @@ shrink with the rows (RL_SbRowH), and laid out at the map's load it has none
 */
 static void RL_SbFaces(const rlView_t& v, int players)
 {
-    // (the least room: over CS2's strip, as a change of cg_hudstyle bakes nothing, under the win banner, an objective
-    // over each team's rows)
-    const float avail = v.dh - RL_SbEdge(v) - RL_SbLow(v, true) - (UI_BANNER_H + 16) - RL_SB_HEAD - RL_SB_LABELS - RL_SB_GAP - RL_SB_PAD - 2 * RL_SB_OBJ;
+    // (the least room: over CS2's strip, as a change of cg_hudstyle bakes nothing, and a plate, under the win banner,
+    // an objective over each team's rows)
+    const float avail = v.dh - RL_SbEdge(v) - RL_SbLow(v, true, true) - (UI_BANNER_H + 16) - RL_SB_HEAD - RL_SB_LABELS - RL_SB_GAP - RL_SB_PAD - 2 * RL_SB_OBJ;
     int         cap;
     const float least = RL_SbRowText(v, RL_SbRowH(v, avail, players, &cap));
 
