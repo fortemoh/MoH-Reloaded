@@ -778,7 +778,8 @@ void Level::Init(void)
 
     playerfrozen = false;
 
-    m_bSpawnsKept = false;
+    m_bSpawnsKept      = false;
+    m_bStockObjectives = false;
 
     intermissiontime = 0.0f;
     exitintermission = 0;
@@ -1565,9 +1566,8 @@ void Level::ServerSpawned(void)
         Unregister(STRING_SPAWN);
 
         // Added in Reloaded: opening the way up obj_team3's beach is a step to its objectives, and the game's script
-        //  (1.0's or 1.11's) moves both teams' spawns on then. Without objectives they stay put; the way still opens
-        m_bSpawnsKept = WithoutObjectives() && !Q_stricmp(mapname, "obj/obj_team3")
-                     && (G_IsStockScript(m_mapscript, 6827, 0x5de2) || G_IsStockScript(m_mapscript, 6773, 0x2bb4));
+        //  moves both teams' spawns on then. Without objectives they stay put; the way still opens
+        m_bSpawnsKept = WithoutObjectives() && m_bStockObjectives && !Q_stricmp(mapname, "obj/obj_team3");
 
         // Added in Reloaded: before the navigation, for bots to know of the walls
         G_SpawnMapFixes();
@@ -1582,6 +1582,33 @@ void Level::ServerSpawned(void)
     }
 
     spawning = false;
+}
+
+// Added in Reloaded: whether a script is the game's own for one of its objective maps, 1.0's or 1.11's
+static bool IsStockObjectiveScript(const char *name)
+{
+    static const struct {
+        const char *name;
+        long        size;
+        int         crc;
+    } scripts[] = {
+        {"maps/obj/obj_team1.scr", 7629, 0x104d},
+        {"maps/obj/obj_team1.scr", 7648, 0x9d12},
+        {"maps/obj/obj_team2.scr", 2319, 0x375e},
+        {"maps/obj/obj_team2.scr", 2275, 0xbf7b},
+        {"maps/obj/obj_team3.scr", 6827, 0x5de2},
+        {"maps/obj/obj_team3.scr", 6773, 0x2bb4},
+        {"maps/obj/obj_team4.scr", 2009, 0xe9a4},
+        {"maps/obj/obj_team4.scr", 2042, 0x8d82},
+    };
+
+    for (const auto& script : scripts) {
+        if (!Q_stricmp(name, script.name) && G_IsStockScript(name, script.size, script.crc)) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 void Level::SetMap(const char *themapname)
@@ -1616,6 +1643,8 @@ void Level::SetMap(const char *themapname)
 
     m_mapscript      = "maps/" + level_name + ".scr";
     m_precachescript = "maps/" + level_name + "_precache.scr";
+
+    m_bStockObjectives = IsStockMap() && IsStockObjectiveScript(m_mapscript);
 
     //
     // Setup the map file names
@@ -2271,10 +2300,23 @@ static bool WithoutObjectives()
         && level.IsStockMap();
 }
 
+// Added in Reloaded: whether what a script asks for is part of the objectives of a map that's played without them.
+//  Round-based too, for the map's own script: any other, a mod's for the map or beside it, may have rounds of its own
+static bool IsForObjectives()
+{
+    if (g_gametype->integer == GT_TEAM_ROUNDS) {
+        ScriptThread *const thread = Director.CurrentThread();
+
+        return level.m_bStockObjectives && thread && !str::icmp(thread->FileName(), level.m_mapscript);
+    }
+
+    return WithoutObjectives();
+}
+
 void Level::EventSetDMRespawning(Event *ev)
 {
-    // Added in Reloaded: the rounds, which bring the dead back, aren't in these modes
-    if (WithoutObjectives()) {
+    // Added in Reloaded: these modes have their own, everyone back at once or nobody until the next round
+    if (IsForObjectives()) {
         return;
     }
 
@@ -2321,7 +2363,7 @@ void Level::EventGetBombPlantTeam(Event *ev)
 void Level::EventSetBombPlantTeam(Event *ev)
 {
     // Added in Reloaded: nobody plants a bomb in these modes, and neither side defends (g_nades_defend)
-    if (WithoutObjectives()) {
+    if (IsForObjectives()) {
         return;
     }
 
