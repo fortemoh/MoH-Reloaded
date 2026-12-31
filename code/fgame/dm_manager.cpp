@@ -1786,7 +1786,8 @@ float DM_Manager::GetMatchStartTime(void)
     if (g_protocol >= protocol_e::PROTOCOL_MOHTA_MIN
         && (g_gametype->integer == GT_TEAM_ROUNDS || g_gametype->integer == GT_OBJECTIVE
             || g_gametype->integer == GT_LIBERATION)) {
-        if (m_fRoundTime > 0 && (m_team_allies.IsEmpty() || m_team_axis.IsEmpty())) {
+        // Changed in Reloaded: not a round that is ending already
+        if (m_fRoundTime > 0 && m_fRoundEndTime <= 0 && (m_team_allies.IsEmpty() || m_team_axis.IsEmpty())) {
             m_fRoundTime = 0;
             return -1;
         }
