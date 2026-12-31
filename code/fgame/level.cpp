@@ -2252,10 +2252,12 @@ void Level::EventGetDMRespawning(Event *ev)
     ev->AddInteger(dmManager.GameAllowsRespawns());
 }
 
-// Added in Reloaded: whether an objective map is played without its objectives, in free-for-all or team deathmatch
+// Added in Reloaded: whether one of the game's objective maps is played without its objectives, in free-for-all or team
+//  deathmatch: their scripts set up rounds in any mode. Another map's script may have a mode of its own, and keeps it
 static bool WithoutObjectives()
 {
-    return (g_gametype->integer == GT_FFA || g_gametype->integer == GT_TEAM) && !Q_stricmpn(level.mapname, "obj/", 4);
+    return (g_gametype->integer == GT_FFA || g_gametype->integer == GT_TEAM) && !Q_stricmpn(level.mapname, "obj/", 4)
+        && level.IsStockMap();
 }
 
 void Level::EventSetDMRespawning(Event *ev)
