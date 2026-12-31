@@ -1567,7 +1567,9 @@ void DM_Manager::EventFinishRoundTransition(Event *ev)
 
     CancelEventsOfType(EV_DM_Manager_FinishRoundTransition);
 
-    if (timelimit->integer && m_iTotalMapTime + level.inttime >= 60000 * timelimit->integer) {
+    if ((timelimit->integer && m_iTotalMapTime + level.inttime >= 60000 * timelimit->integer)
+        // Added in Reloaded: here and not after the restart, which clears who has won
+        || (fraglimit->integer && TeamHitScoreLimit())) {
         G_BeginIntermission2();
         return;
     }
