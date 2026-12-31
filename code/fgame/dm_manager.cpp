@@ -388,11 +388,16 @@ PlayerStart *DM_Team::GetRandomSpawnpointWithMetric(
     PlayerStart *spot     = NULL;
     int          numSpots = 0;
     int          iPoint   = 0;
+    int          numOpen  = 0;
+
+    for (int i = 1; i <= m_spawnpoints.NumObjects(); i++) {
+        numOpen += !m_spawnpoints.ObjectAt(i)->m_bForbidSpawns;
+    }
 
     for (int i = 1; i <= m_spawnpoints.NumObjects(); i++) {
         spot = m_spawnpoints.ObjectAt(i);
-        // Changed in Reloaded: the last one again when there's no other, as in a training set
-        if (spot->m_bForbidSpawns || (player->GetLastSpawnpoint() == spot && m_spawnpoints.NumObjects() > 1)) {
+        // Changed in Reloaded: the last one again when no other is open, as in a training set
+        if (spot->m_bForbidSpawns || (player->GetLastSpawnpoint() == spot && numOpen > 1)) {
             continue;
         }
 
