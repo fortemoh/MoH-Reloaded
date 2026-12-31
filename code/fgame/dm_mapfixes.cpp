@@ -162,8 +162,10 @@ FixMinefields
 
 The script blows up one player half a second to a second after their first
 step, and only looks for the next one 3 seconds later: whoever follows them
-runs through. Mines that another script handles, a mod's or the map's own, stay
-with it. Returns whether the map has any of the script's
+runs through. The trigger does it instead, and the script's thread goes: whatever
+else waits for the trigger, a mod's thread, still hears of it. Mines that another
+script handles, a mod's or the map's own, stay with it. Returns whether the map
+has any of the script's
 ====================
 */
 static bool FixMinefields()
@@ -180,13 +182,21 @@ static bool FixMinefields()
         }
 
         TriggerAll *const    trigger = static_cast<TriggerAll *>(edict->entity);
-        const ConList *const waiting = trigger->m_NotifyList->findKeyValue(STRING_TRIGGER);
+        const ConList *const threads = trigger->m_NotifyList->findKeyValue(STRING_TRIGGER);
 
-        for (int i = 1; waiting && i <= waiting->NumObjects(); i++) {
-            Listener *const thread = waiting->ObjectAt(i);
+        if (!threads) {
+            continue;
+        }
+
+        // a copy: a thread that goes takes itself off the trigger's list
+        const ConList waiting = *threads;
+
+        for (int i = 1; i <= waiting.NumObjects(); i++) {
+            Listener *const thread = waiting.ObjectAt(i);
 
             if (thread && thread->isSubclassOf(ScriptThread)
                 && static_cast<ScriptThread *>(thread)->FileName() == "global/minefield.scr") {
+                delete thread;
                 trigger->SetOwnMines();
                 fixed = true;
             }
