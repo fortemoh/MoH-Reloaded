@@ -160,6 +160,18 @@ For new source files, include the annotation after the license notice.
 
 ---
 
+## Commits
+
+These requirements are mandatory for every commit, on every branch. A commit that fails one is not merged; if it has already landed, it is corrected or reverted.
+
+- **Atomic**: one logical change per commit, complete in itself. It builds and passes the tests on its own, so it can be bisected and reverted cleanly.
+- **Minimal diff**: only the lines the change requires, in the simplest design that fully solves the problem. No unrelated refactoring, reformatting or renaming, and no speculative abstractions, options or dependencies.
+- **Root cause**: defects are fixed where they originate. No workarounds, symptom masking, swallowed errors, or special cases, delays and retries that hide a fault.
+- **No technical debt**: no dead or commented-out code, duplicated logic, unexplained constants, debug output, temporary files or deferred `TODO`/`FIXME`.
+- **Zero regressions**: existing behavior, performance and [compatibility](#compatibility) are preserved, except for what the commit changes on purpose and states in its message. Before committing, build, run the tests that cover the affected code, and check the change in the game where it applies. The message states what was verified.
+
+---
+
 ## Pull Requests
 
 Pull Requests are the preferred way of submitting code changes.
