@@ -1343,13 +1343,26 @@ bool DM_Manager::CheckEndMatch()
         return true;
     }
 
-    if (m_fRoundTime <= 0.f) {
+    // Changed in Reloaded: asked for, as Spearhead and Breakthrough turn the round off when a side is left empty
+    if (GetMatchStartTime() <= 0) {
         return false;
     }
 
     if (fraglimit->integer && TeamHitScoreLimit()) {
         G_BeginIntermission2();
         return true;
+    }
+
+    // Added in Reloaded: a side that everyone has left loses at once, unless a bomb of theirs is still set
+    for (DM_Team *team : {&m_team_allies, &m_team_axis}) {
+        DM_Team *const   other = team == &m_team_axis ? &m_team_allies : &m_team_axis;
+        const const_str side  = team == &m_team_axis ? STRING_AXIS : STRING_ALLIES;
+
+        if (!team->m_players.NumObjects() && other->m_players.NumObjects()
+            && (!m_iNumBombsPlanted || m_csTeamBombPlantSide != side)) {
+            TeamWin(other->m_teamnumber);
+            return true;
+        }
     }
 
     if (AllowRespawn() || (!m_team_axis.IsDead() && !m_team_allies.IsDead())) {
@@ -1709,6 +1722,11 @@ bool DM_Manager::AllowRespawn() const
     }
 
     if (g_gametype->integer <= GT_TEAM) {
+        return false;
+    }
+
+    // Added in Reloaded: once the round is on nobody is waited for
+    if (IsGameActive()) {
         return false;
     }
 
