@@ -986,7 +986,7 @@ void UI_Extras_CenterPrint(const char *text)
 
 static bool EX_MatchOver(void)
 {
-    return cl.snap.valid && PM_MATCH_OVER(cl.snap.ps.pm_flags);
+    return cl.snap.valid && PM_MATCH_OVER(cl.snap.ps.pm_flags, CL_ConfigString(CS_MATCHOVER));
 }
 
 // the winners (0 Allies, 1 Axis), EX_DRAW (while its scores show), -1 none

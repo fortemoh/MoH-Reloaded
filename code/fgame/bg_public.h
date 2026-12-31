@@ -94,6 +94,7 @@ static const unsigned int DEAD_VIEWHEIGHT       = 8;
 
 #define CS_MATCHEND        26 // cgs.matchEndTime
 #define CS_TEAMSCORES      27 // Added: "<allies> <axis>" in team games, "" otherwise (the Competitive HUD)
+#define CS_MATCHOVER       28 // Added: "1" from the match's end on, "0" before it (PM_MATCH_OVER)
 
 #define CS_MODELS          32
 #define CS_OBJECTIVES      (CS_MODELS + MAX_MODELS)         // 1056
@@ -264,8 +265,9 @@ movement on the server game.
 #define PMF_NO_WEAPONBAR    (1 << 14)
 #define PMF_NO_HUD          (1 << 15)
 
-// Added in Reloaded: the match's end, the scores shown and the players frozen (the scores alone are a round's end)
-#define PM_MATCH_OVER(flags) (((flags) & PMF_INTERMISSION) && ((flags) & PMF_FROZEN))
+// Added in Reloaded: the match's end, the scores shown and the players frozen (the scores alone are a round's end).
+//  over is CS_MATCHOVER: a script can freeze a player at a round's end, which other servers, without it, can't tell
+#define PM_MATCH_OVER(flags, over) (((flags) & PMF_INTERMISSION) && ((flags) & PMF_FROZEN) && (over)[0] != '0')
 
     // moveposflags
     enum moveposflags_e {

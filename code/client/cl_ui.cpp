@@ -1026,7 +1026,9 @@ void UI_Update(void)
 
     // original HUD: only run the stock driver while its layout is selected.
     const bool original = !UI_CompHud_Active();
-    if (original && (hide || (cl.snap.ps.pm_flags & PMF_NO_HUD) || PM_MATCH_OVER(cl.snap.ps.pm_flags))) {
+    if (original
+        && (hide || (cl.snap.ps.pm_flags & PMF_NO_HUD)
+            || PM_MATCH_OVER(cl.snap.ps.pm_flags, CL_ConfigString(CS_MATCHOVER)))) {
         UI_HideOriginalHUD();
     } else if (original) {
         //
