@@ -284,7 +284,7 @@ static const char *RL_TimeLeft(int gametype)
     static char text[32];
 
     const int matchEnd = atoi(CL_ConfigString(CS_MATCHEND));
-    const int left     = atoi(CL_ConfigString(CS_WARMUP)) != -1 && matchEnd && gametype != GT_LIBERATION
+    const int left     = atoi(CL_ConfigString(CS_WARMUP)) >= 0 && matchEnd && gametype != GT_LIBERATION
                         && matchEnd > cl.serverTime
                            ? (matchEnd - cl.serverTime) / 1000
                            : -1;

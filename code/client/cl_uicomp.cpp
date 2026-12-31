@@ -1532,7 +1532,7 @@ void UI_CompHud_Frame(void)
     {
         static int  shown = -2;
         const int   matchEnd = atoi(CL_ConfigString(CS_MATCHEND));
-        const int   left = atoi(CL_ConfigString(CS_WARMUP)) != -1 && matchEnd && gametype != GT_LIBERATION && matchEnd > cl.serverTime
+        const int   left = atoi(CL_ConfigString(CS_WARMUP)) >= 0 && matchEnd && gametype != GT_LIBERATION && matchEnd > cl.serverTime
                          ? (matchEnd - cl.serverTime) / 1000 : -1;
 
         if (left != shown || !Comp_Cvar("ui_hud_timer")->modificationCount) {
