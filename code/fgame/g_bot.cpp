@@ -34,6 +34,13 @@ static float  botInitTime          = 0;
 Container<str> alliedModelList;
 Container<str> germanModelList;
 
+// the bots' places in their team's list of weapons (G_PickBotWeapon)
+static struct {
+    SafePtr<Player> bot;
+    teamtype_t      team;
+    int             place;
+} botWeapons[MAX_CLIENTS];
+
 saved_bot_t::saved_bot_t()
     : userinfo {0}
 {}
@@ -319,6 +326,9 @@ void G_BotShift(int clientNum)
 
     G_ChangeParent(ent->s.number, newEnt->s.number);
 
+    botWeapons[newEnt->s.number] = botWeapons[clientNum];
+    botWeapons[clientNum]        = {};
+
     //
     // Free the old entity so the real client will use it
     //
@@ -430,13 +440,6 @@ unsigned int G_GetBotId(gentity_t *e) {
 
     return sv_sharedbots->integer ? clientNum : clientNum - maxclients->integer;
 }
-
-// the bots' places in their team's list of weapons (G_PickBotWeapon)
-static struct {
-    SafePtr<Player> bot;
-    teamtype_t      team;
-    int             place;
-} botWeapons[MAX_CLIENTS];
 
 /*
 ===========
