@@ -1502,6 +1502,8 @@ void Level::PreSpawnSentient(Event *ev)
     // general initialization
     FindTeams();
 
+    G_SpawnMines(); // Added in Reloaded
+
     script = Director.GetScript(m_mapscript);
     if (script) {
         gi.DPrintf("Adding script: '%s'\n", m_mapscript.c_str());
@@ -1567,7 +1569,7 @@ void Level::ServerSpawned(void)
         m_bSpawnsKept = WithoutObjectives() && !Q_stricmp(mapname, "obj/obj_team3")
                      && (G_IsStockScript(m_mapscript, 6827, 0x5de2) || G_IsStockScript(m_mapscript, 6773, 0x2bb4));
 
-        // Added in Reloaded: before the navigation, for bots to know of the walls and mines
+        // Added in Reloaded: before the navigation, for bots to know of the walls
         G_SpawnMapFixes();
 
         if (!g_navigation_legacy->integer && g_gametype->integer != GT_SINGLE_PLAYER) {

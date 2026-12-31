@@ -43,6 +43,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "parm.h"
 #include "worldspawn.h"
 #include "barrels.h"
+#include "dm_mapfixes.h"
 
 Event EV_Trigger_ActivateTargets
 (
@@ -987,6 +988,11 @@ void TriggerAll::TriggerStuff(Event *ev)
         SetTriggerTime(other, level.time + wait);
     }
 
+    // Added in Reloaded: a script can start the game's mines at any time
+    if (g_gametype->integer != GT_SINGLE_PLAYER && other->isClient() && G_TakeOverMines(this)) {
+        ownMines = true;
+    }
+
     if (ownMines && other->isClient()) {
         // Added in Reloaded
         //  The trigger's effect, when its fuse has burnt down
@@ -1075,18 +1081,13 @@ void TriggerAll::SetTriggerTime(Entity *other, float time)
 
 /*
 ====================
-SetOwnMines
+StepOnMine
 
 Added in Reloaded
  Every player who steps on this minefield sets off a mine of their own, which
  goes off as those of the game's global/minefield.scr do
 ====================
 */
-void TriggerAll::SetOwnMines()
-{
-    ownMines = true;
-}
-
 void TriggerAll::StepOnMine(Entity *other)
 {
     const float  fuse  = 0.5f + G_Random(0.5f);
