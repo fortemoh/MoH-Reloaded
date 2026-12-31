@@ -1839,6 +1839,17 @@ static bool OneBombWins()
 void DM_Manager::SetTargetsToDestroy(int targets)
 {
     m_iNumTargetsToDestroy = OneBombWins() ? 1 : targets;
+
+    // Added in Reloaded: the two of the game's own maps that ask for more than one say that one is enough
+    if (OneBombWins() && level.m_bStockObjectives) {
+        if (!Q_stricmp(level.mapname, "obj/obj_team2")) {
+            gi.cvar_set("g_obj_alliedtext2", "Room or V2 Rocket");
+            gi.cvar_set("g_obj_alliedtext3", "");
+        } else if (!Q_stricmp(level.mapname, "obj/obj_team3")) {
+            gi.cvar_set("g_obj_alliedtext2", "- Destroy one 15cm");
+            gi.cvar_set("g_obj_alliedtext3", "cannon");
+        }
+    }
 }
 
 int DM_Manager::GetTargetsDestroyed(void) const
