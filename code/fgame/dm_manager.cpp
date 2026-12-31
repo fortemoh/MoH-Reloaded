@@ -180,6 +180,7 @@ void DM_Team::Reset(void)
 {
     m_spawnpoints.ClearObjectList();
     m_players.ClearObjectList();
+    m_bHasSpawnedPlayers = false;
 
     if (g_gametype->integer == GT_TEAM) {
         m_teamwins = 0;
@@ -194,6 +195,11 @@ void DM_Team::AddPlayer(Player *player)
 void DM_Team::RemovePlayer(Player *player)
 {
     m_players.RemoveObject(player);
+
+    // Changed in Reloaded: also when the last one leaves for another team, not only the server
+    if (!m_players.NumObjects()) {
+        m_bHasSpawnedPlayers = false;
+    }
 }
 
 void DM_Team::TeamWin(void)
@@ -736,10 +742,6 @@ void DM_Manager::RemovePlayer(Player *player)
 
         if (pDMTeam->m_players.IndexOfObject(player)) {
             pDMTeam->RemovePlayer(player);
-
-            if (!pDMTeam->m_players.NumObjects()) {
-                pDMTeam->m_bHasSpawnedPlayers = qfalse;
-            }
         }
     }
 
