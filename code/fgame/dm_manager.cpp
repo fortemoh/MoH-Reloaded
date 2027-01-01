@@ -765,7 +765,8 @@ bool DM_Manager::JoinTeam(Player *player, teamtype_t teamType)
         return false;
     }
 
-    if (team) {
+    // Changed in Reloaded: put on their own side again, the last one of it doesn't leave it empty for that
+    if (team && team != pDMTeam) {
         LeaveTeam(player);
     }
 
