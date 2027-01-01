@@ -955,7 +955,8 @@ round: the picture is the round's, and team deathmatch has none
 static const float EX_BANNER_Y = 254.0f; // its top over the game (its middle at 300)
 
 static const int EX_DRAW = 2; // EX_Winner's, when nobody won
-static bool      ex_draw;     // the last centre print told a draw
+// the start of the round that a centre print told a draw of (CS_LEVEL_START_TIME)
+static int       ex_draw = -1;
 
 // what the server's centre print says of the winners, or of a draw
 static const char *EX_Say(int winner)
@@ -978,7 +979,9 @@ void UI_Extras_CenterPrint(const char *text)
     const char *say = EX_Say(EX_DRAW);
 
     // (in a mode with rounds: a mod may say it in another)
-    ex_draw = (Q_stristr(text, say) || Q_stristr(text, Sys_LV_CL_ConvertString(say))) && EX_Gametype() >= GT_TEAM_ROUNDS;
+    if ((Q_stristr(text, say) || Q_stristr(text, Sys_LV_CL_ConvertString(say))) && EX_Gametype() >= GT_TEAM_ROUNDS) {
+        ex_draw = atoi(CL_ConfigString(CS_LEVEL_START_TIME));
+    }
 }
 
 static bool EX_MatchOver(void)
@@ -1007,7 +1010,8 @@ static int EX_Winner(void)
             return score[0] == score[1] ? EX_DRAW : score[0] < score[1];
         }
     }
-    if (winner < 0 && ex_draw && (cl.snap.ps.pm_flags & PMF_INTERMISSION) && UI_ScoreboardShown()) {
+    if (winner < 0 && ex_draw == atoi(CL_ConfigString(CS_LEVEL_START_TIME))
+        && (cl.snap.ps.pm_flags & PMF_INTERMISSION) && UI_ScoreboardShown()) {
         return EX_DRAW;
     }
     return winner;

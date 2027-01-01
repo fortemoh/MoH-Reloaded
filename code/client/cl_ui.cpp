@@ -2690,7 +2690,6 @@ void UI_ClearCenterPrint(void)
 {
     if (view3d) {
         view3d->ClearCenterPrint();
-        UI_Extras_CenterPrint("");
     }
 }
 
