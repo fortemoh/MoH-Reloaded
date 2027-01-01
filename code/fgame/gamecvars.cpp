@@ -313,6 +313,7 @@ cvar_t *g_playeranim_legs_continous;
 cvar_t *g_playerStacking;
 
 cvar_t *g_reloadswitch;
+cvar_t *g_emptywhip;
 
 cvar_t *cl_running;
 
@@ -740,6 +741,7 @@ void CVAR_Init(void)
     g_playerStacking            = gi.Cvar_Get("g_playerStacking", "1", 0);
     // Added in Reloaded: changes to Allied Assault's own player states, off by default, as in stock (statefixes.cpp)
     g_reloadswitch              = gi.Cvar_Get("g_reloadswitch", "0", 0);
+    g_emptywhip                 = gi.Cvar_Get("g_emptywhip", "0", 0);
 
     if (maxclients->integer + sv_maxbots->integer > MAX_CLIENTS) {
         unsigned int lowered;

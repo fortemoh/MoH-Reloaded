@@ -358,6 +358,11 @@ extern cvar_t *g_playerStacking;
  */
 extern cvar_t *g_reloadswitch;
 
+/**
+ * @brief When enabled, an empty pistol can hit until its new clip is in.
+ */
+extern cvar_t *g_emptywhip;
+
 extern cvar_t *cl_running;
 
 extern cvar_t *g_instamsg_allowed;
