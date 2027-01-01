@@ -241,23 +241,17 @@ func releaseAsset(_ json: Data) -> (asset: String, url: URL, size: Int64, sha256
 public typealias UpdateFetch = @Sendable (URL) async throws -> (status: Int, data: Data)
 
 /// The release's build, if the game isn't it, whichever is newer: how their commits are related isn't asked, as a branch
-/// that was rewritten no longer has those of earlier builds. No commit (a build without git), no network, the rate limit
-/// or any unexpected answer is nil, and nothing is said about it.
-public func checkForUpdate(installed: String?, fetch: UpdateFetch) async -> UpdateOffer? {
-    if case .update(let offer) = await checkRelease(installed: installed, fetch: fetch) { return offer }
-    return nil
-}
-
+/// that was rewritten no longer has those of earlier builds.
 public enum UpdateCheck: Equatable {
     case update(UpdateOffer)
-    /// The game is the release's build
-    case upToDate
+    /// The game is the release's build, this commit
+    case upToDate(String)
     /// No answer that says either: the network, the rate limit, a build without a commit, CI at work
     case noAnswer
 }
 
-/// The same with the difference that matters once an offer has been made: at Update, "up to date" ends it, and "no
-/// answer" goes on with the offer so that the download's own checks say what's wrong.
+/// Once an offer has been made, at Update, "up to date" ends it, and "no answer" goes on with the offer so that the
+/// download's own checks say what's wrong.
 public func checkRelease(installed: String?, fetch: UpdateFetch) async -> UpdateCheck {
     guard let installed, (7...40).contains(installed.count),
           installed.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return .noAnswer }
@@ -279,7 +273,7 @@ public func checkRelease(installed: String?, fetch: UpdateFetch) async -> Update
     }
     guard ref.object.type == "commit", isFullCommit(ref.object.sha) else { return .noAnswer }
     let commit = ref.object.sha
-    if commit.hasPrefix(installed.lowercased()) { return .upToDate }
+    if commit.hasPrefix(installed.lowercased()) { return .upToDate(installed) }
     return .update(UpdateOffer(commit: commit, asset: asset.asset, url: asset.url, size: asset.size, sha256: asset.sha256,
                                installed: installed))
 }
@@ -296,7 +290,7 @@ private func updateSessionConfiguration(requestTimeout: TimeInterval, total: Tim
     return config
 }
 
-/// GitHub's answers, for checkForUpdate
+/// GitHub's answers, for checkRelease
 public func githubFetch(_ url: URL) async throws -> (status: Int, data: Data) {
     var request = URLRequest(url: url)
     request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")

@@ -158,24 +158,31 @@ extension LauncherModel {
         updateStuck = false
         nextRecovery = nil
         updateBusy = false
-        guard let pair = updateFolder(launcherBundle: launcherBundle) else {
+        guard updateFolder(launcherBundle: launcherBundle) != nil else {
             // not the pair side by side: nothing to offer
             updaterOff = true
             return
         }
-        checkForNewerBuild(folder: pair)
+        checkForUpdate()
     }
 
-    /// Asks the release once per start. With no network or no answer, nothing is said.
-    private func checkForNewerBuild(folder: URL) {
-        guard !updateChecked else { return }
-        updateChecked = true
+    /// Asks the release once per start, and while there's no answer again every 5 minutes: GitHub allows 60 calls an
+    /// hour, and this makes up to three
+    private func checkForUpdate() {
+        guard !updaterOff, !updateBusy, !running, nextUpdateCheck <= Date(),
+              let folder = updateFolder(launcherBundle: launcherBundle) else { return }
+        nextUpdateCheck = .distantFuture
         let fetch = updateFetch(folder: folder)
         Task { @MainActor in
-            let offer = await Task.detached { () -> UpdateOffer? in
-                await checkForUpdate(installed: installedCommit(folder: folder), fetch: fetch)
+            let check = await Task.detached {
+                await checkRelease(installed: installedCommit(folder: folder), fetch: fetch)
             }.value
-            updateOffer = offer
+            updateCheck = check
+            switch check {
+            case .update(let offer): updateOffer = offer
+            case .upToDate: break
+            case .noAnswer: nextUpdateCheck = Date().addingTimeInterval(300)
+            }
             offerUpdate()
         }
     }
@@ -210,6 +217,7 @@ extension LauncherModel {
         if recoveryPending {
             runRecovery()
         } else if updateDialog == .none, !updating {
+            checkForUpdate()
             offerUpdate()
         }
     }
@@ -226,9 +234,10 @@ extension LauncherModel {
             updateDialog = .none
             return
         }
-        // another game in the folder since the offer
+        // another game in the folder since the offer: asked again for it
         guard installedCommit(folder: folder) == stale.installed else {
             updateOffer = nil
+            nextUpdateCheck = Date()
             updateDialog = .none
             return
         }
@@ -283,6 +292,7 @@ extension LauncherModel {
             case .upToDate:
                 finishUpdate(.failure(UpdateError.cancelled), offer: stale, folder: folder)
                 updateOffer = nil
+                updateCheck = fresh
                 return
             }
             let frozenHooks = hooks
@@ -340,6 +350,7 @@ extension LauncherModel {
         switch result {
         case .success(let replacedLauncher):
             updateOffer = nil
+            updateCheck = .upToDate(offer.shortCommit)
             findGame()
             if replacedLauncher {
                 restartLauncher(arguments: ["--updated", offer.commit], folder: folder,

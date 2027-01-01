@@ -75,7 +75,10 @@ final class LauncherModel: ObservableObject {
     @Published var updateStuck = false
     var stuckShown = false
     var nextRecovery: Date?
-    var updateChecked = false
+    /// What the release said last, for the status line: nothing before its first answer
+    @Published var updateCheck: UpdateCheck?
+    /// When it's asked (checkForUpdate)
+    var nextUpdateCheck = Date()
     var updateDeclined = false
     var quitAfterUpdate = false
     var updateOffer: UpdateOffer?
@@ -169,7 +172,12 @@ final class LauncherModel: ObservableObject {
         if unwritable { return "Can't write to the game folder: \(path)" }
         if updateStuck { return "An update didn't finish: download the game again from the release page." }
         if running { return "\(game.title) is running." }
-        return path
+        switch updateCheck {
+        case .update: return "Update available · \(path)"
+        case .upToDate(let build): return "Up to date (\(build)) · \(path)"
+        case .noAnswer: return "Couldn't check for updates · \(path)"
+        case nil: return path
+        }
     }
 
     func chooseGameFolder() {

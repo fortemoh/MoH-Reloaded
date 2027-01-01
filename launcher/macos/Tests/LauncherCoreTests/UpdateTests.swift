@@ -49,6 +49,12 @@ private func fakeGitHub(release: Data = releaseJSON(), tagObject: String = "tag"
     }
 }
 
+/// The offer, if there is one
+private func checkForUpdate(installed: String?, fetch: UpdateFetch) async -> UpdateOffer? {
+    if case .update(let offer) = await checkRelease(installed: installed, fetch: fetch) { return offer }
+    return nil
+}
+
 final class UpdateCheckTests: XCTestCase {
     func testTakesTheGameDownloadOnly() {
         XCTAssertTrue(UpdateNames.isGameDownload("mohreloaded-1.0.0-mac.zip"))
@@ -161,7 +167,7 @@ final class UpdateCheckTests: XCTestCase {
     func testTellsNoAnswerFromUpToDate() async {
         let older = "cdce4088"
         var result = await checkRelease(installed: String(commitA.prefix(8)), fetch: fakeGitHub())
-        XCTAssertEqual(result, .upToDate)
+        XCTAssertEqual(result, .upToDate(String(commitA.prefix(8))))
         result = await checkRelease(installed: nil, fetch: fakeGitHub())
         XCTAssertEqual(result, .noAnswer)
         result = await checkRelease(installed: older, fetch: fakeGitHub(failing: "/releases/"))
