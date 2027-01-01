@@ -677,6 +677,7 @@ DM_Manager::DM_Manager()
     m_csTeamBombPlantSide  = STRING_DRAW;
     m_iNumTargetsToDestroy = 1;
     m_iNumTargetsDestroyed = 0;
+    m_iTargetDestroyedTime = 0;
     m_iNumBombsPlanted     = 0;
     m_bAllowAxisRespawn    = true;
     m_bAllowAlliedRespawn  = true;
@@ -1202,6 +1203,7 @@ void DM_Manager::InitGame(void)
     m_iTeamWin              = 0;
     m_bIgnoringClockForBomb = false;
     m_iNumTargetsDestroyed  = 0;
+    m_iTargetDestroyedTime  = 0;
     m_iNumBombsPlanted      = 0;
     m_iTotalMapTime         = 0;
 
@@ -1442,6 +1444,12 @@ bool DM_Manager::CheckEndMatch()
         if (!pBombTeam->IsDead()) {
             EndRound();
             return true;
+        }
+
+        // Added in Reloaded: the game's script counts a bomb as planted until half a second after it destroyed its
+        //  target. It can't destroy another one, so who wins waits until only the bombs still set are counted
+        if (m_iNumTargetsDestroyed < m_iNumTargetsToDestroy && level.inttime < m_iTargetDestroyedTime + 500) {
+            return false;
         }
 
         if (m_iNumBombsPlanted <= 0) {
@@ -1860,6 +1868,7 @@ int DM_Manager::GetTargetsDestroyed(void) const
 void DM_Manager::SetTargetsDestroyed(int targets)
 {
     m_iNumTargetsDestroyed = targets;
+    m_iTargetDestroyedTime = level.inttime;
 
     // Added in Reloaded: some maps wait for each of their bombs and don't look
     //  at the number to destroy
