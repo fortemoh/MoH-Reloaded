@@ -178,6 +178,7 @@ private:
 
     int m_iNumTargetsToDestroy;
     int m_iNumTargetsDestroyed;
+    int m_iTargetDestroyedTime; // Added in Reloaded: when the last of them was
     int m_iNumBombsPlanted;
     int m_iTotalMapTime;
 
