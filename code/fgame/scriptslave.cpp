@@ -45,6 +45,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "debuglines.h"
 #include "weaputils.h"
 #include "parm.h"
+#include "dm_manager.h"
 
 /*****************************************************************************/
 /*QUAKED script_object (0 0.5 1) ? NOT_SOLID
@@ -2027,6 +2028,15 @@ void ScriptModel::SetModelEvent(Event *ev)
 
     if (edict->tiki && !mins.length() && !maxs.length()) {
         gi.TIKI_CalculateBounds(edict->tiki, edict->s.scale, mins, maxs);
+    }
+
+    // Added in Reloaded: a map's own TNT isn't there while nobody can plant it. The game's script sets its model again
+    //  at each round and use. Another script's own is left as it is
+    if (level.m_bStockObjectives && level.IsWithoutObjectives() && dmManager.GetBombPlantTeam() == STRING_DRAW
+        && strstr(model, "pulse_explosive")
+        && (!Director.CurrentThread() || Director.CurrentThread()->FileName() == "global/obj_dm.scr")) {
+        setSolidType(SOLID_NOT);
+        edict->r.svFlags |= SVF_NOCLIENT;
     }
 }
 
