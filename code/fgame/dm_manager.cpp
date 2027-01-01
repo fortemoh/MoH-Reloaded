@@ -1278,7 +1278,9 @@ bool DM_Manager::CheckEndMatch()
             if (!g_TOW_winstate || !g_TOW_winstate->integer) {
                 int roundLimit = GetRoundLimit();
 
-                if (!level.m_bIgnoreClock && roundLimit > 0 && level.time >= roundLimit * 60 + m_fRoundTime) {
+                // Changed in Reloaded: not before the round has started
+                if (IsGameActive() && !level.m_bIgnoreClock && roundLimit > 0
+                    && level.time >= roundLimit * 60 + m_fRoundTime) {
                     switch (m_csTeamClockSide) {
                     case STRING_AXIS:
                         gi.cvar_set("g_TOW_winstate", "1");
