@@ -246,6 +246,19 @@ int UI_Menus_ScoreTeam(int client)
     return r ? r->team : 0;
 }
 
+// our own team. Through another player's eyes the snapshot has theirs: then it's the one the server tells everyone
+//  of us (OpenMoHAA's do; on another the snapshot keeps our own)
+static int RL_OwnTeam(void)
+{
+    if (!cl.snap.valid) {
+        return TEAM_NONE;
+    }
+
+    const char *const team = Info_ValueForKey(CL_ConfigString(CS_PLAYERS + clc.clientNum), "team");
+
+    return (cl.snap.ps.pm_flags & PMF_SPECTATING) && team[0] ? atoi(team) : cl.snap.ps.stats[STAT_TEAM];
+}
+
 // the map's display name: its loading screen's (a menu named after the
 // map, its first titled label: "V2 Rocket Facility"), else the file's name
 const char *RL_MapName(const char *map)
@@ -1132,7 +1145,7 @@ int RL_OwnIndex(int side)
 // spectator's the menu's nation's
 static void RL_PreviewReset(void)
 {
-    const int team = cl.snap.valid ? cl.snap.ps.stats[STAT_TEAM] : TEAM_NONE;
+    const int team = RL_OwnTeam();
 
     RL_ListModels();
     for (int t = 0; t < 2; t++) {
@@ -1342,7 +1355,7 @@ qboolean UI_Menus_Pushing(const char *name)
         return qtrue;
     }
     if (!strcmp(alias, "reloaded_team") || !strcmp(alias, "reloaded_weapon")) {
-        const int   side = cl.snap.valid && cl.snap.ps.stats[STAT_TEAM] == TEAM_AXIS;
+        const int   side = RL_OwnTeam() == TEAM_AXIS;
         Menu *const up   = menuManager.CurrentMenu();
 
         // already up (pushed again): what it previews left as it is
@@ -2147,7 +2160,7 @@ int UIReloadedMenu::DrawKey(void)
     k.focus = m_focus;
     if (cl.snap.valid) {
         k.self = cl.snap.ps.clientNum;
-        k.team = cl.snap.ps.stats[STAT_TEAM];
+        k.team = RL_OwnTeam();
     }
     if (m_screen == SCR_SCOREBOARD) {
         k.sort   = rl_sbSort.col * 2 + rl_sbSort.flip;
@@ -2583,7 +2596,7 @@ static bool RL_IsBot(int client)
 void UIReloadedMenu::DrawTeam(const rlView_t& v, const rlInfo_t& in)
 {
     const bool     ffa     = in.gametype <= GT_FFA;
-    const int      team    = cl.snap.valid ? cl.snap.ps.stats[STAT_TEAM] : TEAM_NONE;
+    const int      team    = RL_OwnTeam();
     const float    ky = v.dh / 1080.0f, mid = v.dw / 2;
     const float    d    = Q_min(RL_TMED * ky, mid - RL_TINNER - 24);
     const float    medY = 603 * ky, headY = 296 * ky, feetY = 910 * ky, lineY = 985 * ky;
@@ -2737,7 +2750,7 @@ void UIReloadedMenu::DrawEsc(const rlView_t& v, const rlInfo_t& in)
 {
     const bool sp    = in.gametype == GT_SINGLE_PLAYER;
     const bool votes = !sp && in.target >= TG_MOHTA;
-    const int  team  = cl.snap.valid ? cl.snap.ps.stats[STAT_TEAM] : TEAM_NONE;
+    const int  team  = RL_OwnTeam();
     const int  side  = team == TEAM_ALLIES ? 0 : team == TEAM_AXIS ? 1 : -1;
     float      tw, th, gap, gw;
     // the tiles: an item, its tile (its outline's file kept here); the buttons: an item, its name
@@ -3148,7 +3161,7 @@ void UIReloadedMenu::Choose(int id)
         } else if (id == ID_TJOIN || id == ID_TJOIN + 1 || id == ID_TAUTO) {
             // the models cycled to set (the userinfo they are in sent first: CL_CheckUserinfo, a frame on), then the
             // side joined; the player's own: its weapon page, in the team page's place (UI_Menus_Replacing)
-            const int  team   = cl.snap.valid ? cl.snap.ps.stats[STAT_TEAM] : TEAM_NONE;
+            const int  team   = RL_OwnTeam();
             const bool models = RL_SetModels();
 
             if (id != ID_TAUTO && team == (id == ID_TJOIN ? TEAM_ALLIES : TEAM_AXIS)) {
