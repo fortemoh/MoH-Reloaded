@@ -938,15 +938,14 @@ static void Comp_Weapons(const char *inHand, int gametype)
             comp.nationKnown = qtrue;
         }
     }
-    if (Comp_Weapon(comp.pending)) {
-        Q_strncpyz(Comp_Weapon(comp.pending)->kind == WK_SIDEARM ? comp.sidearm : comp.primary, comp.pending, 64);
-        comp.pending[0] = 0;
+    for (const compWeapon_t *gun : {Comp_Weapon(comp.pending), w}) { // the one picked up, then the one in hand
+        if (gun && gun->kind == WK_PRIMARY) {
+            Q_strncpyz(comp.primary, gun->name, sizeof(comp.primary));
+        } else if (gun && gun->kind == WK_SIDEARM) {
+            Q_strncpyz(comp.sidearm, gun->name, sizeof(comp.sidearm));
+        }
     }
-    if (w && w->kind == WK_PRIMARY) {
-        Q_strncpyz(comp.primary, w->name, sizeof(comp.primary));
-    } else if (w && w->kind == WK_SIDEARM) {
-        Q_strncpyz(comp.sidearm, w->name, sizeof(comp.sidearm));
-    }
+    comp.pending[0] = 0;
     if (!(owned & ~(WEAPON_CLASS_PISTOL | WEAPON_CLASS_GRENADE))) {
         comp.primary[0] = 0;
     }
