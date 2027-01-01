@@ -746,6 +746,11 @@ void DM_Manager::RemovePlayer(Player *player)
         }
     }
 
+    // Added in Reloaded: it isn't one of the teams above, but a script can put players on it
+    if (m_team_freeforall.m_players.IndexOfObject(player)) {
+        m_team_freeforall.RemovePlayer(player);
+    }
+
     player->SetDM_Team(NULL);
 
     RebuildTeamConfigstrings();
