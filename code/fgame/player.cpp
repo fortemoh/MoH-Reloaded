@@ -4950,7 +4950,8 @@ Vector Player::StockViewPos(void) const
 {
     Vector pos = m_vViewPos;
 
-    if (!(edict->r.svFlags & SVF_BOT)) {
+    // (a camera's view isn't from their eyes)
+    if (!camera && !(edict->r.svFlags & SVF_BOT)) {
         for (int i = 0; i < 3; i++) {
             pos[i] += m_lastEyeOfs[i] - G_ClientEyeOffset(m_lastEyeOfs[i]);
         }
