@@ -511,6 +511,9 @@ void G_RunFrame(int levelTime, int frameTime)
         level.setFrametime(frameTime);
         level.setTime(levelTime);
 
+        // Added in Reloaded
+        dmManager.ShowCountdown();
+
         if (level.intermissiontime || level.died_already) {
             L_ProcessPendingEvents();
             G_ClientDoBlends();

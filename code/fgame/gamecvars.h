@@ -39,6 +39,7 @@ extern cvar_t *fraglimit;
 extern cvar_t *timelimit;
 extern cvar_t *roundlimit;
 extern cvar_t *g_allowjointime;
+extern cvar_t *g_roundcountdown;
 extern cvar_t *password;
 extern cvar_t *sv_privatePassword;
 

@@ -4031,6 +4031,13 @@ void Player::SetMoveSpeed(usercmd_t *ucmd, bool onGround)
         client->ps.speed = (int)((float)client->ps.speed * speed_multiplier[i]);
     }
     //====
+
+    // Added in Reloaded
+    //  The client's prediction stays put too. With PMF_NO_MOVE it wouldn't find the ground,
+    //  and would hold the weapon as in the air
+    if (IsHeldByCountdown()) {
+        client->ps.speed = 0;
+    }
 }
 
 void Player::ClientMove(usercmd_t *ucmd)
@@ -4576,6 +4583,23 @@ void Player::ClientThink(void)
 
     if (g_gametype->integer != GT_SINGLE_PLAYER && dm_team == TEAM_SPECTATOR && !IsSpectator()) {
         Spectator();
+    }
+
+    // Added in Reloaded
+    //  No moves, jumps, attacks or use during the round's countdown. Looking, leaning and crouching
+    //  stay free: the client predicts them
+    if (IsHeldByCountdown()) {
+        pmove_t pm;
+
+        // The client predicts the keys held down: one that stops a lean still does
+        SetMoveInfo(&pm, current_ucmd);
+        if (!pm.alwaysAllowLean && (pm.cmd.forwardmove || pm.cmd.rightmove || pm.cmd.upmove)) {
+            current_ucmd->buttons &= ~(BUTTON_LEAN_LEFT | BUTTON_LEAN_RIGHT);
+        }
+        current_ucmd->forwardmove = 0;
+        current_ucmd->rightmove   = 0;
+        current_ucmd->upmove      = Q_min(current_ucmd->upmove, 0);
+        current_ucmd->buttons &= ~(BUTTON_ATTACKLEFT | BUTTON_ATTACKRIGHT | BUTTON_USE);
     }
 
     // Several commands can arrive before Think evaluates the jump condition.
@@ -10190,6 +10214,12 @@ DM_Team *Player::GetDM_Team()
 bool Player::IsSpectator(void)
 {
     return (m_bSpectator || m_bTempSpectator);
+}
+
+// Added in Reloaded
+bool Player::IsHeldByCountdown(void)
+{
+    return !IsSpectator() && dmManager.InRoundCountdown();
 }
 
 void Player::BeginFight(void)

@@ -164,6 +164,9 @@ private:
 
     float m_fRoundTime;
     float m_fRoundEndTime;
+    // Added in Reloaded
+    float m_fCountdownEndTime;
+    int   m_iCountdownClears;
 
     bool m_bAllowRespawns;
     bool m_bTrainingSet; // Added in Reloaded: the map is one in dm_objspawns.h
@@ -251,6 +254,8 @@ public:
     int        GetTeamWin(void);
     bool       WaitingForPlayers(void) const;
     bool       IsGameActive(void) const;
+    bool       InRoundCountdown(void) const;
+    void       ShowCountdown(void);
     int        PlayerCount(void) const;
     Player    *GetPlayer(int index) const;
     teamtype_t GetAutoJoinTeam(void);

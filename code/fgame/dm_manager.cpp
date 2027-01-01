@@ -26,6 +26,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "playerstart.h"
 #include "scriptexception.h"
 #include "g_spawnpick.h"
+#include "huddraw.h"
 #include "dm_objspawns.h"
 
 cvar_t *g_tempaxisscore;
@@ -672,6 +673,8 @@ DM_Manager::DM_Manager()
 
     m_fRoundTime           = 0;
     m_fRoundEndTime        = 0;
+    m_fCountdownEndTime    = 0;
+    m_iCountdownClears     = 0;
     m_bAllowRespawns       = true;
     m_bRoundBasedGame      = false;
     m_iTeamWin             = 0;
@@ -1709,6 +1712,52 @@ void DM_Manager::StartRound(void)
     }
     level.Unregister(STRING_ROUNDSTART);
     gi.setConfigstring(CS_WARMUP, va("%.0f", GetMatchStartTime()));
+
+    // Added in Reloaded
+    m_fCountdownEndTime = m_fRoundTime + g_roundcountdown->integer;
+}
+
+// Added in Reloaded
+//  Called every frame. A HUD element stays as it is until told otherwise, a restart included, and a client
+//  can miss a message: all of it is sent ten times a second, then two seconds of nothing. What a client
+//  already shows doesn't change
+void DM_Manager::ShowCountdown(void)
+{
+    const int   panel    = MAX_HUDDRAW_ELEMENTS - 2;
+    const int   letters  = MAX_HUDDRAW_ELEMENTS - 1;
+    const float timeLeft = m_fCountdownEndTime - level.time;
+    const char *text     = "";
+
+    if (level.inttime % 100 >= level.intframetime) {
+        return;
+    }
+
+    if (InRoundCountdown()) {
+        text = va("%.0f", ceil(timeLeft));
+    } else if (IsGameActive() && m_fRoundEndTime <= 0 && m_fCountdownEndTime > m_fRoundTime && timeLeft > -1) {
+        text = "GO!";
+    }
+
+    if (*text) {
+        m_iCountdownClears = 20;
+    } else if (m_iCountdownClears > 0) {
+        m_iCountdownClears--;
+    } else {
+        return;
+    }
+
+    // A dark panel, a fifth of the screen's height down
+    HudDrawVirtualSize(panel, true);
+    HudDrawRect(panel, 0, -144, 48, 36);
+    HudDrawAlpha(panel, *text ? 0.6f : 0);
+    HudDrawShader(panel, "textures/mohmenu/black");
+
+    // The text in its middle: this font's letters are 11 wide
+    HudDrawVirtualSize(letters, true);
+    HudDrawRect(letters, 0, -144, strlen(text) * 11, 20);
+    HudDrawAlpha(letters, 1);
+    HudDrawFont(letters, "courier-20");
+    HudDrawString(letters, text);
 }
 
 void DM_Manager::EndRound()
@@ -1771,6 +1820,13 @@ bool DM_Manager::WaitingForPlayers(void) const
 bool DM_Manager::IsGameActive(void) const
 {
     return !GameHasRounds() || m_fRoundTime > 0;
+}
+
+// Added in Reloaded
+//  The round's first g_roundcountdown seconds, part of its time
+bool DM_Manager::InRoundCountdown(void) const
+{
+    return m_fRoundTime > 0 && m_fRoundEndTime <= 0 && level.time < m_fCountdownEndTime;
 }
 
 float DM_Manager::GetMatchStartTime(void)
