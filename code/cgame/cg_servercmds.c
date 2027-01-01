@@ -295,7 +295,8 @@ static void CG_Stopwatch_f()
         }
     } else {
         // The base game has it wrong
-        cgi.stopWatch->iStartTime = 1000 * atoi(cgi.Argv(1));
+        // Changed in Reloaded: its second is rounded up, but the wait has started by now
+        cgi.stopWatch->iStartTime = Q_min(1000 * atoi(cgi.Argv(1)), cg.time);
     }
 
     cgi.stopWatch->iEndTime = cgi.stopWatch->iStartTime + 1000 * atoi(cgi.Argv(2));
