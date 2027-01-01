@@ -9159,6 +9159,11 @@ void Player::InitDeathmatch(void)
     }
 
     ChooseSpawnPoint();
+
+    // Added in Reloaded: once a life, not each time a script arms them again
+    if ((edict->r.svFlags & SVF_BOT) && !IsSpectator()) {
+        G_PickBotWeapon(this);
+    }
     EquipWeapons();
 
     if (current_team) {
@@ -9314,11 +9319,6 @@ void Player::EquipWeapons()
     if (IsSpectator()) {
         FreeInventory();
         return;
-    }
-
-    // Added in Reloaded
-    if (edict->r.svFlags & SVF_BOT) {
-        G_PickBotWeapon(this);
     }
 
     // Fixed in OPM
