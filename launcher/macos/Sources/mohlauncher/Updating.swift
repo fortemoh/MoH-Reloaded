@@ -190,7 +190,7 @@ extension LauncherModel {
                 let path = url.path
                 let name = path.hasSuffix("/releases/latest") ? "release"
                     : path.contains("/git/ref/tags/") ? "ref"
-                    : path.contains("/git/tags/") ? "tag" : "compare"
+                    : "tag"
                 return (200, try Data(contentsOf: saved.appendingPathComponent("\(name).json")))
             }
         }
@@ -198,7 +198,7 @@ extension LauncherModel {
         return { try await githubFetch($0) }
     }
 
-    /// The newer build found, offered when nothing stands in the way: no other question open, and the game not running
+    /// The build found, offered when nothing stands in the way: no other question open, and the game not running
     func offerUpdate() {
         guard updateOffer != nil, !updateDeclined, updateDialog == .none, !running, !starting, !askForFolder, alertMessage == nil,
               let folder = updateFolder(launcherBundle: launcherBundle), !gameIsRunning(folder: folder) else { return }
@@ -226,7 +226,7 @@ extension LauncherModel {
             updateDialog = .none
             return
         }
-        // another game in the folder since the offer: it may be newer than what's offered
+        // another game in the folder since the offer
         guard installedCommit(folder: folder) == stale.installed else {
             updateOffer = nil
             updateDialog = .none
@@ -263,8 +263,8 @@ extension LauncherModel {
         #endif
         Task { @MainActor in
             // The offer may be hours old, and CI may have moved on. With no answer the old one goes on: offline that's
-            // the network's message, and against a replaced zip the size or the hash says try later. GitHub saying it's
-            // not newer any more ends it. Cancel stops the question at once, as it stops the download (GitHub's
+            // the network's message, and against a replaced zip the size or the hash says try later. GitHub saying the
+            // game is its build now ends it. Cancel stops the question at once, as it stops the download (GitHub's
             // answers may each take their whole timeout on a stalled network).
             let check = Task.detached { () -> UpdateCheck in
                 await checkRelease(installed: stale.installed, fetch: fetch)
@@ -278,9 +278,9 @@ extension LauncherModel {
             }
             let offer: UpdateOffer
             switch fresh {
-            case .newer(let newer): offer = newer
+            case .update(let found): offer = found
             case .noAnswer: offer = stale
-            case .notNewer:
+            case .upToDate:
                 finishUpdate(.failure(UpdateError.cancelled), offer: stale, folder: folder)
                 updateOffer = nil
                 return
@@ -499,7 +499,7 @@ struct UpdateSheet: View {
 
     private var text: String {
         switch model.updateDialog {
-        case .offer: return "A newer version of MoHAA Reloaded is out. Update now?"
+        case .offer: return "Your game isn't the latest release of MoHAA Reloaded. Update now?"
         case .progress: return model.updateText
         case .message(_, let text, _): return text
         case .none: return ""

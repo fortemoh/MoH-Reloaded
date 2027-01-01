@@ -28,9 +28,8 @@ private func releaseJSON(digest: String? = "sha256:\(hashA)", row: String? = has
 private func json(_ object: Any) -> Data { try! JSONSerialization.data(withJSONObject: object) }
 
 /// GitHub as the tests want it: by the path's end. A missing path is a 404.
-private func fakeGitHub(release: Data = releaseJSON(), compare: String = "ahead", tagObject: String = "tag",
-                        tagCommit: String = commitA, tag: String = "v1.0.0", failing: String? = nil,
-                        status: Int = 200) -> UpdateFetch {
+private func fakeGitHub(release: Data = releaseJSON(), tagObject: String = "tag", tagCommit: String = commitA,
+                        tag: String = "v1.0.0", failing: String? = nil, status: Int = 200) -> UpdateFetch {
     let tagSha = "01ea1cc15be8513b0eb29c1f3be44f5a43efa90e"
     return { url in
         let path = url.path
@@ -46,8 +45,6 @@ private func fakeGitHub(release: Data = releaseJSON(), compare: String = "ahead"
         if path.hasSuffix("/git/tags/\(tagSha)") {
             return (200, json(["object": ["sha": tagCommit, "type": "commit"]]))
         }
-        // base, then head: the game's commit, then the tag's
-        if path.contains("/compare/"), path.hasSuffix("...\(tagCommit)") { return (200, json(["status": compare])) }
         return (404, Data())
     }
 }
@@ -99,7 +96,7 @@ final class UpdateCheckTests: XCTestCase {
         XCTAssertEqual(notesSHA256(notes, asset: assetName), hashA)
     }
 
-    func testOffersOnlyWhenStrictlyAhead() async {
+    func testOffersAnyOtherBuild() async {
         let older = "cdce4088"
         let offer = await checkForUpdate(installed: older, fetch: fakeGitHub())
         XCTAssertEqual(offer?.commit, commitA)
@@ -109,10 +106,9 @@ final class UpdateCheckTests: XCTestCase {
         // a lightweight tag works as well
         let plain = await checkForUpdate(installed: older, fetch: fakeGitHub(tagObject: "commit"))
         XCTAssertEqual(plain?.commit, commitA)
-        for status in ["behind", "diverged", "identical", "", "AHEAD"] {
-            let none = await checkForUpdate(installed: older, fetch: fakeGitHub(compare: status))
-            XCTAssertNil(none, status)
-        }
+        // the release moved back to an earlier build, or off the game's commit: GitHub isn't asked which is newer
+        let back = await checkForUpdate(installed: commitA, fetch: fakeGitHub(tagCommit: String(repeating: "c", count: 40)))
+        XCTAssertEqual(back?.installed, commitA)
     }
 
     /// A new version's release is found by a launcher of the one before
@@ -147,10 +143,9 @@ final class UpdateCheckTests: XCTestCase {
         await none("xyz", fakeGitHub(), "not a commit")
         await none(older, fakeGitHub(failing: "/releases/"), "offline at the first call")
         await none(older, fakeGitHub(failing: "/git/ref/"), "offline at the second")
-        await none(older, fakeGitHub(failing: "/compare/"), "offline at the last")
+        await none(older, fakeGitHub(failing: "/git/tags/"), "offline at the last")
         await none(older, fakeGitHub(failing: "/releases/", status: 403), "the rate limit")
-        await none(older, fakeGitHub(failing: "/compare/", status: 429), "the rate limit, later on")
-        await none(older, fakeGitHub(failing: "/compare/", status: 404), "a commit GitHub doesn't know: a local build")
+        await none(older, fakeGitHub(failing: "/git/tags/", status: 429), "the rate limit, later on")
         await none(older, fakeGitHub(release: Data("<html>".utf8)), "an unexpected answer")
         await none(older, fakeGitHub(release: json(["assets": []])), "no download")
         await none(older, fakeGitHub(release: releaseJSON(state: "starter")), "still uploading")
@@ -163,17 +158,15 @@ final class UpdateCheckTests: XCTestCase {
         await none(older, fakeGitHub(tagCommit: "short"), "a tag without a full commit")
     }
 
-    func testTellsNoAnswerFromNotNewer() async {
+    func testTellsNoAnswerFromUpToDate() async {
         let older = "cdce4088"
-        var result = await checkRelease(installed: older, fetch: fakeGitHub(compare: "behind"))
-        XCTAssertEqual(result, .notNewer)
-        result = await checkRelease(installed: String(commitA.prefix(8)), fetch: fakeGitHub())
-        XCTAssertEqual(result, .notNewer)
+        var result = await checkRelease(installed: String(commitA.prefix(8)), fetch: fakeGitHub())
+        XCTAssertEqual(result, .upToDate)
         result = await checkRelease(installed: nil, fetch: fakeGitHub())
-        XCTAssertEqual(result, .notNewer)
+        XCTAssertEqual(result, .noAnswer)
         result = await checkRelease(installed: older, fetch: fakeGitHub(failing: "/releases/"))
         XCTAssertEqual(result, .noAnswer)
-        result = await checkRelease(installed: older, fetch: fakeGitHub(failing: "/compare/", status: 403))
+        result = await checkRelease(installed: older, fetch: fakeGitHub(failing: "/git/tags/", status: 403))
         XCTAssertEqual(result, .noAnswer)
         result = await checkRelease(installed: older, fetch: fakeGitHub(release: releaseJSON(row: nil)))
         XCTAssertEqual(result, .noAnswer, "CI at work")
@@ -220,9 +213,9 @@ final class UpdateCheckTests: XCTestCase {
 
         // fullwidth hex digits and >40-char commit strings are rejected
         let fullwidth = await checkRelease(installed: "０１２３４５６", fetch: fakeGitHub())
-        XCTAssertEqual(fullwidth, .notNewer)
+        XCTAssertEqual(fullwidth, .noAnswer)
         let tooLong = await checkRelease(installed: String(repeating: "a", count: 41), fetch: fakeGitHub())
-        XCTAssertEqual(tooLong, .notNewer)
+        XCTAssertEqual(tooLong, .noAnswer)
         // asset URLs with userinfo or non-default port are rejected
         let withUser = await checkForUpdate(installed: "cdce4088", fetch: fakeGitHub(release: releaseJSON(url: "https://user@github.com/fortemoh/MoH-Reloaded/releases/download/v1.0.0/\(assetName)")))
         XCTAssertNil(withUser)
@@ -1324,13 +1317,13 @@ final class UpdateLiveTests: XCTestCase {
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: folder) }
         try makeGameFolder(folder)
-        // d4f7c7c8: an ancestor of what v1.0.0 has been on since 2026-11-06
+        // d4f7c7c8: an earlier build
         try makeApp(folder.appendingPathComponent(UpdateNames.game), id: gameID, exe: "mohreloaded", tag: "old",
                     binary: "\u{7f}OpenMoHAA 0.83.0-unstable+0.d4f7c7c macosx-arm64 Nov 06 2026 UTC\0")
         let installed = installedCommit(folder: folder)
         XCTAssertEqual(installed, "d4f7c7c")
         let found = await checkForUpdate(installed: installed, fetch: { try await githubFetch($0) })
-        let offer = try XCTUnwrap(found, "the release is newer than d4f7c7c")
+        let offer = try XCTUnwrap(found, "the release isn't d4f7c7c")
         XCTAssertEqual(offer.commit.count, 40)
         XCTAssertGreaterThan(offer.size, 1_000_000)
 

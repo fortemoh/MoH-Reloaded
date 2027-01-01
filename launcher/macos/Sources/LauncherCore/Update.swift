@@ -1,4 +1,4 @@
-// Updates, as launcher/desktop/src/update.rs has them on `vulkan`: whether the release has a newer build than the
+// Updates, as launcher/desktop/src/update.rs has them on `vulkan`: whether the release has another build than the
 // game beside the launcher, and that build's files in place of the old ones. CI replaces the Mac download in the
 // latest release (v1.0.0) with each code push to `metal`, in this order: the zip, the tag, the notes' SHA-256 (macos-metal.yml, release-v1).
 // So a build is told by its commit, and a zip whose digest and notes' row differ is CI at work: try later.
@@ -171,7 +171,7 @@ public func notesSHA256(_ notes: String, asset: String) -> String? {
     return found.count == 1 ? found[0] : nil
 }
 
-/// A newer build than the game's
+/// The release's build, another than the game's
 public struct UpdateOffer: Equatable, Sendable {
     /// The tag's commit, in full
     public var commit: String
@@ -180,7 +180,7 @@ public struct UpdateOffer: Equatable, Sendable {
     public var size: Int64
     /// In lowercase hex; GitHub's digest and the notes' row agree on it
     public var sha256: String
-    /// The game's commit this was found newer than: another game in the folder since makes it void
+    /// The game's commit when this was found: another game in the folder since makes it void
     public var installed: String
 
     public init(commit: String, asset: String, url: URL, size: Int64, sha256: String, installed: String = "") {
@@ -209,10 +209,6 @@ private struct RefJSON: Decodable {
         var type: String
     }
     var object: Object
-}
-
-private struct CompareJSON: Decodable {
-    var status: String
 }
 
 private func isFullCommit(_ s: String) -> Bool {
@@ -244,27 +240,27 @@ func releaseAsset(_ json: Data) -> (asset: String, url: URL, size: Int64, sha256
 /// How the app asks GitHub: the answer's status and body, or an error
 public typealias UpdateFetch = @Sendable (URL) async throws -> (status: Int, data: Data)
 
-/// The release's build, if it's strictly newer than the game's commit. Only that: the same commit, behind, diverged,
-/// no commit (a build without git), one GitHub doesn't know (a local build), no network, the rate limit or any
-/// unexpected answer is nil, and nothing is said about it.
+/// The release's build, if the game isn't it, whichever is newer: how their commits are related isn't asked, as a branch
+/// that was rewritten no longer has those of earlier builds. No commit (a build without git), no network, the rate limit
+/// or any unexpected answer is nil, and nothing is said about it.
 public func checkForUpdate(installed: String?, fetch: UpdateFetch) async -> UpdateOffer? {
-    if case .newer(let offer) = await checkRelease(installed: installed, fetch: fetch) { return offer }
+    if case .update(let offer) = await checkRelease(installed: installed, fetch: fetch) { return offer }
     return nil
 }
 
 public enum UpdateCheck: Equatable {
-    case newer(UpdateOffer)
-    /// GitHub answered: this game has nothing to update to
-    case notNewer
-    /// No answer that says either: the network, the rate limit, a local build's commit, CI at work
+    case update(UpdateOffer)
+    /// The game is the release's build
+    case upToDate
+    /// No answer that says either: the network, the rate limit, a build without a commit, CI at work
     case noAnswer
 }
 
-/// The same with the difference that matters once an offer has been made: at Update, "not newer" ends it, and "no
+/// The same with the difference that matters once an offer has been made: at Update, "up to date" ends it, and "no
 /// answer" goes on with the offer so that the download's own checks say what's wrong.
 public func checkRelease(installed: String?, fetch: UpdateFetch) async -> UpdateCheck {
     guard let installed, (7...40).contains(installed.count),
-          installed.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return .notNewer }
+          installed.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return .noAnswer }
     let api = "https://api.github.com/repos/\(UpdateNames.repository)"
     func get(_ path: String) async -> Data? {
         guard let url = URL(string: api + path), let (status, data) = try? await fetch(url), status == 200 else { return nil }
@@ -283,13 +279,9 @@ public func checkRelease(installed: String?, fetch: UpdateFetch) async -> Update
     }
     guard ref.object.type == "commit", isFullCommit(ref.object.sha) else { return .noAnswer }
     let commit = ref.object.sha
-    if commit.hasPrefix(installed.lowercased()) { return .notNewer }
-    // The second page of one commit each leaves the commits and the changed files out: the answer is a few kB
-    guard let compareData = await get("/compare/\(installed)...\(commit)?per_page=1&page=2"),
-          let comparison = try? JSONDecoder().decode(CompareJSON.self, from: compareData) else { return .noAnswer }
-    guard comparison.status == "ahead" else { return .notNewer }
-    return .newer(UpdateOffer(commit: commit, asset: asset.asset, url: asset.url, size: asset.size, sha256: asset.sha256,
-                              installed: installed))
+    if commit.hasPrefix(installed.lowercased()) { return .upToDate }
+    return .update(UpdateOffer(commit: commit, asset: asset.asset, url: asset.url, size: asset.size, sha256: asset.sha256,
+                               installed: installed))
 }
 
 /// Nothing of it stays on the internal disk, and a stale answer can't be served
