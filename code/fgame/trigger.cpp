@@ -437,11 +437,15 @@ void Trigger::StepOnMine(Entity *other)
 
     // one mine at a time
     for (int i = fuses.NumObjects(); i > 0; i--) {
-        const TriggerAllEntry& burning = fuses.ObjectAt(i);
+        TriggerAllEntry& burning = fuses.ObjectAt(i);
 
         if (!burning.ent || level.time >= burning.time) {
             fuses.RemoveObjectAt(i);
         } else if (burning.ent == other) {
+            // one for coming in: no more until they have been out of it
+            if (edgeTriggered) {
+                burning.time = Q_max(burning.time, level.time + wait);
+            }
             return;
         }
     }
