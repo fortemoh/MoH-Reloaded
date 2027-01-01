@@ -190,7 +190,7 @@ static qboolean SV_FindMap( const char *mapname ) {
 	// make sure the level exists before trying to change, so that
 	// a typo at the server console won't end the game
 	// Added in 2.0
-	if ( CL_UseLargeLightmap( mapname ) ) {
+	if ( CL_UseLargeLightmap( map ) ) {
 		Com_sprintf( expanded, sizeof( expanded ), "maps/%s.bsp", map );
 	} else {
 		Com_sprintf( expanded, sizeof( expanded ), "maps/%s_sml.bsp", map );
