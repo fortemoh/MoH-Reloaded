@@ -55,6 +55,11 @@ static const stateFix_t stateFixes[] = {
      "IS_USING_TURRET", "IS_USING_TURRET\nATTACK_PISTOL_SECONDARY : +ATTACK_SECONDARY !HAS_AMMO_IN_CLIP \"mainhand\"",
      &g_emptywhip},
     {"ATTACK_PISTOL_SECONDARY", "viewmodelanim", "correctweaponattachments\nviewmodelanim", &g_emptywhip},
+
+    // the bolt isn't worked after the last round, the reload does that
+    {"ATTACK_RIFLE_PRIMARY",
+     "ATTACK_SPRINGFIELD_RECHAMBER", "STAND : ANIMDONE_TORSO !HAS_AMMO_IN_CLIP \"mainhand\"\nATTACK_SPRINGFIELD_RECHAMBER",
+     &g_skipemptybolt},
 };
 
 /*

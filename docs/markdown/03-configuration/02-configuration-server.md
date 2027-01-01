@@ -127,6 +127,12 @@ If enabled, a player who switches weapons during the reload of a sniper rifle or
 
 Allied Assault only. It's for the game's own `global/mike_torso.st`; a pk3 with another is used as it is. A change counts from the next map or round on.
 
+### `g_skipemptybolt`
+
+If enabled, the Springfield and both KAR98s are reloaded right after their last round. Defaults to `0`, as in the original game, where the bolt is worked first, for one to two seconds.
+
+Allied Assault only. It's for the game's own `global/mike_torso.st`; a pk3 with another is used as it is. A change counts from the next map or round on.
+
 ### `g_spectatefollow_firstperson`
 
 How spectators view the player they follow, until they pick a view themselves:
