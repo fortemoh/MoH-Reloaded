@@ -1360,6 +1360,14 @@ bool DM_Manager::CheckEndMatch()
         return true;
     }
 
+    // Added in Reloaded: the time limit is looked at after a round. Where the dead come back and it has no clock, a
+    //  round may not end before the match should. A bomb that's set is waited for
+    if (timelimit->integer && GameAllowsRespawns() && GetRoundLimit() <= 0 && !m_iNumBombsPlanted
+        && m_iTotalMapTime + level.inttime >= timelimit->integer * 60000) {
+        G_BeginIntermission2();
+        return true;
+    }
+
     // Added in Reloaded: a side that everyone has left loses at once, unless a bomb of theirs is still set.
     //  With nobody on the other side either, nobody wins
     for (DM_Team *team : {&m_team_allies, &m_team_axis}) {
