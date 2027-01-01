@@ -2035,7 +2035,7 @@ Event EV_ScriptThread_TeamGetScore
     "s",
     "team",
     "Get a team's current score.",
-    EV_NORMAL
+    EV_RETURN
 );
 Event EV_ScriptThread_TeamSetScore
 (
