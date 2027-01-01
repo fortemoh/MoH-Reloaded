@@ -168,10 +168,19 @@ void CG_Rain(centity_t *cent)
     }
 
     // Added: the drops spawn at most every 7 ms, so on every frame at com_maxfps's
-    //  default of 125, uneven ones too.
+    //  default of 125, uneven ones too: what a frame has over counts for the next.
     //  They spawned on every frame, so a higher frame rate made denser rain or snow,
     //  up to MAX_BEAMS drops, each a polygon in every frame
-    if (cg.time / 7 == (cg.time - cg.frametime) / 7) {
+    static int lastFrame, elapsed;
+
+    if (cg.clientFrame != lastFrame) { // once a frame, for all the rain in the map
+        lastFrame = cg.clientFrame;
+        if (elapsed >= 7) {
+            elapsed -= 7;
+        }
+        elapsed = Q_max(0, Q_min(elapsed + cg.frametime, 2 * 7));
+    }
+    if (elapsed < 7) {
         return;
     }
 
