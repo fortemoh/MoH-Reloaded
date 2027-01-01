@@ -353,6 +353,11 @@ extern cvar_t *g_playeranim_legs_continous;
  */
 extern cvar_t *g_playerStacking;
 
+/**
+ * @brief When enabled, a weapon switch doesn't wait for the bolt or the pump at the end of a reload.
+ */
+extern cvar_t *g_reloadswitch;
+
 extern cvar_t *cl_running;
 
 extern cvar_t *g_instamsg_allowed;
