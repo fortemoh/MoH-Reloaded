@@ -2185,23 +2185,12 @@ void CTeamSpawnClock::Reset()
     nextSpawnTime = sv_team_spawn_interval->value;
 }
 
-void CTeamSpawnClock::Restart()
-{
-    nextSpawnTime = level.time + sv_team_spawn_interval->value;
-}
-
 int CTeamSpawnClock::GetSecondsLeft()
 {
-    int timeLeft;
-
-    timeLeft = ceil(nextSpawnTime - level.time);
-    if (timeLeft <= -1) {
-        Restart();
+    // Changed in Reloaded: a wave lasts a second, and the next is an interval after it started, whoever asks when
+    while (level.time >= nextSpawnTime + 1) {
+        nextSpawnTime += Q_max(1.0f, sv_team_spawn_interval->value);
     }
 
-    if (timeLeft < 0) {
-        return 0;
-    }
-
-    return timeLeft;
+    return Q_max(0, (int)ceil(nextSpawnTime - level.time));
 }

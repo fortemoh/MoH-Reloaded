@@ -318,7 +318,6 @@ private:
 public:
     CTeamSpawnClock();
     void Reset();
-    void Restart();
 
     int GetSecondsLeft();
 };
