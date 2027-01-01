@@ -1,8 +1,7 @@
-//! Updates: whether the project's release has a newer build of the game than the one the launcher found, and that
+//! Updates: whether the project's release has another build of the game than the one the launcher found, and that
 //! build's files put in place of the game's. CI replaces the release's downloads with each change to the `vulkan`
 //! branch (.github/workflows/branches-build.yml) and writes their commit into its notes, so a build is told by its
-//! commit: the game's own is in its version ("1.0.0-unstable+61.c2f07c2", cmake/version.cmake), and GitHub says
-//! whether the release's comes after it.
+//! commit: the game's own is in its version ("1.0.0-unstable+61.c2f07c2", cmake/version.cmake).
 
 use crate::platform;
 use serde::Deserialize;
@@ -47,7 +46,7 @@ const RECOVERY: &str = "mohlauncher-recovery";
 /// The error of an update stopped by Cancel
 pub const CANCELLED: &str = "cancelled";
 
-/// A newer build than the game's
+/// The release's build, another than the game's
 #[derive(Clone, Debug)]
 pub struct Update {
     /// The installed build against which this offer was checked
@@ -233,11 +232,6 @@ struct Asset {
     browser_download_url: String,
 }
 
-#[derive(Deserialize)]
-struct Comparison {
-    status: String,
-}
-
 fn agent(total: Option<Duration>, per_read: Option<Duration>) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(total)
@@ -269,9 +263,9 @@ fn installed_commit(exe: &Path) -> Result<Option<String>, String> {
     Ok(build_commit(&binary))
 }
 
-/// A newer build than the game `exe` is, if the release has one. None too for a game whose version has no commit
-/// (built without git), one GitHub doesn't know (built locally) and one that isn't older than the release's (a branch
-/// with changes of its own); an error when the question couldn't be asked (no network, no answer).
+/// The release's build, if the game `exe` isn't it, whichever is newer: how their commits are related isn't asked, as a
+/// branch that was rewritten no longer has those of earlier builds. None too for a game whose version has no commit
+/// (built without git); an error when the question couldn't be asked (no network, no answer).
 pub fn check(exe: &Path) -> Result<Option<Update>, String> {
     let Some((prefix, suffix)) = ASSET else { return Ok(None) };
     let Some(installed) = installed_commit(exe)? else { return Ok(None) };
@@ -285,14 +279,6 @@ pub fn check(exe: &Path) -> Result<Option<Update>, String> {
     };
     let Some(commit) = notes_commit(&notes) else { return Ok(None) };
     if commit.starts_with(&installed) {
-        return Ok(None);
-    }
-    // Only "ahead" is newer: the release has all of the game's commits and more. "behind" and "diverged" are builds
-    // of a branch with changes of its own. The second page of one commit each leaves the commits and the changed files
-    // out: the answer is a few kB.
-    let url = format!("https://api.github.com/repos/{REPO}/compare/{installed}...{commit}?per_page=1&page=2");
-    let comparison: Comparison = get_json(&agent, &url)?;
-    if comparison.status != "ahead" {
         return Ok(None);
     }
     let Some(sha256) = release_sha256(&asset, &notes) else { return Ok(None) };
@@ -403,6 +389,10 @@ pub fn run(
         let files = unpack(&archive, &new)?;
         if !new.join(platform::GAME_EXE).is_file() {
             return Err(format!("{} doesn't hold {}.", update.asset, platform::GAME_EXE));
+        }
+        // another build than the notes say would be offered again after each update
+        if !installed_commit(&new.join(platform::GAME_EXE))?.is_some_and(|built| update.commit.starts_with(&built)) {
+            return Err(format!("{} isn't the release's build. Try again later.", update.asset));
         }
         if flags.stopped() {
             return Err(CANCELLED.to_string());
@@ -1142,8 +1132,8 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The whole update against the real release, into a folder whose game is an older build (its version names a
-    /// commit the release's comes after): `cargo test -- --ignored` (downloads this system's build)
+    /// The whole update against the real release, into a folder whose game is another build: `cargo test -- --ignored`
+    /// (downloads this system's build)
     #[test]
     #[ignore]
     fn updates_from_the_release() {
@@ -1156,7 +1146,7 @@ mod tests {
         if ASSET.is_none() {
             return; // no download for this system
         }
-        let update = check(&exe).unwrap().expect("the release is newer than 6f4c673");
+        let update = check(&exe).unwrap().expect("the release isn't 6f4c673");
         assert_eq!(update.commit.len(), 40);
         assert!(update.size > 1_000_000 && update.sha256.len() == 64, "{update:?}");
 

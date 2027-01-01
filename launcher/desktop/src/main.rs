@@ -1,6 +1,6 @@
 //! MoHAA Launcher for Windows and Linux. It starts the game beside it (mohreloaded.exe, mohreloaded) for the game
 //! picked at the top left, with the player's name, the server and the display set here (the crosshair is the game's:
-//! Options' HUD tab, or crosshair_import with a CS2 code). When the project's release has a newer build than that
+//! Options' HUD tab, or crosshair_import with a CS2 code). When the project's release has another build than that
 //! game, it offers to update the game's files (update.rs). Started with `--uri` and a join link
 //! (`mohreloaded://server/game`), it starts that game on that server and shows no window.
 
@@ -47,7 +47,7 @@ enum Dialog {
     ChooseFolder,
     Rename(usize),
     Remove(usize),
-    /// A newer build is out: update?
+    /// The release has another build: update?
     Update,
     /// The update's progress, with Cancel until the files move
     Updating,
@@ -55,7 +55,7 @@ enum Dialog {
 
 /// News of an update, from the thread that checks for one or runs it
 enum UpdateEvent {
-    /// A newer build than this game's
+    /// The release's build, another than this game's
     Found(PathBuf, update::Update),
     Progress(update::Stage, u64),
     /// The files replaced or added, or what went wrong
@@ -88,7 +88,7 @@ struct State {
     dialog: Dialog,
     /// The game last compared with the release: once per start and game
     update_checked: Option<PathBuf>,
-    /// A newer build than the game's, offered once nothing stands in the way
+    /// The release's build, another than the game's, offered once nothing stands in the way
     update: Option<update::Update>,
     /// The update downloading or installing, and what stops it
     updating: Option<(update::Update, Arc<update::Flags>)>,
@@ -608,7 +608,7 @@ fn send(sender: &Sender<UpdateEvent>, weak: &slint::Weak<LauncherWindow>, event:
     }
 }
 
-/// Asks the release, from another thread, whether it has a newer build than the game found: once per start and game,
+/// Asks the release, from another thread, whether it has another build than the game found: once per start and game,
 /// and not while an update runs. With no network or no answer, nothing is said.
 fn check_for_update(ui: &LauncherWindow, st: &mut State) {
     // The timer can find a different executable while an offer is open.
@@ -652,7 +652,7 @@ fn short(commit: &str) -> &str {
     commit.get(..8).unwrap_or(commit)
 }
 
-/// The newer build found, offered when nothing stands in the way: no other question open, and the game not running
+/// The build found, offered when nothing stands in the way: no other question open, and the game not running
 fn offer_update(ui: &LauncherWindow, st: &mut State) {
     if st.dialog != Dialog::None || st.running || st.updating.is_some() {
         return;
@@ -661,7 +661,7 @@ fn offer_update(ui: &LauncherWindow, st: &mut State) {
     if platform::is_running(exe) {
         return;
     }
-    let text = "A newer version of MoHAA Reloaded is out. Update now?";
+    let text = "Your game isn't the latest release of MoHAA Reloaded. Update now?";
     show_dialog(ui, st, Dialog::Update, "Update available", text, "Update", "Not now");
 }
 
