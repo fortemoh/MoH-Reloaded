@@ -450,15 +450,17 @@ void Trigger::StepOnMine(Entity *other)
         }
     }
 
-    const float     fuse  = 0.5f + G_Random(0.5f);
+    const float     fuse  = Q_max(0.0f, delay) + 0.5f + G_Random(0.5f);
     Event *const    event = new Event(EV_Trigger_BlowUpMine);
+    Event *const    sound = new Event(EV_Sound);
     TriggerAllEntry burning;
 
     burning.ent  = other;
     burning.time = level.time + fuse;
     fuses.AddObject(burning);
 
-    other->Sound("mine_trigger");
+    sound->AddString("mine_trigger");
+    other->PostEvent(sound, delay);
 
     event->AddEntity(other);
     PostEvent(event, fuse);
