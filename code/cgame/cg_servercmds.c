@@ -191,7 +191,6 @@ void CG_ParseServerinfo(void)
     cgi.Cvar_Set("cg_weapon_smg", IsWeaponAllowed(cgs.dmflags, DF_WEAPON_NO_SMG));
     cgi.Cvar_Set("cg_weapon_rocket", IsWeaponAllowed(cgs.dmflags, DF_WEAPON_NO_ROCKET));
     cgi.Cvar_Set("cg_weapon_shotgun", IsWeaponAllowed(cgs.dmflags, DF_WEAPON_NO_SHOTGUN));
-    cgi.Cvar_Set("cg_weapon_landmine", QueryLandminesAllowed2(mapname, cgs.dmflags) ? "1" : "0");
 
     spawnpos = strchr(mapname, '$');
     if (spawnpos) {
@@ -203,6 +202,8 @@ void CG_ParseServerinfo(void)
     } else {
         Q_strncpyz(map, mapname, sizeof(map));
     }
+
+    cgi.Cvar_Set("cg_weapon_landmine", QueryLandminesAllowed2(map, cgs.dmflags) ? "1" : "0");
 
     if (CG_UseLargeLightmaps(map)) {
         Com_sprintf(cgs.mapname, sizeof(cgs.mapname), "maps/%s.bsp", map);
