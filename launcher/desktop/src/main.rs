@@ -55,8 +55,8 @@ enum Dialog {
 
 /// News of an update, from the thread that checks for one or runs it
 enum UpdateEvent {
-    /// The release's build, another than this game's
-    Found(PathBuf, update::Update),
+    /// What the release said of this game, or why there's no telling
+    Checked(PathBuf, Result<update::Check, String>),
     Progress(update::Stage, u64),
     /// The files replaced or added, or what went wrong
     Done(Result<Vec<PathBuf>, String>),
@@ -88,6 +88,9 @@ struct State {
     dialog: Dialog,
     /// The game last compared with the release: once per start and game
     update_checked: Option<PathBuf>,
+    /// What it said, for the status line, and when it's asked again if there was no answer
+    update_status: Option<String>,
+    update_retry: Option<Instant>,
     /// The release's build, another than the game's, offered once nothing stands in the way
     update: Option<update::Update>,
     /// The update downloading or installing, and what stops it
@@ -125,6 +128,8 @@ impl State {
             config_seen: (None, None),
             dialog: Dialog::None,
             update_checked: None,
+            update_status: None,
+            update_retry: None,
             update: None,
             updating: None,
             quit_after_update: false,
@@ -301,6 +306,8 @@ impl State {
             format!("Can't write to the game folder: {folder}")
         } else if self.running {
             format!("{} is running.", GAME_TITLES[self.game])
+        } else if let Some(update) = &self.update_status {
+            format!("{update} \u{b7} {folder}")
         } else {
             folder
         }
@@ -609,7 +616,7 @@ fn send(sender: &Sender<UpdateEvent>, weak: &slint::Weak<LauncherWindow>, event:
 }
 
 /// Asks the release, from another thread, whether it has another build than the game found: once per start and game,
-/// and not while an update runs. With no network or no answer, nothing is said.
+/// again every 5 minutes while there's no answer, and not while an update runs.
 fn check_for_update(ui: &LauncherWindow, st: &mut State) {
     // The timer can find a different executable while an offer is open.
     if st.dialog == Dialog::Update && st.exe != st.update_checked {
@@ -626,9 +633,12 @@ fn check_for_update(ui: &LauncherWindow, st: &mut State) {
             .map(|folder| folder.join(platform::GAME_EXE))
     });
     let Some(exe) = exe else { return };
-    if st.update_checked.as_ref() == Some(&exe) {
+    if st.update_checked.as_ref() != Some(&exe) {
+        st.update_status = None;
+    } else if st.update_retry.is_none_or(|at| at > Instant::now()) {
         return;
     }
+    st.update_retry = None;
     st.update_checked = Some(exe.clone());
     st.update = None;
     if let Some(folder) = exe.parent().filter(|p| update::needs_cleanup(p)) {
@@ -642,9 +652,8 @@ fn check_for_update(ui: &LauncherWindow, st: &mut State) {
     }
     let (sender, weak) = (st.events_sender.clone(), ui.as_weak());
     std::thread::spawn(move || {
-        if let Ok(Some(found)) = update::check(&exe) {
-            send(&sender, &weak, UpdateEvent::Found(exe, found));
-        }
+        let result = update::check(&exe);
+        send(&sender, &weak, UpdateEvent::Checked(exe, result));
     });
 }
 
@@ -740,6 +749,7 @@ fn finish_update(ui: &LauncherWindow, st: &mut State, result: Result<Vec<PathBuf
             let folder = st.exe.as_ref().and_then(|exe| exe.parent()).map(Path::to_path_buf);
             refresh_folder(ui, st);
             st.update_checked = st.exe.clone(); // the release's build now
+            st.update_status = Some(up_to_date(short(&found.commit)));
             let replaced_self = st.own_exe.as_ref().is_some_and(|own| {
                 folder.as_ref().and_then(|f| f.canonicalize().ok()) == own.parent().and_then(|p| p.canonicalize().ok())
                     && own.file_name().is_some_and(|name| changed.iter().any(|c| c.as_os_str() == name))
@@ -758,6 +768,10 @@ fn finish_update(ui: &LauncherWindow, st: &mut State, result: Result<Vec<PathBuf
         Err(error) => show_dialog(ui, st, Dialog::Message, "The update didn't finish", &error, "OK", ""),
     }
     show_status(ui, st);
+}
+
+fn up_to_date(build: &str) -> String {
+    format!("Up to date ({build})")
 }
 
 fn updated_text(commit: &str) -> String {
@@ -938,10 +952,21 @@ fn main() -> Result<(), slint::PlatformError> {
     on!(on_update_event, |ui, st| {
         while let Ok(event) = st.events.try_recv() {
             match event {
-                UpdateEvent::Found(exe, found) => {
+                UpdateEvent::Checked(exe, result) => {
                     if st.exe.as_ref() == Some(&exe) && st.updating.is_none() {
-                        st.update = Some(found);
+                        st.update_status = Some(match result {
+                            Ok(update::Check::Update(found)) => {
+                                st.update = Some(found);
+                                "Update available".into()
+                            }
+                            Ok(update::Check::UpToDate(build)) => up_to_date(&build),
+                            Err(_) => {
+                                st.update_retry = Some(Instant::now() + Duration::from_secs(300));
+                                "Couldn't check for updates".into()
+                            }
+                        });
                         offer_update(&ui, &mut st);
+                        show_status(&ui, &st);
                     }
                 }
                 UpdateEvent::Progress(stage, done) => show_update_progress(&ui, &st, stage, done),

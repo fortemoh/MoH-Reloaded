@@ -60,6 +60,13 @@ pub struct Update {
     pub sha256: String,
 }
 
+/// What the release says of a game
+pub enum Check {
+    Update(Update),
+    /// It's the release's build, this commit
+    UpToDate(String),
+}
+
 /// How far an update has got
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
@@ -264,25 +271,23 @@ fn installed_commit(exe: &Path) -> Result<Option<String>, String> {
 }
 
 /// The release's build, if the game `exe` isn't it, whichever is newer: how their commits are related isn't asked, as a
-/// branch that was rewritten no longer has those of earlier builds. None too for a game whose version has no commit
-/// (built without git); an error when the question couldn't be asked (no network, no answer).
-pub fn check(exe: &Path) -> Result<Option<Update>, String> {
-    let Some((prefix, suffix)) = ASSET else { return Ok(None) };
-    let Some(installed) = installed_commit(exe)? else { return Ok(None) };
+/// branch that was rewritten no longer has those of earlier builds. An error when there's no telling: no network, no
+/// answer, a game whose version has no commit (built without git), or a release CI is at work on.
+pub fn check(exe: &Path) -> Result<Check, String> {
+    let (prefix, suffix) = ASSET.ok_or("there's no download for this system")?;
+    let installed = installed_commit(exe)?.ok_or("the game's version has no commit")?;
 
     let agent = agent(Some(Duration::from_secs(20)), None);
     let release: Release = get_json(&agent, &format!("https://api.github.com/repos/{REPO}/releases/latest"))?;
     let notes = release.body.unwrap_or_default();
-    let Some(asset) = release.assets.into_iter().find(|a| is_game_download(&a.name, prefix, suffix))
-    else {
-        return Ok(None);
-    };
-    let Some(commit) = notes_commit(&notes) else { return Ok(None) };
+    let asset = release.assets.into_iter().find(|a| is_game_download(&a.name, prefix, suffix))
+        .ok_or("the release has no download for this system")?;
+    let commit = notes_commit(&notes).ok_or("the release's notes name no commit")?;
     if commit.starts_with(&installed) {
-        return Ok(None);
+        return Ok(Check::UpToDate(installed));
     }
-    let Some(sha256) = release_sha256(&asset, &notes) else { return Ok(None) };
-    Ok(Some(Update {
+    let sha256 = release_sha256(&asset, &notes).ok_or("the release's SHA-256 is missing or changing")?;
+    Ok(Check::Update(Update {
         installed,
         commit,
         url: asset.browser_download_url,
@@ -1146,7 +1151,7 @@ mod tests {
         if ASSET.is_none() {
             return; // no download for this system
         }
-        let update = check(&exe).unwrap().expect("the release isn't 6f4c673");
+        let Check::Update(update) = check(&exe).unwrap() else { panic!("the release isn't 6f4c673") };
         assert_eq!(update.commit.len(), 40);
         assert!(update.size > 1_000_000 && update.sha256.len() == 64, "{update:?}");
 
@@ -1158,7 +1163,7 @@ mod tests {
         assert!(update.commit.starts_with(&commit));
         assert!(!dir.join(WORK_DIR).exists());
         assert_eq!(fs::read_to_string(dir.join("mohlauncher.json")).unwrap(), "{\"game\": 1}");
-        assert!(check(&exe).unwrap().is_none(), "up to date now");
+        assert!(matches!(check(&exe).unwrap(), Check::UpToDate(_)), "up to date now");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

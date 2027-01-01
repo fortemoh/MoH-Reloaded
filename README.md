@@ -73,7 +73,7 @@ You need a 64-bit PC with Ubuntu 22.04, Debian 12, Fedora 36 or newer, and a Vul
 | Windows says `VCRUNTIME140.dll` or `MSVCP140.dll` was not found | Install the Microsoft Visual C++ Redistributable (Windows step 6). |
 | The game stops with a message that starts with **Vulkan:** | Your graphics driver has no Vulkan. On Windows, install the newest driver from AMD, NVIDIA or Intel. On Linux, install Mesa's Vulkan driver (`mesa-vulkan-drivers` on Ubuntu, Debian and Fedora) or NVIDIA's driver. |
 | The launcher asks you to check an unfinished update | Close the game and all launchers. Copy `mohlauncher-recovery` to a safe place. Its `old` folder may contain the only remaining copies of replaced files. Restore those files to their original paths or reinstall a complete download by hand. Once you have checked the installation, move `mohlauncher-recovery` out of the game folder and restart the launcher. |
-| MoHAA Launcher never offers updates | If you have a download from before the rename (`openmohaa-…`, `…-linux-amd64` or `…-windows-x64`), copy the new download over it by hand once. For current builds, the launcher needs a network connection and a release checksum. If the release is still being uploaded, try again later. |
+| MoHAA Launcher never offers updates | If you have a download from before the rename (`openmohaa-…`, `…-linux-amd64` or `…-windows-x64`), copy the new download over it by hand once. For current builds, the launcher needs a network connection and a release checksum: without them it says "Couldn't check for updates" at the bottom, and tries again every 5 minutes. |
 
 ### Good to know
 
