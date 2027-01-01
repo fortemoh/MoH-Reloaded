@@ -167,7 +167,8 @@ static struct {
     qboolean charging, chargeSecondary;
     int      chargeStart;
 
-    // the damage's arcs, and whose view they are for (a followed player's through their eyes, -1 our own's)
+    // the damage's arcs, and whose view they are for (a followed player's, MAX_CLIENTS up when through their eyes as
+    // the cgame works them out, -1 our own's)
     int arcStat[3], arcTime[3];
     int lastDmg, lastHealth, flashTime, dmgView;
 } comp;
@@ -1629,13 +1630,15 @@ void UI_CompHud_Frame(void)
         const playerState_t *hit   = eyes ? eyes : ps;
         const int            dmg   = hit->stats[STAT_DAMAGEDIR];
         const qboolean       shown = Comp_Int("cg_hud_damage") != 0;
-        const int            view  = eyes ? eyes->clientNum : -1;
+        const int            view  = eyes ? MAX_CLIENTS + eyes->clientNum : following ? ps->stats[STAT_INFOCLIENT] : -1;
 
-        // another's view: no hit (its last direction is no news)
+        // another's view: no hit (its last direction is no news), and none of the last one's
         if (view != comp.dmgView) {
             comp.dmgView    = view;
             comp.lastDmg    = dmg;
             comp.lastHealth = hit->stats[STAT_HEALTH];
+            comp.flashTime  = 0;
+            memset(comp.arcTime, 0, sizeof(comp.arcTime));
         }
         // (through their eyes a hit always moves the direction; one from where isn't known shows none)
         if (dmg != comp.lastDmg || (!eyes && dmg > 0 && ps->stats[STAT_HEALTH] < comp.lastHealth)) {
