@@ -1912,7 +1912,7 @@ void CG_ParseCGMessage_ver_6()
                     VectorCopy(vStart, wall_impact_pos[wall_impact_count]);
                     VectorCopy(vEnd, wall_impact_norm[wall_impact_count]);
                     wall_impact_large[wall_impact_count] = iLarge;
-                    wall_impact_type[wall_impact_count]  = iLarge ? SFX_BHIT_WOOD_HARD : SFX_BHIT_WOOD_LITE;
+                    wall_impact_type[wall_impact_count]  = SFX_BHIT_WOOD_LITE;
                     wall_impact_count++;
                 }
                 break;
@@ -1921,7 +1921,7 @@ void CG_ParseCGMessage_ver_6()
                     VectorCopy(vStart, wall_impact_pos[wall_impact_count]);
                     VectorCopy(vEnd, wall_impact_norm[wall_impact_count]);
                     wall_impact_large[wall_impact_count] = iLarge;
-                    wall_impact_type[wall_impact_count]  = iLarge ? SFX_BHIT_METAL_HARD : SFX_BHIT_METAL_LITE;
+                    wall_impact_type[wall_impact_count]  = SFX_BHIT_METAL_LITE;
                     wall_impact_count++;
                 }
                 break;
