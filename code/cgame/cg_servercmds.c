@@ -204,7 +204,7 @@ void CG_ParseServerinfo(void)
         Q_strncpyz(map, mapname, sizeof(map));
     }
 
-    if (CG_UseLargeLightmaps(mapname)) {
+    if (CG_UseLargeLightmaps(map)) {
         Com_sprintf(cgs.mapname, sizeof(cgs.mapname), "maps/%s.bsp", map);
     } else {
         Com_sprintf(cgs.mapname, sizeof(cgs.mapname), "maps/%s_sml.bsp", map);
