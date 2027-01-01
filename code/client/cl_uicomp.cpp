@@ -1568,14 +1568,14 @@ void UI_CompHud_Frame(void)
         }
     }
 
-    // the stopwatch (Omaha's bar outlasts the wait by a quarter second) and the grenade's charge
+    // the stopwatch and the grenade's charge
     {
         const stopWatch_t *sw = &cls.stopwatch;
         float              frac = 0.0f;
 
         if (sw->iStartTime && sw->iStartTime < sw->iEndTime && ps->stats[STAT_HEALTH] > 0) {
             frac = sw->eType >= SWT_FUSE_WET ? (sw->iEndTime > cl.serverTime)
-                 : Com_Clamp(0.0f, 1.0f, (float)(sw->iEndTime + 250 - cl.serverTime) / (sw->iEndTime - sw->iStartTime + 250));
+                 : Com_Clamp(0.0f, 1.0f, (float)(sw->iEndTime - cl.serverTime) / (sw->iEndTime - sw->iStartTime));
         }
         Comp_SetF("ui_hud_stopwatch", frac);
         Comp_Set("ui_hud_stopwatch_on", frac > 0.0f && Comp_Int("cg_hud_stopwatch") ? "1" : "0");
