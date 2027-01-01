@@ -745,8 +745,8 @@ static void CG_MakeBulletTracerInternal(
                     if (iHeadDist < fImpSndDistLA) {
                         iImpSndIndexLB = iImpSndIndexLA;
                         fImpSndDistLB  = fImpSndDistLA;
-                        iImpSndIndexRA = iBullet;
-                        fImpSndDistRA  = iHeadDist;
+                        iImpSndIndexLA = iBullet;
+                        fImpSndDistLA  = iHeadDist;
                     } else if (iHeadDist < fImpSndDistLB) {
                         iImpSndIndexLB = iBullet;
                         fImpSndDistLB  = iHeadDist;
@@ -937,8 +937,8 @@ void CG_AddBulletImpacts()
                         if (iHeadDist < fImpSndDistLA) {
                             iImpSndIndexLB = iImpSndIndexLA;
                             fImpSndDistLB  = fImpSndDistLA;
-                            iImpSndIndexRA = i;
-                            fImpSndDistRA  = iHeadDist;
+                            iImpSndIndexLA = i;
+                            fImpSndDistLA  = iHeadDist;
                         } else if (iHeadDist < fImpSndDistLB) {
                             iImpSndIndexLB = i;
                             fImpSndDistLB  = iHeadDist;
@@ -1018,8 +1018,8 @@ void CG_AddBulletImpacts()
                         fImpSndDistRA  = iHeadDist;
                     }
                 } else if (iHeadDist < fImpSndDistLA) {
-                    iImpSndIndexRA = i;
-                    fImpSndDistRA  = iHeadDist;
+                    iImpSndIndexLA = i;
+                    fImpSndDistLA  = iHeadDist;
                 }
             }
 
