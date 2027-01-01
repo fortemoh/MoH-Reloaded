@@ -663,8 +663,6 @@ qboolean G_AddBotCommand(gentity_t *ent)
 
 qboolean G_AddBotNamedCommand(gentity_t *ent)
 {
-    unsigned int numbots;
-    unsigned int totalnumbots;
     const char* name;
     gentity_t *e;
 
@@ -675,16 +673,15 @@ qboolean G_AddBotNamedCommand(gentity_t *ent)
 
     name = gi.Argv(1);
 
-    totalnumbots = Q_min(sv_numbots->integer + 1, G_GetMaxBots());
-
-    gi.cvar_set("sv_numbots", va("%d", totalnumbots));
-
     bot_info_t botInfo;
     botInfo.name = name;
 
     e = G_AddBot(&botInfo);
     if (e) {
         const unsigned int id = G_GetBotId(e);
+
+        // Changed in Reloaded: only once it's there
+        gi.cvar_set("sv_numbots", va("%d", Q_min(sv_numbots->integer + 1, G_GetMaxBots())));
         gi.cvar_set(va("g_bot%d_name", id), e->client->pers.netname);
     }
 
