@@ -34,6 +34,7 @@ cvar_t *fraglimit;
 cvar_t *timelimit;
 cvar_t *roundlimit;
 cvar_t *g_allowjointime;
+cvar_t *g_roundcountdown;
 cvar_t *password;
 cvar_t *sv_privatePassword;
 
@@ -356,6 +357,7 @@ void CVAR_Init(void)
     timelimit         = gi.Cvar_Get("timelimit", "0", CVAR_SERVERINFO);
     roundlimit        = gi.Cvar_Get("roundlimit", "0", CVAR_SERVERINFO);
     g_allowjointime   = gi.Cvar_Get("g_allowjointime", "30", CVAR_SERVERINFO);
+    g_roundcountdown  = gi.Cvar_Get("g_roundcountdown", "0", 0);
 
     flood_msgs      = gi.Cvar_Get("flood_msgs", "4", 0);
     flood_persecond = gi.Cvar_Get("flood_persecond", "4", 0);

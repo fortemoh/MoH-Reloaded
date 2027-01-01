@@ -115,6 +115,10 @@ This prevents some tricks such as `ghost walking` where a player rapidly switch 
 
 If enabled, a player can stand on another player's head without being pushed off. Defaults to `1` (`0` in OpenMoHAA).
 
+### `g_roundcountdown`
+
+In modes with rounds, the whole seconds that players are held at their spawns when a round starts, with a countdown on everyone's screen. They can look around, lean, crouch and reload, but not move, jump, attack or use anything. The countdown is part of the round's time. A change applies from the next round. Defaults to `0`, no countdown.
+
 ### `g_spectatefollow_firstperson`
 
 How spectators view the player they follow, until they pick a view themselves:

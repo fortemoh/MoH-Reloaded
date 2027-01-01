@@ -865,6 +865,7 @@ public:
     teamtype_t GetTeam() const;
     void       SetTeam(teamtype_t team);
     bool       IsSpectator(void);
+    bool       IsHeldByCountdown(void);
     void       BeginFight(void);
     void       EndFight(void);
     void       Spectator(void);
