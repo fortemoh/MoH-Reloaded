@@ -107,10 +107,6 @@ The time in second after which an inactive player gets kicked. Defaults to `900`
 
 The time in second after which an inactive player gets moved into spectator. Defaults to `60`
 
-### `g_password`
-
-Make the server joinable only with a password. By default, no password is set.
-
 ### `g_playeranim_legs_continous`
 
 If enabled, the legs animation continues from its current time between animations instead of restarting. Defaults to `0` (`1` in OpenMoHAA).
@@ -176,6 +172,10 @@ Amount of team kills before the player is warned. Defaults to `3`.
 ### `g_teamswitchdelay`
 
 The minimum delay to wait before a player can switch teams again. Defaults to `15`, in Allied Assault to `20`.
+
+### `password`
+
+Make the server joinable only with a password. By default, no password is set.
 
 ### `rconpassword`
 
