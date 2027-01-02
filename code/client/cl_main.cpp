@@ -432,7 +432,7 @@ void CL_Record_f( void ) {
 		return;
 	}
 
-	if ( clc.state != CA_ACTIVE ) {
+	if ( clc.state < CA_PRIMED ) {
 		Com_Printf ("You must be in a level to record.\n");
 		return;
 	}
@@ -2627,7 +2627,9 @@ void CL_Frame ( int msec ) {
 	}
 
 	if( cl_autoRecordDemo->integer ) {
-		if( clc.state == CA_ACTIVE && !clc.demorecording && !clc.demoplaying ) {
+		// Fixed in Reloaded: from the first snapshot on. The server may send later ones
+		// as a delta from it, those didn't play
+		if( clc.state >= CA_PRIMED && !clc.demorecording && !clc.demoplaying ) {
 			// If not recording a demo, and we should be, start one
 			qtime_t	now;
 			const char	*nowString;
@@ -2658,8 +2660,8 @@ void CL_Frame ( int msec ) {
 			Cbuf_ExecuteText( EXEC_NOW,
 					va( "record %s-%s-%s", nowString, serverName, mapName ) );
 		}
-		else if( clc.state != CA_ACTIVE && clc.demorecording ) {
-			// Recording, but not CA_ACTIVE, so stop recording
+		else if( clc.state < CA_PRIMED && clc.demorecording ) {
+			// Recording, but not in a level, so stop recording
 			CL_StopRecord_f( );
 		}
 	}
