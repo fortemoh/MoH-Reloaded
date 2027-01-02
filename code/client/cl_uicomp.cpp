@@ -504,8 +504,8 @@ static void Comp_KillIconSize(const compKillPic_t *p, qboolean axis, float *w, f
 Comp_AddKill
 
 A kill as the server printed it, "<victim> <s1> <attacker><s2>": its
-phrase gives its weapon, the case of the line's color its victim's team
-(lower, MESSAGE_CHAT_GREEN: ours). qfalse: no phrase matches, no kill
+phrase gives its weapon, the line's color since Spearhead its victim's side
+(MESSAGE_CHAT_RED: ours). qfalse: no phrase matches, no kill
 ================
 */
 static qboolean Comp_AddKill(const char *text, qboolean ourVictim)
@@ -560,8 +560,8 @@ static qboolean Comp_AddKill(const char *text, qboolean ourVictim)
     // AA server's free-for-all tells)
     client        = Comp_FindName(k->victim);
     k->victimTeam = Comp_Side(client);
-    if (!k->victimTeam && Comp_Gametype() >= GT_TEAM) {
-        const int mine = cl.snap.ps.stats[STAT_TEAM];
+    if (!k->victimTeam && Comp_Gametype() >= GT_TEAM && com_protocol->integer >= PROTOCOL_MOHTA_MIN) {
+        const int mine = RL_OwnTeam();
 
         k->victimTeam = ourVictim == (mine != TEAM_AXIS) ? TEAM_ALLIES : TEAM_AXIS;
     }
@@ -628,7 +628,7 @@ void UI_CompHud_Print(const char *msg)
 
             // (a line no phrase matches: a game message in its color, as the stock HUD prints it; with the kills
             // as text, ui_hud_kf_text, every such line in the chat in its color, as the stock HUD's chat has it)
-            if (!Comp_AddKill(msg + 1, (byte)msg[0] == MESSAGE_CHAT_GREEN) && !text) {
+            if (!Comp_AddKill(msg + 1, (byte)msg[0] == MESSAGE_CHAT_RED) && !text) {
                 Comp_AddLine(comp.msgs, &comp.numMsgs, msg + 1, c.r, c.g, c.b, qfalse);
             }
             if (text) {

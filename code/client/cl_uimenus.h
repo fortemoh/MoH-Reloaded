@@ -50,6 +50,8 @@ void        UI_Menus_ServerCommand(void);
 // a player's team (TEAM_*) in the latest "scores", 0 none: stock servers'
 // only source (OpenMoHAA's add the player configstrings' "team")
 int         UI_Menus_ScoreTeam(int client);
+// our own team, also through another player's eyes
+int         RL_OwnTeam(void);
 // the scoreboard of this (stock) name is the Reloaded one
 qboolean    UI_Menus_Scoreboard(const char *name);
 // the menu up is the Reloaded team page, weapon page or Esc menu (or Options over it): no HUD under it (the scoreboard
