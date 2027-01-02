@@ -685,6 +685,22 @@ qboolean Player::CondMinChargeTime(Conditional& condition)
     return qfalse;
 }
 
+// Added in Reloaded
+//  The secondary attack's own shortest time, for g_quickunderhand (statefixes.cpp)
+qboolean Player::CondMinSecondaryChargeTime(Conditional& condition)
+{
+    Weapon *weap = GetActiveWeapon(WEAPON_MAIN);
+    float   charge_time;
+
+    if (!weap) {
+        return qfalse;
+    }
+
+    charge_time = weap->GetMinChargeTime(FIRE_SECONDARY);
+
+    return !charge_time || (charge_start_time && level.time - charge_start_time >= charge_time);
+}
+
 qboolean Player::CondMaxChargeTime(Conditional& condition)
 {
     const char  *handname;
@@ -1986,6 +2002,7 @@ Condition<Player> Player::m_conditions[] = {
     {"ATTACK_BLOCKED",                  &Player::CondAttackBlocked           },
     {"IS_WEAPON_SEMIAUTO",              &Player::CondSemiAuto                },
     {"MIN_CHARGE_TIME_MET",             &Player::CondMinChargeTime           },
+    {"MIN_SECONDARY_CHARGE_TIME_MET",   &Player::CondMinSecondaryChargeTime  },
     {"MAX_CHARGE_TIME_MET",             &Player::CondMaxChargeTime           },
     {"IS_NEW_WEAPONCLASS",              &Player::CondUseWeaponClass          },
     {"IS_WEAPONCLASS_ACTIVE",           &Player::CondWeaponClassActive       },

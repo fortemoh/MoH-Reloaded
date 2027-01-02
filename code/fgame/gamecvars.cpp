@@ -315,6 +315,7 @@ cvar_t *g_playerStacking;
 cvar_t *g_reloadswitch;
 cvar_t *g_emptywhip;
 cvar_t *g_skipemptybolt;
+cvar_t *g_quickunderhand;
 
 cvar_t *cl_running;
 
@@ -744,6 +745,7 @@ void CVAR_Init(void)
     g_reloadswitch              = gi.Cvar_Get("g_reloadswitch", "0", 0);
     g_emptywhip                 = gi.Cvar_Get("g_emptywhip", "0", 0);
     g_skipemptybolt             = gi.Cvar_Get("g_skipemptybolt", "0", 0);
+    g_quickunderhand            = gi.Cvar_Get("g_quickunderhand", "0", 0);
 
     if (maxclients->integer + sv_maxbots->integer > MAX_CLIENTS) {
         unsigned int lowered;

@@ -457,6 +457,7 @@ public:
     qboolean CondNewWeaponIsItem(Conditional& condition);
     qboolean CondSemiAuto(Conditional& condition);
     qboolean CondMinChargeTime(Conditional& condition);
+    qboolean CondMinSecondaryChargeTime(Conditional& condition);
     qboolean CondMaxChargeTime(Conditional& condition);
     qboolean CondPositionType(Conditional& condition);
     qboolean CondMovementType(Conditional& condition);
