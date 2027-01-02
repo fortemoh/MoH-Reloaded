@@ -1127,6 +1127,7 @@ void G_ClientDisconnect(gentity_t *ent)
         }
 
         G_InitClientPersistant(ent->client);
+        gi.setConfigstring(CS_PLAYERS + (ent - g_entities), "");
     }
 
     catch (const char *error) {
