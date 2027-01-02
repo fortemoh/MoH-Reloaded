@@ -12589,10 +12589,10 @@ void Player::FireWeapon(int number, firemode_t mode)
         return;
     }
 
-    if (G_GetWeaponCommand(last_ucmd.buttons)) {
+    if (G_GetWeaponCommand(server_new_buttons) == WEAPON_COMMAND_DROP) {
         // Added in OPM
-        //  If there is a weapon command (like DROP), then just don't fire
-        //  this prevent tricky behaviors, like silent firing
+        //  Don't fire a weapon that's dropped in this same frame:
+        //  nobody would see or hear the shot
         return;
     }
 
