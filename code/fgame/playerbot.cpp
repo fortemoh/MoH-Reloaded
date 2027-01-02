@@ -73,6 +73,9 @@ BotController::BotController()
     m_iLastSeenTime       = 0;
     m_iLastUnseenTime     = 0;
     m_iLastBurstTime      = 0;
+    m_iAttackStopAimTime  = 0;
+    m_iLastAimTime        = 0;
+    m_iLastFireTime       = 0;
 
     m_iJoinTeamTime  = 0;
     m_iNoWeaponFlags = -1;
