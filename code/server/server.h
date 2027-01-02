@@ -536,6 +536,7 @@ challenge_t* FindExistingChallenge(netadr_t from);
 void SV_GetChallenge(netadr_t from);
 
 void SV_DirectConnect( netadr_t from );
+qboolean SV_IsBanned( netadr_t *from, qboolean isexception, char *reason, int reason_size );
 
 void SV_AuthorizeIpPacket( netadr_t from );
 

@@ -200,7 +200,7 @@ Returns the reason string if available
 ==================
 */
 
-static qboolean SV_IsBanned(netadr_t *from, qboolean isexception, char *reason, int reason_size)
+qboolean SV_IsBanned(netadr_t *from, qboolean isexception, char *reason, int reason_size)
 {
 	int index;
 	serverBan_t *curban;

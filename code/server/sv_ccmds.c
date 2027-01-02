@@ -988,14 +988,15 @@ static void SV_AddBanToList(qboolean isexception)
 	
 	SV_WriteBans();
 
-	// Find and kick any connected clients matching the banned IP
+	// Find and kick any connected clients matching the banned IP that no exception covers
 	for(index = 0; index < sv_maxclients->integer; index++) {
 		client_t *kickcl = &svs.clients[index];
 		
 		if(!kickcl->state)
 			continue;
 
-		if ( NET_CompareBaseAdrMask(kickcl->netchan.remoteAddress, ip, mask) ) {
+		if ( NET_CompareBaseAdrMask(kickcl->netchan.remoteAddress, ip, mask)
+			&& SV_IsBanned(&kickcl->netchan.remoteAddress, qfalse, NULL, 0) ) {
 			if ( reason ) {
 				NET_OutOfBandPrint(NS_SERVER, kickcl->netchan.remoteAddress,
 					"droperror\nYou have been banned from this server for:\n%s", reason);
