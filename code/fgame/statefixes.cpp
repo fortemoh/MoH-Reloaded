@@ -30,8 +30,9 @@ struct stateFix_t {
 };
 
 static const stateFix_t stateFixes[] = {
-    // holding fire doesn't keep the shotgun from being reloaded or put away
+    // holding fire doesn't keep the shotgun or a rocket launcher from being reloaded or put away
     {"ATTACK_SHOTGUN_PRIMARY", "!ATTACK_PRIMARY ANIMDONE_TORSO", "ANIMDONE_TORSO"},
+    {"ATTACK_BAZOOKA_PRIMARY", "!ATTACK_PRIMARY ANIMDONE_TORSO", "ANIMDONE_TORSO"},
 
     // a rifle whose reload is cut short goes back to the right hand, without the clip
     {"RELOAD_INTERUPTED", "STAND", "RELOAD_INTERUPTED_CORRECT_ATTACHMENTS"},
