@@ -260,7 +260,6 @@ public:
 
     DM_Team *GetTeamAllies(void);
     DM_Team *GetTeamAxis(void);
-    bool     IsTrainingSet() const { return m_bTrainingSet; } // Added in Reloaded
 
     float GetMatchStartTime(void);
     void  StopTeamRespawn(eController controller);
