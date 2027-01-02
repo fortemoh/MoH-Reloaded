@@ -1975,6 +1975,7 @@ Player::Player()
     m_iSpectateBobClient       = -1;
     dm_team                    = TEAM_NONE;
     m_fTeamSelectTime          = -30;
+    m_fKilledTime              = 0;
     votecount                  = 0;
     m_fNextVoteOptionTime      = 0;
     m_fWeapSelectTime          = 0;
@@ -3149,6 +3150,8 @@ void Player::Killed(Event *ev)
 
     deadflag = DEAD_DYING;
     health   = 0;
+
+    m_fKilledTime = level.time;
 
     event = new Event(EV_Pain, 10);
 
@@ -10082,11 +10085,19 @@ void Player::Join_DM_Team(Event *ev)
         RemoveOwnedProjectiles();
     }
 
+    // Added in Reloaded
+    //  Who has died in a round waits for the next one, whichever side they go to
+    const bool bOutOfRound = (deadflag || IsSpectator()) && m_fKilledTime >= dmManager.GetMatchStartTime()
+                          && !dmManager.AllowRespawn();
+    if (bOutOfRound) {
+        BeginTempSpectator();
+    }
+
     if (IsPrimaryWeaponValid()) {
         if (IsSpectator()) {
             if (m_fSpawnTimeLeft) {
                 m_bRespawnWhenReady = true;
-            } else if (AllowTeamRespawn()) {
+            } else if (AllowTeamRespawn() && !bOutOfRound) {
                 EndSpectator();
 
                 if (deadflag) {
