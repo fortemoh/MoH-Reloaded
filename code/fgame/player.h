@@ -299,6 +299,7 @@ private:
     teamtype_t             dm_team;
     class SafePtr<DM_Team> current_team;
     float                  m_fTeamSelectTime;
+    float                  m_fKilledTime; // Added in Reloaded: when they last died
     class PlayerStart     *m_pLastSpawnpoint;
 
     //
