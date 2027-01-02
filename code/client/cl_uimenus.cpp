@@ -358,7 +358,7 @@ int UI_Menus_ScoreTeam(int client)
 
 // our own team. Through another player's eyes the snapshot has theirs: then it's the one the server tells everyone
 //  of us (OpenMoHAA's do; on another the snapshot keeps our own)
-static int RL_OwnTeam(void)
+int RL_OwnTeam(void)
 {
     if (!cl.snap.valid) {
         return TEAM_NONE;
