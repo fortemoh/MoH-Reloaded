@@ -1748,18 +1748,10 @@ void ScriptVariable::operator/=(const ScriptVariable& value)
         break;
 
     case VARIABLE_VECTOR + VARIABLE_VECTOR *VARIABLE_MAX: // ( vector ) / ( vector )
-        m_data.vectorValue = vec_zero;
+        for (int i = 0; i < 3; i++) {
+            const float divisor = value.m_data.vectorValue[i];
 
-        if (value.m_data.vectorValue[0] != 0) {
-            m_data.vectorValue[0] = m_data.vectorValue[0] / value.m_data.vectorValue[0];
-        }
-
-        if (value.m_data.vectorValue[1] != 0) {
-            m_data.vectorValue[1] = m_data.vectorValue[1] / value.m_data.vectorValue[1];
-        }
-
-        if (value.m_data.vectorValue[2] != 0) {
-            m_data.vectorValue[2] = m_data.vectorValue[2] / value.m_data.vectorValue[2];
+            m_data.vectorValue[i] = divisor != 0 ? m_data.vectorValue[i] / divisor : 0;
         }
         break;
     }
@@ -1859,18 +1851,10 @@ void ScriptVariable::operator%=(const ScriptVariable& value)
         break;
 
     case VARIABLE_VECTOR + VARIABLE_VECTOR *VARIABLE_MAX: // ( vector ) % ( vector )
-        m_data.vectorValue = vec_zero;
+        for (int i = 0; i < 3; i++) {
+            const float divisor = value.m_data.vectorValue[i];
 
-        if (value.m_data.vectorValue[0] != 0) {
-            m_data.vectorValue[0] = fmod(m_data.vectorValue[0], value.m_data.vectorValue[0]);
-        }
-
-        if (value.m_data.vectorValue[1] != 0) {
-            m_data.vectorValue[1] = fmod(m_data.vectorValue[1], value.m_data.vectorValue[1]);
-        }
-
-        if (value.m_data.vectorValue[2] != 0) {
-            m_data.vectorValue[2] = fmod(m_data.vectorValue[2], value.m_data.vectorValue[2]);
+            m_data.vectorValue[i] = divisor != 0 ? fmod(m_data.vectorValue[i], divisor) : 0;
         }
 
         break;
