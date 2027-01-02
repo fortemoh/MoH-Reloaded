@@ -879,15 +879,10 @@ void SV_SpawnServer( const char *server, qboolean loadgame, qboolean restart, qb
 
 	UI_LoadResource( "*135" );
 
+	sv.serverId = com_frameTime;
 	if( differentmap )
 	{
-		sv.serverId = com_frameTime;
 		sv.restartedServerId = com_frameTime;
-	}
-	else
-	{
-		sv.restartedServerId = sv.serverId;
-		sv.serverId = com_frameTime;
 	}
 
 	Cvar_Set( "sv_serverid", va( "%i", sv.serverId ) );

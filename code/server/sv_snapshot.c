@@ -1652,7 +1652,8 @@ void SV_SendClientSnapshot( client_t *client ) {
     // let the client know which reliable clientCommands we have received
     MSG_WriteLong(&msg, client->lastClientCommand);
 
-	if (g_gametype->integer <= GT_SINGLE_PLAYER || client->serverIdAcknowledge == sv.serverId || client->serverIdAcknowledge == sv.restartedServerId) {
+	if (g_gametype->integer <= GT_SINGLE_PLAYER
+		|| (client->serverIdAcknowledge >= sv.restartedServerId && client->serverIdAcknowledge <= sv.serverId)) {
 		// (re)send any reliable server commands
 		SV_UpdateServerCommandsToClient( client, &msg );
 
