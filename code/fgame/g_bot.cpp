@@ -42,6 +42,7 @@ static struct {
 
 saved_bot_t::saved_bot_t()
     : userinfo {0}
+    , entnum(0)
 {}
 
 static void G_ReadBotSessionData();
@@ -736,6 +737,7 @@ void G_SaveBots()
 
         saved_bot_t& saved = saved_bots[num_saved_bots++];
         memcpy(saved.userinfo, player->client->pers.userinfo, sizeof(saved.userinfo));
+        saved.entnum = player->entnum;
         G_WriteClientSessionData(player->client);
         saved.session = gi.Cvar_Get(va("session%i", player->entnum), "", 0)->string;
     }
@@ -754,16 +756,19 @@ void G_RestoreBots()
 
     if (saved_bots) {
         if (g_gametype->integer != GT_SINGLE_PLAYER) {
-            const unsigned int numToSpawn = G_GetNumBotsToSpawn();
+            const unsigned int numToSpawn = Q_min(num_saved_bots, G_GetNumBotsToSpawn());
 
-            if (num_saved_bots > numToSpawn) {
-                num_saved_bots = numToSpawn;
-            }
-
-            for (n = 0; n < num_saved_bots; n++) {
+            for (n = 0; n < numToSpawn; n++) {
                 const saved_bot_t& saved = saved_bots[n];
 
                 G_RestoreBot(saved);
+            }
+
+            // Added in Reloaded: they take the first free slots. One that is left empty keeps no name
+            for (n = 0; n < num_saved_bots; n++) {
+                if (!g_entities[saved_bots[n].entnum].inuse) {
+                    gi.setConfigstring(CS_PLAYERS + saved_bots[n].entnum, "");
+                }
             }
         }
 
