@@ -328,7 +328,7 @@ static void DMConsoleCommandHandler(const char *txt)
     iMode = dm_console->GetMessageMode() == 200 ? -1 : 0;
 
     Com_sprintf(szStringOut, sizeof(szStringOut), "dmmessage %i %s\n", iMode, txt);
-    CL_AddReliableCommand(szStringOut, qfalse);
+    CL_SendPlayerCommand(szStringOut);
 }
 
 /*

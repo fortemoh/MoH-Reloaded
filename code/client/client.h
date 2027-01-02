@@ -153,10 +153,12 @@ typedef struct {
 	// and teleport direction changes
 	vec3_t		viewangles;
 
-	// the player's choices waiting for the server's flood protection (CL_HoldChoice), empty: none
+	// the player's choices and chat waiting for the server's flood protection (CL_HoldChoice), empty: none
 	char		heldSide[MAX_STRING_CHARS];
 	char		heldWeapon[MAX_STRING_CHARS];
 	char		heldVote[MAX_STRING_CHARS];
+	char		heldChat[4][MAX_STRING_CHARS];
+	int			numHeldChat;
 
 	int			serverId;			// included in each client message so the server
 												// can tell if it is for a prior map_restart
@@ -522,6 +524,7 @@ void CL_InitClientSavedData(void);
 void CL_AddReliableCommand(const char *cmd, qboolean isDisconnectCmd);
 qboolean CL_FloodProtected( void );
 qboolean CL_CanSendCommand( void );
+void CL_SendPlayerCommand( const char *cmd );
 
 void CL_StartHunkUsers( qboolean rendererOnly );
 

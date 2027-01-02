@@ -281,11 +281,14 @@ qboolean CL_CanSendCommand( void ) {
 ======================
 CL_HoldChoice
 
-A side, a weapon or a vote waits until the server takes it, in place of one waiting; qfalse: another command
+A side, a weapon or a vote waits until the server takes it, in place of one waiting; a chat line waits after those
+waiting (none past the last place: the server would ignore it too); qfalse: another command
 ======================
 */
-static qboolean CL_HoldChoice( const char *name, const char *cmd ) {
-	char	*held;
+static qboolean CL_HoldChoice( const char *cmd ) {
+	char		*text = (char *)cmd;
+	const char	*name = COM_Parse( &text );
+	char		*held;
 
 	if ( !Q_stricmp( name, "join_team" ) || !Q_stricmp( name, "auto_join_team" ) || !Q_stricmp( name, "spectator" ) ) {
 		held = cl.heldSide;
@@ -294,6 +297,11 @@ static qboolean CL_HoldChoice( const char *name, const char *cmd ) {
 		held = cl.heldWeapon;
 	} else if ( !Q_stricmp( name, "callvote" ) || !Q_stricmp( name, "vote" ) ) {
 		held = cl.heldVote;
+	} else if ( !Q_stricmp( name, "dmmessage" ) ) {
+		if ( cl.numHeldChat == ARRAY_LEN( cl.heldChat ) ) {
+			return qtrue;
+		}
+		held = cl.heldChat[ cl.numHeldChat++ ];
 	} else {
 		return qfalse;
 	}
@@ -307,6 +315,23 @@ static void CL_SendHeldChoices( void ) {
 			CL_AddReliableCommand( held, qfalse );
 			held[0] = 0;
 		}
+	}
+	if ( cl.numHeldChat && CL_CanSendCommand() ) {
+		CL_AddReliableCommand( cl.heldChat[0], qfalse );
+		memmove( cl.heldChat[0], cl.heldChat[1], --cl.numHeldChat * sizeof( cl.heldChat[0] ) );
+	}
+}
+
+/*
+======================
+CL_SendPlayerCommand
+
+What flood protection would lose waits (CL_HoldChoice), the rest goes at once
+======================
+*/
+void CL_SendPlayerCommand( const char *cmd ) {
+	if ( !CL_FloodProtected() || !CL_HoldChoice( cmd ) ) {
+		CL_AddReliableCommand( cmd, qfalse );
 	}
 }
 
@@ -1067,9 +1092,7 @@ void CL_ForwardCommandToServer( const char *string ) {
 	if ( Cmd_Argc() <= 1 ) {
 		string = cmd;
 	}
-	if ( !CL_FloodProtected() || !CL_HoldChoice( cmd, string ) ) {
-		CL_AddReliableCommand( string, qfalse );
-	}
+	CL_SendPlayerCommand( string );
 }
 
 /*

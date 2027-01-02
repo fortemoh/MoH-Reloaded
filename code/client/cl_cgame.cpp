@@ -555,7 +555,7 @@ CL_CG_AddReliableCommand
 */
 void CL_CG_AddReliableCommand(const char* cmd)
 {
-	CL_AddReliableCommand(cmd, qfalse);
+	CL_SendPlayerCommand(cmd);
 }
 
 /*
