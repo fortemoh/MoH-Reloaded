@@ -2257,6 +2257,7 @@ float BulletAttack(
     float    throughThingFrac;
     float    oldfrac;
     int      bulletbits;
+    Entity  *passed[BULLET_AA_MAX_PASSES + 1];
 
     lastSurfaceFlags = 0;
     iNumHit          = 0;
@@ -2398,6 +2399,16 @@ float BulletAttack(
                 } else {
                     ent = NULL;
                 }
+
+                // Fixed in Reloaded
+                //  A bullet hurts each player it goes through once. A trace leaves out only the last one, so it
+                //  found the one before again when two stand close, or their foot from the snow under it
+                for (int j = 0; j < iContinueCount; j++) {
+                    if (ent == passed[j]) {
+                        ent = NULL;
+                    }
+                }
+                passed[iContinueCount] = ent;
 
                 if (ent && ent != world && ent != owner) {
                     // The impact goes by how solid the target was when the
