@@ -2151,7 +2151,8 @@ void G_ExitLevel(void)
             level.nextmap = level.current_map;
         }
 
-        if (level.nextmap == level.current_map) {
+        // Fixed in Reloaded: a restart keeps the game type, so one that waits needs the map loaded anew
+        if (level.nextmap == level.current_map && !g_gametype->latchedString) {
             // Stay on the same map if it's the same as the current map
             Com_sprintf(command, sizeof(command), "restart\n");
         }
