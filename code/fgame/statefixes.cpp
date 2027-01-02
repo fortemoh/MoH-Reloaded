@@ -31,6 +31,13 @@ struct stateFix_t {
 static const stateFix_t stateFixes[] = {
     // holding fire doesn't keep the shotgun from being reloaded or put away
     {"ATTACK_SHOTGUN_PRIMARY", "!ATTACK_PRIMARY ANIMDONE_TORSO", "ANIMDONE_TORSO"},
+
+    // a rifle whose reload is cut short goes back to the right hand, without the clip
+    {"RELOAD_INTERUPTED", "STAND", "RELOAD_INTERUPTED_CORRECT_ATTACHMENTS"},
+    // nor does a shot that ends the reload leave the round in the hand
+    {"RELOAD_SPRINGFIELD_END",
+     "viewmodelanim reload_end", "viewmodelanim reload_end\n"
+     "removeattachedmodel tag_weapon_right 0 models/ammo/springfield_clip_reload.tik"},
 };
 
 /*
