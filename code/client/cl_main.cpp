@@ -765,7 +765,8 @@ demo <demoname>
 */
 void CL_PlayDemo_f( void ) {
 	char		name[MAX_OSPATH];
-	char		*arg, *ext_test;
+	char		arg[MAX_OSPATH];
+	char		*ext_test;
 	int			protocol, i;
 	char		retry[MAX_OSPATH];
 
@@ -774,15 +775,15 @@ void CL_PlayDemo_f( void ) {
 		return;
 	}
 
+	// CL_Disconnect clears the command's arguments
+	Q_strncpyz( arg, Cmd_Argv( 1 ), sizeof( arg ) );
+
 	// make sure a local server is killed
 	// 2 means don't force disconnect of local client
 	Cvar_Set( "sv_killserver", "2" );
 
 	CL_Disconnect();
 	CL_FlushMemory();	// as CL_Connect
-
-	// open the demo file
-	arg = Cmd_Argv(1);
 
 	// check for an extension .dm_?? (?? is protocol)
 	ext_test = arg + strlen(arg) - 6;
@@ -814,13 +815,13 @@ void CL_PlayDemo_f( void ) {
 		Com_Error( ERR_DROP, "couldn't open %s", name);
 		return;
 	}
-	Q_strncpyz( clc.demoName, Cmd_Argv(1), sizeof( clc.demoName ) );
+	Q_strncpyz( clc.demoName, arg, sizeof( clc.demoName ) );
 
     UI_CloseConsole();
 
 	clc.state = CA_CONNECTED;
 	clc.demoplaying = qtrue;
-	Q_strncpyz( clc.servername, Cmd_Argv(1), sizeof( clc.servername ) );
+	Q_strncpyz( clc.servername, arg, sizeof( clc.servername ) );
 
 	// read demo messages until connected
 	while ( clc.state >= CA_CONNECTED && clc.state < CA_PRIMED ) {
@@ -1067,6 +1068,7 @@ void CL_Disconnect() {
 
 	// not connected to a pure server anymore
 	cl_connectedToPureServer = qfalse;
+	FS_PureServerSetLoadedPaks( "", "" );
 
 	CL_UpdateGUID( NULL, 0 );
 }
