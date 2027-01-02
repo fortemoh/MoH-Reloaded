@@ -951,6 +951,8 @@ const char *G_ClientConnect(int clientNum, qboolean firstTime, qboolean differen
             //  Accept remote clients but ignore the listen server
             //  so the client flags that were put during prespawn stay
             memset(client, 0, sizeof(*client));
+            // Added in Reloaded: who connects again into their slot has a player in the game already
+            client->ps.clientNum = clientNum;
         }
         if (!game.autosaved) {
             G_InitClientPersistant(client, userinfo);

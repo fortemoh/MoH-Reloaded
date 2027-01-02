@@ -1456,11 +1456,9 @@ static void SV_BuildClientSnapshot( client_t *client ) {
 	//
 	// Changed in Reloaded
 	//  Keyed on the number SV_AddEntToSnapshot lists the entity by, or it can
-	//  be listed twice ("SV_QsortEntityStates: duplicated entity"). Neither
-	//  ps.clientNum nor the slot is always that number: ps.clientNum is 0
-	//  when a client reconnects into its slot (G_ClientConnect clears it)
-	//  while its old player is still linked, and s.number is 0, player 0's,
-	//  until a client enters the world in a slot nobody used on this map.
+	//  be listed twice ("SV_QsortEntityStates: duplicated entity"). The slot
+	//  isn't always that number: s.number is 0, player 0's, until a client
+	//  enters the world in a slot nobody used on this map.
 	//
 	svEnt = SV_SvEntityForGentity( SV_GentityNum( viewEntNum ) );
 	
