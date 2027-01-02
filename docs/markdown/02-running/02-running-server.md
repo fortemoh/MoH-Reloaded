@@ -23,7 +23,7 @@ set sv_privatepassword "password_for_slots"
 
 // Password
 // Allows you to set a password for the server
-set g_password ""
+set password ""
 
 // Game Type
 // 1 Free for All
