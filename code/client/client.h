@@ -541,6 +541,7 @@ const char *CL_ConfigString( int index );
 void CL_NextDemo( void );
 void CL_ReadDemoMessage( void );
 void CL_StopRecord_f(void);
+void CL_WriteDemoGamestate(void);
 
 void CL_InitDownloads(void);
 void CL_NextDownload(void);

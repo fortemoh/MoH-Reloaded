@@ -373,6 +373,7 @@ void CL_StopRecord_f( void ) {
 	FS_FCloseFile (clc.demofile);
 	clc.demofile = 0;
 	clc.demorecording = qfalse;
+	clc.demowaiting = qfalse;
 	clc.spDemoRecording = qfalse;
 	Com_Printf ("Stopped demo.\n");
 }
@@ -412,12 +413,6 @@ Begins recording a demo from the current position
 static char		demoName[MAX_QPATH];	// compiler bug workaround
 void CL_Record_f( void ) {
 	char		name[MAX_OSPATH];
-	byte		bufData[MAX_MSGLEN];
-	msg_t	buf;
-	int			i;
-	size_t			len;
-	entityState_t	*ent;
-	entityState_t	nullstate;
 	char		*s;
 
 	if ( Cmd_Argc() > 2 ) {
@@ -479,6 +474,24 @@ void CL_Record_f( void ) {
 
 	// don't start saving messages until a non-delta compressed message is received
 	clc.demowaiting = qtrue;
+}
+
+/*
+====================
+CL_WriteDemoGamestate
+
+Fixed in Reloaded: written once the first message to save is there, not when
+"record" is typed: the commands received in between were in neither of them
+====================
+*/
+void CL_WriteDemoGamestate( void ) {
+	byte		bufData[MAX_MSGLEN];
+	msg_t	buf;
+	int			i;
+	size_t			len;
+	entityState_t	*ent;
+	entityState_t	nullstate;
+	char		*s;
 
 	// write out the gamestate message
 	MSG_Init (&buf, bufData, sizeof(bufData));
@@ -488,7 +501,7 @@ void CL_Record_f( void ) {
 	MSG_WriteLong( &buf, clc.reliableSequence );
 
 	MSG_WriteByte ( &buf, svc_gamestate );
-	MSG_WriteLong ( &buf, clc.serverCommandSequence );
+	MSG_WriteLong ( &buf, clc.lastExecutedServerCommand );
 
 	// configstrings
 	for ( i = 0 ; i < MAX_CONFIGSTRINGS ; i++ ) {
@@ -523,6 +536,13 @@ void CL_Record_f( void ) {
 
     // write the server frametime to the client (only on TA/TT)
     MSG_WriteServerFrameTime( &buf, cls.serverFrameTime );
+
+	// the commands cgame hasn't executed yet: the configstrings are without them
+	for ( i = clc.lastExecutedServerCommand + 1 ; i <= clc.serverCommandSequence ; i++ ) {
+		MSG_WriteByte( &buf, svc_serverCommand );
+		MSG_WriteLong( &buf, i );
+		MSG_WriteScrambledString( &buf, clc.serverCommands[ i & (MAX_RELIABLE_COMMANDS-1) ] );
+	}
 
 	// finished writing the client packet
 	MSG_WriteByte( &buf, svc_EOF );
