@@ -329,8 +329,9 @@ void G_BotShift(int clientNum)
     botWeapons[clientNum]        = {};
 
     //
-    // Free the old entity so the real client will use it
+    // Free the old entity so the real client will use it. Its model went with the bot
     //
+    ent->tiki = NULL;
     level.FreeEdict(ent);
     memset(ent->client, 0, sizeof(*ent->client));
 
