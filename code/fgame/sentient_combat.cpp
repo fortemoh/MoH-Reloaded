@@ -617,13 +617,14 @@ void Sentient::Holster(qboolean putaway)
 
 void Sentient::SafeHolster(qboolean putaway)
 {
-    if (WeaponsOut()) {
-        if (putaway) {
+    if (putaway) {
+        if (WeaponsOut()) {
             weapons_holstered_by_code = qtrue;
             Holster(qtrue);
         }
-    } else {
-        if (!putaway && weapons_holstered_by_code) {
+    } else if (weapons_holstered_by_code) {
+        // Changed in Reloaded: also a weapon that hasn't been put away yet, unless another was asked for
+        if (!WeaponsOut() || (GetActiveWeapon(WEAPON_MAIN) == holsteredWeapon && !IsNewActiveWeapon())) {
             weapons_holstered_by_code = qfalse;
             Holster(qfalse);
         }
@@ -1140,7 +1141,7 @@ void Sentient::useWeapon(Weapon *weapon, weaponhand_t hand)
         activeWeaponList[WEAPON_OFFHAND]->PutAway();
     }
 
-    if (activeWeaponList[WEAPON_MAIN] == weapon) {
+    if (activeWeaponList[WEAPON_MAIN] == weapon && !weapon->GetPutaway()) {
         return;
     }
 

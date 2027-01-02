@@ -926,6 +926,11 @@ void Sentient::RemoveItem(Item *object)
 
     if (object->IsSubclassOfWeapon()) {
         DeactivateWeapon((Weapon *)object);
+
+        // Added in Reloaded: it can't be taken out any more either
+        if (newActiveWeapon.weapon == object) {
+            ClearNewActiveWeapon();
+        }
     }
 
     //
