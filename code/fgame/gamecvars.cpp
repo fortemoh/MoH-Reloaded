@@ -741,11 +741,11 @@ void CVAR_Init(void)
     g_playeranim_legs_continous = gi.Cvar_Get("g_playeranim_legs_continous", "0", 0);
     // Changed in Reloaded: on by default (players may stand on each other's heads)
     g_playerStacking            = gi.Cvar_Get("g_playerStacking", "1", 0);
-    // Added in Reloaded: changes to Allied Assault's own player states, off by default, as in stock (statefixes.cpp)
-    g_reloadswitch              = gi.Cvar_Get("g_reloadswitch", "0", 0);
-    g_emptywhip                 = gi.Cvar_Get("g_emptywhip", "0", 0);
-    g_skipemptybolt             = gi.Cvar_Get("g_skipemptybolt", "0", 0);
-    g_quickunderhand            = gi.Cvar_Get("g_quickunderhand", "0", 0);
+    // Added in Reloaded: changes to Allied Assault's own player states, on by default (0 in stock; statefixes.cpp)
+    g_reloadswitch              = gi.Cvar_Get("g_reloadswitch", "1", 0);
+    g_emptywhip                 = gi.Cvar_Get("g_emptywhip", "1", 0);
+    g_skipemptybolt             = gi.Cvar_Get("g_skipemptybolt", "1", 0);
+    g_quickunderhand            = gi.Cvar_Get("g_quickunderhand", "1", 0);
 
     if (maxclients->integer + sv_maxbots->integer > MAX_CLIENTS) {
         unsigned int lowered;

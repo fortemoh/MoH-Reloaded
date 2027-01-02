@@ -73,7 +73,7 @@ Automatically reopens the door from the opposite side when blocked. Defaults to 
 
 ### `g_emptywhip`
 
-If enabled, a player can hit with a pistol after its last bullet, until the new clip is in. The reload starts over after the hit. Defaults to `0`, as in the original game, where the reload that follows the last bullet has to end first.
+If enabled, a player can hit with a pistol after its last bullet, until the new clip is in. The reload starts over after the hit. Defaults to `1`. `0` is as in the original game, where the reload that follows the last bullet has to end first.
 
 Allied Assault only. It's for the game's own `global/mike_torso.st`; a pk3 with another is used as it is. A change counts from the next map or round on.
 
@@ -123,19 +123,19 @@ If enabled, a player can stand on another player's head without being pushed off
 
 ### `g_quickunderhand`
 
-If enabled, an underhand grenade (secondary attack) is thrown after half a second at the earliest, its own shortest time. Defaults to `0`, as in the original game, where it waits for the overhand one's 0.6 seconds. A grenade thrown sooner flies less far.
+If enabled, an underhand grenade (secondary attack) is thrown after half a second at the earliest, its own shortest time. Defaults to `1`. `0` is as in the original game, where it waits for the overhand one's 0.6 seconds. A grenade thrown sooner flies less far.
 
 Allied Assault only. It's for the game's own `global/mike_torso.st`; a pk3 with another is used as it is. A change counts from the next map or round on.
 
 ### `g_reloadswitch`
 
-If enabled, a player who switches weapons during the reload of a sniper rifle or the shotgun does so at once, instead of after the bolt or the pump, about a second later. Defaults to `0`, as in the original game.
+If enabled, a player who switches weapons during the reload of a sniper rifle or the shotgun does so at once, instead of after the bolt or the pump, about a second later. Defaults to `1` (`0` in the original game).
 
 Allied Assault only. It's for the game's own `global/mike_torso.st`; a pk3 with another is used as it is. A change counts from the next map or round on.
 
 ### `g_skipemptybolt`
 
-If enabled, the Springfield and both KAR98s are reloaded right after their last round. Defaults to `0`, as in the original game, where the bolt is worked first, for one to two seconds.
+If enabled, the Springfield and both KAR98s are reloaded right after their last round. Defaults to `1`. `0` is as in the original game, where the bolt is worked first, for one to two seconds.
 
 Allied Assault only. It's for the game's own `global/mike_torso.st`; a pk3 with another is used as it is. A change counts from the next map or round on.
 
