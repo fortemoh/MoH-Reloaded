@@ -666,6 +666,7 @@ bool BotMovement::MoveToBestAttractivePoint(int iMinPriority)
                     nodeAttract_t *a  = new nodeAttract_t;
                     a->m_fRespawnTime = level.time + m_pPrimaryAttract->m_fRespawnTime;
                     a->m_pNode        = m_pPrimaryAttract;
+                    m_attractList.AddObject(a);
 
                     m_pPrimaryAttract = NULL;
                 }
