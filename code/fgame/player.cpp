@@ -3255,7 +3255,8 @@ void Player::EventDMDeathDrop(Event *ev)
 
     args.setArg("model", "models/items/dm_50_healthbox.tik");
 
-    cls = g_healthdrop->integer ? args.getClassDef() : NULL;
+    // Changed in Reloaded: nor with DF_NO_HEALTH. Having an owner takes back the removal that Health asks for
+    cls = g_healthdrop->integer && !DM_FLAG(DF_NO_HEALTH) ? args.getClassDef() : NULL;
     if (cls) {
         Item *item = (Item *)cls->newInstance();
         if (item) {
