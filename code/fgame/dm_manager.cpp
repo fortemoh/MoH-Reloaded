@@ -468,9 +468,9 @@ PlayerStart *DM_Team::GetRandomSpawnpointWithMetric(
         }
     }
 
-    // Added in Reloaded: all round the few points of a training set, farther and farther: the map's own start, the last
-    //  resort, is outside of it
-    for (int step = 1; step <= 4 && !numSpots && dmManager.IsTrainingSet(); step++) {
+    // Added in Reloaded: all round the points, farther and farther: the map's own start, the last resort, is a single
+    //  place for everybody, and outside of a training set
+    for (int step = 1; step <= 4 && !numSpots; step++) {
         for (int i = 1; i <= m_spawnpoints.NumObjects(); i++) {
             spot = m_spawnpoints.ObjectAt(i);
             if (spot->m_bForbidSpawns) {
