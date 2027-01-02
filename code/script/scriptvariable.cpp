@@ -1692,7 +1692,9 @@ void ScriptVariable::operator/=(const ScriptVariable& value)
             throw ScriptException("Division by zero error\n");
         }
 
-        (Vector) m_data.vectorValue = (Vector)m_data.vectorValue / (float)value.m_data.intValue;
+        m_data.vectorValue[0] = m_data.vectorValue[0] / value.m_data.intValue;
+        m_data.vectorValue[1] = m_data.vectorValue[1] / value.m_data.intValue;
+        m_data.vectorValue[2] = m_data.vectorValue[2] / value.m_data.intValue;
         break;
 
     case VARIABLE_VECTOR + VARIABLE_FLOAT *VARIABLE_MAX: // ( vector ) / ( float )
