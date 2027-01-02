@@ -3308,7 +3308,8 @@ EventQueueNode *Listener::PostEventInternal(Event *ev, float delay, int flags)
     node = new EventQueueNode;
 
     i       = Event::EventQueue.next;
-    inttime = EVENT_msec + (delay * 1000.0f + 0.5f);
+    // Fixed in Reloaded: as double. A float rounds the time itself, and a server on one map for 12 days hung
+    inttime = EVENT_msec + (delay * 1000.0 + 0.5);
 
     while (i != &Event::EventQueue && inttime > i->inttime) {
         i = i->next;
@@ -3364,7 +3365,7 @@ qboolean Listener::PostponeAllEvents(float time)
     event = Event::EventQueue.next;
     while (event != &Event::EventQueue) {
         if (event->GetSourceObject() == this) {
-            event->inttime += time * 1000.0f + 0.5f;
+            event->inttime += time * 1000.0 + 0.5;
 
             node = event->next;
             while ((node != &Event::EventQueue) && (event->inttime >= node->inttime)) {
@@ -3398,7 +3399,7 @@ qboolean Listener::PostponeEvent(Event& ev, float time)
     event = Event::EventQueue.next;
     while (event != &Event::EventQueue) {
         if ((event->GetSourceObject() == this) && (event->event->eventnum == eventnum)) {
-            event->inttime += time * 1000.0f + 0.5f;
+            event->inttime += time * 1000.0 + 0.5;
 
             node = event->next;
             while ((node != &Event::EventQueue) && (event->inttime >= node->inttime)) {

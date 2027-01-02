@@ -1445,7 +1445,7 @@ qboolean ClientGameCommandManager::PostEventForEntity(Event *ev, float fWait)
     }
 
     event   = EffectsEventQueue.next;
-    inttime = EVENT_msec + (fWait * 1000.0f + 0.5f);
+    inttime = EVENT_msec + (fWait * 1000.0 + 0.5);
 
     while (event != &EffectsEventQueue && inttime >= event->inttime) {
         event = event->next;
