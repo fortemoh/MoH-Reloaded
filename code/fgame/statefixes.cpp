@@ -47,6 +47,10 @@ static const stateFix_t stateFixes[] = {
     {"FALL_DUCKED_WANT_STAND",
      "+CROUCH", "+CROUCH\nFALL_DUCKED_WANT_STAND : +HAS_WEAPON\nFALL_DUCKED_WANT_STAND : -HAS_WEAPON"},
 
+    // a grenade dropped with the click that pulls its pin doesn't leave the hands empty until death
+    {"CHARGE_ATTACK_GRENADE", "RELEASE_KILLED_FRAG", "STAND : !HAS_WEAPON\nRELEASE_KILLED_FRAG"},
+    {"CHARGE_ATTACK_GRENADE_SECONDARY", "RELEASE_KILLED_FRAG", "STAND : !HAS_WEAPON\nRELEASE_KILLED_FRAG"},
+
     // a switch doesn't wait for the bolt or the pump at the end of a reload
     {"RELOAD_SPRINGFIELD_END", "KILLED", "KILLED\nRELOAD_INTERUPTED_CORRECT_ATTACHMENTS : NEW_WEAPON", &g_reloadswitch},
     {"RELOAD_SHOTGUN_END", "KILLED", "KILLED\nRELOAD_INTERUPTED_CORRECT_ATTACHMENTS : NEW_WEAPON", &g_reloadswitch},
