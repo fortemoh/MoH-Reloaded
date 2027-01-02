@@ -246,6 +246,14 @@ static void SV_Map_f( void ) {
 		Cvar_Set( "sv_maxclients", "1" );
 	}
 
+	// (looked at before the game type is changed: when refused, the running match goes on with its own)
+	if( !Q_stricmpn( mapname, "dm/", 3 )
+		&& atoi( g_gametype->latchedString ? g_gametype->latchedString : g_gametype->string ) == GT_OBJECTIVE )
+	{
+		Com_Printf( "Can't load regular dm map in objective game type\n" );
+		return;
+	}
+
 	SV_DropCheats();
 
 	Cvar_Get( "g_gametype", "0", CVAR_LATCH | CVAR_SERVERINFO );
@@ -253,12 +261,6 @@ static void SV_Map_f( void ) {
 	// Commenting out this line below as this sets sv_maxclients
 	//  before actually allocating clients
 	//Cvar_Get( "sv_maxclients", "1", CVAR_LATCH | CVAR_SERVERINFO );
-
-	if( !Q_stricmpn( mapname, "dm/", 3 ) && g_gametype->integer == GT_OBJECTIVE )
-	{
-		Com_Printf( "Can't load regular dm map in objective game type\n" );
-		return;
-	}
 
 	// Changed in Reloaded: on for the campaign and devmap, whatever ran before
 	if( !Q_stricmpn( cmd, "sp", 2 ) || strstr( cmd, "devmap" ) ) {
