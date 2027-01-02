@@ -4669,8 +4669,6 @@ void Player::ClientThink(void)
         client->cmd_angles[2] = SHORT2ANGLE(current_ucmd->angles[2]);
 
         UpdateSmoothTrajectory();
-
-        ClientInactivityTimer();
     } else {
         if (g_gametype->integer != GT_SINGLE_PLAYER) {
             client->ps.pm_flags |= PMF_FROZEN;
@@ -4770,6 +4768,11 @@ void Player::ClientThink(void)
             delete voteUpload;
             voteUpload = NULL;
         }
+    }
+
+    if (!level.intermissiontime) {
+        // the last thing here: a player it kicks is gone at once
+        ClientInactivityTimer();
     }
 }
 
