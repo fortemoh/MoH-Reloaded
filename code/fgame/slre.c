@@ -39,7 +39,7 @@
 
 struct bracket_pair {
   const char *ptr;  /* Points to the first char after '(' in regex  */
-  size_t len;          /* Length of the text between '(' and ')'       */
+  int len;          /* Length of the text between '(' and ')'       */
   int branches;     /* Index in the branches array for this pair    */
   unsigned int num_branches; /* Number of '|' in this bracket pair           */
 };
@@ -82,8 +82,8 @@ static int op_len(const char *re) {
   return re[0] == '\\' && re[1] == 'x' ? 4 : re[0] == '\\' ? 2 : 1;
 }
 
-static size_t set_len(const char *re, size_t re_len) {
-  size_t len = 0;
+static int set_len(const char *re, int re_len) {
+  int len = 0;
 
   while (len < re_len && re[len] != ']') {
     len += op_len(re + len);
@@ -92,7 +92,7 @@ static size_t set_len(const char *re, size_t re_len) {
   return len <= re_len ? len + 1 : -1;
 }
 
-static size_t get_op_len(const char *re, size_t re_len) {
+static int get_op_len(const char *re, int re_len) {
   return re[0] == '[' ? set_len(re + 1, re_len - 1) + 1 : op_len(re);
 }
 
@@ -156,9 +156,9 @@ static int match_op(const unsigned char *re, const unsigned char *s,
   return result;
 }
 
-static int match_set(const char *re, size_t re_len, const char *s,
+static int match_set(const char *re, int re_len, const char *s,
                      struct regex_info *info) {
-  size_t len = 0;
+  int len = 0;
   int result = -1, invert = re[0] == '^';
 
   if (invert) re++, re_len--;
@@ -179,12 +179,12 @@ static int match_set(const char *re, size_t re_len, const char *s,
   return (!invert && result > 0) || (invert && result <= 0) ? 1 : -1;
 }
 
-static size_t doh(const char *s, size_t s_len, struct regex_info *info, int bi);
+static int doh(const char *s, int s_len, struct regex_info *info, int bi);
 
-static size_t bar(const char *re, size_t re_len, const char *s, size_t s_len,
+static int bar(const char *re, int re_len, const char *s, int s_len,
                struct regex_info *info, int bi) {
   /* i is offset in re, j is offset in s, bi is brackets index */
-	size_t i, j, n, step;
+	int i, j, n, step;
 
   for (i = j = 0; i < re_len && j <= s_len; i += step) {
 
@@ -202,11 +202,11 @@ static size_t bar(const char *re, size_t re_len, const char *s, size_t s_len,
       DBG(("QUANTIFIER: [%.*s]%c [%.*s]\n", step, re + i,
            re[i + step], s_len - j, s + j));
       if (re[i + step] == '?') {
-        size_t result = bar(re + i, step, s + j, s_len - j, info, bi);
+        int result = bar(re + i, step, s + j, s_len - j, info, bi);
         j += result > 0 ? result : 0;
         i++;
       } else if (re[i + step] == '+' || re[i + step] == '*') {
-        size_t j2 = j, nj = j, n1, n2 = -1, ni, non_greedy = 0;
+        int j2 = j, nj = j, n1, n2 = -1, ni, non_greedy = 0;
 
         /* Points to the regexp code after the quantifier */
         ni = i + step + 1;
@@ -270,7 +270,7 @@ static size_t bar(const char *re, size_t re_len, const char *s, size_t s_len,
         /* Nothing follows brackets */
         n = doh(s + j, s_len - j, info, bi);
       } else {
-        size_t j2;
+        int j2;
         for (j2 = 0; j2 <= s_len - j; j2++) {
           if ((n = doh(s + j, s_len - (j + j2), info, bi)) >= 0 &&
               bar(re + i + step, re_len - (i + step),
@@ -301,9 +301,9 @@ static size_t bar(const char *re, size_t re_len, const char *s, size_t s_len,
 }
 
 /* Process branch points */
-static size_t doh(const char *s, size_t s_len, struct regex_info *info, int bi) {
+static int doh(const char *s, int s_len, struct regex_info *info, int bi) {
   const struct bracket_pair *b = &info->brackets[bi];
-  size_t i = 0, len, result;
+  int i = 0, len, result;
   const char *p;
 
   do {
@@ -319,10 +319,10 @@ static size_t doh(const char *s, size_t s_len, struct regex_info *info, int bi) 
   return result;
 }
 
-static size_t baz(const char *s, size_t s_len, struct regex_info *info) {
-  size_t i;
+static int baz(const char *s, int s_len, struct regex_info *info) {
+  int i;
   int is_anchored = info->brackets[0].ptr[0] == '^';
-  size_t result = -1;
+  int result = -1;
 
   for (i = 0; i <= s_len; i++) {
     result = doh(s + i, s_len - i, info, 0);
@@ -365,10 +365,10 @@ static void setup_branch_points(struct regex_info *info) {
   }
 }
 
-static size_t foo(const char *re, size_t re_len, const char *s, size_t s_len,
+static int foo(const char *re, int re_len, const char *s, int s_len,
                struct regex_info *info) {
-  size_t i;
-  size_t step;
+  int i;
+  int step;
   int depth = 0;
 
   /* First bracket captures everything */
@@ -379,6 +379,7 @@ static size_t foo(const char *re, size_t re_len, const char *s, size_t s_len,
   /* Make a single pass over regex string, memorize brackets and branches */
   for (i = 0; i < re_len; i += step) {
     step = get_op_len(re + i, re_len - i);
+    FAIL_IF(step <= 0, SLRE_INVALID_CHARACTER_SET);
 
     if (re[i] == '|') {
       FAIL_IF(info->num_branches >= (int) ARRAY_SIZE(info->branches),
@@ -427,7 +428,7 @@ static size_t foo(const char *re, size_t re_len, const char *s, size_t s_len,
   return baz(s, s_len, info);
 }
 
-size_t slre_match(const char *regexp, const char *s, size_t s_len,
+int slre_match(const char *regexp, const char *s, int s_len,
                struct slre_cap *caps, int num_caps, int flags) {
   struct regex_info info;
 

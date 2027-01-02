@@ -6560,14 +6560,12 @@ void ScriptThread::PregMatch(Event *ev)
 {
     slre_cap       sl_cap[32];
     int            i, j;
-    size_t         iMaxLength;
-    size_t         iLength;
-    size_t         iFoundLength = 0;
+    int            iMaxLength;
+    int            iLength;
+    int            iFoundLength;
     str            pattern, subject;
     ScriptVariable index, value, subindex, subvalue;
     ScriptVariable array, subarray;
-
-    memset(sl_cap, 0, sizeof(sl_cap));
 
     pattern = ev->GetString(1);
     subject = ev->GetString(2);
@@ -6576,15 +6574,18 @@ void ScriptThread::PregMatch(Event *ev)
     iLength    = 0;
     i          = 0;
 
-    while (
-        iLength < iMaxLength
-        && (iFoundLength = slre_match(
-                pattern, subject.c_str() + iLength, iMaxLength - iLength, sl_cap, sizeof(sl_cap) / sizeof(sl_cap[0]), 0
-            )) > 0
-    ) {
+    while (iLength < iMaxLength) {
+        memset(sl_cap, 0, sizeof(sl_cap));
+        iFoundLength = slre_match(
+            pattern, subject.c_str() + iLength, iMaxLength - iLength, sl_cap, ARRAY_LEN(sl_cap), 0
+        );
+        if (iFoundLength <= 0) {
+            break;
+        }
+
         subarray.Clear();
 
-        for (j = 0; sl_cap[j].ptr != NULL; j++) {
+        for (j = 0; j < (int)ARRAY_LEN(sl_cap) && sl_cap[j].ptr != NULL; j++) {
             char *buffer;
 
             buffer                = (char *)gi.Malloc(sl_cap[j].len + 1);
@@ -6596,13 +6597,12 @@ void ScriptThread::PregMatch(Event *ev)
             subarray.setArrayAtRef(subindex, subvalue);
 
             gi.Free(buffer);
-
-            iLength += sl_cap[j].ptr - subject.c_str();
         }
 
         index.setIntValue(i);
         array.setArrayAtRef(index, subarray);
 
+        iLength += iFoundLength;
         i++;
     }
 
