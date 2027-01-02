@@ -23,9 +23,10 @@ or (at your option) any later version.
 #include "statefixes.h"
 
 struct stateFix_t {
-    const char *state;
-    const char *text; // only the first one in the state
-    const char *newText;
+    const char    *state;
+    const char    *text; // only the first one in the state
+    const char    *newText;
+    cvar_t *const *setting; // none: always
 };
 
 static const stateFix_t stateFixes[] = {
@@ -44,6 +45,10 @@ static const stateFix_t stateFixes[] = {
     {"FALL_DUCKED", "ONGROUND", "ONGROUND\nFALL_DUCKED : +HAS_WEAPON\nFALL_DUCKED : -HAS_WEAPON"},
     {"FALL_DUCKED_WANT_STAND",
      "+CROUCH", "+CROUCH\nFALL_DUCKED_WANT_STAND : +HAS_WEAPON\nFALL_DUCKED_WANT_STAND : -HAS_WEAPON"},
+
+    // a switch doesn't wait for the bolt or the pump at the end of a reload
+    {"RELOAD_SPRINGFIELD_END", "KILLED", "KILLED\nRELOAD_INTERUPTED_CORRECT_ATTACHMENTS : NEW_WEAPON", &g_reloadswitch},
+    {"RELOAD_SHOTGUN_END", "KILLED", "KILLED\nRELOAD_INTERUPTED_CORRECT_ATTACHMENTS : NEW_WEAPON", &g_reloadswitch},
 };
 
 /*
@@ -71,7 +76,7 @@ void G_LoadStates(Script& script, const char *name)
         const char *const state = strstr(text, va("\nstate %s\r", fix.state));
 
         // each state is in one of the two files
-        if (state) {
+        if (state && (!fix.setting || (*fix.setting)->integer)) {
             const char *const at = strstr(state, fix.text);
 
             text = str(text, at - text.c_str()) + fix.newText + (at + strlen(fix.text));

@@ -115,6 +115,12 @@ This prevents some tricks such as `ghost walking` where a player rapidly switch 
 
 If enabled, a player can stand on another player's head without being pushed off. Defaults to `1` (`0` in OpenMoHAA).
 
+### `g_reloadswitch`
+
+If enabled, a player who switches weapons during the reload of a sniper rifle or the shotgun does so at once, instead of after the bolt or the pump, about a second later. Defaults to `0`, as in the original game.
+
+Allied Assault only. It's for the game's own `global/mike_torso.st`; a pk3 with another is used as it is. A change counts from the next map or round on.
+
 ### `g_spectatefollow_firstperson`
 
 How spectators view the player they follow, until they pick a view themselves:
