@@ -1906,8 +1906,7 @@ static qboolean SV_EncodeClientSnapshotBody( client_t *client, msg_t *msg, byte 
 	MSG_WriteLong( msg, client->lastClientCommand );
 
 	if ( g_gametype->integer <= GT_SINGLE_PLAYER
-		|| client->serverIdAcknowledge == sv.serverId
-		|| client->serverIdAcknowledge == sv.restartedServerId ) {
+		|| ( client->serverIdAcknowledge >= sv.restartedServerId && client->serverIdAcknowledge <= sv.serverId ) ) {
 		// (re)send any reliable server commands
 		SV_UpdateServerCommandsToClient( client, msg );
 
