@@ -368,6 +368,11 @@ extern cvar_t *g_emptywhip;
  */
 extern cvar_t *g_skipemptybolt;
 
+/**
+ * @brief When enabled, an underhand grenade goes by its own shortest time, not the overhand one's.
+ */
+extern cvar_t *g_quickunderhand;
+
 extern cvar_t *cl_running;
 
 extern cvar_t *g_instamsg_allowed;

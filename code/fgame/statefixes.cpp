@@ -60,6 +60,14 @@ static const stateFix_t stateFixes[] = {
     {"ATTACK_RIFLE_PRIMARY",
      "ATTACK_SPRINGFIELD_RECHAMBER", "STAND : ANIMDONE_TORSO !HAS_AMMO_IN_CLIP \"mainhand\"\nATTACK_SPRINGFIELD_RECHAMBER",
      &g_skipemptybolt},
+
+    // an underhand grenade goes by its own shortest time, not the overhand one's
+    {"CHARGE_ATTACK_GRENADE_SECONDARY",
+     "MIN_CHARGE_TIME_MET \"mainhand\"", "MIN_SECONDARY_CHARGE_TIME_MET",
+     &g_quickunderhand},
+    {"RELEASE_ATTACK_GRENADE_SECONDARY",
+     "MIN_CHARGE_TIME_MET \"mainhand\"", "MIN_SECONDARY_CHARGE_TIME_MET",
+     &g_quickunderhand},
 };
 
 /*
