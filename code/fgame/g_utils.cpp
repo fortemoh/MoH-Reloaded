@@ -949,8 +949,9 @@ qboolean KillBox(Entity *ent)
 
     fail = 0;
 
-    min = ent->origin + ent->mins;
-    max = ent->origin + ent->maxs;
+    // Changed in Reloaded: entities are linked a unit larger on every side, so whoever stands close by isn't touched
+    min = ent->origin + ent->mins + Vector(1, 1, 1);
+    max = ent->origin + ent->maxs - Vector(1, 1, 1);
 
     num = gi.AreaEntities(min, max, touch, MAX_GENTITIES);
 
