@@ -2609,22 +2609,22 @@ void Weapon::PickupWeapon(Event *ev)
             return;
         }
 
+        iGiveAmmo = bSameAmmo[FIRE_PRIMARY] ? 0 : ammo_in_clip[FIRE_PRIMARY] + startammo[FIRE_PRIMARY];
+
+        if (!iGiveAmmo && (bSameAmmo[FIRE_SECONDARY] || !startammo[FIRE_SECONDARY])) {
+            // Fixed in OPM
+            //  Don't let the sentient pick the ammo up if it already has the weapon in inventory
+            //  and the player would get no ammo.
+            //  This can only be picked up as a new weapon.
+            return;
+        }
+
         if (bSameAmmo[FIRE_PRIMARY]) {
             startammo[FIRE_PRIMARY] = 0;
         }
 
         if (bSameAmmo[FIRE_SECONDARY]) {
             startammo[FIRE_SECONDARY] = 0;
-        }
-
-        iGiveAmmo = ammo_in_clip[FIRE_PRIMARY] + startammo[FIRE_PRIMARY];
-
-        if (!iGiveAmmo && !startammo[FIRE_SECONDARY]) {
-            // Fixed in OPM
-            //  Don't let the sentient pick the ammo up if it already has the weapon in inventory
-            //  and the player would get no ammo.
-            //  This can only be picked up as a new weapon.
-            return;
         }
 
         setSolidType(SOLID_NOT);
@@ -2645,7 +2645,7 @@ void Weapon::PickupWeapon(Event *ev)
         Sound(m_sAmmoPickupSound);
     }
 
-    if (startammo[FIRE_PRIMARY] && ammo_type[FIRE_PRIMARY].length() && other->isClient()) {
+    if (iGiveAmmo && ammo_type[FIRE_PRIMARY].length() && other->isClient()) {
         str        sMessage;
         const str& sAmmoType = ammo_type[FIRE_PRIMARY];
 
