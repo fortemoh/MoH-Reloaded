@@ -1401,6 +1401,9 @@ void CG_ParseCGMessage_ver_15()
             vStart[0] = cgi.MSG_ReadCoord();
             vStart[1] = cgi.MSG_ReadCoord();
             vStart[2] = cgi.MSG_ReadCoord();
+            if (iType == CGM_BULLET_4) {
+                VectorCopy(vStart, vTmp);
+            }
             iLarge    = cgi.MSG_ReadBits(2);
             if (cgi.MSG_ReadBits(1)) {
                 int iAlpha = cgi.MSG_ReadBits(10);
@@ -1588,10 +1591,10 @@ void CG_ParseCGMessage_ver_15()
             break;
 
         case CGM_BULLET_NO_BARREL_2:
-            memset(vTmp, 0, sizeof(vTmp));
             vStart[0]       = cgi.MSG_ReadCoord();
             vStart[1]       = cgi.MSG_ReadCoord();
             vStart[2]       = cgi.MSG_ReadCoord();
+            VectorCopy(vStart, vTmp);
             vEndArray[0][0] = cgi.MSG_ReadCoord();
             vEndArray[0][1] = cgi.MSG_ReadCoord();
             vEndArray[0][2] = cgi.MSG_ReadCoord();
@@ -1854,6 +1857,9 @@ void CG_ParseCGMessage_ver_6()
             vStart[0] = cgi.MSG_ReadCoord();
             vStart[1] = cgi.MSG_ReadCoord();
             vStart[2] = cgi.MSG_ReadCoord();
+            if (iType == CGM6_BULLET_4) {
+                VectorCopy(vStart, vTmp);
+            }
             iLarge    = cgi.MSG_ReadBits(1);
             iCount    = cgi.MSG_ReadBits(6);
             for (i = 0; i < iCount; ++i) {
@@ -2009,10 +2015,10 @@ void CG_ParseCGMessage_ver_6()
             break;
 
         case CGM6_BULLET_NO_BARREL_2:
-            memset(vTmp, 0, sizeof(vTmp));
             vStart[0]       = cgi.MSG_ReadCoord();
             vStart[1]       = cgi.MSG_ReadCoord();
             vStart[2]       = cgi.MSG_ReadCoord();
+            VectorCopy(vStart, vTmp);
             vEndArray[0][0] = cgi.MSG_ReadCoord();
             vEndArray[0][1] = cgi.MSG_ReadCoord();
             vEndArray[0][2] = cgi.MSG_ReadCoord();
