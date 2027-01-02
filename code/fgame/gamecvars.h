@@ -363,6 +363,11 @@ extern cvar_t *g_reloadswitch;
  */
 extern cvar_t *g_emptywhip;
 
+/**
+ * @brief When enabled, a bolt-action rifle goes straight from its last round to the reload.
+ */
+extern cvar_t *g_skipemptybolt;
+
 extern cvar_t *cl_running;
 
 extern cvar_t *g_instamsg_allowed;
