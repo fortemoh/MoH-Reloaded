@@ -34,7 +34,7 @@ void CG_InitRadar()
         cg.radars[i].time = 0;
     }
 
-    cgi.CL_InitRadar(cg.radars, cg.radarShaders, cg.snap->ps.clientNum);
+    cgi.CL_InitRadar(cg.radars, cg.radarShaders, cg.clientNum);
 }
 
 bool CG_InTeamGame(centity_t *ent)
