@@ -49,6 +49,12 @@ static const stateFix_t stateFixes[] = {
     // a switch doesn't wait for the bolt or the pump at the end of a reload
     {"RELOAD_SPRINGFIELD_END", "KILLED", "KILLED\nRELOAD_INTERUPTED_CORRECT_ATTACHMENTS : NEW_WEAPON", &g_reloadswitch},
     {"RELOAD_SHOTGUN_END", "KILLED", "KILLED\nRELOAD_INTERUPTED_CORRECT_ATTACHMENTS : NEW_WEAPON", &g_reloadswitch},
+
+    // an empty pistol can hit until the new clip is in. The reload starts over after it
+    {"RELOAD_PISTOL",
+     "IS_USING_TURRET", "IS_USING_TURRET\nATTACK_PISTOL_SECONDARY : +ATTACK_SECONDARY !HAS_AMMO_IN_CLIP \"mainhand\"",
+     &g_emptywhip},
+    {"ATTACK_PISTOL_SECONDARY", "viewmodelanim", "correctweaponattachments\nviewmodelanim", &g_emptywhip},
 };
 
 /*

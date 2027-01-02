@@ -71,6 +71,12 @@ In round and objective matches, this is the maximum time at which a player can j
 
 Automatically reopens the door from the opposite side when blocked. Defaults to `0` (`1` in OpenMoHAA).
 
+### `g_emptywhip`
+
+If enabled, a player can hit with a pistol after its last bullet, until the new clip is in. The reload starts over after the hit. Defaults to `0`, as in the original game, where the reload that follows the last bullet has to end first.
+
+Allied Assault only. It's for the game's own `global/mike_torso.st`; a pk3 with another is used as it is. A change counts from the next map or round on.
+
 ### `g_forceteamspectate`
 
 Forces players to only be able to spectate behind their own team. Defaults to `1`.
