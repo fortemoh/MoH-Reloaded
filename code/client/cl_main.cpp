@@ -783,6 +783,7 @@ void CL_PlayDemo_f( void ) {
 	// make sure a local server is killed
 	// 2 means don't force disconnect of local client
 	Cvar_Set( "sv_killserver", "2" );
+	SV_Frame( 0 );
 
 	CL_Disconnect();
 	CL_FlushMemory();	// as CL_Connect
