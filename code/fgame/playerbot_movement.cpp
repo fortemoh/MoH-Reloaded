@@ -1004,6 +1004,11 @@ bool BotMovement::CanMoveTo(Vector vPos)
     PathSearchParameter parameters;
     parameters.fallHeight = maxFallHeight;
     parameters.entity     = controlledEntity;
+
+    if (!m_pPath) {
+        m_pPath = IPather::CreatePather();
+    }
+
     return m_pPath->TestPath(controlledEntity->origin, vPos, parameters);
 }
 
