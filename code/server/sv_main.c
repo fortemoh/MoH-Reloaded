@@ -1160,9 +1160,17 @@ void SV_Frame( int msec ) {
 	}
 	// this can happen considerably earlier when lots of clients play and the map doesn't change
 	if ( svs.nextSnapshotEntities >= 0x7FFFFFFE - svs.numSnapshotEntities ) {
-		SV_Shutdown( "Restarting server due to numSnapshotEntities wrapping" );
-		Cbuf_AddText( va( "map %s\n", Cvar_VariableString( "mapname" ) ) );
-		return;
+		// Changed in Reloaded: nobody has to leave for it. All numbers go back by whole rounds of the ring: every entity
+		// keeps its slot, and what was too old stays too old.
+		const int	back = ( svs.nextSnapshotEntities / svs.numSnapshotEntities - 1 ) * svs.numSnapshotEntities;
+		int			i, j;
+
+		svs.nextSnapshotEntities -= back;
+		for ( i = 0 ; i < svs.iNumClients ; i++ ) {
+			for ( j = 0 ; j < PACKET_BACKUP ; j++ ) {
+				svs.clients[i].frames[j].first_entity -= back;
+			}
+		}
 	}
 
 	// update infostrings if anything has been changed
