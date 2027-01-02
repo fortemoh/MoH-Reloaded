@@ -26,6 +26,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "characterstate.h"
 #include "animate.h"
 #include "scriptmaster.h"
+#include "statefixes.h"
 
 static const char *MoveControl_Names[] = {
     "none",          // MOVECONTROL_NONE
@@ -761,7 +762,8 @@ StateMap::StateMap(const char *file_name, Condition<Class> *conditions, Containe
 
     this->current_conditionals = conditionals;
 
-    script.LoadFile(filename);
+    // Changed in Reloaded: the game's own states are fixed as they load
+    G_LoadStates(script, filename);
 
     while (script.TokenAvailable(true)) {
         cmd = script.GetToken(true);
