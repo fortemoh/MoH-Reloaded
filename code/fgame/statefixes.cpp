@@ -38,6 +38,12 @@ static const stateFix_t stateFixes[] = {
     {"RELOAD_SPRINGFIELD_END",
      "viewmodelanim reload_end", "viewmodelanim reload_end\n"
      "removeattachedmodel tag_weapon_right 0 models/ammo/springfield_clip_reload.tik"},
+
+    // a weapon taken out in the air is held as that weapon, as on the ground
+    {"FALL", "+CROUCH", "+CROUCH\nFALL : +HAS_WEAPON\nFALL : -HAS_WEAPON"},
+    {"FALL_DUCKED", "ONGROUND", "ONGROUND\nFALL_DUCKED : +HAS_WEAPON\nFALL_DUCKED : -HAS_WEAPON"},
+    {"FALL_DUCKED_WANT_STAND",
+     "+CROUCH", "+CROUCH\nFALL_DUCKED_WANT_STAND : +HAS_WEAPON\nFALL_DUCKED_WANT_STAND : -HAS_WEAPON"},
 };
 
 /*
