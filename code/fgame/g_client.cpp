@@ -1104,26 +1104,29 @@ void G_ClientDisconnect(gentity_t *ent)
             return;
         }
         level.CancelVoteForClient(ent - g_entities);
-        if (!ent->client || !ent->entity) {
+        if (!ent->client) {
             return;
         }
 
-        G_PrintfClient(ent, "has left the battle\n");
+        // (without an entity they gave up before they were in the match)
+        if (ent->entity) {
+            G_PrintfClient(ent, "has left the battle\n");
 
-        G_PrintToAllClients(va("%s has left the battle\n", ent->client->pers.netname), 2);
+            G_PrintToAllClients(va("%s has left the battle\n", ent->client->pers.netname), 2);
 
-        assert(ent->entity->IsSubclassOfPlayer());
-        ((Player *)ent->entity)->Disconnect();
+            assert(ent->entity->IsSubclassOfPlayer());
+            ((Player *)ent->entity)->Disconnect();
 
-        if (g_iInThinks) {
-            // Dropped in the middle of the frame's entity walk, for example by
-            // "Server command overflow" while an obituary is sent. Removal waits
-            // until the walk ends, and until then this edict stays active and
-            // linked, so it must keep its entity. ~Entity clears ent->entity.
-            ent->entity->PostEvent(EV_Remove, 0);
-        } else {
-            delete ent->entity;
-            ent->entity = NULL;
+            if (g_iInThinks) {
+                // Dropped in the middle of the frame's entity walk, for example by
+                // "Server command overflow" while an obituary is sent. Removal waits
+                // until the walk ends, and until then this edict stays active and
+                // linked, so it must keep its entity. ~Entity clears ent->entity.
+                ent->entity->PostEvent(EV_Remove, 0);
+            } else {
+                delete ent->entity;
+                ent->entity = NULL;
+            }
         }
 
         G_InitClientPersistant(ent->client);
