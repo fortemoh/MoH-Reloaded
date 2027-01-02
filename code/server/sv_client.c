@@ -2264,7 +2264,7 @@ void SV_ExecuteClientMessage( client_t *cl, msg_t *msg ) {
 		}
 		// if we can tell that the client has dropped the last
 		// gamestate we sent them, resend it (rate-limited)
-		if ( cl->state != CS_ACTIVE && cl->messageAcknowledge > cl->gamestateMessageNum ) {
+		if ( cl->messageAcknowledge > cl->gamestateMessageNum ) {
 			int sinceResend = svs.time - cl->lastGamestateResendTime;
 
 			if ( cl->lastGamestateResendTime == 0 || sinceResend >= 1000 || sinceResend < 0 ) {
