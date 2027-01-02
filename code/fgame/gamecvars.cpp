@@ -721,6 +721,9 @@ void CVAR_Init(void)
     sv_sharedbots  = gi.Cvar_Get("sv_sharedbots", "0", CVAR_LATCH);
     sv_numbots     = gi.Cvar_Get("sv_numbots", "0", 0);
     sv_minPlayers  = gi.Cvar_Get("sv_minPlayers", "0", 0);
+    gi.Cvar_CheckRange(sv_maxbots, 0, MAX_CLIENTS, qtrue);
+    gi.Cvar_CheckRange(sv_numbots, 0, MAX_CLIENTS, qtrue);
+    gi.Cvar_CheckRange(sv_minPlayers, 0, MAX_CLIENTS, qtrue);
 
     g_bot_attack_burst_min_time                = gi.Cvar_Get("g_bot_attack_burst_min_time", "0.1", 0);
     g_bot_attack_burst_random_delay            = gi.Cvar_Get("g_bot_attack_burst_random_delay", "0.5", 0);
