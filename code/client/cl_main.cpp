@@ -1069,6 +1069,7 @@ void CL_Disconnect() {
 	// not connected to a pure server anymore
 	cl_connectedToPureServer = qfalse;
 	FS_PureServerSetLoadedPaks( "", "" );
+	FS_PureServerSetReferencedPaks( "", "" );
 
 	CL_UpdateGUID( NULL, 0 );
 }
