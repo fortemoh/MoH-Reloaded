@@ -70,7 +70,7 @@ R_BindAnimatedImage
 =================
 */
 static void R_BindAnimatedImage( textureBundle_t *bundle ) {
-	int index;
+	int64_t index;
 
 	if (bundle->numImageAnimations <= 1) {
 		R_Bind(bundle->image[0]);
@@ -79,7 +79,7 @@ static void R_BindAnimatedImage( textureBundle_t *bundle ) {
 
 	// it is necessary to do this messy calc to make sure animations line up
 	// exactly with waveforms of the same frequency
-	index = myftol((tess.shaderTime + bundle->imageAnimationPhase) * bundle->imageAnimationSpeed * FUNCTABLE_SIZE);
+	index = (int64_t)((tess.shaderTime + bundle->imageAnimationPhase) * bundle->imageAnimationSpeed * FUNCTABLE_SIZE);
 	index >>= FUNCTABLE_SIZE2;
 
 	if (index < 0) {
@@ -1710,7 +1710,8 @@ void RB_StageIteratorGeneric( void )
 
 	input->shaderTime = backEnd.refdef.floatTime;
 	if ((input->shader->flags & BUNDLE_ANIMATE_ONCE) != 0) {
-		input->shaderTime = backEnd.refdef.floatTime - backEnd.shaderStartTime;
+		// both as float: the start is one, and the difference begins at 0
+		input->shaderTime = (float)backEnd.refdef.floatTime - backEnd.shaderStartTime;
 	}
 
 	// the effects shader deforms static batches (RB_StaticFxRecord); skinned

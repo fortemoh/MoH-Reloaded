@@ -71,7 +71,7 @@ static struct {
 	vec3_t				origin;
 	float				fovX, fovY;
 	int					time;				// backEnd.refdef.time
-	float				floatTime;			// backEnd.refdef.floatTime
+	double				floatTime;			// backEnd.refdef.floatTime
 
 	// the game time from the last frame to this one, 0 without a last
 	// frame (the effects shader's deforms of the last frame)

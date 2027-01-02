@@ -24,7 +24,15 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "tr_local.h"
 
 
-#define	WAVEVALUE( table, base, amplitude, phase, freq )  ((base) + table[ myftol( ( ( (phase) + tess.shaderTime * (freq) ) * FUNCTABLE_SIZE ) ) & FUNCTABLE_MASK ] * (amplitude))
+// Added in Reloaded: the tables repeat every whole turn, and a server's time goes on for weeks: only the fraction still
+// fits a float and an int then
+static ID_INLINE float RB_Turns( double turns ) {
+	return turns - floor( turns );
+}
+
+#define	WAVEVALUE( table, base, amplitude, phase, freq ) \
+	((base) + (amplitude) \
+		* table[ myftol( ( (phase) + RB_Turns( tess.shaderTime * (freq) ) ) * FUNCTABLE_SIZE ) & FUNCTABLE_MASK ])
 
 static float *TableForFunc( genFunc_t func ) 
 {
@@ -434,7 +442,7 @@ void RB_CalcBulgeVertexes( deformStage_t *ds ) {
 	float		*normal = ( float * ) tess.normal;
 	float		now;
 
-	now = backEnd.refdef.time * ds->bulgeSpeed * 0.001f;
+	now = RB_Turns( backEnd.refdef.time * 0.001 * ds->bulgeSpeed );
 
 	for ( i = 0; i < tess.numVertexes; i++, xyz += 4, st += 4, normal += 4 ) {
 		int		off;
@@ -1400,7 +1408,7 @@ void RB_CalcTurbulentTexCoords( const waveForm_t *wf, float *st )
 	int i;
 	float now;
 
-	now = ( wf->phase + tess.shaderTime * wf->frequency );
+	now = wf->phase + RB_Turns( tess.shaderTime * wf->frequency );
 
 	for ( i = 0; i < tess.numVertexes; i++, st += 2 )
 	{
@@ -1576,16 +1584,12 @@ static float RB_ScrollSpeed( float speed, int i )
 void RB_CalcScrollTexCoords( const float scrollSpeed[2], float *st )
 {
 	int i;
-	float timeScale = tess.shaderTime;
 	float adjustedScrollS, adjustedScrollT;
-
-	adjustedScrollS = RB_ScrollSpeed( scrollSpeed[0], 0 ) * timeScale;
-	adjustedScrollT = RB_ScrollSpeed( scrollSpeed[1], 1 ) * timeScale;
 
 	// clamp so coordinates don't continuously get larger, causing problems
 	// with hardware limits
-	adjustedScrollS = adjustedScrollS - floor( adjustedScrollS );
-	adjustedScrollT = adjustedScrollT - floor( adjustedScrollT );
+	adjustedScrollS = RB_Turns( RB_ScrollSpeed( scrollSpeed[0], 0 ) * tess.shaderTime );
+	adjustedScrollT = RB_Turns( RB_ScrollSpeed( scrollSpeed[1], 1 ) * tess.shaderTime );
 
 	for ( i = 0; i < tess.numVertexes; i++, st += 2 )
 	{
@@ -1617,7 +1621,7 @@ void RB_CalcTransformTexCoords( const texModInfo_t *tmi, float *st  )
 void RB_CalcRotateTexCoords(float degsPerSecond, float degsPerSecondCoef, float* st, float start)
 {
 	float timeScale = tess.shaderTime;
-	float degs;
+	double degs;
 	int index;
 	float sinValue, cosValue;
 	texModInfo_t tmi;
@@ -1632,7 +1636,7 @@ void RB_CalcRotateTexCoords(float degsPerSecond, float degsPerSecondCoef, float*
 	if (!backEnd.currentEntity) {
 		degs *= r_static_shadermultiplier0->value;
 	}
-	index = degs * ( FUNCTABLE_SIZE / 360.0f );
+	index = (int64_t)( degs * ( FUNCTABLE_SIZE / 360.0f ) );
 
 	sinValue = tr.sinTable[ index & FUNCTABLE_MASK ];
 	cosValue = tr.sinTable[ ( index + FUNCTABLE_SIZE / 4 ) & FUNCTABLE_MASK ];
@@ -2207,7 +2211,7 @@ static void RB_FxDeform( uint32_t *w, const deformStage_t *ds, int time ) {
 			f[2] = base;
 			f[3] = amplitude;
 			f[4] = phase;
-			f[5] = tess.shaderTime * frequency;
+			f[5] = RB_Turns( tess.shaderTime * frequency );
 			f[6] = ds->deformationSpread;
 		}
 		break;
@@ -2220,7 +2224,7 @@ static void RB_FxDeform( uint32_t *w, const deformStage_t *ds, int time ) {
 			f[2] = base;
 			f[3] = amplitude;
 			f[4] = phase;
-			f[5] = tess.shaderTime * frequency;
+			f[5] = RB_Turns( tess.shaderTime * frequency );
 			f[6] = ds->deformationSpread;
 		} else {
 			// with no amplitude, the base is every vertex's
@@ -2229,7 +2233,7 @@ static void RB_FxDeform( uint32_t *w, const deformStage_t *ds, int time ) {
 		break;
 	case DEFORM_BULGE:
 		w[0] = FX_DEFORM_BULGE;
-		f[1] = time * ds->bulgeSpeed * 0.001f;
+		f[1] = RB_Turns( time * 0.001 * ds->bulgeSpeed );
 		f[2] = ds->bulgeWidth;
 		f[3] = ds->bulgeHeight;
 		break;
@@ -2264,7 +2268,7 @@ static qboolean RB_FxDeformMotion( uint32_t *w, const deformStage_t *ds, float s
 	uint32_t prev[8];
 	float *f = (float *)w;
 	const float *pf = (const float *)prev;
-	const float shaderTime = tess.shaderTime;
+	const double shaderTime = tess.shaderTime;
 
 	RB_FxDeform( w, ds, backEnd.refdef.time );
 
@@ -2315,14 +2319,8 @@ static void RB_FxAdd( uint32_t *w, float s, float t ) {
 
 // RB_CalcScrollTexCoords' offsets
 static void RB_FxScroll( uint32_t *w, const float scrollSpeed[2] ) {
-	float timeScale = tess.shaderTime;
-	float adjustedScrollS, adjustedScrollT;
-
-	adjustedScrollS = RB_ScrollSpeed( scrollSpeed[0], 0 ) * timeScale;
-	adjustedScrollT = RB_ScrollSpeed( scrollSpeed[1], 1 ) * timeScale;
-	adjustedScrollS = adjustedScrollS - floor( adjustedScrollS );
-	adjustedScrollT = adjustedScrollT - floor( adjustedScrollT );
-	RB_FxAdd( w, adjustedScrollS, adjustedScrollT );
+	RB_FxAdd( w, RB_Turns( RB_ScrollSpeed( scrollSpeed[0], 0 ) * tess.shaderTime ),
+		RB_Turns( RB_ScrollSpeed( scrollSpeed[1], 1 ) * tess.shaderTime ) );
 }
 
 // the unit's source and modifiers
@@ -2369,7 +2367,7 @@ static void RB_FxUnit( uint32_t *w, const textureBundle_t *bundle ) {
 			continue;
 		case TMOD_TURBULENT:
 			m[0] = FX_TMOD_TURB;
-			mf[1] = tmi->wave.phase + tess.shaderTime * tmi->wave.frequency;
+			mf[1] = tmi->wave.phase + RB_Turns( tess.shaderTime * tmi->wave.frequency );
 			mf[2] = tmi->wave.amplitude;
 			break;
 		case TMOD_ENTITY_TRANSLATE:
@@ -2401,7 +2399,7 @@ static void RB_FxUnit( uint32_t *w, const textureBundle_t *bundle ) {
 			break;
 		case TMOD_ROTATE: {
 			// RB_CalcRotateTexCoords
-			float degs;
+			double degs;
 			int index;
 			float sinValue, cosValue;
 
@@ -2415,7 +2413,7 @@ static void RB_FxUnit( uint32_t *w, const textureBundle_t *bundle ) {
 			if ( !backEnd.currentEntity ) {
 				degs *= r_static_shadermultiplier0->value;
 			}
-			index = degs * ( FUNCTABLE_SIZE / 360.0f );
+			index = (int64_t)( degs * ( FUNCTABLE_SIZE / 360.0f ) );
 			sinValue = tr.sinTable[index & FUNCTABLE_MASK];
 			cosValue = tr.sinTable[( index + FUNCTABLE_SIZE / 4 ) & FUNCTABLE_MASK];
 			t.matrix[0][0] = cosValue;
