@@ -7739,9 +7739,8 @@ void Player::UpdateStats(void)
                 gentity_t *ent = g_entities + (m_iPlayerSpectating - 1);
 
                 if (ent->inuse && ent->entity && ent->entity->deadflag < DEAD_DEAD) {
-                    m_iInfoClient       = ent - g_entities;
-                    m_iInfoClientHealth = ent->entity->health;
-                    m_fInfoClientTime   = level.time;
+                    m_iInfoClient     = ent - g_entities;
+                    m_fInfoClientTime = level.time;
 
                     float percent = ent->entity->health / ent->entity->max_health * 100.0f;
 
@@ -7749,7 +7748,7 @@ void Player::UpdateStats(void)
                         percent = 1.0f;
                     }
 
-                    client->ps.stats[STAT_INFOCLIENT_HEALTH] = percent;
+                    m_iInfoClientHealth = percent;
                 }
             } else {
                 Vector  vForward;
@@ -7770,9 +7769,8 @@ void Player::UpdateStats(void)
 
                     if (GetTeam() == TEAM_SPECTATOR
                         || (g_gametype->integer >= GT_TEAM && p->GetTeam() == GetTeam())) {
-                        m_iInfoClient       = trace.ent - g_entities;
-                        m_iInfoClientHealth = p->health;
-                        m_fInfoClientTime   = level.time;
+                        m_iInfoClient     = trace.ent - g_entities;
+                        m_fInfoClientTime = level.time;
 
                         float percent = trace.ent->entity->health / trace.ent->entity->max_health * 100.0f;
 
@@ -7780,7 +7778,7 @@ void Player::UpdateStats(void)
                             percent = 1.0f;
                         }
 
-                        client->ps.stats[STAT_INFOCLIENT_HEALTH] = percent;
+                        m_iInfoClientHealth = percent;
                     }
                 }
             }
